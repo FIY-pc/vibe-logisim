@@ -46,8 +46,36 @@ try {
   assert.deepEqual(await readdir(root), ["work.circ"]);
   await call(write, { path: "new.circ", content: "new file" });
   assert.equal(await readFile(path.join(root, "new.circ"), "utf8"), "new file");
+
+  // Guarded .circ writes and exec_command edits roll back when validation fails.
+  const guarded = fileTools({
+    root,
+    assertCurrent() {},
+    async validateCirc(relPath) {
+      const content = await readFile(path.join(root, relPath), "utf8");
+      if (content.includes("BROKEN")) {
+        throw new Error("Logisim load error: invalid circ-port");
+      }
+    },
+  });
+  const guardedRead = guarded.find((t) => t.name === "read_file")!.execute;
+  const guardedWrite = guarded.find((t) => t.name === "write_file")!.execute;
+  const guardedExec = guarded.find((t) => t.name === "exec_command")?.execute;
+  await call(guardedRead, { path: "work.circ" });
+  await assert.rejects(
+    call(guardedWrite, { path: "work.circ", content: "BROKEN xml" }),
+    /已自动回滚.*Logisim load error/,
+  );
+  assert.equal(await readFile(file, "utf8"), "second accepted");
+  if (guardedExec) {
+    const execResult = await call(guardedExec, {
+      command: "printf 'BROKEN script' > work.circ",
+    });
+    assert.equal(execResult.isError, true);
+    assert.equal(await readFile(file, "utf8"), "second accepted");
+  }
   console.log(
-    "Verified unread/stale writes, atomic replacement, repeated writes and cancellation before commit.",
+    "Verified unread/stale writes, atomic replacement, repeated writes, cancellation and .circ rollback guards.",
   );
 } finally {
   await rm(root, { recursive: true, force: true });
