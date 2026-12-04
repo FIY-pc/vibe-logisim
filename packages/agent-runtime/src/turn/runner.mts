@@ -826,6 +826,15 @@ export class TurnRunner extends EventEmitter {
           runtimeRoot: this.runtimeRoot,
           vision: config.vision,
           assertCurrent,
+          validateCirc: status.folder
+            ? async (relativePath: string) => {
+                await this.host.call({
+                  op: "folderValidateCirc",
+                  path: relativePath,
+                  folder_id: status.folder!.id,
+                });
+              }
+            : undefined,
         }),
         ...circuitTools({ context, vision: config.vision }),
       ].map((tool) => preserveToolOutput(tool, outputs));

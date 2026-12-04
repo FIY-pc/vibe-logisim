@@ -268,6 +268,75 @@ async function command(
     ...(value.isError ? { isError: true } : {}),
   };
 }
+function isCircPath(filePath: string): boolean {
+  return filePath.toLowerCase().endsWith(".circ");
+}
+
+async function snapshotCircFiles(
+  root: string,
+): Promise<Map<string, { content: Buffer; digest: string; mode: number }>> {
+  const snapshots = new Map<
+    string,
+    { content: Buffer; digest: string; mode: number }
+  >();
+  const walk = async (dir: string) => {
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name === ".git" || entry.name === "node_modules") continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full);
+      } else if (entry.isFile() && isCircPath(entry.name)) {
+        try {
+          const stat = await fs.stat(full);
+          if (stat.size > 4 * 1024 * 1024) continue;
+          const content = await fs.readFile(full);
+          snapshots.set(full, {
+            content,
+            digest: createHash("sha256").update(content).digest("hex"),
+            mode: stat.mode,
+          });
+        } catch {
+          // Ignore transient files during snapshot.
+        }
+      }
+    }
+  };
+  await walk(root);
+  return snapshots;
+}
+
+async function restoreCircFile(
+  file: string,
+  previous: { content: Buffer; mode: number } | null,
+) {
+  if (!previous) {
+    await fs.rm(file, { force: true });
+    return;
+  }
+  const temp = path.join(
+    path.dirname(file),
+    `.vibe-rollback-${randomUUID()}.tmp`,
+  );
+  try {
+    const staged = await fs.open(temp, "wx", previous.mode);
+    try {
+      await staged.writeFile(previous.content);
+      await staged.sync();
+    } finally {
+      await staged.close();
+    }
+    await fs.rename(temp, file);
+  } finally {
+    await fs.rm(temp, { force: true });
+  }
+}
+
 /**
  * General file tools rooted at the open folder: read_file, write_file,
  * list_files and exec_command (Linux systemd sandbox / Windows PowerShell). Paths are
@@ -277,6 +346,7 @@ function fileTools({
   root,
   runtimeRoot,
   assertCurrent,
+  validateCirc,
   vision = true,
   outputs = new ToolOutputStore(
     path.join(tmpdir(), `vibe-tool-output-${randomUUID()}`),
@@ -285,6 +355,7 @@ function fileTools({
   root: string | null;
   runtimeRoot?: string | null;
   assertCurrent: () => void;
+  validateCirc?: (relativePath: string) => Promise<void>;
   vision?: boolean;
   outputs?: ToolOutputStore;
 }) {
@@ -408,6 +479,15 @@ function fileTools({
           throw new Error(
             "文件已存在或读取后发生变化，请先用 read_file 重新读取再修改",
           );
+        const previousCirc =
+          validateCirc && isCircPath(file)
+            ? current === null
+              ? null
+              : {
+                  content: await fs.readFile(file),
+                  mode: (await fs.stat(file)).mode,
+                }
+            : undefined;
         const temp = path.join(
           path.dirname(file),
           `.vibe-write-${randomUUID()}.tmp`,
@@ -428,6 +508,19 @@ function fileTools({
           signal?.throwIfAborted();
           if (current === null) await fs.link(temp, file);
           else await fs.rename(temp, file);
+          if (validateCirc && isCircPath(file) && root) {
+            const relPath = path.relative(root, file).replace(/\\/g, "/");
+            try {
+              await validateCirc(relPath);
+            } catch (error: any) {
+              await restoreCircFile(file, previousCirc ?? null);
+              const detail =
+                error instanceof Error ? error.message : String(error);
+              throw new Error(
+                `写入 ${args.path} 后的 .circ 无法通过 Logisim 加载校验，已自动回滚到修改前状态：${detail}`,
+              );
+            }
+          }
           versions.set(
             file,
             createHash("sha256").update(args.content).digest("hex"),
@@ -488,7 +581,8 @@ function fileTools({
       }),
       execute: async (_id: any, args: any, signal: any, onUpdate) => {
         assertCurrent();
-        return command(args.command, {
+        const beforeCircs = validateCirc ? await snapshotCircFiles(root) : null;
+        const output = await command(args.command, {
           root,
           runtimeRoot,
           signal,
@@ -496,6 +590,30 @@ function fileTools({
           outputs,
           onUpdate,
         });
+        if (!validateCirc || !beforeCircs) return output;
+        const afterCircs = await snapshotCircFiles(root);
+        const rolledBack: string[] = [];
+        for (const [file, after] of afterCircs) {
+          const before = beforeCircs.get(file) ?? null;
+          if (before && before.digest === after.digest) continue;
+          const relPath = path.relative(root, file).replace(/\\/g, "/");
+          try {
+            await validateCirc(relPath);
+          } catch (error: any) {
+            await restoreCircFile(file, before);
+            const detail =
+              error instanceof Error ? error.message : String(error);
+            rolledBack.push(`${relPath}: ${detail}`);
+          }
+        }
+        if (rolledBack.length === 0) return output;
+        const warning =
+          "\n\n[已自动回滚损坏的 .circ 文件]\n以下 .circ 文件经命令修改后无法通过 Logisim 加载校验，已自动恢复到命令执行前状态，请修正脚本或 XML 后重试：\n" +
+          rolledBack.map((line) => `- ${line}`).join("\n");
+        const content = Array.isArray(output.content)
+          ? [...output.content, { type: "text" as const, text: warning }]
+          : [{ type: "text" as const, text: warning }];
+        return { ...output, content, isError: true };
       },
     });
   return root ? tools : tools.filter((tool) => tool.name === "read_file");

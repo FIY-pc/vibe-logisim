@@ -135,9 +135,53 @@ impl Host {
             self.emit_workspace(&*self.workspace.lock().await);
         }
     }
+    /// Validates `.circ` bytes with both XML/document rules and the native
+    /// Logisim loader, without mutating any open document.
+    pub(crate) async fn validate_circ_bytes(&self, path: &Path, bytes: Vec<u8>) -> Result<()> {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("circuit.circ")
+            .to_string();
+        let doc = vibe_circuit_document::Document::from_bytes(
+            name,
+            Some(path.to_path_buf()),
+            bytes,
+            false,
+        )?;
+        let view = doc.view()?;
+        let circuit = if !view.main.is_empty() {
+            view.main
+        } else {
+            view.circuits
+                .first()
+                .map(|c| c.name.clone())
+                .ok_or_else(|| HostError::from("工程中不包含任何电路"))?
+        };
+        let revision = doc.snapshot();
+        self.native
+            .lock()
+            .await
+            .interface(&revision, &circuit)
+            .await?;
+        Ok(())
+    }
     /// Reads a clean document's changed file into it, as `reload` does, with
     /// the same history entry, and broadcasts the change.
     async fn reload_from_file(&self, id: &str, revision: &str) -> Result<()> {
+        let path = {
+            let workspace = self.workspace.lock().await;
+            let document = workspace.get(id)?;
+            if document.saved_revision() == Some(revision) {
+                return Ok(());
+            }
+            document
+                .path
+                .clone()
+                .ok_or_else(|| HostError::from("文档没有对应的磁盘路径"))?
+        };
+        let bytes = std::fs::read(&path)?;
+        self.validate_circ_bytes(&path, bytes).await?;
         let _gate = self.history_gate.lock().await;
         let action = Action::document("reload", "读取磁盘版本", id);
         let before = self.history_before(&action).await?;
