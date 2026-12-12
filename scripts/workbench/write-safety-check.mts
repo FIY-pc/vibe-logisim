@@ -47,12 +47,16 @@ try {
   await call(write, { path: "new.circ", content: "new file" });
   assert.equal(await readFile(path.join(root, "new.circ"), "utf8"), "new file");
 
-  // Guarded .circ writes and exec_command edits roll back when validation fails.
+  // File writes are checked before publication. Shell writes operate in place.
+  let validated = 0;
   const guarded = fileTools({
     root,
     assertCurrent() {},
     async validateCirc(relPath) {
       const content = await readFile(path.join(root, relPath), "utf8");
+      validated++;
+      if (content.includes("CONCURRENT"))
+        await writeFile(file, "newer user edit");
       if (content.includes("BROKEN")) {
         throw new Error("Logisim load error: invalid circ-port");
       }
@@ -64,15 +68,58 @@ try {
   await call(guardedRead, { path: "work.circ" });
   await assert.rejects(
     call(guardedWrite, { path: "work.circ", content: "BROKEN xml" }),
-    /已自动回滚.*Logisim load error/,
+    /未写入.*Logisim load error/,
   );
   assert.equal(await readFile(file, "utf8"), "second accepted");
+  await assert.rejects(
+    call(guardedWrite, { path: "missing.circ", content: "BROKEN" }),
+    /未写入/,
+  );
+  await assert.rejects(
+    call(guardedWrite, { path: "work.circ", content: "CONCURRENT" }),
+    /发生变化/,
+  );
+  assert.equal(await readFile(file, "utf8"), "newer user edit");
+  assert.deepEqual((await readdir(root)).sort(), ["new.circ", "work.circ"]);
   if (guardedExec) {
-    const execResult = await call(guardedExec, {
-      command: "printf 'BROKEN script' > work.circ",
-    });
-    assert.equal(execResult.isError, true);
-    assert.equal(await readFile(file, "utf8"), "second accepted");
+    const big = "a".repeat(4 * 1024 * 1024 + 1);
+    const script = async (data: string, target = "work.circ", fail = false) => {
+      await writeFile(path.join(root, "payload"), data);
+      const copy =
+        process.platform === "win32"
+          ? "Copy-Item -Force -LiteralPath payload -Destination "
+          : "cp payload ";
+      validated = 0;
+      const value = await call(guardedExec, {
+        command: copy + target + (fail ? "; exit 1" : ""),
+      });
+      const text = value.content.map((part: any) => part.text).join(" ");
+      assert.equal(value.isError, true, text);
+      assert.equal(validated, 1, text);
+      assert.match(text, /invalid circ-port/);
+      return text;
+    };
+    await writeFile(file, big);
+    assert.match(await script("BROKEN"), /已自动恢复/);
+    assert.equal(await readFile(file, "utf8"), big);
+    await writeFile(file, "small");
+    assert.match(await script("BROKEN" + big, "work.circ", true), /已自动恢复/);
+    assert.equal(await readFile(file, "utf8"), "small");
+    assert.match(await script("BROKEN", "created.CIRC"), /保留文件供修复/);
+    assert.equal(
+      await readFile(path.join(root, "created.CIRC"), "utf8"),
+      "BROKEN",
+    );
+    const conflict = await script("BROKEN CONCURRENT");
+    assert.match(conflict, /未自动恢复/);
+    assert.equal(await readFile(file, "utf8"), "newer user edit");
+    const saved = conflict.match(/原件副本：(.*)）/)?.[1];
+    assert(saved);
+    assert.equal(await readFile(saved, "utf8"), "small");
+    const dir = path.dirname(saved);
+    assert.equal(path.dirname(dir), path.resolve(tmpdir()));
+    assert.match(path.basename(dir), /^vibe-circuits-/);
+    await rm(dir, { recursive: true, force: true });
   }
   console.log(
     "Verified unread/stale writes, atomic replacement, repeated writes, cancellation and .circ rollback guards.",
