@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { createWorkbench } from "../../../apps/workbench/src/app/createWorkbench";
+import { currentView } from "../../../apps/workbench/src/app/view";
 import { Canvas } from "../../../apps/workbench/src/editor/Canvas";
 import { straightWireGroups } from "../../../apps/workbench/src/editor/geometry";
 import {
@@ -301,6 +303,31 @@ export async function verifyStraightWires() {
       ]);
     }
     assert.deepEqual(errors, []);
+    // The preview may never be seen during a fast drag. Only an actual
+    // missing route in the resulting view should leave an undo notice.
+    for (const scenario of ["blocked", "routed", "away"]) {
+      const { stores, actions } = createWorkbench();
+      stores.documents.setState({ docs: [doc], active: doc.id });
+      (globalThis as any).__command = async () => {
+        if (scenario === "away") stores.documents.getState().setActive(null);
+        return {
+          change: { ...doc, revision: "r2", base: "r1", order: ["main"] },
+          revision: "r2",
+          selection: { wires: ["w0"], components: [] },
+          unconnected: scenario === "routed" ? [] : [{ x: 100, y: 100 }],
+        };
+      };
+      await actions.editor.edit(currentView(stores), {
+        kind: "move",
+        ids: ["w0"],
+        delta: { x: 0, y: 20 },
+      });
+      const { notice, noticeScope } = stores.notices.getState();
+      if (scenario === "blocked") {
+        assert.match(notice, /100, 100.*未能接回.*撤销移动/);
+        assert.equal(noticeScope, currentView(stores).scope);
+      } else assert.equal(notice, "");
+    }
   } finally {
     await act(async () => root.unmount());
     container.remove();

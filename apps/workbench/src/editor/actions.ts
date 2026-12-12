@@ -35,8 +35,30 @@ export function createEditorActions(stores: Stores) {
         edit: change,
       }),
     );
+    const beforeNotice = notices.getState().notice;
     documents.getState().applyChange(result.change);
     const next = documents.getState().docs.find((item) => item.id === doc.id);
+    const destination = `${doc.id}:${result.revision}:${circuit.name}`;
+    // On a quick drag the preview dots can disappear before they are
+    // noticed. Report what the committed gesture could not reconnect.
+    if (
+      change.kind === "move" &&
+      result.unconnected.length &&
+      currentView(stores).scope === destination &&
+      notices.getState().notice === beforeNotice
+    ) {
+      const { bindings, labels } = stores.settings.getState();
+      const undo = bindings.undo ? `${labels.undo} 撤销移动` : "可撤销移动";
+      const [{ x, y }] = result.unconnected;
+      const n = result.unconnected.length;
+      const location = n === 1 ? `(${x}, ${y})` : `(${x}, ${y}) 等 ${n} 处`;
+      notices
+        .getState()
+        .setNotice(
+          `已移动，原位置 ${location} 未能接回 · ${undo}`,
+          destination,
+        );
+    }
     // A field commit keeps its object selected and moved objects stay selected
     // under their new ids, as in Logisim. Late responses and selections the
     // user changed meanwhile are left alone.
@@ -60,7 +82,7 @@ export function createEditorActions(stores: Stores) {
       originSelection.scope === scope
     ) {
       editor.getState().setSelected({
-        scope: `${doc.id}:${result.revision}:${circuit.name}`,
+        scope: destination,
         ids: kept,
       });
     }
