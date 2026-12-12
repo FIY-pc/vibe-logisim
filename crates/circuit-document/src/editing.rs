@@ -297,6 +297,102 @@ fn finish(out: Splices<'_>) -> Result<Option<String>> {
     }
 }
 
+fn placed_element(
+    name: &str,
+    library: Option<&str>,
+    location: Point,
+    attributes: &BTreeMap<String, String>,
+) -> Element {
+    // Logisim's attribute order: lib, loc, name.
+    let mut comp = Element::new("comp");
+    if let Some(library) = library {
+        comp = comp.attr("lib", library);
+    }
+    comp = comp.attr("loc", location.xml()).attr("name", name);
+    for (key, value) in attributes {
+        comp = comp.child(property(key, value));
+    }
+    comp
+}
+
+fn insert_parts(tree: &Tree, node: usize, parts: &[Element], out: &mut Splices<'_>) {
+    match tree.named(node, "comp").last() {
+        Some(last) => out.insert_after(last, parts),
+        None => out.append(node, parts),
+    }
+}
+
+/// Write consecutive independent insertions in one splice. Stop before any
+/// endpoint that would split an earlier wire, or any multi-point gesture.
+/// Those go through the regular junction and waypoint rules in order.
+pub(crate) fn insert_run(
+    tree: &Tree,
+    circuit: &str,
+    edits: &[Edit],
+) -> Result<Option<(usize, String)>> {
+    let node = find(tree, circuit)?;
+    let mut out = Splices::new(tree);
+    let count = match edits.first() {
+        Some(Edit::Place { .. }) => {
+            let mut parts = Vec::new();
+            for edit in edits {
+                let Edit::Place {
+                    name,
+                    library,
+                    location,
+                    attributes,
+                } = edit
+                else {
+                    break;
+                };
+                parts.push(placed_element(
+                    name,
+                    library.as_deref(),
+                    *location,
+                    attributes,
+                ));
+            }
+            if parts.len() < 2 {
+                return Ok(None);
+            }
+            insert_parts(tree, node, &parts, &mut out);
+            parts.len()
+        }
+        Some(Edit::Wire { .. }) => {
+            let sheet = Sheet::new(tree, node)?;
+            let mut plan = Plan::new(&sheet);
+            for edit in edits {
+                let Edit::Wire { points } = edit else {
+                    break;
+                };
+                let &[from, to] = points.as_slice() else {
+                    break;
+                };
+                let next = Segment { from, to };
+                if from == to
+                    || (from.x != to.x && from.y != to.y)
+                    || plan
+                        .wires
+                        .iter()
+                        .flatten()
+                        .chain(&plan.added)
+                        .any(|w| w.same(&next) || w.inside(from) || w.inside(to))
+                {
+                    break;
+                }
+                plan.added.push(next);
+            }
+            if plan.added.len() < 2 {
+                return Ok(None);
+            }
+            plan.write(&sheet, &mut out);
+            plan.added.len()
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some((count, out.finish()?)))
+}
+
 /// The file after `edit`, or `None` when the edit changes nothing.
 pub(crate) fn apply(tree: &Tree, circuit: &str, edit: Edit) -> Result<Option<String>> {
     let root = tree.root();
@@ -409,19 +505,8 @@ pub(crate) fn apply(tree: &Tree, circuit: &str, edit: Edit) -> Result<Option<Str
             location,
             attributes,
         } => {
-            // Logisim's attribute order: lib, loc, name.
-            let mut comp = Element::new("comp");
-            if let Some(library) = library {
-                comp = comp.attr("lib", library);
-            }
-            comp = comp.attr("loc", location.xml()).attr("name", name);
-            for (key, value) in &attributes {
-                comp = comp.child(property(key, value));
-            }
-            match tree.named(node, "comp").last() {
-                Some(last) => out.insert_after(last, &[comp]),
-                None => out.append(node, &[comp]),
-            }
+            let part = placed_element(&name, library.as_deref(), location, &attributes);
+            insert_parts(tree, node, &[part], &mut out);
         }
         Edit::Move { ids, delta, .. } => shift(
             &Sheet::new(tree, node)?,

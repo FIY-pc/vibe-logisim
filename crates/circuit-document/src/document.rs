@@ -1211,7 +1211,8 @@ fn batch(tree: &Tree, circuit: &str, edits: &[Edit]) -> Result<Option<String>> {
         return Err(Error::InvalidCommand("批量修改是空的".into()));
     }
     let mut current: Option<Tree> = None;
-    for edit in edits {
+    let mut remaining = edits;
+    while let Some((edit, rest)) = remaining.split_first() {
         if !matches!(
             edit,
             Edit::Wire { .. } | Edit::Place { .. } | Edit::Delete { .. } | Edit::Attributes { .. }
@@ -1221,9 +1222,21 @@ fn batch(tree: &Tree, circuit: &str, edits: &[Edit]) -> Result<Option<String>> {
             ));
         }
         let base = current.as_ref().unwrap_or(tree);
-        if let Some(text) = editing::apply(base, circuit, edit.clone())? {
+        let (count, text) = if matches!(
+            (edit, rest.first()),
+            (Edit::Place { .. }, Some(Edit::Place { .. }))
+                | (Edit::Wire { .. }, Some(Edit::Wire { .. }))
+        ) && let Some((n, text)) =
+            editing::insert_run(base, circuit, remaining)?
+        {
+            (n, Some(text))
+        } else {
+            (1, editing::apply(base, circuit, edit.clone())?)
+        };
+        if let Some(text) = text {
             current = Some(base.reindex(text)?.0);
         }
+        remaining = &remaining[count..];
     }
     Ok(current.map(|tree| tree.text().to_owned()))
 }

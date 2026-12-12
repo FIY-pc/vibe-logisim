@@ -1118,3 +1118,61 @@ fn prepared_edit_belongs_to_one_open_revision_and_keeps_its_undo_title() {
     assert_eq!(doc.redo(&old).unwrap().title, "Add logic");
     assert_eq!(doc.bytes(), expected.bytes());
 }
+
+#[test]
+fn insertion_runs_match_sequential_edits_including_junctions_and_duplicates() {
+    let pin = |x| Edit::Place {
+        name: "Pin".into(),
+        library: Some("0".into()),
+        location: Point { x, y: 340 },
+        attributes: BTreeMap::from([("label".into(), format!("P{x}"))]),
+    };
+    let line = |a, b, c, d| Edit::Wire {
+        points: vec![Point { x: a, y: b }, Point { x: c, y: d }],
+    };
+    let edits = vec![
+        pin(90),
+        pin(190),
+        pin(290),
+        line(90, 340, 90, 280),
+        line(90, 280, 290, 280),
+        line(290, 280, 290, 340),
+        line(190, 340, 190, 280), // split a new segment
+        line(290, 340, 290, 280), // duplicate, reversed
+        line(150, 60, 150, 100),  // split an existing segment
+        line(260, 40, 260, 120),
+        line(310, 40, 310, 120),
+        line(240, 80, 320, 80), // crossings
+        Edit::Wire {
+            points: vec![
+                Point { x: 400, y: 20 },
+                Point { x: 400, y: 50 },
+                Point { x: 400, y: 100 },
+            ],
+        },
+        pin(390),
+        pin(490),
+    ];
+    for xml in [
+        NEWER,
+        CLASSIC,
+        r#"<project><circuit name="main"/></project>"#,
+    ] {
+        let mut one = open(xml);
+        let mut all = open(xml);
+        for edit in edits.iter().cloned() {
+            one.edit(&one.revision(), "main", edit).unwrap();
+        }
+        all.edit(
+            &all.revision(),
+            "main",
+            Edit::Batch {
+                edits: edits.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(text(&all), text(&one));
+        all.undo(&all.revision()).unwrap();
+        assert_eq!(text(&all), xml);
+    }
+}
