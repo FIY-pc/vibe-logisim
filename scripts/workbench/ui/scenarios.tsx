@@ -80,6 +80,7 @@ const doc = (id: string) => ({
   dirty: false,
   canUndo: false,
   canRedo: false,
+  libraries: [],
   circuits:
     id === "B"
       ? [circuit("B-main"), circuit("ancestor")]
