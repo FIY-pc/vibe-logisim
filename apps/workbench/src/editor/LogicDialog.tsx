@@ -22,7 +22,8 @@ import { DialogBody, DialogFrame } from "../shared/Dialog";
 import { command, desktop } from "../shared/transport";
 import { bindingLabel } from "../shared/shortcuts";
 import { tip } from "../shared/Tooltips";
-import { LogicPicture, LogicPreviewPanel } from "./LogicPreviewPanel";
+import { LogicPicture } from "./LogicPicture";
+import { LogicPreviewPanel } from "./LogicPreviewPanel";
 import { LogicComparePanel } from "./LogicComparePanel";
 import { LogicTable } from "./LogicTable";
 import {
@@ -729,6 +730,8 @@ function LogicDialog({
                 />
               ) : review ? (
                 <LogicPreviewPanel
+                  key={review.result.previewId}
+                  target={target}
                   draft={review.draft}
                   preview={review.result}
                   editTable={tableFromReview}

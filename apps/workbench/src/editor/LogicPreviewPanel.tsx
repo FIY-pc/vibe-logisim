@@ -1,129 +1,23 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { SegmentedControl } from "@radix-ui/themes";
-import { CheckCircle2, Focus, Maximize, ZoomIn, ZoomOut } from "lucide-react";
-import { Button, IconButton } from "../design/ui";
+import { CheckCircle2 } from "lucide-react";
+import { Button } from "../design/ui";
 import type { LogicPreview } from "../generated/LogicPreview";
 import type { LogicDraft } from "../generated/LogicDraft";
 import { LogicInputs } from "./LogicInputs";
 import { LogicTable } from "./LogicTable";
-import { tip } from "../shared/Tooltips";
-
-export function LogicPicture({
-  image,
-  areas = [],
-}: {
-  image: string;
-  areas?: LogicPreview["highlights"];
-}) {
-  const [zoom, setZoom] = useState(1);
-  const [ratio, setRatio] = useState(1);
-  const frame = useRef<HTMLDivElement>(null);
-  const paper = useRef<HTMLDivElement>(null);
-  function focusAdded() {
-    const box = frame.current,
-      page = paper.current;
-    if (!box || !page || !areas.length) return;
-    const x = Math.min(...areas.map((r) => r.x));
-    const y = Math.min(...areas.map((r) => r.y));
-    const right = Math.max(...areas.map((r) => r.x + r.width));
-    const bottom = Math.max(...areas.map((r) => r.y + r.height));
-    const size = page.getBoundingClientRect();
-    const level =
-      zoom *
-      Math.min(
-        (box.clientWidth - 32) / (size.width * (right - x)),
-        (box.clientHeight - 52) / (size.height * (bottom - y)),
-      );
-    setZoom(Math.max(1, Math.min(5, level)));
-    requestAnimationFrame(() => {
-      if (!page.isConnected) return;
-      const current = page.getBoundingClientRect(),
-        view = box.getBoundingClientRect();
-      box.scrollBy(
-        current.left -
-          view.left +
-          current.width * ((x + right) / 2) -
-          box.clientWidth / 2,
-        current.top -
-          view.top +
-          current.height * ((y + bottom) / 2) -
-          box.clientHeight / 2 -
-          14,
-      );
-    });
-  }
-  return (
-    <div className="logic-picture" ref={frame}>
-      <div
-        className="logic-paper"
-        ref={paper}
-        style={{ width: `min(${100 * zoom}cqw, ${100 * ratio * zoom}cqh)` }}
-      >
-        <img
-          src={image}
-          alt={areas.length ? "生成后的电路，已框出新增元件" : "原电路的静态图"}
-          onLoad={({ currentTarget: img }) =>
-            setRatio(img.naturalWidth / img.naturalHeight)
-          }
-        />
-        {areas.map((r, index) => (
-          <span
-            key={index}
-            aria-hidden
-            style={{
-              left: r.x * 100 + "%",
-              top: r.y * 100 + "%",
-              width: r.width * 100 + "%",
-              height: r.height * 100 + "%",
-            }}
-          />
-        ))}
-      </div>
-      <div className="logic-zoom">
-        {!!areas.length && (
-          <IconButton
-            aria-label="定位新增元件"
-            {...tip("定位新增元件")}
-            onClick={focusAdded}
-          >
-            <Focus />
-          </IconButton>
-        )}
-        <IconButton
-          aria-label="缩小预览"
-          {...tip("缩小")}
-          disabled={zoom <= 1}
-          onClick={() => setZoom(Math.max(1, zoom / 1.5))}
-        >
-          <ZoomOut />
-        </IconButton>
-        <IconButton
-          aria-label="预览适合窗口"
-          {...tip("适合窗口")}
-          onClick={() => setZoom(1)}
-        >
-          <Maximize />
-        </IconButton>
-        <IconButton
-          aria-label="放大预览"
-          {...tip("放大")}
-          disabled={zoom >= 5}
-          onClick={() => setZoom(Math.min(5, zoom * 1.5))}
-        >
-          <ZoomIn />
-        </IconButton>
-      </div>
-    </div>
-  );
-}
+import { TrialPicture } from "./LogicPicture";
+import type { LogicTarget } from "./store";
 
 export function LogicPreviewPanel({
+  target,
   preview,
   draft,
   editTable,
   applying,
   table,
 }: {
+  target: LogicTarget;
   preview: LogicPreview;
   draft: LogicDraft;
   editTable: () => void;
@@ -133,7 +27,7 @@ export function LogicPreviewPanel({
   const [view, setView] = useState("after");
   const [row, choose] = useState(0);
   const { check, functions } = preview;
-  const original = view === "before" && preview.previousImage;
+  const original = view === "before";
   return (
     <>
       <div className="logic-row">
@@ -153,9 +47,14 @@ export function LogicPreviewPanel({
           <Button variant="ghost" onClick={editTable} disabled={applying}>
             {table ? "修改真值表" : "用真值表修改"}
           </Button>
-        ) : view === "inputs" ? null : (
+        ) : view === "inputs" ? (
+          <Button variant="ghost" onClick={() => setView("after")}>
+            在图中查看
+          </Button>
+        ) : (
           <span className="logic-note">
-            {original ? "原有接线" : "框选新增元件"} · 引脚数字不表示仿真结果
+            {original ? "原有接线" : "框选新增元件"}
+            {check.inputPins.length > 0 && " · 点图上输入引脚试算"}
           </span>
         )}
       </div>
@@ -179,9 +78,13 @@ export function LogicPreviewPanel({
           choose={choose}
         />
       ) : (
-        <LogicPicture
-          image={original || preview.image}
-          areas={original ? [] : preview.highlights}
+        <TrialPicture
+          target={target}
+          preview={preview}
+          before={original}
+          row={row}
+          choose={choose}
+          disabled={applying}
         />
       )}
       <div className="logic-checked" role="status">

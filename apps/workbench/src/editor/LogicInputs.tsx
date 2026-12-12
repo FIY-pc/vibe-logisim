@@ -124,7 +124,7 @@ export function LogicInputs({
         )}
       </div>
       <span className="logic-note">
-        这里只查看逐行验证结果，所选输入不会写入电路或发送到仿真。
+        这里显示逐行核对结果。在图中查看时也不会影响画布仿真或文件。
       </span>
     </div>
   );
