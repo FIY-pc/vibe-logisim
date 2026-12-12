@@ -265,3 +265,23 @@
     height: auto;
   }
 }
+.logic-mismatch {
+  color: var(--danger);
+}
+.logic-comparison .logic-table-scroll {
+  min-height: auto;
+}
+.logic-comparison .logic-table .ui-button {
+  margin: 0;
+}
+.logic-comparison .logic-assignment {
+  font-variant-numeric: tabular-nums;
+  padding: var(--space-1) var(--space-2);
+  background: var(--gray-3);
+  border-radius: var(--radius-2);
+}
+.logic-comparison .logic-assignment[data-high="true"] {
+  font-weight: 500;
+  background: var(--accent-soft);
+  color: var(--accent);
+}

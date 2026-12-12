@@ -12,6 +12,7 @@ import { useWorkbench } from "../app/provider";
 import { currentView } from "../app/view";
 import { Button, TextArea, TextField } from "../design/ui";
 import type { EditResult } from "../generated/EditResult";
+import type { LogicComparison } from "../generated/LogicComparison";
 import type { LogicDraft } from "../generated/LogicDraft";
 import type { LogicPreview } from "../generated/LogicPreview";
 import type { LogicRead } from "../generated/LogicRead";
@@ -27,6 +28,7 @@ import { command, desktop } from "../shared/transport";
 import { bindingLabel } from "../shared/shortcuts";
 import { tip } from "../shared/Tooltips";
 import { LogicPicture, LogicPreviewPanel } from "./LogicPreviewPanel";
+import { LogicComparePanel } from "./LogicComparePanel";
 import { LogicTable } from "./LogicTable";
 import {
   columnKey,
@@ -52,11 +54,14 @@ export function LogicDialogRegion() {
     fields: LogicFields;
   }>();
   if (!target) return null;
-  // Keep one in-memory draft for an undo followed by a correction.
+  // Reopen the same requirement when returning from a repair. Only a
+  // read-only check may carry the draft across revisions. Results and
+  // apply tokens always belong to a single opening of the dialog.
   const resume =
     last?.target.id === target.id &&
     last.target.circuit === target.circuit &&
-    last.target.revision === target.revision &&
+    (last.target.revision === target.revision ||
+      last.fields.compare === true) &&
     last.target.path === target.path;
   return (
     <LogicDialog
@@ -79,7 +84,7 @@ function LogicDialog({
   initial: LogicFields;
   onClose: (fields: LogicFields) => void;
 }) {
-  const { stores } = useWorkbench();
+  const { stores, actions } = useWorkbench();
   const { doc, circuit } = useView();
   const keys = useSettings((s) => s.labels);
   const { id, revision, path } = target;
@@ -95,6 +100,11 @@ function LogicDialog({
   const [fields, setFields] = useState(initial);
   const defaults = useSettings((s) => s.gates);
   const [review, setReview] = useState<Review>();
+  const [comparison, setComparison] = useState<{
+    inputs: string[];
+    result: LogicComparison;
+  }>();
+  const checked = !!review || !!comparison;
   const [error, setError] = useState("");
   const [pending, setPending] = useState<"preview" | "apply">();
   const applying = pending === "apply";
@@ -102,14 +112,17 @@ function LogicDialog({
   const panel = useRef<HTMLElement>(null);
   const sequence = useRef(0);
   const table = fields.mode === "table";
-  const open = sheet?.blank || !!sheet?.outputs.length;
+  const generatingAvailable = sheet?.blank || !!sheet?.outputs.length;
+  const comparing =
+    !!sheet?.comparable.length && (fields.compare ?? !generatingAvailable);
+  const open = generatingAvailable || comparing;
   const inputNames = useRef<HTMLInputElement>(null);
   const editButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (sheet) (input.current ?? inputNames.current)?.focus();
   }, [sheet]);
   useEffect(() => {
-    if (!review) return;
+    if (!checked) return;
     editButton.current?.focus({ preventScroll: true });
     const follow = () => {
       if (window.matchMedia("(max-width: 680px)").matches)
@@ -118,7 +131,7 @@ function LogicDialog({
     follow();
     window.addEventListener("resize", follow);
     return () => window.removeEventListener("resize", follow);
-  }, [review]);
+  }, [checked]);
   useEffect(() => {
     let disposed = false;
     const request = { id, revision, circuit: target.circuit };
@@ -148,6 +161,7 @@ function LogicDialog({
     sequence.current++;
     setPending(undefined);
     setReview(undefined);
+    setComparison(undefined);
     setError("");
     setFields((old) => ({ ...old, ...patch }));
   }
@@ -200,6 +214,16 @@ function LogicDialog({
     try {
       const draft = table ? tableDraft(fields) : expressionDraft(fields);
       setPending("preview");
+      if (comparing) {
+        const result = await command<LogicComparison>({
+          op: "logicCompare",
+          ...base,
+          draft: { ...draft, ...standardGates },
+        });
+        if (sequence.current === serial)
+          setComparison({ inputs: draft.inputs, result });
+        return;
+      }
       const result = await command<LogicPreview>({
         op: "logicPreview",
         ...base,
@@ -261,6 +285,18 @@ function LogicDialog({
       setReview(undefined);
     }
   }
+  function locate(id: string) {
+    if (!active) return;
+    const view = currentView(stores);
+    if (
+      view.doc?.id !== target.id ||
+      view.doc.revision !== revision ||
+      view.circuit?.name !== target.circuit
+    )
+      return;
+    onClose({ ...fields, compare: true });
+    actions.navigation.focusObject(view, target.circuit, id);
+  }
   function editAgain() {
     change({});
     requestAnimationFrame(() => {
@@ -321,7 +357,8 @@ function LogicDialog({
       className="logic-dialog"
       title={
         <>
-          生成组合逻辑 <span className="logic-circuit">{target.circuit}</span>
+          {comparing ? "核对已有逻辑" : "生成组合逻辑"}{" "}
+          <span className="logic-circuit">{target.circuit}</span>
         </>
       }
       maxWidth="1100px"
@@ -334,7 +371,7 @@ function LogicDialog({
           !e.nativeEvent.isComposing
         ) {
           e.preventDefault();
-          if (!review) void preview();
+          if (!checked) void preview();
         }
       }}
       footer={
@@ -342,6 +379,8 @@ function LogicDialog({
           <div className="logic-footer-note">
             {feedback ? (
               <span role="alert">{feedback}</span>
+            ) : comparing ? (
+              <span>只核对当前页，不改动电路、文件或正在运行的仿真</span>
             ) : review ? (
               <span>
                 {review.result.autoSave
@@ -361,9 +400,9 @@ function LogicDialog({
             onClick={() => onClose(fields)}
             disabled={applying}
           >
-            取消
+            {comparing ? "关闭" : "取消"}
           </Button>
-          {review ? (
+          {checked ? (
             <Button
               ref={editButton}
               color="gray"
@@ -377,25 +416,32 @@ function LogicDialog({
             <Button
               onClick={() => void preview()}
               disabled={!active || !!pending || !open}
-              {...tip("生成并逐行核对", bindingLabel("Mod+Enter"))}
+              {...tip(
+                comparing ? "按输入逐行核对已有电路" : "生成并逐行核对",
+                bindingLabel("Mod+Enter"),
+              )}
             >
               {pending ? (
                 <>
                   <LoaderCircle className="logic-spinner" />
                   正在验证…
                 </>
+              ) : comparing ? (
+                "开始核对"
               ) : (
                 "预览并验证"
               )}
             </Button>
           )}
-          <Button
-            onClick={() => void apply()}
-            disabled={!active || !!pending || !review}
-          >
-            {applying ? "正在应用…" : "应用到电路"}
-            <ArrowRight />
-          </Button>
+          {!comparing && (
+            <Button
+              onClick={() => void apply()}
+              disabled={!active || !!pending || !review}
+            >
+              {applying ? "正在应用…" : "应用到电路"}
+              <ArrowRight />
+            </Button>
+          )}
         </>
       }
     >
@@ -407,13 +453,42 @@ function LogicDialog({
         ) : (
           <>
             <section className="logic-settings" aria-label="生成规格">
-              {!!sheet.connected.length && (
-                <div className="logic-protected">
-                  <LockKeyhole size={15} />
-                  保留 {sheet.connected.join("、")}
+              {(!!sheet.connected.length || !!sheet.comparable.length) && (
+                <div className="logic-row">
+                  {comparing ? (
+                    <span className="logic-note">
+                      填写期望结果，查找不符的输入
+                    </span>
+                  ) : sheet.connected.length ? (
+                    <div className="logic-protected">
+                      <LockKeyhole size={15} />
+                      保留 {sheet.connected.join("、")}
+                    </div>
+                  ) : (
+                    <span className="logic-note">补接未连接的输出</span>
+                  )}
+                  {generatingAvailable && !!sheet.comparable.length && (
+                    <Button
+                      variant="ghost"
+                      disabled={applying}
+                      onClick={() => {
+                        change({ compare: !comparing });
+                        requestAnimationFrame(() =>
+                          (input.current ?? inputNames.current)?.focus(),
+                        );
+                      }}
+                    >
+                      {comparing ? "返回生成" : "核对已有"}
+                    </Button>
+                  )}
                 </div>
               )}
-              {!!sheet.parents.length && (
+              {comparing && !generatingAvailable && (
+                <span className="logic-note">
+                  没有空输出。要生成新逻辑，请先在画布上放置并命名输出引脚。
+                </span>
+              )}
+              {!comparing && !!sheet.parents.length && (
                 <span className="logic-note">
                   还将核对本文件的上层电路 {sheet.parents.join("、")}
                 </span>
@@ -438,62 +513,66 @@ function LogicDialog({
                         真值表
                       </SegmentedControl.Item>
                     </SegmentedControl.Root>
-                    <Menu
-                      label="生成选项"
-                      title="设置门类型和输入数"
-                      disabled={applying}
-                      trigger={
-                        <>
-                          <SlidersHorizontal size={15} />
-                          {fields.nandOnly
-                            ? fields.twoInputOnly
-                              ? "二输入与非门"
-                              : "仅与非门"
-                            : fields.twoInputOnly
-                              ? "二输入门"
-                              : "标准门"}
-                        </>
-                      }
-                    >
-                      <MenuCheckboxItem
-                        checked={fields.nandOnly}
-                        onCheckedChange={(value) => change({ nandOnly: value })}
-                      >
-                        只用与非门 (NAND)
-                      </MenuCheckboxItem>
-                      <MenuCheckboxItem
-                        checked={fields.twoInputOnly}
-                        onCheckedChange={(value) =>
-                          change({ twoInputOnly: value })
+                    {!comparing && (
+                      <Menu
+                        label="生成选项"
+                        title="设置门类型和输入数"
+                        disabled={applying}
+                        trigger={
+                          <>
+                            <SlidersHorizontal size={15} />
+                            {fields.nandOnly
+                              ? fields.twoInputOnly
+                                ? "二输入与非门"
+                                : "仅与非门"
+                              : fields.twoInputOnly
+                                ? "二输入门"
+                                : "标准门"}
+                          </>
                         }
                       >
-                        多输入逻辑只用二输入门
-                      </MenuCheckboxItem>
-                      <MenuSeparator />
-                      <MenuItem
-                        disabled={
-                          defaults.twoInputOnly === fields.twoInputOnly &&
-                          defaults.nandOnly === fields.nandOnly
-                        }
-                        onSelect={() => remember(fields)}
-                      >
-                        将当前门设置为默认
-                      </MenuItem>
-                      <MenuItem
-                        disabled={
-                          !fields.nandOnly &&
-                          !fields.twoInputOnly &&
-                          !defaults.twoInputOnly &&
-                          !defaults.nandOnly
-                        }
-                        onSelect={() => {
-                          change(standardGates);
-                          remember(standardGates);
-                        }}
-                      >
-                        恢复标准门并清除默认设置
-                      </MenuItem>
-                    </Menu>
+                        <MenuCheckboxItem
+                          checked={fields.nandOnly}
+                          onCheckedChange={(value) =>
+                            change({ nandOnly: value })
+                          }
+                        >
+                          只用与非门 (NAND)
+                        </MenuCheckboxItem>
+                        <MenuCheckboxItem
+                          checked={fields.twoInputOnly}
+                          onCheckedChange={(value) =>
+                            change({ twoInputOnly: value })
+                          }
+                        >
+                          多输入逻辑只用二输入门
+                        </MenuCheckboxItem>
+                        <MenuSeparator />
+                        <MenuItem
+                          disabled={
+                            defaults.twoInputOnly === fields.twoInputOnly &&
+                            defaults.nandOnly === fields.nandOnly
+                          }
+                          onSelect={() => remember(fields)}
+                        >
+                          将当前门设置为默认
+                        </MenuItem>
+                        <MenuItem
+                          disabled={
+                            !fields.nandOnly &&
+                            !fields.twoInputOnly &&
+                            !defaults.twoInputOnly &&
+                            !defaults.nandOnly
+                          }
+                          onSelect={() => {
+                            change(standardGates);
+                            remember(standardGates);
+                          }}
+                        >
+                          恢复标准门并清除默认设置
+                        </MenuItem>
+                      </Menu>
+                    )}
                   </div>
                   {table ? (
                     <>
@@ -525,7 +604,7 @@ function LogicDialog({
                   ) : (
                     <>
                       <label className="logic-group">
-                        每行一个输出
+                        {comparing ? "期望逻辑，每行一个输出" : "每行一个输出"}
                         <TextArea
                           ref={input}
                           aria-label="逻辑表达式"
@@ -568,7 +647,9 @@ function LogicDialog({
                     </span>
                   ) : (
                     <>
-                      {chips("可补接的输出", sheet.outputs, true)}
+                      {comparing
+                        ? chips("要核对的输出", sheet.comparable, true)
+                        : chips("可补接的输出", sheet.outputs, true)}
                       {chips("已有信号", sheet.signals)}
                       {chips("输入引脚", sheet.inputs)}
                     </>
@@ -591,7 +672,13 @@ function LogicDialog({
               )}
             </section>
             <section ref={panel} className="logic-panel" aria-label="电路预览">
-              {review ? (
+              {comparison ? (
+                <LogicComparePanel
+                  inputs={comparison.inputs}
+                  comparison={comparison.result}
+                  locate={active ? locate : undefined}
+                />
+              ) : review ? (
                 <LogicPreviewPanel
                   draft={review.draft}
                   preview={review.result}

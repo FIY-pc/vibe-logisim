@@ -4,6 +4,7 @@ import type { LogicOutput } from "../generated/LogicOutput";
 import type { GateOptions } from "../shared/settings";
 export interface LogicFields extends GateOptions {
   mode: "expression" | "table";
+  compare?: boolean;
   text: string;
   inputs: string;
   outputs: string;

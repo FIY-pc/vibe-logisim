@@ -17,7 +17,7 @@ export function CircuitActions() {
       <Button
         variant="ghost"
         onClick={() => actions.editor.openLogic(view)}
-        {...tip("用表达式或真值表生成组合逻辑", shortcuts.logic)}
+        {...tip("用表达式或真值表生成、核对组合逻辑", shortcuts.logic)}
       >
         <Workflow aria-hidden />
         生成逻辑…
