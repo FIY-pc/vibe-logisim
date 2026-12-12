@@ -1,19 +1,11 @@
 use crate::{Host, Result, api::document::fitted_viewport, value};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{
-    collections::{BTreeMap, HashMap},
-    path::{Path, PathBuf},
-    time::SystemTime,
-};
+use std::{collections::BTreeMap, path::PathBuf};
 use vibe_circuit_document::{
     Document, Edit, SourceStatus,
     history::{DocumentHistory, HistoricalSnapshot, HistoryEntry},
 };
-
-/// Library digests by path, valid while the file's length and modification
-/// time stay the same.
-pub(crate) type Digests = HashMap<PathBuf, (u64, SystemTime, String)>;
 
 #[derive(Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
@@ -102,59 +94,13 @@ impl Host {
             bytes: doc.bytes().into(),
         })
     }
-    /// The library files a document loads, with the digest of each, resolved
-    /// the way the native loader does: relative to the document's folder, or
-    /// by file name in that folder. A circuit library brings its own
-    /// libraries. A file that cannot be found is recorded as `missing`.
+    /// Use the same library names and relative directories as native requests.
     pub(crate) fn dependencies(&self, doc: &Document) -> Result<BTreeMap<PathBuf, String>> {
-        let directory = doc.path.as_deref().and_then(Path::parent);
-        let mut dependencies = BTreeMap::new();
-        for desc in doc.library_descriptors() {
-            let (name, circuit) = if let Some(name) = desc.strip_prefix("file#") {
-                (name, true)
-            } else if let Some(name) = desc.strip_prefix("jar#") {
-                (name.split_once('#').map_or(name, |(file, _)| file), false)
-            } else {
-                continue;
-            };
-            let mut path = match directory {
-                Some(directory) => directory.join(name),
-                None => PathBuf::from(name),
-            };
-            if let Some(directory) = directory
-                && !path.is_file()
-            {
-                path = directory.join(name.replace('\\', "/").rsplit('/').next().unwrap_or(name));
-            }
-            // An untitled document has no folder to resolve a relative path in.
-            if !path.is_absolute() || !path.is_file() {
-                dependencies.insert(path, "missing".into());
-                continue;
-            }
-            let path = path.canonicalize().map_err(|e| e.to_string())?;
-            dependencies.insert(path.clone(), self.file_digest(&path)?);
-            if circuit {
-                dependencies.extend(vibe_logisim_runtime::library_dependencies(&path)?);
-            }
-        }
-        Ok(dependencies)
-    }
-    fn file_digest(&self, path: &Path) -> Result<String> {
-        let metadata = std::fs::metadata(path).map_err(|e| e.to_string())?;
-        let stamp = metadata.modified().ok().map(|time| (metadata.len(), time));
-        let mut digests = self.digests.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((len, time)) = stamp
-            && let Some((known_len, known_time, digest)) = digests.get(path)
-            && (*known_len, *known_time) == (len, time)
-        {
-            return Ok(digest.clone());
-        }
-        let digest =
-            vibe_circuit_document::digest(&std::fs::read(path).map_err(|e| e.to_string())?);
-        if let Some((len, time)) = stamp {
-            digests.insert(path.to_path_buf(), (len, time, digest.clone()));
-        }
-        Ok(digest)
+        Ok(self
+            .digests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .scan(&doc.snapshot())?)
     }
     pub(crate) async fn history_before(
         &self,

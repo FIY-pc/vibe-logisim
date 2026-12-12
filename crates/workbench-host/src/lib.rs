@@ -64,8 +64,8 @@ pub struct Host {
     stopping: tokio::sync::watch::Sender<bool>,
     folder: Arc<Mutex<Option<vibe_circuit_document::Folder>>>,
     history: Arc<DocumentHistory>,
-    /// Digests of library files, by path, length and modification time.
-    digests: Arc<std::sync::Mutex<documents::history::Digests>>,
+    /// Library fingerprints for history and interface edits.
+    digests: Arc<std::sync::Mutex<vibe_logisim_runtime::LibraryCache>>,
     /// What the host last saw of each open document's file.
     stamps: Arc<std::sync::Mutex<documents::files::Stamps>>,
     // The OS releases this lease after a crash; no stale PID files to delete.

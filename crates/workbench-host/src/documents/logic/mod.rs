@@ -181,7 +181,11 @@ impl Host {
     ) -> Result<LogicPreview> {
         let doc = self.checked_document(id, revision).await?;
         let folder = self.folder.lock().await.as_ref().map(|f| f.id.clone());
-        let deps = revision_dependencies(&doc.snapshot())?;
+        let deps = self
+            .native
+            .lock()
+            .await
+            .refresh_dependencies(&doc.snapshot())?;
         if deps.values().any(|d| d == "missing") {
             return Err(HostError::new(
                 ErrorCode::DependencyChanged,

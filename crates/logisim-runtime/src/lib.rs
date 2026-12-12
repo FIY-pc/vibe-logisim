@@ -365,7 +365,7 @@ pub struct Native {
     launcher: Launcher,
     worker: Option<Worker>,
     observed_version: Option<String>,
-    files: KnownFiles,
+    files: LibraryCache,
 }
 
 /// A library file as a request last read it. Libraries rarely change, so a
@@ -375,7 +375,7 @@ struct Known {
     stamp: Stamp,
     digest: String,
     /// The `desc` of each top-level `<lib>` of a circuit file.
-    libraries: Vec<String>,
+    libraries: Option<Vec<String>>,
 }
 #[derive(PartialEq, Eq)]
 struct Stamp {
@@ -402,21 +402,32 @@ impl Stamp {
         })
     }
 }
+/// A per-owner cache for repeated scans. For a conditional write use
+/// `revision_dependencies` to re-read the bytes regardless of file stamps.
 #[derive(Default)]
-struct KnownFiles(HashMap<PathBuf, Known>);
-impl KnownFiles {
+pub struct LibraryCache(HashMap<PathBuf, Known>);
+impl LibraryCache {
+    pub fn scan(&mut self, revision: &Revision) -> Result<BTreeMap<PathBuf, String>> {
+        let descs = revision
+            .libraries()
+            .into_iter()
+            .map(|(_, desc)| desc)
+            .collect();
+        self.dependencies(revision.directory(), descs)
+    }
+
     fn get(&mut self, path: &Path, circuit: bool) -> Result<&Known> {
         let stamp = Stamp::of(path)?;
-        if !self.0.get(path).is_some_and(|known| known.stamp == stamp) {
+        if !self
+            .0
+            .get(path)
+            .is_some_and(|known| known.stamp == stamp && (!circuit || known.libraries.is_some()))
+        {
             let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
             let known = Known {
                 stamp,
                 digest: digest(&bytes),
-                libraries: if circuit {
-                    library_descriptors(&bytes)?
-                } else {
-                    Vec::new()
-                },
+                libraries: circuit.then(|| library_descriptors(&bytes)).transpose()?,
             };
             if self.0.len() >= 256 {
                 self.0.clear();
@@ -448,15 +459,30 @@ impl KnownFiles {
                     dependencies.insert(path, "missing".into());
                     continue;
                 }
-                let path = path.canonicalize().map_err(|e| e.to_string())?;
-                let known = self.get(&path, circuit)?;
-                dependencies.insert(path.clone(), known.digest.clone());
-                if circuit && visited.insert(path.clone()) {
+                // Logisim resolves the next relative descriptor beside the
+                // name it opened, including a symlink, not beside its target.
+                // Keep that name bound to its target. A set of canonical files
+                // alone misses two aliases swapping their contents.
+                let target = path.canonicalize().map_err(|e| e.to_string())?;
+                let known = self.get(&target, circuit)?;
+                let fingerprint = if path == target {
+                    known.digest.clone()
+                } else {
+                    format!(
+                        "{}@{}",
+                        known.digest,
+                        digest(target.as_os_str().as_encoded_bytes())
+                    )
+                };
+                dependencies.insert(path.clone(), fingerprint);
+                if let Some(nested) = &known.libraries
+                    && circuit
+                    && visited.insert(path.clone())
+                {
                     if visited.len() > 256 {
                         return Err("外部组件库数量超过限制".into());
                     }
-                    let nested = known.libraries.clone();
-                    pending.push((path.parent().map(Path::to_path_buf), nested));
+                    pending.push((path.parent().map(Path::to_path_buf), nested.clone()));
                 }
             }
         }
@@ -474,7 +500,7 @@ impl Native {
             launcher,
             worker: None,
             observed_version: None,
-            files: KnownFiles::default(),
+            files: LibraryCache::default(),
         }
     }
     pub fn launcher(&self) -> &Launcher {
@@ -535,6 +561,15 @@ impl Native {
         }
         Ok(self.worker.as_mut().unwrap())
     }
+    /// Prime the next native request with fresh file contents, even if the
+    /// platform cannot distinguish two saves by their metadata.
+    pub fn refresh_dependencies(
+        &mut self,
+        revision: &Revision,
+    ) -> Result<BTreeMap<PathBuf, String>> {
+        self.files = LibraryCache::default();
+        self.files.scan(revision)
+    }
     /// Answers `operation` on `revision`. The worker is brought to the
     /// revision on the way, from what it holds or whole, in the same round
     /// trip; nothing is written to disk.
@@ -543,12 +578,7 @@ impl Native {
             .facts()
             .runtime_for_version(revision.source_version().as_deref())?;
         let scan = timing::span("native.dependencies");
-        let descs = revision
-            .libraries()
-            .into_iter()
-            .map(|(_, desc)| desc)
-            .collect();
-        let dependencies = self.files.dependencies(revision.directory(), descs)?;
+        let dependencies = self.files.scan(revision)?;
         drop(scan);
         // Logisim's LibraryManager also caches external files globally. Drop the
         // process when dependencies change, so geometry and verification cannot
@@ -954,24 +984,23 @@ fn libraries(revision: &Revision) -> Vec<Element> {
         .collect()
 }
 
-/// Fresh content digests for a draft and all its transitive libraries. Do
+/// Fresh content and path fingerprints for all transitive libraries. Do
 /// not trust file stamps across a preview and a later conditional write.
 pub fn revision_dependencies(revision: &Revision) -> Result<BTreeMap<PathBuf, String>> {
-    let descs = revision
-        .libraries()
-        .into_iter()
-        .map(|(_, desc)| desc)
-        .collect();
-    KnownFiles::default().dependencies(revision.directory(), descs)
+    LibraryCache::default().scan(revision)
 }
 
-/// The library files a circuit file on disk loads, with the digest of each,
-/// and theirs in turn; a file that cannot be found is recorded as `missing`.
+/// The paths a circuit file loads and their content fingerprints, including
+/// any resolved path change. Missing files are recorded as `missing`.
 pub fn library_dependencies(file: &Path) -> Result<BTreeMap<PathBuf, String>> {
-    let mut files = KnownFiles::default();
-    let file = file.canonicalize().map_err(|e| e.to_string())?;
-    let descs = files.get(&file, true)?.libraries.clone();
-    files.dependencies(file.parent(), descs)
+    let mut files = LibraryCache::default();
+    let path = std::path::absolute(file).map_err(|e| e.to_string())?;
+    let descs = files
+        .get(&path, true)?
+        .libraries
+        .clone()
+        .unwrap_or_default();
+    files.dependencies(path.parent(), descs)
 }
 
 /// The file a library descriptor read in `directory` names and whether it
@@ -1056,6 +1085,55 @@ mod tests {
   </circuit>
 </project>
 "##;
+
+    #[test]
+    #[cfg(unix)]
+    fn scans_bind_library_names_to_targets_and_read_beside_aliases() {
+        use std::{fs, os::unix::fs::symlink};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let stored = root.join("stored");
+        fs::create_dir(&stored).unwrap();
+        // Even byte-identical targets are distinct files.
+        for file in ["first.circ", "second.circ"] {
+            fs::write(
+                stored.join(file),
+                r#"<project><lib desc="file#next.circ"/></project>"#,
+            )
+            .unwrap();
+        }
+        let a = root.join("A.circ");
+        let b = root.join("B.circ");
+        symlink(stored.join("first.circ"), &a).unwrap();
+        symlink(stored.join("second.circ"), &b).unwrap();
+        let next = root.join("next.circ");
+        fs::write(&next, CIRCUIT).unwrap();
+        fs::write(stored.join("next.circ"), CIRCUIT).unwrap();
+        let mut files = LibraryCache::default();
+        let mut scan = || {
+            files
+                .dependencies(
+                    Some(&root),
+                    vec!["file#A.circ".into(), "file#B.circ".into()],
+                )
+                .unwrap()
+        };
+        let before = scan();
+        assert_eq!(before.len(), 3);
+        assert_eq!(before[&next], digest(CIRCUIT.as_bytes()));
+        assert!(library_dependencies(&a).unwrap().contains_key(&next));
+        fs::remove_file(stored.join("next.circ")).unwrap();
+        assert_eq!(scan(), before);
+        fs::remove_file(&a).unwrap();
+        fs::remove_file(&b).unwrap();
+        symlink(stored.join("second.circ"), &a).unwrap();
+        symlink(stored.join("first.circ"), &b).unwrap();
+        let swapped = scan();
+        assert_ne!(swapped, before);
+        assert_eq!(swapped[&a], before[&b]);
+        fs::remove_file(&next).unwrap();
+        assert_eq!(scan()[&next], "missing");
+    }
 
     fn native() -> (Native, tempfile::TempDir) {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
