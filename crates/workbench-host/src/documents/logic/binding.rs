@@ -21,6 +21,7 @@ pub struct LogicRead {
     pub signals: Vec<String>,
     pub outputs: Vec<String>,
     pub connected: Vec<String>,
+    pub parents: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -73,7 +74,12 @@ pub(super) fn scene(doc: &Document, circuit: &str, obs: &Value) -> Result<Scene>
 }
 
 impl Board {
-    pub fn read(doc: &Document, circuit: &str, obs: &Value) -> Result<Self> {
+    pub fn read(
+        doc: &Document,
+        circuit: &str,
+        obs: &Value,
+        allowed: Option<&BTreeSet<&str>>,
+    ) -> Result<Self> {
         if obs["project"]["loaderMessages"]
             .as_array()
             .is_some_and(|reports| !reports.is_empty())
@@ -97,20 +103,12 @@ impl Board {
         let wiring = library("#Wiring")?;
         let gates = library("#Gates")?;
         let blank = scene.components.is_empty() && scene.wires.is_empty();
-        let has_instance = obs["project"]["circuits"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .flat_map(|page| page["instances"].as_array().into_iter().flatten())
-            .any(|instance| instance["target"] == circuit);
-        if blank
-            && (has_instance
-                || view.circuits.iter().any(|s| {
-                    s.components.iter().any(|c| {
-                        c.library.as_deref().is_none_or(str::is_empty) && c.name == circuit
-                    })
-                }))
-        {
+        let parents = if allowed.is_none() {
+            super::parents::collect(&view, obs, circuit)?
+        } else {
+            Vec::new()
+        };
+        if blank && !parents.is_empty() {
             return Err(invalid(
                 "其他电路正在使用这张空白页。请先通过“封装与接口”建立引脚，再补接输出。",
             ));
@@ -121,6 +119,7 @@ impl Board {
             signals: Vec::new(),
             outputs: Vec::new(),
             connected: Vec::new(),
+            parents,
         };
         let mut pins = BTreeMap::new();
         let mut tunnels = BTreeMap::new();
@@ -151,6 +150,30 @@ impl Board {
         parts.sort_by_key(|(c, _)| (c.location.y, c.location.x));
         for (c, data) in parts {
             match (data["factoryProvenance"].as_str(), c.factory.as_str()) {
+                (Some(origin), name)
+                    if origin.strip_prefix("project-circuit:") == Some(name)
+                        && allowed.is_some_and(|set| set.contains(name)) =>
+                {
+                    // The caller must never silently acquire a second driver,
+                    // even if both happen to agree on the tested assignments.
+                    for end in &c.ends {
+                        match end.direction.as_deref() {
+                            Some("input") => continue,
+                            Some("output")
+                                if !end.bits.is_empty()
+                                    && end.bits.iter().all(|b| {
+                                        b.net.as_deref().is_some_and(|n| drivers.get(n) == Some(&1))
+                                    }) => {}
+                            _ => {
+                                return Err(invalid(format!(
+                                    "子电路「{name}」在 ({}, {}) 的端口无法确认只有一个驱动，请先检查接线。",
+                                    end.location.x, end.location.y
+                                )));
+                            }
+                        }
+                    }
+                    continue;
+                }
                 (Some("library:Wiring"), "Pin" | "Tunnel") => {}
                 (
                     Some("library:Wiring"),
@@ -232,8 +255,10 @@ impl Board {
         }
         // These labels can be inserted into an expression or a delimited
         // table header. Never offer a label that parses as other terminals.
-        for name in read.inputs.iter().chain(&read.outputs) {
-            check_name(name)?;
+        if allowed.is_none() {
+            for name in read.inputs.iter().chain(&read.outputs) {
+                check_name(name)?;
+            }
         }
         for name in wide_tunnels {
             if pins.contains_key(&name) || tunnels.contains_key(&name) {

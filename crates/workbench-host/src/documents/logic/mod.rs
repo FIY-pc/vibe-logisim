@@ -3,6 +3,7 @@
 mod binding;
 mod check;
 mod layout;
+mod parents;
 mod spec;
 pub use binding::LogicRead;
 pub use spec::LogicDraft;
@@ -158,7 +159,7 @@ impl Host {
             .await
             .observe(&doc.snapshot(), circuit)
             .await?;
-        Board::read(doc, circuit, &observation)
+        Board::read(doc, circuit, &observation, None)
     }
     pub(crate) async fn read_logic(
         &self,
@@ -221,7 +222,7 @@ impl Host {
             let mut native = self.native.lock().await;
             let obs = native.observe(&snapshot, circuit).await?;
             let after = binding::scene(&candidate, circuit, &obs)?;
-            check::connections(&board, &after, &draft, &plan)?;
+            check::connections(&board, &after, &draft.outputs, &plan)?;
             let view = preview_view(&obs)?;
             let highlights = areas(&board, &after, view);
             if highlights

@@ -46,4 +46,82 @@ export async function verifyLogic(post: (request: any) => Promise<any>) {
     await assert.rejects(board.call("logicRead"), /名称/);
     await board.unchanged();
   }
+
+  // An open output of the edited sheet can already be tied to an active
+  // source one or more levels above it. Check callers before auto-save.
+  const wire = (a: string, b: string) => `<wire from="(${a})" to="(${b})"/>`;
+  const leaf = sheet(
+    "leaf",
+    pin("A", 100, 100) + pin("B", 100, 180) + pin("Y", 500, 120, true),
+  );
+  const instance = (name: string) =>
+    `<comp name="${name}" loc="(300,100)"/>` +
+    pin("A", 60, 100) +
+    pin("B", 60, 170) +
+    wire("60,100", "120,100") +
+    wire("120,100", "270,100") +
+    wire("60,170", "160,170") +
+    wire("160,170", "160,110") +
+    wire("160,110", "270,110") +
+    wire("300,100", "500,100") +
+    pin("Result", 500, 100, true);
+  const pass = sheet("stage", instance("leaf"));
+  const top =
+    instance("stage") + pin("Copy", 500, 40, true) + wire("120,100", "120,40");
+  const draft = {
+    inputs: ["A", "B"],
+    outputs: [{ name: "Y", expression: "A & B" }],
+  };
+  const tied = await load(
+    "tied",
+    project(
+      sheet(
+        "main",
+        top +
+          wire("120,40", "300,40") +
+          wire("300,40", "500,40") +
+          wire("300,40", "300,100"),
+      ) +
+        pass +
+        leaf,
+    ),
+    "leaf",
+  );
+  await assert.rejects(tied.call("logicPreview", { draft }), /main.*驱动/);
+  await tied.unchanged();
+  const safe = await load(
+    "nested",
+    project(sheet("main", top + wire("120,40", "500,40")) + pass + leaf),
+    "leaf",
+  );
+  assert.deepEqual((await safe.call("logicRead")).parents, ["stage", "main"]);
+  const preview = await safe.call("logicPreview", { draft });
+  await safe.unchanged();
+  assert.deepEqual(
+    preview.check.parents,
+    ["stage", "main"].map((circuit) => ({
+      circuit,
+      rows: 4,
+      resolved: ["Result"],
+    })),
+  );
+  assert.equal(preview.autoSave, true);
+  const applied = await safe.call("logicApply", {
+    preview_id: preview.previewId,
+  });
+  const vectors = Array.from({ length: 4 }, (_, i) => ({
+    inputs: { A: i >> 1, B: i & 1 },
+    expected: { Result: Number(i === 3), Copy: i >> 1 },
+  }));
+  const result = await safe.call("simulate", {
+    revision: applied.revision,
+    circuit: "main",
+    vectors,
+  });
+  assert.equal(result.passed, 4);
+  await safe.call("undo", { revision: applied.revision });
+  await safe.unchanged();
+  console.log(
+    "Verified synthesis names, parent driver conflict, nested output checks, auto-save and undo.",
+  );
 }

@@ -413,6 +413,11 @@ function LogicDialog({
                   保留 {sheet.connected.join("、")}
                 </div>
               )}
+              {!!sheet.parents.length && (
+                <span className="logic-note">
+                  还将核对本文件的上层电路 {sheet.parents.join("、")}
+                </span>
+              )}
               {open ? (
                 <>
                   <div className="logic-row">

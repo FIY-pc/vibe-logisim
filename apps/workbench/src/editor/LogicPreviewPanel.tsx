@@ -193,6 +193,12 @@ export function LogicPreviewPanel({
         {!!check.preserved.length && (
           <div>旧输出 {check.preserved.join("、")} 全部保持一致</div>
         )}
+        {check.parents.map(({ circuit, rows, resolved }) => (
+          <div key={circuit}>
+            上层 {circuit} · 已核对 {rows.toLocaleString()} 组，原有确定值不变
+            {!!resolved.length && "，补全 " + resolved.join("、") + " 的未定值"}
+          </div>
+        ))}
         {check.reachableRows < 2 ** draft.inputs.length && (
           <div>
             所选信号可达 {check.reachableRows} / {2 ** draft.inputs.length}{" "}

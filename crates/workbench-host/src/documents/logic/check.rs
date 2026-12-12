@@ -13,7 +13,7 @@ use vibe_circuit_document::{Document, Edit};
 pub(super) fn connections(
     board: &Board,
     after: &Scene,
-    draft: &LogicDraft,
+    outputs: &[super::spec::LogicOutput],
     plan: &Plan,
 ) -> Result<()> {
     let prior = &board.scene;
@@ -52,8 +52,7 @@ pub(super) fn connections(
             }
         }
     }
-    let targets: HashSet<_> = draft
-        .outputs
+    let targets: HashSet<_> = outputs
         .iter()
         .filter_map(|o| board.pins.get(&o.name).map(|p| &p.id))
         .collect();
@@ -118,6 +117,7 @@ pub struct LogicCheck {
     pub input_pins: Vec<String>,
     pub preserved: Vec<String>,
     pub reachable_rows: usize,
+    pub parents: Vec<super::parents::ParentCheck>,
 }
 
 /// In ascending external-pin order, the corresponding row of the supplied
@@ -130,7 +130,7 @@ pub struct LogicSamples {
     preserved_columns: Vec<String>,
 }
 
-fn vectors(names: &[String]) -> Vec<TestVector> {
+pub(super) fn vectors(names: &[String]) -> Vec<TestVector> {
     (0..1usize << names.len())
         .map(|i| TestVector {
             inputs: names
@@ -269,6 +269,9 @@ impl Host {
                 input_pins: input_pins.clone(),
                 preserved: board.read.connected.clone(),
                 reachable_rows: reached.len(),
+                parents: self
+                    .check_parents(original, candidate, circuit, &board.read.parents)
+                    .await?,
             },
             samples,
         ))
