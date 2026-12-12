@@ -8,7 +8,12 @@
  * lands on the same pixels as Logisim's own (docs/rendering.md).
  */
 import type { Bounds, Circuit, Component, Point } from "../shared/types";
-import { fallbackBounds, wireBounds, type View } from "./geometry";
+import {
+  fallbackBounds,
+  straightJoin,
+  wireBounds,
+  type View,
+} from "./geometry";
 import type { Op, SymbolEntry, SymbolPicture } from "./symbols";
 
 interface Style {
@@ -548,10 +553,9 @@ function firstAbove(values: number[], bound: number) {
 }
 
 /**
- * The static picture of a circuit. Junctions and connection-dependent
- * appearance follow Logisim after its wire repair splits wires at every point
- * something ends on: a point counts each wire end there, each wire passing
- * through twice, and each component end.
+ * For a static picture, follow WireRepair's order: merge straight runs,
+ * then split wires at remaining ends and ports. Each passing wire counts
+ * twice at a split. Keep the document's original segments for editing.
  */
 export function buildScene(
   circuit: Circuit,
@@ -560,7 +564,13 @@ export function buildScene(
 ): Scene {
   const points = new Map<
     string,
-    { ends: number; ports: number; through: number }
+    {
+      ends: number;
+      ports: number;
+      through: number;
+      other?: Point;
+      straight?: boolean;
+    }
   >();
   const at = (x: number, y: number) => {
     const key = `${x},${y}`;
@@ -568,9 +578,15 @@ export function buildScene(
     if (!found) points.set(key, (found = { ends: 0, ports: 0, through: 0 }));
     return found;
   };
+  const addEnd = (point: Point, other: Point) => {
+    const p = at(point.x, point.y);
+    if (p.other) p.straight = straightJoin(p.other, point, other);
+    else p.other = other;
+    p.ends++;
+  };
   for (const w of circuit.wires) {
-    at(w.from.x, w.from.y).ends++;
-    at(w.to.x, w.to.y).ends++;
+    addEnd(w.from, w.to);
+    addEnd(w.to, w.from);
   }
   const drawn: { component: Component; picture: SymbolPicture }[] = [];
   const broken: Scene["broken"] = [];
@@ -601,7 +617,10 @@ export function buildScene(
   for (const w of circuit.wires) bounds.set(w.id, wireBounds(w));
   const rows = new Map<number, number[]>(),
     columns = new Map<number, number[]>();
-  for (const key of points.keys()) {
+  for (const [key, p] of points) {
+    // One split run crossing an intact wire leaves no split point here.
+    // A port or another end prevents the merge and preserves the junction.
+    if (p.ends === 2 && !p.ports && p.straight) continue;
     const comma = key.indexOf(",");
     const x = Number(key.slice(0, comma)),
       y = Number(key.slice(comma + 1));
@@ -851,24 +870,47 @@ export interface Live {
   components: Map<string, Op[]>;
 }
 
-/** Whether the segment `[x1, y1, x2, y2]` lies on wire `w`: the runtime
- * splits and joins the document's wires as Logisim's wire repair does. */
-function lies(
-  w: SceneWire,
-  [x1, y1, x2, y2]: readonly [number, number, number, number, ...unknown[]],
+/** During a drag a native run may span several hidden document pieces,
+ * or a single hidden piece may span several native wires. Clip by interval
+ * on the same line, leaving any still visible stretches in their live color. */
+export function clipLiveWires(
+  removed: Pick<SceneWire, "from" | "to">[],
+  draw: (x1: number, y1: number, x2: number, y2: number, color: string) => void,
 ) {
-  const { from, to } = w;
-  if (from.y === to.y && y1 === from.y && y2 === from.y)
-    return (
-      Math.min(x1, x2) >= Math.min(from.x, to.x) &&
-      Math.max(x1, x2) <= Math.max(from.x, to.x)
-    );
-  if (from.x === to.x && x1 === from.x && x2 === from.x)
-    return (
-      Math.min(y1, y2) >= Math.min(from.y, to.y) &&
-      Math.max(y1, y2) <= Math.max(from.y, to.y)
-    );
-  return false;
+  if (!removed.length) return draw;
+  const cuts = new Map<string, [number, number][]>();
+  for (const { from, to } of removed) {
+    const horizontal = from.y === to.y;
+    const key = horizontal ? `h${from.y}` : `v${from.x}`;
+    const axis = horizontal ? "x" : "y";
+    const a = from[axis],
+      b = to[axis];
+    if (a === b) continue;
+    const ranges = cuts.get(key) ?? [];
+    ranges.push([Math.min(a, b), Math.max(a, b)]);
+    cuts.set(key, ranges);
+  }
+  for (const ranges of cuts.values()) ranges.sort((a, b) => a[0] - b[0]);
+  return (x1: number, y1: number, x2: number, y2: number, color: string) => {
+    const horizontal = y1 === y2;
+    const ranges = cuts.get(horizontal ? `h${y1}` : `v${x1}`);
+    if (!ranges) return draw(x1, y1, x2, y2, color);
+    const part = (start: number, end: number) =>
+      horizontal
+        ? draw(start, y1, end, y1, color)
+        : draw(x1, start, x1, end, color);
+    const a = horizontal ? x1 : y1,
+      b = horizontal ? x2 : y2;
+    let start = Math.min(a, b);
+    const end = Math.max(a, b);
+    for (const [from, to] of ranges) {
+      if (from >= end) break;
+      if (from > start) part(start, from);
+      start = Math.max(start, to);
+      if (start >= end) return;
+    }
+    part(start, end);
+  };
 }
 
 const pens = new WeakMap<CanvasRenderingContext2D, Pen>();
@@ -967,9 +1009,8 @@ export function paintFrame(
   const { scene, hidden, live } = frame;
   if (live) {
     const gone = hidden.size ? scene.wires.filter((w) => hidden.has(w.id)) : [];
-    for (const w of live.wires.values())
-      if (!gone.length || !gone.some((g) => lies(g, w)))
-        line(w[0], w[1], w[2], w[3], w[4]);
+    const liveLine = clipLiveWires(gone, line);
+    for (const w of live.wires.values()) liveLine(w[0], w[1], w[2], w[3], w[4]);
     strokeLines();
   } else
     strokeWires(

@@ -296,9 +296,22 @@ try {
     await readFile(path.join(projectDir, "copy.circ"), "utf8"),
     goodXml,
   );
-  // Loading splits a wire where another wire ends or a port sits on it, on
-  // both runtimes; a '+' crossing stays two separate signals.
-  const junctions = `<circuit name="main">${pin(100, 100, "a")}${pin(400, 100, "y", true)}${pin(500, 120, "b", true)}${wire(100, 100, 400, 100)}${wire(200, 100, 200, 160)}${wire(300, 40, 300, 200)}${wire(500, 40, 500, 200)}</circuit>`;
+  // Repair merges the two horizontal ends at x=300 before splitting
+  // the run at the T and the vertical wire at the port. Both crossings
+  // (one with a break and one without) stay independent.
+  const junctions = [
+    '<circuit name="main">',
+    pin(100, 100, "a"),
+    pin(400, 100, "y", true),
+    pin(500, 120, "b", true),
+    wire(100, 100, 300, 100),
+    wire(300, 100, 400, 100),
+    wire(200, 100, 200, 160),
+    wire(300, 40, 300, 200),
+    wire(350, 40, 350, 200),
+    wire(500, 40, 500, 200),
+    "</circuit>",
+  ].join("");
   for (const source of ["2.7.1", "2.15.0.2.exe"]) {
     const doc = await open(
       `junctions-${source}.circ`,
@@ -306,13 +319,17 @@ try {
     );
     const { focus } = await command({ op: "observe", ...scope(doc) });
     const key = (w: any) => `${w.from.x},${w.from.y}-${w.to.x},${w.to.y}`;
+    // The observation divides the repaired run back into document wire
+    // IDs. Its two pieces at x=300 share a bundle, not the crossing wire.
     assert.deepEqual(
       focus.wires.map(key).sort(),
       [
         "100,100-200,100",
         "200,100-200,160",
-        "200,100-400,100",
+        "200,100-300,100",
+        "300,100-400,100",
         "300,40-300,200",
+        "350,40-350,200",
         "500,120-500,200",
         "500,40-500,120",
       ],
@@ -320,13 +337,17 @@ try {
     );
     const bundle = (k: string) =>
       focus.wires.find((w: any) => key(w) === k).bundleId;
-    assert.equal(bundle("200,100-200,160"), bundle("100,100-200,100"), source);
+    const run = bundle("100,100-200,100");
+    assert.ok(run, source);
+    for (const part of [
+      "200,100-200,160",
+      "200,100-300,100",
+      "300,100-400,100",
+    ])
+      assert.equal(bundle(part), run, source);
     assert.equal(bundle("500,40-500,120"), bundle("500,120-500,200"), source);
-    assert.notEqual(
-      bundle("300,40-300,200"),
-      bundle("100,100-200,100"),
-      source,
-    );
+    for (const x of [300, 350])
+      assert.notEqual(bundle(`${x},40-${x},200`), run, source);
   }
   const unrotated = await command({
     op: "template",

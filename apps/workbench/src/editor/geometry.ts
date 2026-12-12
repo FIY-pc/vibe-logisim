@@ -48,6 +48,17 @@ export function hitTest(scene: Scene, circuit: Circuit, p: Point) {
   return null;
 }
 
+// Only opposite, collinear pieces continue through a shared endpoint.
+// Overlapping and zero-length wires must not turn into a straight run.
+export function straightJoin(a: Point, middle: Point, b: Point) {
+  const between = (lo: number, n: number, hi: number) =>
+    (lo < n && n < hi) || (hi < n && n < lo);
+  return (
+    (a.y === middle.y && b.y === middle.y && between(a.x, middle.x, b.x)) ||
+    (a.x === middle.x && b.x === middle.x && between(a.y, middle.y, b.y))
+  );
+}
+
 /** Selection follows visible straight runs, not incidental <wire> breaks in
  * the file. Bends, junctions and component ports remain separate boundaries. */
 export function straightWireGroups(scene: Scene): Map<string, string[]> {
@@ -66,22 +77,10 @@ export function straightWireGroups(scene: Scene): Map<string, string[]> {
   for (const [at, wires] of ends) {
     if (stops.has(at) || wires.length !== 2) continue;
     const [a, b] = wires;
-    // Only opposite, collinear pieces make a straight run. Overlapping or
-    // zero-length wires must not turn into a path through this endpoint.
     const middle = key(a.from) === at ? a.from : a.to;
     const otherA = key(a.from) === at ? a.to : a.from;
     const otherB = key(b.from) === at ? b.to : b.from;
-    const between = (x: number, y: number, z: number) =>
-      (x < y && y < z) || (z < y && y < x);
-    if (!(
-      (otherA.y === middle.y &&
-        otherB.y === middle.y &&
-        between(otherA.x, middle.x, otherB.x)) ||
-      (otherA.x === middle.x &&
-        otherB.x === middle.x &&
-        between(otherA.y, middle.y, otherB.y))
-    ))
-      continue;
+    if (!straightJoin(otherA, middle, otherB)) continue;
     for (const [from, to] of [
       [a.id, b.id],
       [b.id, a.id],

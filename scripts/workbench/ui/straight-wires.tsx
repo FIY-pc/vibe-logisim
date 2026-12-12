@@ -3,7 +3,10 @@ import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Canvas } from "../../../apps/workbench/src/editor/Canvas";
 import { straightWireGroups } from "../../../apps/workbench/src/editor/geometry";
-import { buildScene } from "../../../apps/workbench/src/editor/paint";
+import {
+  buildScene,
+  clipLiveWires,
+} from "../../../apps/workbench/src/editor/paint";
 import type {
   Circuit,
   Document,
@@ -61,23 +64,82 @@ export async function verifyStraightWires() {
   expectGroup(groups, "w0", ["w0"]);
   expectGroup(groups, "w1", ["w1", "w2"]);
   expectGroup(groups, "branch", ["branch"]);
-  // A wire passing through the shared endpoint is also a real junction.
-  groups = straightWireGroups(
-    picture([...straight, line("through", 100, 50, 100, 150)]),
-  );
+  // WireRepair merges two collinear ends before splitting at junctions.
+  // An intact crossing stays independent even at a break in the other run.
+  const through = line("through", 100, 50, 100, 150);
+  const across = [...straight, through];
+  for (const wires of [
+    across,
+    across.map((w) => line(w.id, w.to.y, w.to.x, w.from.y, w.from.x)),
+  ]) {
+    const scene = picture(wires);
+    assert.deepEqual(scene.dots, []);
+    groups = straightWireGroups(scene);
+    expectGroup(groups, "w0", ["w0", "w1", "w2"]);
+    expectGroup(groups, "through", ["through"]);
+  }
+  const plain = picture([line("run", 0, 100, 300, 100), through]);
+  assert.deepEqual(plain.dots, []);
+  const leg = line("leg", 100, 100, 100, 150);
+  const junction = [{ x: 100, y: 100, error: false }];
+  assert.deepEqual(picture([plain.wires[0], leg]).dots, junction);
+  const joined = picture([...straight, line("top", 100, 50, 100, 100), leg]);
+  assert.deepEqual(joined.dots, junction);
+  groups = straightWireGroups(joined);
   expectGroup(groups, "w0", ["w0"]);
   expectGroup(groups, "w1", ["w1", "w2"]);
-  // A crossing away from endpoints does not join or split the selected run.
-  groups = straightWireGroups(
-    picture([...straight, line("crossing", 50, 50, 50, 150)]),
+  expectGroup(groups, "top", ["top"]);
+  expectGroup(groups, "leg", ["leg"]);
+  // A component port at the crossing also prevents the initial merge.
+  const withPort = main(across);
+  withPort.components.push({
+    id: "at-crossing",
+    library: "0",
+    name: "Tunnel",
+    attributes: {},
+    location: { x: 100, y: 100 },
+  });
+  const box = { x: -10, y: -10, width: 10, height: 20 };
+  const scene = buildScene(
+    withPort,
+    () => ({
+      picture: {
+        bounds: box,
+        ink: box,
+        ports: [{ index: 0, x: 0, y: 0, width: 1, direction: "input" }],
+        ops: [],
+      },
+      definition: null,
+      error: "",
+    }),
+    new Set(),
   );
-  expectGroup(groups, "w0", ["w0", "w1", "w2"]);
-  expectGroup(groups, "crossing", ["crossing"]);
-  const scene = picture(straight);
-  scene.ports.push({ x: 100, y: 100 });
+  assert.deepEqual(scene.dots, junction);
   groups = straightWireGroups(scene);
   expectGroup(groups, "w0", ["w0"]);
   expectGroup(groups, "w1", ["w1", "w2"]);
+
+  // Hide selected spans even when the live runtime merged them. Preserve
+  // the color of both remainders, parallel wires, and a crossing wire.
+  const painted: [number, number, number, number, string][] = [];
+  const draw = clipLiveWires(
+    [...straight, line("v", 0, 80, 0, 20)],
+    (...args) => painted.push(args),
+  );
+  draw(300, 100, 0, 100, "hidden");
+  draw(0, 100, 80, 100, "hidden");
+  draw(330, 100, -10, 100, "a");
+  draw(0, 0, 0, 100, "b");
+  draw(0, 90, 300, 90, "c");
+  draw(100, 50, 100, 150, "d");
+  assert.deepEqual(painted, [
+    [-10, 100, 0, 100, "a"],
+    [300, 100, 330, 100, "a"],
+    [0, 0, 0, 20, "b"],
+    [0, 80, 0, 100, "b"],
+    [0, 90, 300, 90, "c"],
+    [100, 50, 100, 150, "d"],
+  ]);
 
   // Exercise real pointer selection, perpendicular dragging and deletion.
   const container = document.createElement("div");
@@ -89,7 +151,7 @@ export async function verifyStraightWires() {
       return { removed: [], added: [], unconnected: [] };
     return { focus: { components: [], wires: [], wireBundles: [] } };
   };
-  const circuit = main([...straight, bend]);
+  const circuit = main([...across, bend]);
   const doc: Document = {
     id: "straight-wires",
     name: "straight.circ",
