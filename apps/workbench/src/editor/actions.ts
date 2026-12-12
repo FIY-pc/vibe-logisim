@@ -1,6 +1,12 @@
 import type { EditResult } from "../generated/EditResult";
 import { keepSymbols } from "./symbols";
-import { componentLabels, libraryLabels } from "./componentLabels";
+import {
+  builtinName,
+  externalSuffix,
+  libraryDescriptor,
+  componentLabels,
+  libraryLabels,
+} from "./componentLabels";
 import { command } from "../shared/transport";
 import { HostError } from "../shared/host-error";
 import type { CatalogTool, Document, Edit, XmlNode } from "../shared/types";
@@ -62,14 +68,12 @@ export function createEditorActions(stores: Stores) {
 
   const openLogic = ({ doc, circuit }: View) => {
     if (doc && circuit)
-      editor
-        .getState()
-        .setLogicTarget({
-          id: doc.id,
-          revision: doc.revision,
-          circuit: circuit.name,
-          path: doc.path,
-        });
+      editor.getState().setLogicTarget({
+        id: doc.id,
+        revision: doc.revision,
+        circuit: circuit.name,
+        path: doc.path,
+      });
   };
 
   /** Commits a placement the canvas made at `revision`. */
@@ -234,22 +238,27 @@ export function createEditorActions(stores: Stores) {
                   .filter((n) => n.tag === "group")
                   // Built-in libraries and parts read in the app's language,
                   // as the inspector names them; others keep their own names.
-                  .map((g) => ({
-                    id: g.attributes.id,
-                    label:
-                      (g.attributes.id && libraryLabels[g.attributes.name]) ||
-                      g.attributes.label,
-                    tools: g.children.map((t) => ({
-                      ...t.attributes,
-                      label:
-                        (g.attributes.id &&
-                          libraryLabels[g.attributes.name] &&
-                          componentLabels[t.attributes.name]) ||
-                        t.attributes.label,
-                      nativeLabel: t.attributes.label,
-                      library: g.attributes.id,
-                    })) as unknown as CatalogTool[],
-                  })),
+                  .map((g) => {
+                    const { id, label } = g.attributes;
+                    const descriptor = libraryDescriptor(doc, id);
+                    const builtin = builtinName(descriptor);
+                    return {
+                      id,
+                      label: builtin
+                        ? libraryLabels[builtin]
+                        : label + externalSuffix(id, descriptor),
+                      tools: g.children.map((t) => ({
+                        ...t.attributes,
+                        label:
+                          builtin &&
+                          Object.hasOwn(componentLabels, t.attributes.name)
+                            ? componentLabels[t.attributes.name]
+                            : t.attributes.label,
+                        nativeLabel: t.attributes.label,
+                        library: id,
+                      })) as unknown as CatalogTool[],
+                    };
+                  }),
               );
           })
           .catch((e) => {

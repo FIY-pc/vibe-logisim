@@ -1,3 +1,5 @@
+import type { Component, Document } from "../shared/types";
+
 /** Display translations only; native attribute names and standard values stay intact. */
 export const propertyLabels: Record<string, string> = {
   VccGndPorts: "显示电源和地引脚",
@@ -157,3 +159,23 @@ export const isAppearanceProperty = (name: string) =>
   /^(labelfont|labelcolor|labelloc|color|font|labelvisible|appearance)$/.test(
     name,
   );
+
+// A file library can have the same name and even the same tools as a
+// built-in library. Only the descriptor behind the document id identifies it.
+export function libraryDescriptor(doc: Document, id: string | null) {
+  return doc.libraries.find((lib) => lib.id === id)?.descriptor;
+}
+export function builtinName(descriptor?: string) {
+  const name = descriptor?.startsWith("#") ? descriptor.slice(1) : "";
+  return Object.hasOwn(libraryLabels, name) ? name : undefined;
+}
+export function externalSuffix(id: string | null, descriptor?: string) {
+  return descriptor && /^(file|jar)#/.test(descriptor) ? " · 外部库 " + id : "";
+}
+export function componentLabel(doc: Document, component: Component) {
+  const { library, name } = component;
+  const descriptor = libraryDescriptor(doc, library);
+  if (builtinName(descriptor) && Object.hasOwn(componentLabels, name))
+    return componentLabels[name];
+  return name + externalSuffix(library, descriptor);
+}

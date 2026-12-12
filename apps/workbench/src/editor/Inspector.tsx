@@ -5,7 +5,11 @@ import type { ComponentState } from "../generated/ComponentState";
 import type { Circuit, Document, Edit, XmlNode } from "../shared/types";
 import type { ConnectionComponent } from "./connectivity";
 import { portName } from "./connectivity";
-import { componentLabels, isAppearanceProperty } from "./componentLabels";
+import {
+  componentLabel,
+  isAppearanceProperty,
+  libraryDescriptor,
+} from "./componentLabels";
 import { command } from "../shared/transport";
 import { inputBits, inputDisplay } from "../simulation/simulationInputs";
 import { formatSignal } from "../simulation/simulation";
@@ -46,7 +50,7 @@ export function Inspector(props: Props) {
   // A larger selection reads as how many of each kind it holds, most first.
   const byKind = new Map<string, string[]>();
   for (const c of components) {
-    const label = componentLabels[c.name] || c.name;
+    const label = componentLabel(doc, c);
     byKind.set(label, [...(byKind.get(label) ?? []), c.id]);
   }
   const kinds = [...byKind].sort(
@@ -193,14 +197,15 @@ function SelectedInspector({
   const appearance = attributes.filter((f) =>
     isAppearanceProperty(f.attributes.name),
   );
+  const descriptor = libraryDescriptor(doc, selected.library);
   const isInput =
     live?.control === "input" ||
-    (!live && selected.name === "Pin" && selected.attributes.output !== "true");
-  const title =
-    selected.attributes.label ||
-    componentLabels[selected.name] ||
-    selected.name;
-  const subtitle = componentLabels[selected.name] || selected.name;
+    (!live &&
+      descriptor === "#Wiring" &&
+      selected.name === "Pin" &&
+      selected.attributes.output !== "true");
+  const subtitle = componentLabel(doc, selected);
+  const title = selected.attributes.label || subtitle;
   const ends = connectionComponent?.ends || [];
   const valueOf = (name: string) =>
     fields.find((f) => f.attributes.name === name)?.attributes.value ||
@@ -258,7 +263,7 @@ function SelectedInspector({
             />
           </div>
         )}
-        {["RAM", "ROM"].includes(selected.name) && (
+        {descriptor === "#Memory" && ["RAM", "ROM"].includes(selected.name) && (
           <Button
             variant="ghost"
             color="gray"
