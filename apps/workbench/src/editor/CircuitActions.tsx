@@ -20,7 +20,7 @@ export function CircuitActions() {
         {...tip("用表达式或真值表生成、核对组合逻辑", shortcuts.logic)}
       >
         <Workflow aria-hidden />
-        生成逻辑…
+        生成与核对…
       </Button>
       <Button
         variant="ghost"

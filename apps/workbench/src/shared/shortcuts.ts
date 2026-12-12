@@ -7,7 +7,7 @@ export const shortcutCommands = [
   { id: "rotate", label: "旋转待放置元件", group: "工具", key: "R" },
   { id: "save", label: "保存", group: "编辑与视图", key: "Mod+S" },
   { id: "undo", label: "撤销", group: "编辑与视图", key: "Mod+Z" },
-  { id: "logic", label: "生成组合逻辑", group: "工具", key: "L" },
+  { id: "logic", label: "生成与核对组合逻辑", group: "工具", key: "L" },
   { id: "find", label: "查找元件", group: "编辑与视图", key: "Mod+F" },
   { id: "circuitSearch", label: "查找电路", group: "编辑与视图", key: "/" },
   { id: "fit", label: "适合窗口", group: "编辑与视图", key: "F" },
