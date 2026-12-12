@@ -276,7 +276,7 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
       path: PATH,
       circuit: CIRCUIT,
       vectorsFile: str(
-        "JSON file of vectors, relative to the folder, instead of vectors.",
+        "Folder-relative path to a JSON array of 1–1024 test vectors. Use instead of vectors.",
       ),
       vectors: array(
         object({ inputs: map(UNSIGNED), expected: map(UNSIGNED) }, ["inputs"]),
