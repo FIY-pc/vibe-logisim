@@ -6,21 +6,21 @@
 
 `simulate_circuit` 用真实 Logisim `Pin.setValue` 和 `Propagator.propagate` 运行指定组合输入，每组使用全新状态；`trace_circuit` 用原生时钟推进同一个状态。它们不是 Python/JavaScript 逻辑替身，运行的是请求所指修订的文件内容。`expected` 来自调用方，只比较指定案例，不证明未覆盖行为。
 
-要与工作区中的某个运行文件核对，可用 `sha256sum path/to/runtime.jar` 与结果的 `execution.runtimeJarSha256` 比较；扩展名可以是 `.jar` 或含 Java 类的课程 `.exe`。运行环境相同不意味着两个验证器独立：独立检查仍应自行确定期望、覆盖案例，并按需另写脚本。
+要核对实际使用的运行文件，可将 `sha256sum path/to/runtime.jar` 的结果与 `runtime.runtimeJarSha256` 比较。文件可以是 `.jar` 或含 Java 类的课程 `.exe`。独立检查仍应自行确定期望、覆盖案例，并按需另写脚本。
 
 ## 脚本生成的大批量输入
 
 Windows 的 `exec_command` 使用 PowerShell 5.1，工作目录就是工程文件夹。应用附带 Node.js，可写 `generate.mjs` 后用 `node ./generate.mjs` 批量生成、分析或修改文件；无需额外安装 Python。打包版本还提供 `java`，运行资源在 `$env:VIBE_RUNTIME`，参考文档在 `$env:VIBE_CIRCUIT_REFERENCE`。PowerShell 5.1 的文件命令在带方括号的目录下应使用绝对路径，例如 `Get-Content -LiteralPath (Join-Path $env:VIBE_PROJECT_ROOT 'checks/inputs.json') -Raw`；Node 脚本可正常使用工程相对路径。Windows Java classpath 用 `;` 分隔，PowerShell 中含空格的路径用引号、执行路径用 `&`。
 
-`simulate_circuit` 可直接读取工作区里的 JSON 文件，不需要自行编写 Java 入口或多次发送输入批次。`vectorsFile` 相对于打开的文件夹，文件内容是与 `vectors` 相同的数组：
+`simulate_circuit` 每次接受 1 至 1,024 组输入，可用 `vectors` 直接传入，或用 `vectorsFile` 指定相对于项目文件夹的 JSON 文件。两种方式的上限相同，超过上限时分批调用。文件内容与 `vectors` 的数组格式相同。
 
 ```json
 [{"inputs":{"A":0,"B":1},"expected":{"Y":1}}]
 ```
 
-先用普通 Python/JavaScript 脚本按照自己的规格生成完整数组，再调用 `simulate_circuit({circuit:"实际电路名", vectorsFile:"checks/inputs.json"})`。`vectors` 和 `vectorsFile` 只传一个；内联最多 1,024 组，文件最多 131,072 组、32 MiB。工具读取数据，不执行文件里的代码。
+例如，用脚本生成上面的数组并保存到 `checks/inputs.json`，再调用 `simulate_circuit({circuit:"实际电路名", vectorsFile:"checks/inputs.json"})`。
 
-每组仍使用全新原生状态。结果的计数覆盖全部输入，返回行优先保留反例和未知；`vectorsFile.sha256` 标识实际读取的文件字节。没有 `expected` 的行只是运行观察，完整空间和预期是否正确仍由输入文件决定。时序任务继续使用 `trace_circuit`，独立 Java/CLI 路径也仍然可用。
+结果包含 `passed`、`failed`、`unchecked` 三项计数，`rows` 按输入顺序列出每组结果。输出与指定的 `expected` 不符或电路振荡时记为 `failed`。未指定预期且未振荡的行记为 `unchecked`。如果只看到预览，可按预览给出的路径读取完整结果。
 
 ## CLI 的实际含义
 
