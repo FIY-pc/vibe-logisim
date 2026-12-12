@@ -240,7 +240,8 @@ export async function verifyFilesUI() {
     document.elementFromPoint = () => row("dir");
     await act(async () =>
       row("main.circ").dispatchEvent(
-        new MouseEvent("pointerdown", {
+        new PointerEvent("pointerdown", {
+          pointerType: "mouse",
           button: 0,
           clientX: 10,
           clientY: 10,
@@ -250,7 +251,8 @@ export async function verifyFilesUI() {
     );
     await act(async () =>
       window.dispatchEvent(
-        new MouseEvent("pointermove", {
+        new PointerEvent("pointermove", {
+          pointerType: "mouse",
           clientX: 40,
           clientY: 20,
           bubbles: true,
@@ -260,7 +262,8 @@ export async function verifyFilesUI() {
     );
     await act(async () =>
       window.dispatchEvent(
-        new MouseEvent("pointerup", {
+        new PointerEvent("pointerup", {
+          pointerType: "mouse",
           clientX: 40,
           clientY: 20,
           bubbles: true,
@@ -480,7 +483,8 @@ export async function verifyFilesUI() {
     try {
       await act(async () =>
         row("readme.txt").dispatchEvent(
-          new MouseEvent("pointerdown", {
+          new PointerEvent("pointerdown", {
+            pointerType: "mouse",
             button: 0,
             clientX: 20,
             clientY: 300,
@@ -490,7 +494,8 @@ export async function verifyFilesUI() {
       );
       await act(async () =>
         window.dispatchEvent(
-          new MouseEvent("pointermove", {
+          new PointerEvent("pointermove", {
+            pointerType: "mouse",
             clientX: 20,
             clientY: 145,
             bubbles: true,
@@ -509,7 +514,8 @@ export async function verifyFilesUI() {
       );
       await act(async () =>
         window.dispatchEvent(
-          new MouseEvent("pointermove", {
+          new PointerEvent("pointermove", {
+            pointerType: "mouse",
             clientX: 20,
             clientY: 250,
             bubbles: true,
@@ -663,7 +669,8 @@ export async function verifyFilesUI() {
     document.elementFromPoint = () => referenceZone;
     await act(async () => {
       row("dir/child.circ").dispatchEvent(
-        new MouseEvent("pointerdown", {
+        new PointerEvent("pointerdown", {
+          pointerType: "mouse",
           button: 0,
           clientX: 10,
           clientY: 10,
@@ -671,7 +678,8 @@ export async function verifyFilesUI() {
         }),
       );
       window.dispatchEvent(
-        new MouseEvent("pointermove", {
+        new PointerEvent("pointermove", {
+          pointerType: "mouse",
           clientX: 40,
           clientY: 20,
           bubbles: true,
@@ -679,7 +687,8 @@ export async function verifyFilesUI() {
         }),
       );
       window.dispatchEvent(
-        new MouseEvent("pointerup", {
+        new PointerEvent("pointerup", {
+          pointerType: "mouse",
           clientX: 40,
           clientY: 20,
           bubbles: true,
