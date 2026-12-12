@@ -181,6 +181,21 @@ export async function verifyLogic(post: (request: any) => Promise<any>) {
     await loop.unchanged();
   }
 
+  function assertClearLabels({ components, wires }: any) {
+    for (const c of components) {
+      const b = c.factoryName === "Tunnel" ? c.bounds : c.labelBounds;
+      if (!b) continue;
+      for (const { from: a, to: z } of wires) {
+        assert(
+          Math.max(a.x, z.x) <= b.x + 2 ||
+            Math.min(a.x, z.x) >= b.x + b.width - 2 ||
+            Math.max(a.y, z.y) <= b.y + 2 ||
+            Math.min(a.y, z.y) >= b.y + b.height - 2,
+        );
+      }
+    }
+  }
+
   // Expanding the empty sheet must make room on both sides of
   // long labels. Even a wire that touches no port can obscure a name.
   {
@@ -199,20 +214,61 @@ export async function verifyLogic(post: (request: any) => Promise<any>) {
       preview_id: p.previewId,
     });
     const { focus } = await empty.call("observe", { revision });
-    for (const c of focus.components) {
-      const b = c.factoryName === "Tunnel" ? c.bounds : c.labelBounds;
-      if (!b) continue;
-      for (const { from: a, to: z } of focus.wires) {
-        assert(
-          Math.max(a.x, z.x) <= b.x + 2 ||
-            Math.min(a.x, z.x) >= b.x + b.width - 2 ||
-            Math.max(a.y, z.y) <= b.y + 2 ||
-            Math.min(a.y, z.y) >= b.y + b.height - 2,
-        );
-      }
-    }
+    assertClearLabels(focus);
     await empty.call("undo", { revision });
     await empty.unchanged();
+  }
+
+  // Opposing tunnel labels fill the straight routes between fixed pins.
+  // A short bend into the adjacent lane keeps both terminals in place.
+  {
+    const a = "MemoryWriteBackRegisterEnable";
+    const b = "MemoryWriteBackRegisterSelect";
+    const shared = "WriteMemoryWordWhenModeWritable";
+    const low = "WriteMemoryWordWhenModeDisabled";
+    const prior = "WriteMemoryWordWhenModePrevious";
+    const board = await load(
+      "opposing",
+      project(
+        sheet(
+          "main",
+          pin(a, 160, 120) +
+            pin(b, 160, 180) +
+            pin(shared, 820, 120, true) +
+            pin(low, 820, 180, true) +
+            pin(prior, 820, 240, true),
+        ),
+      ),
+    );
+    const preview = await board.call("logicPreview", {
+      draft: {
+        inputs: [a, b],
+        outputs: [
+          { name: shared, expression: a + " & " + b },
+          { name: low, expression: shared + " & " + a },
+          { name: prior, expression: shared + " | " + b },
+        ],
+      },
+    });
+    const { revision } = await board.call("logicApply", {
+      preview_id: preview.previewId,
+    });
+    const { focus } = await board.call("observe", { revision });
+    assertClearLabels(focus);
+    const result = await board.call("simulate", {
+      revision,
+      vectors: [0, 1, 2, 3].map((row) => {
+        const x = row >> 1,
+          y = row & 1;
+        return {
+          inputs: { [a]: x, [b]: y },
+          expected: { [shared]: x & y, [low]: x & y, [prior]: y },
+        };
+      }),
+    });
+    assert.equal(result.passed, 4);
+    await board.call("undo", { revision });
+    await board.unchanged();
   }
 
   // Both ends of a retained wire are candidates, but neither the

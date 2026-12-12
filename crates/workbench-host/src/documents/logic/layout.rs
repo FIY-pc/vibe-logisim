@@ -328,6 +328,45 @@ fn attach(
             return Some(tip);
         }
     }
+    // Long labels on opposing pins can leave a free lane between
+    // adjacent rows while filling every straight route. Try a short
+    // orthogonal lead in that lane before asking the user for more room.
+    // Keep the first segment on the facing side of the original terminal.
+    let (dx, facing) = match pin.facing.as_str() {
+        "east" => (1, "west"),
+        "west" => (-1, "east"),
+        _ => return None,
+    };
+    for shift in [30, 40, 50, 60, 80, 100, 120] {
+        for dy in [-shift, shift] {
+            for length in (20..=260).step_by(10) {
+                let a = point(at.x + dx * length, at.y);
+                let b = point(a.x, at.y + dy);
+                let tip = point(b.x + 20 * dx, b.y);
+                let far = tip.x + w * dx;
+                let area = Rect(tip.x.min(far), tip.y - 12, tip.x.max(far), tip.y + 12);
+                if area.0 < 0 || area.1 < 0 {
+                    continue;
+                }
+                let start = Rect::line(point(at.x + dx * 3, at.y), a);
+                let turn = Rect::line(a, b);
+                let lead = Rect::line(b, tip);
+                if busy
+                    .iter()
+                    .any(|r| start.hits(*r) || turn.hits(*r) || lead.hits(*r) || area.hits(*r))
+                {
+                    continue;
+                }
+                plan.tunnel(board, name, tip, facing);
+                plan.links.push((at, tip));
+                plan.edits.push(Edit::Wire {
+                    points: vec![at, a, b, tip],
+                });
+                busy.extend([area, start, turn, lead]);
+                return Some(tip);
+            }
+        }
+    }
     None
 }
 
