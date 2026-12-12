@@ -155,6 +155,32 @@ mod tests {
     }
 
     #[test]
+    fn inferred_names_cannot_hide_operators_or_multibit_literals() {
+        for word in ["OR", "xor", "Xnor", "或", "与非"] {
+            let expr = format!("A {word} B");
+            let draft = equations(&["A", word, "B"], &[("Y", &expr)]);
+            assert!(spec::build(&draft).is_err());
+        }
+        for expr in ["NOT A", "非(A)", "10", "01", "1'b1", "A & 1'B0", "0x1"] {
+            let draft = equations(&["NOT", "A", "非", "B0", "b1", "x1"], &[("Y", expr)]);
+            assert!(spec::parse(&draft).is_err(), "{expr}");
+        }
+        for expr in [
+            "OR",
+            "A & OR & B",
+            "A'B",
+            "A(B+OR)",
+            "NOTIFY | OR1",
+            "非 & A",
+        ] {
+            let draft = equations(&["A", "B", "OR", "OR1", "NOTIFY", "非"], &[("Y", expr)]);
+            assert!(spec::build(&draft).is_ok(), "{expr}");
+        }
+        let linked = equations(&["A", "OR", "B"], &[("Y", "A"), ("Z", "Y OR B")]);
+        assert!(spec::build(&linked).is_err());
+    }
+
+    #[test]
     fn chain_uses_expected_values_and_preserves_named_fanout() {
         let mut draft = equations(
             &["A", "B"],

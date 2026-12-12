@@ -67,6 +67,66 @@ pub(super) struct Parsed {
     pub linked: Option<super::linked::Linked>,
 }
 
+/// The upstream grammar permits implicit AND. When pin names are inferred,
+/// "A OR B" would synthesize three inputs and even pass a second check
+/// against the same draft. Require operators in ambiguous positions only.
+/// A real pin called OR is still usable in e.g. "A & OR & B".
+fn check_operands(output: &str, text: &str) -> Result<()> {
+    let mut chars = text.char_indices().peekable();
+    while let Some((start, c)) = chars.next() {
+        if c.is_alphabetic() {
+            while chars
+                .peek()
+                .is_some_and(|(_, c)| c.is_alphanumeric() || *c == '_')
+            {
+                chars.next();
+            }
+            let end = chars.peek().map_or(text.len(), |(i, _)| *i);
+            let token = &text[start..end];
+            let word = token.to_ascii_uppercase();
+            if !matches!(
+                word.as_str(),
+                "OR" | "AND"
+                    | "NOT"
+                    | "XOR"
+                    | "XNOR"
+                    | "NAND"
+                    | "NOR"
+                    | "与"
+                    | "或"
+                    | "非"
+                    | "异或"
+                    | "同或"
+                    | "与非"
+                    | "或非"
+            ) {
+                continue;
+            }
+            let left = text[..start].trim_end().chars().next_back();
+            let right = text[end..].trim_start().chars().next();
+            if left.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | ')' | '\''))
+                || right.is_some_and(|c| c.is_alphanumeric() || matches!(c, '(' | '~' | '!'))
+            {
+                return Err(invalid(format!(
+                    "输出「{output}」中「{token}」会被当作信号名。请用 &、|、^、! 表示与、或、异或、非。若它是信号名，请写出相邻的运算符。"
+                )));
+            }
+        } else if c.is_ascii_digit() {
+            let rest = &text[start + 1..];
+            let attached = |s: &str| s.starts_with(|c: char| c.is_alphanumeric() || c == '_');
+            if !matches!(c, '0' | '1')
+                || attached(rest)
+                || rest.strip_prefix('\'').is_some_and(attached)
+            {
+                return Err(invalid(format!(
+                    "输出「{output}」只接受单比特常量 0 或 1。常量与信号之间请写出运算符。"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn check_text(name: &str, text: &str) -> Result<()> {
     if text.trim().is_empty() {
         return Err(invalid(format!("输出「{name}」缺少表达式。")));
@@ -76,7 +136,7 @@ pub(super) fn check_text(name: &str, text: &str) -> Result<()> {
             "输出「{name}」的表达式太长，请拆成几部分。"
         )));
     }
-    Ok(())
+    check_operands(name, text)
 }
 
 pub(super) fn expression_error(name: &str, e: logisim_core::generation::Error) -> crate::HostError {
