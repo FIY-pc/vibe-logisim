@@ -203,11 +203,11 @@ impl Host {
                 frequency,
             } => {
                 let (revision, view) = self.revision_view(&document_id, &revision).await?;
-                let sequence = self
+                let (started_at, sequence) = self
                     .simulation
                     .set_inputs(RunDocument { revision, view }, &circuit, &pins, frequency)
                     .await?;
-                value(json!({"commandSequence":sequence}))
+                value(json!({"startedAt":started_at,"commandSequence":sequence}))
             }
             SimulationRequest::SimulationCommand { command } => {
                 let sequence = self.simulation.command(command).await?;

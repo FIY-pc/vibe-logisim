@@ -16,6 +16,11 @@ pub(super) fn connections(
     outputs: &[super::spec::LogicOutput],
     plan: &Plan,
 ) -> Result<()> {
+    if board.read.feedback || super::feedback::possible(after) {
+        return Err(invalid(
+            "检测到可能的反馈回路，无法保证所有输入历史下的行为，已停止生成。",
+        ));
+    }
     let prior = &board.scene;
     let placed = plan
         .edits
@@ -117,6 +122,7 @@ pub struct LogicCheck {
     pub input_pins: Vec<String>,
     pub preserved: Vec<String>,
     pub reachable_rows: usize,
+    pub unreached: BTreeMap<String, usize>,
     pub parents: Vec<super::parents::ParentCheck>,
 }
 
@@ -141,6 +147,37 @@ pub(super) fn vectors(names: &[String]) -> Vec<TestVector> {
             expected: BTreeMap::new(),
         })
         .collect()
+}
+
+/// Count specified truth cells that no external assignment exercises.
+/// Their domain is the selected signals, not the list of physical pins.
+pub(super) fn uncovered(draft: &LogicDraft, reached: &BTreeSet<usize>) -> BTreeMap<String, usize> {
+    let rows = 1usize << draft.inputs.len();
+    draft
+        .outputs
+        .iter()
+        .filter_map(|output| {
+            let count = (0..rows)
+                .filter(|i| {
+                    !reached.contains(i)
+                        && output
+                            .column
+                            .as_ref()
+                            .is_none_or(|column| matches!(column.as_bytes()[*i], b'0' | b'1'))
+                })
+                .count();
+            (count != 0).then(|| (output.name.clone(), count))
+        })
+        .collect()
+}
+pub(super) fn require_assignment(row: &Value, index: usize, names: &[String]) -> Result<()> {
+    for (i, name) in names.iter().enumerate() {
+        let expected = (index >> (names.len() - 1 - i)) & 1;
+        if row["inputs"][name].as_u64() != Some(expected as u64) {
+            return Err(invalid("原生验证返回的输入顺序不一致，请重新核对。"));
+        }
+    }
+    Ok(())
 }
 
 fn bit(row: &Value, key: &str, name: &str) -> Result<usize> {
@@ -227,13 +264,9 @@ impl Host {
             }
             // Do not attach a result to the wrong switch setting if a
             // runtime reorders or drops any input assignment.
-            for (i, name) in input_pins.iter().enumerate() {
-                let expected = (index >> (input_pins.len() - 1 - i)) & 1;
-                if row["inputs"][name].as_u64() != Some(expected as u64)
-                    || !board.read.blank && old["inputs"][name] != row["inputs"][name]
-                {
-                    return Err(invalid("原生验证返回的输入顺序不一致，请重新预览。"));
-                }
+            require_assignment(row, index, input_pins)?;
+            if !board.read.blank {
+                require_assignment(old, index, input_pins)?;
             }
             for (column, name) in samples
                 .preserved_columns
@@ -272,12 +305,25 @@ impl Host {
                 }
             }
         }
+        let unreached = uncovered(draft, &reached);
+        for output in &draft.outputs {
+            if let Some(column) = &output.column
+                && unreached.get(&output.name).copied()
+                    == Some(column.bytes().filter(|b| matches!(b, b'0' | b'1')).count())
+            {
+                return Err(invalid(format!(
+                    "没有一组输入能触发「{}」的指定值，无法验证。请检查已有信号或减少无关项。",
+                    output.name
+                )));
+            }
+        }
         Ok((
             LogicCheck {
                 rows,
                 input_pins: input_pins.clone(),
                 preserved: board.read.connected.clone(),
                 reachable_rows: reached.len(),
+                unreached,
                 parents: self
                     .check_parents(original, candidate, circuit, &board.read.parents)
                     .await?,

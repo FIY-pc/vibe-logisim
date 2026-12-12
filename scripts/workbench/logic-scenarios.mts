@@ -47,9 +47,79 @@ export async function verifyLogic(post: (request: any) => Promise<any>) {
     await board.unchanged();
   }
 
+  const wire = (a: string, b: string) => `<wire from="(${a})" to="(${b})"/>`;
+  {
+    const tunnel = (name: string, point: string) =>
+      `<comp name="Tunnel" lib="0" loc="(${point})"><a name="label" val="${name}"/></comp>`;
+    const linked = await load(
+      "linked",
+      project(
+        sheet(
+          "main",
+          pin("A", 100, 100) +
+            wire("100,100", "200,100") +
+            tunnel("S", "200,100") +
+            wire("200,100", "450,100") +
+            pin("Y", 450, 100, true) +
+            pin("Z", 450, 240, true),
+        ),
+      ),
+    );
+    const linkedSpec = (name: string, column: string) => ({
+      draft: {
+        inputs: ["S", "A"],
+        outputs: [{ name, column }],
+      },
+    });
+    const partial = await linked.call("logicCompare", linkedSpec("Y", "01xx"));
+    assert.equal(partial.outputs[0].checked, 1);
+    assert.deepEqual(partial.failures, []);
+    assert.deepEqual(partial.unreached, { Y: 1 });
+    const preview = await linked.call("logicPreview", linkedSpec("Z", "01x1"));
+    assert.deepEqual(preview.check.unreached, { Z: 1 });
+    await assert.rejects(
+      linked.call("logicPreview", linkedSpec("Z", "x10x")),
+      /触发/,
+    );
+    await linked.unchanged();
+
+    // Fresh state and a live run can disagree on the same binary assignment.
+    // A settled feedback signal cannot establish combinational equivalence.
+    const loop = await load(
+      "feedback",
+      project(
+        sheet(
+          "main",
+          pin("A", 100, 100) +
+            wire("100,100", "230,100") +
+            '<comp name="AND Gate" lib="1" loc="(260,110)"><a name="inputs" val="2"/><a name="size" val="30"/></comp>' +
+            wire("260,110", "310,110") +
+            tunnel("M", "310,110") +
+            tunnel("M", "180,120") +
+            wire("180,120", "230,120") +
+            wire("310,110", "420,110") +
+            pin("Q", 420, 110, true) +
+            pin("Z", 420, 220, true),
+        ),
+      ),
+    );
+    assert.equal((await loop.call("logicRead")).feedback, true);
+    const result = await loop.call("logicCompare", {
+      draft: { inputs: [], outputs: [{ name: "Q", expression: "0" }] },
+    });
+    assert.equal(result.feedback, true);
+    assert.deepEqual(result.failures, [1]);
+    await assert.rejects(
+      loop.call("logicPreview", {
+        draft: { inputs: ["A"], outputs: [{ name: "Z", expression: "A" }] },
+      }),
+      /反馈/,
+    );
+    await loop.unchanged();
+  }
+
   // An open output of the edited sheet can already be tied to an active
   // source one or more levels above it. Check callers before auto-save.
-  const wire = (a: string, b: string) => `<wire from="(${a})" to="(${b})"/>`;
   const leaf = sheet(
     "leaf",
     pin("A", 100, 100) + pin("B", 100, 180) + pin("Y", 500, 120, true),

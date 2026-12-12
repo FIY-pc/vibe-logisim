@@ -5,7 +5,7 @@ use crate::{ErrorCode, Host, HostError, Result};
 use logisim_core::generation::{Analysis, Cell};
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
@@ -15,6 +15,8 @@ pub struct LogicComparison {
     selected_rows: Vec<usize>,
     failures: Vec<usize>,
     reachable_rows: usize,
+    unreached: BTreeMap<String, usize>,
+    feedback: bool,
     outputs: Vec<ComparedOutput>,
 }
 #[derive(Serialize, ts_rs::TS)]
@@ -54,6 +56,7 @@ fn compare(
         if row["oscillating"] != false {
             return Err(invalid(format!("输入 {} 时电路未稳定。", row["inputs"])));
         }
+        check::require_assignment(row, index, &board.read.inputs)?;
         let selected = check::selected_row(row, row, &draft.inputs)?;
         selected_rows.push(selected);
         let mut failed = false;
@@ -84,7 +87,7 @@ fn compare(
             failures.push(index);
         }
     }
-    let reachable_rows = selected_rows.iter().collect::<BTreeSet<_>>().len();
+    let reached: BTreeSet<_> = selected_rows.iter().copied().collect();
     Ok(LogicComparison {
         input_pins: board.read.inputs.clone(),
         input_components: board
@@ -95,7 +98,9 @@ fn compare(
             .collect(),
         selected_rows,
         failures,
-        reachable_rows,
+        reachable_rows: reached.len(),
+        unreached: check::uncovered(draft, &reached),
+        feedback: board.read.feedback,
         outputs,
     })
 }

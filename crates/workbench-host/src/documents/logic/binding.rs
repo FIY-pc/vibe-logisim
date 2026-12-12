@@ -17,6 +17,7 @@ use vibe_circuit_document::{Document, Point};
 #[serde(rename_all = "camelCase")]
 pub struct LogicRead {
     pub blank: bool,
+    pub feedback: bool,
     pub inputs: Vec<String>,
     pub signals: Vec<String>,
     pub outputs: Vec<String>,
@@ -116,6 +117,7 @@ impl Board {
         }
         let mut read = LogicRead {
             blank,
+            feedback: super::feedback::possible(&scene),
             inputs: Vec::new(),
             signals: Vec::new(),
             outputs: Vec::new(),

@@ -95,7 +95,7 @@ try {
     value: boolean,
     extra: Record<string, unknown> = {},
   ) =>
-    command<{ commandSequence: number }>({
+    command<{ startedAt: number; commandSequence: number }>({
       op: "simulationInputs",
       documentId: document.id,
       revision: document.revision,
@@ -115,6 +115,7 @@ try {
   );
   assert.equal(run.bits(input), "1");
   const active = run.mirror().run!;
+  assert.equal(played.startedAt, active.startedAt);
   await assert.rejects(replay(second, false), /另一电路/);
   await assert.rejects(replay(first, false, { circuit: "bank" }), /另一电路/);
   await assert.rejects(

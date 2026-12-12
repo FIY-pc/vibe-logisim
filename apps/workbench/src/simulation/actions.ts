@@ -5,6 +5,7 @@ import type { PaintEvent } from "../generated/PaintEvent";
 import type { Request } from "../generated/Request";
 import type { RunInfo } from "../generated/RunInfo";
 import type { SimulationEvent } from "../generated/SimulationEvent";
+import { observeAssignment, type AssignmentReceipt } from "./assignment";
 import { traced } from "./simulation";
 import { command } from "../shared/transport";
 import type { Component, Document, Point } from "../shared/types";
@@ -318,8 +319,9 @@ export function createSimulationActions(stores: Stores) {
    * must never replace another running document or reach a child instance. */
   const setInputs = async (view: View, pins: Record<string, boolean>) => {
     const { doc, circuit, instance } = view;
-    if (!doc || !circuit || instance.length || !canRun(view)) return false;
-    const result = await request<{ commandSequence: number }>({
+    if (!doc || !circuit || instance.length || !canRun(view))
+      throw new Error("暂时无法仿真，请检查电路状态。");
+    const result = await request<AssignmentReceipt>({
       op: "simulationInputs",
       documentId: doc.id,
       revision: doc.revision,
@@ -327,7 +329,8 @@ export function createSimulationActions(stores: Stores) {
       pins,
       frequency: state().frequency,
     });
-    return result !== null;
+    if (!result) throw new Error(state().error || "没有收到输入回执。");
+    return observeAssignment(simulation, view, pins, result);
   };
 
   /** The watched ports of the shown run, as `componentId:port`. */

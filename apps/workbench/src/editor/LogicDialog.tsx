@@ -125,9 +125,11 @@ function LogicDialog({
   const panel = useRef<HTMLElement>(null);
   const sequence = useRef(0);
   const table = fields.mode === "table";
-  const generatingAvailable = sheet?.blank || !!sheet?.outputs.length;
+  const generatingAvailable =
+    !sheet?.feedback && (sheet?.blank || !!sheet?.outputs.length);
   const comparing =
-    !!sheet?.comparable.length && (fields.compare ?? !generatingAvailable);
+    !!sheet?.comparable.length &&
+    (!generatingAvailable || fields.compare === true);
   const open = generatingAvailable || comparing;
   const inputNames = useRef<HTMLInputElement>(null);
   const editButton = useRef<HTMLButtonElement>(null);
@@ -320,11 +322,14 @@ function LogicDialog({
     setPending("replay");
     setError("");
     try {
-      const accepted = await actions.simulation.setInputs(latest, pins);
-      if (!accepted) {
+      const components = await actions.simulation.setInputs(latest, pins);
+      const changed = outputs.find(
+        (o) => o.actual[row] !== components[o.component]?.ports[0],
+      );
+      if (changed) {
+        const actual = components[changed.component]?.ports[0] ?? "未读到";
         setError(
-          stores.simulation.getState().error ||
-            "暂时无法仿真，请检查电路状态。",
+          `已设置输入。画布上 ${changed.name} 为 ${actual}，独立核对时为 ${changed.actual[row]}。请检查反馈或先前的运行状态。`,
         );
         return;
       }
@@ -349,7 +354,7 @@ function LogicDialog({
       const expected = failed
         .map((o) => o.name + " 期望 " + o.expected[row])
         .join("、");
-      stores.notices.getState().setNotice("已设置反例输入 · " + expected);
+      stores.notices.getState().setNotice("已重现反例 · " + expected);
       onClose({ ...fields, compare: true });
     } catch (e) {
       setError(message(e));
@@ -520,7 +525,7 @@ function LogicDialog({
       <DialogBody className="logic-body">
         {!sheet ? (
           <div role="status" className="logic-wait">
-            {error ? "无法在当前电路上生成逻辑" : "正在读取引脚和连接…"}
+            {error ? "当前电路暂不支持逻辑生成或核对" : "正在读取引脚和连接…"}
           </div>
         ) : (
           <>
@@ -555,7 +560,12 @@ function LogicDialog({
                   )}
                 </div>
               )}
-              {comparing && !generatingAvailable && (
+              {sheet.feedback && (
+                <span className="logic-note">
+                  可能存在反馈回路，已暂停生成。核对时每组输入独立启动，画布结果可能受先前状态影响。
+                </span>
+              )}
+              {comparing && !generatingAvailable && !sheet.feedback && (
                 <span className="logic-note">
                   没有空输出。要生成新逻辑，请先在画布上放置并命名输出引脚。
                 </span>

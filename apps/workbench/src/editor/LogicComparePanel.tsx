@@ -33,6 +33,7 @@ export function LogicComparePanel({
   const total = selectedRows.length;
   const row = failures[index];
   const unseen = outputs.filter((o) => !o.checked).map((o) => o.name);
+  const untested = Object.entries(comparison.unreached);
   const free = outputs.some((o) => o.checked !== total);
   const signals = inputs.flatMap((name, i) =>
     inputPins.includes(name) || row === undefined
@@ -49,6 +50,10 @@ export function LogicComparePanel({
           </strong>
         ) : unseen.length ? (
           <strong>部分要求无法核对</strong>
+        ) : untested.length || comparison.feedback ? (
+          <strong>
+            独立核对的可达值一致 · 遍历 {total.toLocaleString()} 组输入
+          </strong>
         ) : (
           <span className="logic-success">
             <CheckCircle2 size={16} aria-hidden />
@@ -60,6 +65,15 @@ export function LogicComparePanel({
       {unseen.length > 0 && (
         <span>
           没有输入能触发 {unseen.join("、")} 的指定值。请检查输入组合和无关项。
+        </span>
+      )}
+      {untested.length > 0 && (
+        <span>
+          以下指定值无法由当前输入引脚触发，尚未验证：
+          {untested
+            .map(([name, count]) => name + " " + count + " 项")
+            .join("、")}
+          。
         </span>
       )}
       {row !== undefined && (

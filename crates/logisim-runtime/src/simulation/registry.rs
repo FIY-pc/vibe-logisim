@@ -247,7 +247,7 @@ impl SimulationRegistry {
         circuit: &str,
         pins: &std::collections::BTreeMap<String, bool>,
         frequency: Option<f64>,
-    ) -> Result<u64, SimError> {
+    ) -> Result<(u64, u64), SimError> {
         let line = protocol::input_vector(pins)?;
         let definition = document
             .view
@@ -278,7 +278,8 @@ impl SimulationRegistry {
         }
         let run = self.start_run(document, circuit, frequency, true).await?;
         // A concurrent replacement can end this handle but cannot redirect it.
-        run.send(line).await
+        let sequence = run.send(line).await?;
+        Ok((run.info.started_at, sequence))
     }
 
     async fn start_run(

@@ -3,6 +3,7 @@
 mod binding;
 mod check;
 mod compare;
+mod feedback;
 pub use compare::LogicComparison;
 mod layout;
 mod parents;
@@ -199,6 +200,11 @@ impl Host {
         let folder = self.folder.lock().await.as_ref().map(|f| f.id.clone());
         let deps = self.logic_dependencies(&doc).await?;
         let board = self.logic_board(&doc, circuit).await?;
+        if board.read.feedback {
+            return Err(invalid(
+                "本页可能有反馈回路。逐组核对无法保证运行中的行为，请先断开反馈或单独生成组合模块。",
+            ));
+        }
         let (draft, built) =
             tokio::task::spawn_blocking(move || spec::build(&draft).map(|built| (draft, built)))
                 .await

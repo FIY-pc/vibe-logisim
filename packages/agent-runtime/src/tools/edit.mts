@@ -120,6 +120,8 @@ export async function synthesizeLogic(
       inputPins,
       rows: selectedRows.length,
       reachableRows: result.reachableRows,
+      unreached: result.unreached,
+      feedback: result.feedback,
       failedRows: failures.length,
       outputs: result.outputs.map(({ name, checked, mismatches }) => ({
         name,

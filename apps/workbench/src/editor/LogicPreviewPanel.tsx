@@ -155,7 +155,7 @@ export function LogicPreviewPanel({
           </Button>
         ) : view === "inputs" ? null : (
           <span className="logic-note">
-            {original ? "原有接线" : "框选新增元件"} · 静态图
+            {original ? "原有接线" : "框选新增元件"} · 引脚显示为静态示意
           </span>
         )}
       </div>
@@ -185,11 +185,22 @@ export function LogicPreviewPanel({
         />
       )}
       <div className="logic-checked" role="status">
-        <div className="logic-success">
-          <CheckCircle2 size={16} aria-hidden />
-          {functions.map((f) => f.name).join("、")} 与规格一致 · 已验证{" "}
-          {check.rows.toLocaleString()} 组引脚输入
-        </div>
+        {Object.keys(check.unreached).length > 0 ? (
+          <div>
+            已核对 {check.rows.toLocaleString()}{" "}
+            组引脚输入，可达值一致。未触发的指定值：
+            {Object.entries(check.unreached)
+              .map(([name, count]) => name + " " + count + " 项")
+              .join("、")}
+            。
+          </div>
+        ) : (
+          <div className="logic-success">
+            <CheckCircle2 size={16} aria-hidden />
+            {functions.map((f) => f.name).join("、")} 与规格一致 · 已验证{" "}
+            {check.rows.toLocaleString()} 组引脚输入
+          </div>
+        )}
         {!!check.preserved.length && (
           <div>旧输出 {check.preserved.join("、")} 全部保持一致</div>
         )}
