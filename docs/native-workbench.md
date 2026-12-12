@@ -76,6 +76,15 @@ The document title opens file information and a ZIP export containing the curren
 
 Selection moves are Logisim's: on release its move gesture (`MoveGesture.forceRequest`, as the select tool runs it) decides which wires stretch, appear or go, and the translation with those wire edits is one undo step. A part dropped onto a wire or another port connects there; Shift while dragging moves without keeping connections. Dragging itself waits for no request.
 
+### Clocked checks
+
+To send two pulses to an initially low input, use `inputs: {CLK: 0}`, `ticks: 5` and `inputClocks: [{name: "CLK", firstRiseTick: 2, cycles: 2}]`. The rising edges occur at ticks 2 and 4 and the falling edges at 3 and 5. Set data at tick 1 to have it ready for the first rise. Include all other input values and the ports to watch in `watches`.
+
+- `firstRiseTick` and `cycles` go together. The first rise must be at tick 1 or later. Each pulse stays high for `highTicks`, then low for `lowTicks` before the next rise (one tick each by default). The final fall must fit within `ticks`. The pin stays low afterward. Each pulse uses two input events. The host accepts up to 6,000 input events, button events and program words combined.
+- For compatibility, omitting the pair keeps the old window behavior. At `firstTick` (default 1) the pin repeats its initial level. Subsequent ticks take the high or low phase relative to that tick through `lastTick` (default `ticks`). An initially low pin can skip the first high pulse. Use either the window or the explicit pair per pin.
+- At a given tick the runtime settles each clock assignment in clock list order, then each `inputEvents` entry in list order, then each `buttonEvents` entry in list order. It samples once after all these changes. To choose the exact order of a data change and a clock edge, drive both via `inputEvents` and omit that pin from `inputClocks`.
+- `stimulus.clocks` summarizes generated input transitions through the last sampled tick (`stimulus.throughTick`), even when viewing one page. Each entry includes mode, first rising and falling ticks (null if absent) and counts. `sameTickCount` counts ticks with multiple events and `firstSameTick` locates the earliest. `sameTickEvents` lists those assignments in execution order on the returned page. A new page reruns the trace from fresh state. Watch the clock and read back the stored value to check the circuit's response. A completed trace alone establishes only sample coverage without oscillation.
+
 ## Verification
 
 Use the check that covers the changed boundary:
