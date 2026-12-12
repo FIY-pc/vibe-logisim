@@ -508,19 +508,12 @@ pub(crate) fn apply(tree: &Tree, circuit: &str, edit: Edit) -> Result<Option<Str
             let part = placed_element(&name, library.as_deref(), location, &attributes);
             insert_parts(tree, node, &[part], &mut out);
         }
-        Edit::Move { ids, delta, .. } => shift(
-            &Sheet::new(tree, node)?,
-            &ids,
-            delta,
-            &crate::WireEdit::default(),
-            &mut out,
-        )?,
         Edit::Delete { ids } => delete(&Sheet::new(tree, node)?, &ids, &mut out)?,
         Edit::Attributes { id, values } => {
             set_attributes(&Sheet::new(tree, node)?, id, &values, &mut out)?
         }
-        Edit::Replace { .. } | Edit::Batch { .. } => {
-            unreachable!("the document merges replacements and applies batches item by item")
+        Edit::Move { .. } | Edit::Replace { .. } | Edit::Batch { .. } => {
+            unreachable!("the document handles moves, replacements and batches")
         }
     }
     finish(out)
@@ -597,24 +590,24 @@ fn wire(sheet: &Sheet, points: &[Point], out: &mut Splices<'_>) -> Result<()> {
     Ok(())
 }
 
-/// A move: the selection translated and the wire edits the native side's
-/// `MoveGesture` gave for it (none for a plain translation): the named wires
-/// out, the segments in after the circuit's last wire. One plan, so the
-/// junction rule splits wires once, at the moved and the added ends.
-fn shift(
-    sheet: &Sheet,
+/// One plan for the translation and the selection tool's rerouted wires.
+/// Return the moved wire IDs in the resulting file, excluding new routes.
+pub(crate) fn translate(
+    tree: &Tree,
+    circuit: &str,
     ids: &[String],
     delta: Point,
     edit: &crate::WireEdit,
-    out: &mut Splices<'_>,
-) -> Result<()> {
+) -> Result<Option<(String, Vec<String>)>> {
+    let sheet = &Sheet::new(tree, find(tree, circuit)?)?;
+    let mut out = Splices::new(tree);
     let (comps, wires) = sheet.resolve(ids)?;
     let mut gone = BTreeSet::new();
     for id in &edit.removed {
         gone.insert(sheet.wire(id).ok_or_else(stale)?);
     }
     if delta == (Point { x: 0, y: 0 }) || (comps.is_empty() && wires.is_empty()) {
-        return Ok(());
+        return Ok(None);
     }
     for &i in &comps {
         let c = &sheet.comps[i];
@@ -666,38 +659,33 @@ fn shift(
         }
     }
     plan.added = kept;
-    plan.write(sheet, out);
-    Ok(())
+    plan.write(sheet, &mut out);
+
+    // Plan::write keeps the old wire order, with any split pieces next
+    // to their original. A coincident stationary wire is never selected.
+    let mut selected = Vec::new();
+    let mut first = 0;
+    for (k, pieces) in plan.wires.iter().enumerate() {
+        let end = first + pieces.len();
+        if wires.contains(&k) {
+            selected.extend((first..end).map(|j| format!("w{j}")));
+        }
+        first = end;
+    }
+    Ok(finish(out)?.map(|text| (text, selected)))
 }
 
-/// A move with the wire edits the native side's `MoveGesture` returned.
-pub(crate) fn translate(
-    tree: &Tree,
-    circuit: &str,
-    ids: &[String],
-    delta: Point,
-    wires: &crate::WireEdit,
-) -> Result<Option<String>> {
-    let sheet = Sheet::new(tree, find(tree, circuit)?)?;
-    let mut out = Splices::new(tree);
-    shift(&sheet, ids, delta, wires, &mut out)?;
-    finish(out)
-}
-
-/// The ids the selection has after a move: the components at their new
-/// anchors and the wires along for it (every piece of a moved wire). As in
-/// Logisim, the wires a move adds to keep its ends connected are not
-/// selected, so the next drag stretches them again.
-pub(crate) fn moved(
+/// Find the moved components by their new anchors and unchanged fingerprints.
+pub(crate) fn moved_components(
     before: &Tree,
     after: &Tree,
     circuit: &str,
     ids: &[String],
     delta: Point,
-) -> Result<(Vec<String>, Vec<String>)> {
+) -> Result<Vec<String>> {
     let old = Sheet::new(before, find(before, circuit)?)?;
     let new = Sheet::new(after, find(after, circuit)?)?;
-    let (comps, wires) = old.resolve(ids)?;
+    let (comps, _) = old.resolve(ids)?;
     let mut picked: HashSet<usize> = HashSet::new();
     let mut components = Vec::new();
     for &i in &comps {
@@ -717,24 +705,7 @@ pub(crate) fn moved(
         picked.insert(j);
         components.push(new.comps[j].id.clone());
     }
-    let mut chosen: BTreeSet<usize> = BTreeSet::new();
-    let on =
-        |outer: &Segment, inner: &Segment| outer.touches(inner.from) && outer.touches(inner.to);
-    for &k in &wires {
-        let wanted = old.wires[k].segment.translated(delta)?;
-        let before = chosen.len();
-        chosen.extend(
-            new.wires
-                .iter()
-                .enumerate()
-                .filter(|(_, w)| on(&wanted, &w.segment))
-                .map(|(j, _)| j),
-        );
-        if chosen.len() == before {
-            return Err(stale());
-        }
-    }
-    Ok((components, chosen.iter().map(|j| format!("w{j}")).collect()))
+    Ok(components)
 }
 
 fn delete(sheet: &Sheet, ids: &[String], out: &mut Splices<'_>) -> Result<()> {

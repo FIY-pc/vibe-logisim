@@ -838,6 +838,9 @@ impl Document {
     /// top-level element (circuit, library, …) whose content it leaves equal.
     /// Returns what changed, for the host's edit result and history title.
     pub fn edit(&mut self, expected: &str, circuit: &str, edit: Edit) -> Result<EditOutcome> {
+        if let Edit::Move { ids, delta, .. } = &edit {
+            return self.translate(expected, circuit, ids, *delta, crate::WireEdit::default());
+        }
         self.check(expected)?;
         let outcome = EditOutcome {
             title: edit_title(&edit, circuit, self),
@@ -848,7 +851,6 @@ impl Document {
             edit,
             Edit::Wire { .. }
                 | Edit::Place { .. }
-                | Edit::Move { .. }
                 | Edit::Delete { .. }
                 | Edit::Attributes { .. }
                 | Edit::Batch { .. }
@@ -910,17 +912,6 @@ impl Document {
                         }
                     }
                     Edit::Attributes { id, .. } => outcome.components.push(id),
-                    Edit::Move { ids, delta, .. } => {
-                        let (components, wires) = editing::moved(
-                            &previous.tree,
-                            &self.source.tree,
-                            circuit,
-                            &ids,
-                            delta,
-                        )?;
-                        outcome.components.extend(components);
-                        outcome.wires.extend(wires);
-                    }
                     _ => {}
                 }
             }
@@ -1160,7 +1151,8 @@ impl Document {
             ..EditOutcome::default()
         };
         let before = self.source.clone();
-        let Some(text) = editing::translate(&before.tree, circuit, ids, delta, &wires)? else {
+        let Some((text, selected)) = editing::translate(&before.tree, circuit, ids, delta, &wires)?
+        else {
             return Ok(outcome);
         };
         let previous = self.source.revision.clone();
@@ -1169,10 +1161,9 @@ impl Document {
         if outcome.changed_circuits.is_empty() && self.source.revision == previous {
             return Ok(outcome);
         }
-        let (components, moved_wires) =
-            editing::moved(&before.tree, &self.source.tree, circuit, ids, delta)?;
-        outcome.components = components;
-        outcome.wires = moved_wires;
+        outcome.components =
+            editing::moved_components(&before.tree, &self.source.tree, circuit, ids, delta)?;
+        outcome.wires = selected;
         Ok(outcome)
     }
 }

@@ -546,6 +546,34 @@ fn j4_redrawing_a_wire_changes_nothing() {
 }
 
 #[test]
+fn moved_wire_selection_follows_the_written_pieces_only() {
+    let input = r#"<project><circuit name="main">
+        <wire from="(0,0)" to="(10,0)"/>
+        <wire from="(50,20)" to="(70,20)"/>
+        <wire from="(0,10)" to="(100,10)"/>
+        <wire from="(0,20)" to="(100,20)"/>
+    </circuit></project>"#;
+    let mut d = open(input);
+    // Remove one earlier wire, move another on top of two existing wires.
+    let outcome = d
+        .translate(
+            &d.revision(),
+            "main",
+            &["w2".into()],
+            p(0, 10),
+            WireEdit {
+                removed: vec!["w0".into()],
+                added: vec![(p(0, 10), p(0, 20))],
+            },
+        )
+        .unwrap();
+    assert_eq!(outcome.wires, ["w1"]);
+    assert_eq!(wires(&d, "main")[1], (p(0, 20), p(100, 20)));
+    d.undo(&d.revision()).unwrap();
+    assert_eq!(text(&d), input);
+}
+
+#[test]
 fn moved_wire_ending_on_a_trunk_splits_it() {
     let mut d = trunk();
     edit(
