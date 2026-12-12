@@ -127,10 +127,16 @@ impl Rect {
         self.0 <= r.2 && self.2 >= r.0 && self.1 <= r.3 && self.3 >= r.1
     }
 }
-fn label_width(s: &str) -> i32 {
+pub(super) fn label_width(s: &str) -> i32 {
     14 + s
         .chars()
-        .map(|c| if c.is_ascii() { 8 } else { 14 })
+        .map(|c| {
+            if c.is_ascii() && !matches!(c, 'W' | 'M' | 'm' | 'w') {
+                10
+            } else {
+                14
+            }
+        })
         .sum::<i32>()
 }
 struct Tree<'a> {
@@ -139,6 +145,7 @@ struct Tree<'a> {
     height: i32,
     width: i32,
     gap: i32,
+    stagger: i32,
 }
 impl<'a> Tree<'a> {
     fn build(
@@ -157,6 +164,7 @@ impl<'a> Tree<'a> {
         };
         let mut height = 0;
         let mut gap = 60;
+        let mut stagger = 0;
         if let Kind::Gate(_) = part.kind {
             let ports = part.ports();
             gap = gap.max(40 + 10 * (part.input_count() as i32 / 2));
@@ -166,9 +174,16 @@ impl<'a> Tree<'a> {
                 branches.push((height + child.height / 2, child));
                 height += branches.last().unwrap().1.height;
             }
-            // A row of two leaf terminals can sit directly on the gate's
-            // two input levels. Larger trees have a separate band per limb.
-            if branches.len() == 2 && branches.iter().all(|(_, b)| b.branches.is_empty()) {
+            // The two gate ports are 20 units apart. A native tunnel is
+            // taller than that. Stagger short labels, fan long ones out.
+            if branches.len() == 2
+                && branches
+                    .iter()
+                    .all(|(_, b)| b.branches.is_empty() && b.width <= 64)
+            {
+                gap = 40;
+                stagger = (branches[1].1.width + 9) / 10 * 10;
+                width = part.gate_depth() + gap + stagger + branches[0].1.width;
                 height = 40;
                 branches[0].0 = 10;
                 branches[1].0 = 30;
@@ -183,6 +198,7 @@ impl<'a> Tree<'a> {
             width,
             height: height.max(40),
             gap,
+            stagger,
         })
     }
     fn draw(&self, board: &Board, plan: &mut Plan, at: Point) -> Result<()> {
@@ -201,7 +217,10 @@ impl<'a> Tree<'a> {
         let ports = self.part.local_ports();
         for (i, (offset, branch)) in self.branches.iter().enumerate() {
             let to = point(at.x + ports[i + 1].x, at.y + ports[i + 1].y);
-            let from = point(to.x - self.gap, at.y + offset);
+            let from = point(
+                to.x - self.gap - if i == 0 { self.stagger } else { 0 },
+                at.y + offset,
+            );
             branch.draw(board, plan, from)?;
             if from.y == to.y {
                 plan.join(from, to);
@@ -279,10 +298,11 @@ fn tap(
         busy.extend([area, stem]);
         return Ok(tip);
     }
-    let kind = if output { "输出" } else { "输入" };
-    Err(invalid(format!(
-        "请给{kind}「{name}」旁留出放置隧道的空间，或先手动接上同名隧道。"
-    )))
+    Err(invalid(if output {
+        format!("请给空输出「{name}」旁留出放置隧道的空间，或分批生成。")
+    } else {
+        format!("请给输入「{name}」旁留出放置隧道的空间，或先手动接上同名隧道。")
+    }))
 }
 
 pub(super) fn plan(board: &Board, circuit: &Circuit) -> Result<Plan> {
@@ -329,11 +349,14 @@ pub(super) fn plan(board: &Board, circuit: &Circuit) -> Result<Plan> {
         }
     }
     let mut budget = 512;
-    for out in circuit
+    let outputs: Vec<_> = circuit
         .components
         .iter()
         .filter(|c| c.kind == Kind::Pin && c.output)
-    {
+        .collect();
+    // A tall tree cannot consume the only possible exit of its neighbour.
+    // Account for yet-unplaced output tunnels before placing a direct tree.
+    for (index, out) in outputs.iter().enumerate() {
         let target = &board.pins[&out.label];
         let p = target.at;
         if p.x % 10 != 0 || p.y % 10 != 0 {
@@ -349,7 +372,19 @@ pub(super) fn plan(board: &Board, circuit: &Circuit) -> Result<Plan> {
             (target.facing == "west"
                 && area.0 >= 0
                 && area.1 >= 0
-                && !busy.iter().any(|b| area.hits(*b)))
+                && !busy.iter().any(|b| area.hits(*b))
+                && !outputs[index + 1..].iter().any(|other| {
+                    let pin = &board.pins[&other.label];
+                    let p = pin.at;
+                    let w = 30 + label_width(&other.label);
+                    let outlet = match pin.facing.as_str() {
+                        "east" => Rect(p.x, p.y - 12, p.x + w, p.y + 12),
+                        "north" => Rect(p.x - w / 2, p.y - 60, p.x + w / 2, p.y),
+                        "south" => Rect(p.x - w / 2, p.y, p.x + w / 2, p.y + 60),
+                        _ => Rect(p.x - w, p.y - 12, p.x, p.y + 12),
+                    };
+                    area.hits(outlet)
+                }))
             .then_some((point(p.x - distance, p.y), area))
         });
         if let Some((at, area)) = direct {

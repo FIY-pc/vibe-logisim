@@ -36,7 +36,7 @@ pub(super) struct Board {
     pub wiring: String,
 }
 
-fn attr<'a>(component: &'a Value, key: &str) -> Option<&'a str> {
+pub(super) fn attr<'a>(component: &'a Value, key: &str) -> Option<&'a str> {
     component["attributes"]
         .as_array()?
         .iter()
@@ -229,7 +229,9 @@ impl Board {
         }
         for name in wide_tunnels {
             if pins.contains_key(&name) || tunnels.contains_key(&name) {
-                return Err(invalid(format!("同名隧道「{name}」的位宽不匹配。请先改名或检查连接。")));
+                return Err(invalid(format!(
+                    "同名隧道「{name}」的位宽不匹配。请先改名或检查连接。"
+                )));
             }
         }
         for (name, tunnel) in &tunnels {
