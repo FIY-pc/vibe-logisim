@@ -11,6 +11,8 @@ export interface DocumentRevision {
 export interface NoticesState {
   /** A transient message; the capture notice is hidden while one shows. */
   notice: string;
+  /** An edit-specific shortcut is valid only in its originating view. */
+  noticeScope: string | null;
   /** The error bar's text; empty when no error shows. */
   error: string;
   /** The document revision the error is about, when a read of that revision
@@ -18,7 +20,7 @@ export interface NoticesState {
   errorRevision: DocumentRevision | null;
   /** A pending confirmation, such as closing a document with unsaved changes. */
   decision: Decision | null;
-  setNotice(notice: Update<string>): void;
+  setNotice(notice: Update<string>, scope?: string): void;
   setError(error: Update<string>): void;
   setDecision(decision: Update<Decision | null>): void;
   /** Shows a failure in the error bar; `about` ties it to a document revision. */
@@ -34,10 +36,18 @@ export function createNoticesStore() {
   const shown = new Set<string>();
   return createStore<NoticesState>()((set, get) => ({
     notice: "",
+    noticeScope: null,
     error: "",
     errorRevision: null,
     decision: null,
-    setNotice: field(set, "notice"),
+    setNotice: (update, scope) =>
+      set((state) => {
+        const notice =
+          typeof update === "function" ? update(state.notice) : update;
+        if (typeof update === "function" && notice === state.notice)
+          return state;
+        return { notice, noticeScope: scope ?? null };
+      }),
     setError: (update) =>
       set((state) => {
         const error =
@@ -65,7 +75,7 @@ export function createNoticesStore() {
     warn: (key, message) => {
       if (shown.has(key)) return;
       shown.add(key);
-      set({ notice: message });
+      set({ notice: message, noticeScope: null });
     },
   }));
 }

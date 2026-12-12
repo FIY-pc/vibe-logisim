@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { act } from "react";
 import { createRoot } from "./themed-root";
 import { createWorkbench } from "../../../apps/workbench/src/app/createWorkbench";
+import { Notice } from "../../../apps/workbench/src/shell/Notices";
+import { currentView } from "../../../apps/workbench/src/app/view";
 import { WorkbenchProvider } from "../../../apps/workbench/src/app/provider";
 import { LogicDialogRegion } from "../../../apps/workbench/src/editor/LogicDialog";
 import type { LogicPreview } from "../../../apps/workbench/src/generated/LogicPreview";
@@ -79,6 +81,7 @@ export async function verifyLogicDialog() {
       root.render(
         <WorkbenchProvider value={app}>
           <LogicDialogRegion />
+          <Notice />
         </WorkbenchProvider>,
       ),
     );
@@ -129,8 +132,29 @@ export async function verifyLogicDialog() {
     assert.equal(message(), undefined);
     assert.equal(apply()?.disabled, true);
     assert.equal(stores.documents.getState().docs[0].revision, target.revision);
+    await act(async () => {
+      stores.editor.getState().setLogicTarget(null);
+      stores.notices
+        .getState()
+        .setNotice("Undo edit", currentView(stores).scope);
+    });
+    assert.match(container.textContent || "", /Undo edit/);
+    await act(async () =>
+      stores.documents.getState().setDocs([{ ...doc, revision: "r2" }]),
+    );
+    assert.equal(stores.notices.getState().notice, "");
+    await act(async () =>
+      stores.notices
+        .getState()
+        .setNotice("Undo edit", currentView(stores).scope),
+    );
+    await act(async () => stores.documents.getState().setActive(null));
+    assert.equal(stores.notices.getState().notice, "");
+    await act(async () => stores.notices.getState().setNotice("Save failed"));
+    await act(async () => stores.documents.getState().setActive(doc.id));
+    assert.equal(stores.notices.getState().notice, "Save failed");
     console.log(
-      "PASS: shared operands, late preview cancellation and edit invalidation",
+      "PASS: shared operands, late preview cancellation edit invalidation and scoped undo hints",
     );
   } finally {
     await act(async () => root.unmount());

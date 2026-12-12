@@ -263,6 +263,9 @@ function LogicDialog({
       );
       stores.documents.getState().applyChange(result.change);
       const latest = currentView(stores);
+      const warning =
+        result.saveError || result.referenceWarning || result.historyWarning;
+      if (warning) stores.notices.getState().setNotice(warning);
       if (
         latest.doc?.id === id &&
         latest.doc.revision === result.revision &&
@@ -276,15 +279,14 @@ function LogicDialog({
           ids: [...result.selection.components, ...result.selection.wires],
         });
         editor.requestFit();
+        if (!warning)
+          stores.notices
+            .getState()
+            .setNotice(
+              `已生成 ${review.result.functions.map((f) => f.name).join("、")} · ${keys.undo} 撤销本次生成`,
+              latest.scope,
+            );
       }
-      stores.notices
-        .getState()
-        .setNotice(
-          result.saveError ||
-            result.referenceWarning ||
-            result.historyWarning ||
-            `已生成 ${review.result.functions.map((f) => f.name).join("、")} · ${keys.undo} 撤销本次生成`,
-        );
       const complete =
         sheet?.blank || sheet?.outputs.length === review.draft.outputs.length;
       onClose(fields, complete ? result.revision : undefined);
@@ -403,6 +405,10 @@ function LogicDialog({
   const references = [...assigned].filter(
     (name) => sheet?.blank || targets.includes(name),
   );
+  // An already driven output can be a requirement or an observed input.
+  // Once a target is chosen, also offer the other driven outputs as sources.
+  const chosen = table ? new Set(names(fields.outputs)) : assigned;
+  const operands = table ? names(fields.inputs) : [];
   function chips(label: string, items: string[], output = false) {
     if (!items.length) return null;
     const selected = names(output ? fields.outputs : fields.inputs);
@@ -413,6 +419,14 @@ function LogicDialog({
           {items.map((item) => (
             <Button
               key={item}
+              aria-label={
+                comparing &&
+                !output &&
+                !assigned.has(item) &&
+                targets.includes(item)
+                  ? `引用已有信号 ${item}`
+                  : undefined
+              }
               variant="soft"
               color={table && selected.includes(item) ? undefined : "gray"}
               aria-pressed={table ? selected.includes(item) : undefined}
@@ -703,15 +717,21 @@ function LogicDialog({
                     <>
                       {chips(
                         comparing ? "要核对的输出" : "可补接的输出",
-                        targets.filter((name) => !assigned.has(name)),
+                        targets.filter(
+                          (name) =>
+                            !assigned.has(name) && !operands.includes(name),
+                        ),
                         true,
                       )}
                       {chips(
                         "已有信号",
                         sheet.signals.filter(
                           (name) =>
-                            !assigned.has(name) &&
-                            !(comparing && targets.includes(name)),
+                            !chosen.has(name) &&
+                            (!comparing ||
+                              !targets.includes(name) ||
+                              !!chosen.size ||
+                              operands.includes(name)),
                         ),
                       )}
                       {chips("输入引脚", sheet.inputs)}
