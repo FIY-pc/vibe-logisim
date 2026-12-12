@@ -15,6 +15,7 @@ import {
 import { Notice } from "../../../apps/workbench/src/shell/Notices";
 import { currentView } from "../../../apps/workbench/src/app/view";
 import { WorkbenchProvider } from "../../../apps/workbench/src/app/provider";
+import { LogicComparePanel } from "../../../apps/workbench/src/editor/LogicComparePanel";
 import { LogicDialogRegion } from "../../../apps/workbench/src/editor/LogicDialog";
 import type { LogicPreview } from "../../../apps/workbench/src/generated/LogicPreview";
 import type { Document } from "../../../apps/workbench/src/shared/types";
@@ -104,6 +105,7 @@ export async function verifyLogicDialog() {
       parents: [],
       reachableRows: 4,
       unreached: {},
+      unconstrained: {},
     },
     samples: { selectedRows: [0, 1, 2, 3], preservedColumns: [] },
   };
@@ -245,6 +247,45 @@ export async function verifyLogicDialog() {
     await act(async () => stores.notices.getState().setNotice("Save failed"));
     await act(async () => stores.documents.getState().setActive(doc.id));
     assert.equal(stores.notices.getState().notice, "Save failed");
+    // S mirrors A. Both external assignments match, while rows 01 and 10
+    // of the selected signals have been left free.
+    const compare = async (free: number) =>
+      act(async () =>
+        root.render(
+          <LogicComparePanel
+            inputs={["A", "S"]}
+            playing={false}
+            replayHint=""
+            comparison={{
+              inputPins: ["A"],
+              inputComponents: ["in"],
+              selectedRows: [0, 3],
+              failures: [],
+              reachableRows: 2,
+              unreached: free ? {} : { Y: 2 },
+              unconstrained: free ? { Y: free } : {},
+              feedback: false,
+              outputs: [
+                {
+                  name: "Y",
+                  component: "out",
+                  expected: "01",
+                  actual: "01",
+                  checked: 2,
+                  mismatches: 0,
+                },
+              ],
+            }}
+          />,
+        ),
+      );
+    await compare(2);
+    assert.match(container.textContent!, /2 个 x/);
+    assert(!container.querySelector(".logic-success"));
+    await compare(0);
+    assert.match(container.textContent!, /Y 2 项/);
+    assert(!container.querySelector(".logic-success"));
+    assert(!container.textContent!.includes("个 x"));
     console.log(
       "PASS: shared operands, separate table drafts, rectangular paste, partial coverage, invalidation and scoped undo hints",
     );

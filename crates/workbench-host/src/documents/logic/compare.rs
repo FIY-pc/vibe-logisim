@@ -16,6 +16,7 @@ pub struct LogicComparison {
     failures: Vec<usize>,
     reachable_rows: usize,
     unreached: BTreeMap<String, usize>,
+    unconstrained: BTreeMap<String, usize>,
     feedback: bool,
     outputs: Vec<ComparedOutput>,
 }
@@ -100,6 +101,7 @@ fn compare(
         failures,
         reachable_rows: reached.len(),
         unreached: check::uncovered(draft, &reached),
+        unconstrained: check::unconstrained(draft),
         feedback: board.read.feedback,
         outputs,
     })

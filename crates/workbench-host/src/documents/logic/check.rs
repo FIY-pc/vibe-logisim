@@ -123,6 +123,7 @@ pub struct LogicCheck {
     pub preserved: Vec<String>,
     pub reachable_rows: usize,
     pub unreached: BTreeMap<String, usize>,
+    pub unconstrained: BTreeMap<String, usize>,
     pub parents: Vec<super::parents::ParentCheck>,
 }
 
@@ -145,6 +146,23 @@ pub(super) fn vectors(names: &[String]) -> Vec<TestVector> {
                 .map(|(j, name)| (name.clone(), ((i >> (names.len() - 1 - j)) & 1) as u32))
                 .collect(),
             expected: BTreeMap::new(),
+        })
+        .collect()
+}
+
+/// Count free cells before minimization chooses a concrete value for each.
+pub(super) fn unconstrained(draft: &LogicDraft) -> BTreeMap<String, usize> {
+    draft
+        .outputs
+        .iter()
+        .filter_map(|out| {
+            let count = out
+                .column
+                .as_ref()?
+                .bytes()
+                .filter(|b| matches!(b, b'x' | b'X'))
+                .count();
+            (count != 0).then(|| (out.name.clone(), count))
         })
         .collect()
 }
@@ -327,6 +345,7 @@ impl Host {
                 preserved: board.read.connected.clone(),
                 reachable_rows: reached.len(),
                 unreached,
+                unconstrained: unconstrained(draft),
                 parents: self
                     .check_parents(original, candidate, circuit, &board.read.parents)
                     .await?,

@@ -48,13 +48,14 @@ const model = await startScriptedModel(({ question, calls, request }) => {
             nandOnly: true,
             outputs: [
               { name: "Sum", expression: "A ^ B" },
-              { name: "Carry", column: "0001" },
+              { name: "Carry", column: "x001" },
             ],
           });
         case 2:
           assert.equal(result.revision, calls[0].result.revision);
           assert.equal(result.autoSave, false);
           assert.equal(result.check.rows, 4);
+          assert.deepEqual(result.check.unconstrained, { Carry: 1 });
           assert.equal(result.nandOnly, true);
           assert.equal(result.twoInputOnly, true);
           assert.deepEqual(result.check.preserved, ["Copy"]);
@@ -78,6 +79,7 @@ const model = await startScriptedModel(({ question, calls, request }) => {
         case 3:
           assert.equal(result.revision, calls[0].result.revision);
           assert.deepEqual(result.sharedOutputs, ["Sum"]);
+          assert.deepEqual(result.check.unconstrained, {});
           assert.equal(result.added.gates, 7);
           assert.deepEqual(result.check.preserved, ["Copy"]);
           assert.deepEqual(
@@ -101,6 +103,7 @@ const model = await startScriptedModel(({ question, calls, request }) => {
         case 5:
           assert.equal(result.revision, calls[3].result.revision);
           assert.equal(result.failedRows, 1);
+          assert.deepEqual(result.unconstrained, { Carry: 1 });
           assert.deepEqual(result.outputs, [
             { name: "Sum", checked: 4, mismatches: 1 },
             { name: "Carry", checked: 3, mismatches: 0 },

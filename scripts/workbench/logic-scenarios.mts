@@ -134,12 +134,14 @@ export async function verifyLogic(post: (request: any) => Promise<any>) {
         outputs: [{ name, column }],
       },
     });
-    const partial = await linked.call("logicCompare", linkedSpec("Y", "01xx"));
+    const partial = await linked.call("logicCompare", linkedSpec("Y", "01Xx"));
     assert.equal(partial.outputs[0].checked, 1);
     assert.deepEqual(partial.failures, []);
     assert.deepEqual(partial.unreached, { Y: 1 });
+    assert.deepEqual(partial.unconstrained, { Y: 2 });
     const preview = await linked.call("logicPreview", linkedSpec("Z", "01x1"));
     assert.deepEqual(preview.check.unreached, { Z: 1 });
+    assert.deepEqual(preview.check.unconstrained, { Z: 1 });
     await assert.rejects(
       linked.call("logicPreview", linkedSpec("Z", "x10x")),
       /触发/,

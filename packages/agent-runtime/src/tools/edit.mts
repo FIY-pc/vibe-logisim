@@ -121,6 +121,7 @@ export async function synthesizeLogic(
       rows: selectedRows.length,
       reachableRows: result.reachableRows,
       unreached: result.unreached,
+      unconstrained: result.unconstrained,
       feedback: result.feedback,
       failedRows: failures.length,
       outputs: result.outputs.map(({ name, checked, mismatches }) => ({

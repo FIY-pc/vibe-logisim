@@ -34,7 +34,10 @@ export function LogicComparePanel({
   const row = failures[index];
   const unseen = outputs.filter((o) => !o.checked).map((o) => o.name);
   const untested = Object.entries(comparison.unreached);
-  const free = outputs.some((o) => o.checked !== total);
+  const free = Object.values(comparison.unconstrained).reduce(
+    (n, count) => n + count,
+    0,
+  );
   const signals = inputs.flatMap((name, i) =>
     inputPins.includes(name) || row === undefined
       ? []
@@ -54,12 +57,20 @@ export function LogicComparePanel({
           <strong>
             独立核对的可达值一致 · 遍历 {total.toLocaleString()} 组输入
           </strong>
+        ) : free ? (
+          <strong>
+            已指定的值均一致 · 遍历 {total.toLocaleString()} 组输入
+          </strong>
         ) : (
           <span className="logic-success">
             <CheckCircle2 size={16} aria-hidden />
-            {free ? "已指定的值均一致" : "所选输出与要求一致"} · 遍历{" "}
-            {total.toLocaleString()} 组输入
+            所选输出与要求一致 · 遍历 {total.toLocaleString()} 组输入
           </span>
+        )}
+        {free > 0 && (
+          <div className="logic-caution">
+            表中 {free} 个 x 可取 0 或 1，不计入核对。
+          </div>
         )}
       </div>
       {unseen.length > 0 && (
@@ -198,7 +209,7 @@ export function LogicComparePanel({
         </span>
       )}
       <span className="logic-note">
-        点击输出名在电路中定位。{free && "无关项不计入核对。"}
+        点击输出名在电路中定位。
         {outputs.some((o) => /[xE]/.test(o.actual)) &&
           "实际值 x 表示未定，E 表示错误。"}
       </span>
