@@ -314,6 +314,22 @@ export function createSimulationActions(stores: Stores) {
       bits,
     });
 
+  /** Apply a complete assignment in one settled step. Unlike a poke, it
+   * must never replace another running document or reach a child instance. */
+  const setInputs = async (view: View, pins: Record<string, boolean>) => {
+    const { doc, circuit, instance } = view;
+    if (!doc || !circuit || instance.length || !canRun(view)) return false;
+    const result = await request<{ commandSequence: number }>({
+      op: "simulationInputs",
+      documentId: doc.id,
+      revision: doc.revision,
+      circuit: circuit.name,
+      pins,
+      frequency: state().frequency,
+    });
+    return result !== null;
+  };
+
   /** The watched ports of the shown run, as `componentId:port`. */
   const watched = () => state().trace?.signals.map((signal) => signal.id) ?? [];
   /** Records the ports given, from now; none stops and clears the waveform. */
@@ -667,6 +683,7 @@ export function createSimulationActions(stores: Stores) {
     press,
     release,
     setInput,
+    setInputs,
     watched,
     toggleWatch,
     clearWatches,

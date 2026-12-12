@@ -438,6 +438,25 @@ pub(crate) fn view_line(
         + "\n")
 }
 
+/// All root input pins in one assignment. No intermediate row is visible.
+pub(crate) fn input_vector(
+    pins: &std::collections::BTreeMap<String, bool>,
+) -> Result<String, SimError> {
+    if !(1..=10).contains(&pins.len()) {
+        return Err(Code::InputFormat.into());
+    }
+    let children = pins
+        .iter()
+        .map(|(id, high)| {
+            Ok(Element::new("pin")
+                .attr("componentId", id)?
+                .attr("bits", if *high { "1" } else { "0" })?
+                .empty())
+        })
+        .collect::<Result<Vec<_>, SimError>>()?;
+    Ok(Element::new("inputs").children(&children, "inputs") + "\n")
+}
+
 /// One command line.
 pub(crate) fn command_line(command: &Command) -> Result<String, SimError> {
     let op = match command {

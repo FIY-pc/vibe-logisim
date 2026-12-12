@@ -232,6 +232,62 @@ impl SimulationRegistry {
         circuit: &str,
         frequency: Option<f64>,
     ) -> Result<RunInfo, SimError> {
+        Ok(self
+            .start_run(document, circuit, frequency, false)
+            .await?
+            .info
+            .clone())
+    }
+
+    /// Apply an entire binary assignment to the root of this revision.
+    /// Reuse the matching run, or start when idle. Never replace another run.
+    pub async fn set_inputs(
+        &self,
+        document: RunDocument,
+        circuit: &str,
+        pins: &std::collections::BTreeMap<String, bool>,
+        frequency: Option<f64>,
+    ) -> Result<u64, SimError> {
+        let line = protocol::input_vector(pins)?;
+        let definition = document
+            .view
+            .circuits
+            .iter()
+            .find(|c| c.name == circuit)
+            .ok_or(Code::UnknownCircuit)?;
+        let mut count = 0;
+        for part in &definition.components {
+            if part.name == "Pin"
+                && !part.attributes.get("output").is_some_and(|v| v == "true")
+                && document
+                    .view
+                    .libraries
+                    .iter()
+                    .any(|l| Some(&l.id) == part.library.as_ref() && l.descriptor == "#Wiring")
+            {
+                if !pins.contains_key(&part.id)
+                    || part.attributes.get("width").is_some_and(|w| w != "1")
+                {
+                    return Err(Code::InputFormat.into());
+                }
+                count += 1;
+            }
+        }
+        if count != pins.len() {
+            return Err(Code::InputNotOperable.into());
+        }
+        let run = self.start_run(document, circuit, frequency, true).await?;
+        // A concurrent replacement can end this handle but cannot redirect it.
+        run.send(line).await
+    }
+
+    async fn start_run(
+        &self,
+        document: RunDocument,
+        circuit: &str,
+        frequency: Option<f64>,
+        reuse: bool,
+    ) -> Result<Arc<Run>, SimError> {
         if let Some(frequency) = frequency {
             frequency_in_range(frequency)?;
         }
@@ -257,6 +313,18 @@ impl SimulationRegistry {
         let _start = self.0.starts.lock().await;
         let current = self.0.lock().run.clone();
         if let Some(current) = current {
+            if reuse {
+                let info = &current.info;
+                if info.document_id != view.id
+                    || info.revision != view.revision
+                    || info.document_path != view.path
+                    || info.root_circuit != circuit
+                {
+                    return Err(SimError::new(Code::InputNotOperable)
+                        .with_message("另一电路正在仿真。请先停止它，再重现这组输入。"));
+                }
+                return Ok(current);
+            }
             current.end(EndReason::Replaced, None, None);
         }
         let io = self.spawn(&runtime, &init, revision.bytes()).await?;
@@ -293,7 +361,7 @@ impl SimulationRegistry {
             let mut current = self.0.lock();
             if run.announce() {
                 current.run = Some(run.clone());
-                return Ok(run.info.clone());
+                return Ok(run);
             }
         }
         Err(run

@@ -108,6 +108,37 @@ public final class CircuitSession {
         trace.capture(view.resolve(state), ticks, "tick"); version++;
     }
 
+    // Validate the entire assignment in the same session lock as a poke.
+    // Never drive a displayed child instance or show an intermediate vector.
+    private void inputVector(Element request, CircuitState local) {
+        if (local != state) throw new SessionError("PARENT_INPUT", "Not the root instance");
+        if (running || !automatic) throw new SessionError("INPUT_NOT_OPERABLE", "Pause the clock and enable propagation");
+        Map<Component, Value> values = new LinkedHashMap<>();
+        NodeList pins = request.getElementsByTagName("pin");
+        for (int i = 0; i < pins.getLength(); ++i) {
+            Element item = (Element) pins.item(i);
+            Component pin = view.components.get(item.getAttribute("componentId"));
+            if (pin == null || !(pin.getFactory() instanceof Pin) ||
+                    !Pin.FACTORY.isInputPin(Instance.getInstanceFor(pin)))
+                throw new SessionError("INPUT_NOT_OPERABLE", "Not an input pin");
+            view.checkInput(pin);
+            String bit = item.getAttribute("bits");
+            if (pin.getAttributeSet().getValue(StdAttr.WIDTH).getWidth() != 1 ||
+                    (!bit.equals("0") && !bit.equals("1")) || values.containsKey(pin))
+                throw new SessionError("INPUT_FORMAT", "Expected one value per one-bit pin");
+            values.put(pin, bit.equals("1") ? Value.TRUE : Value.FALSE);
+        }
+        for (Component part : view.components.values()) {
+            if (part.getFactory() instanceof Pin && Pin.FACTORY.isInputPin(Instance.getInstanceFor(part))
+                    && !values.containsKey(part)) throw new SessionError("INPUT_FORMAT", "Missing input");
+        }
+        for (Map.Entry<Component, Value> entry : values.entrySet()) {
+            Pin.FACTORY.setValue(local.getInstanceState(entry.getKey()), entry.getValue());
+            local.markComponentAsDirty(entry.getKey());
+        }
+        settle();
+    }
+
     private void command(Element request) {
         String op = request.getTagName();
         if (op.equals("view")) { view.navigate(request, state, this::release); trace.clear(); memoryRequest = null; version++; return; }
@@ -131,6 +162,8 @@ public final class CircuitSession {
         } else if (op.equals("step")) {
             running = false; automatic = false;
             StudioPropagation.step(state); pending = StudioPropagation.pending(state);
+        } else if (op.equals("inputs")) {
+            inputVector(request, local);
         } else if (op.equals("poke")) {
             Component c = components.get(request.getAttribute("componentId"));
             if (c == null) throw new SessionError("INPUT_NOT_OPERABLE", "Unknown input");
@@ -184,7 +217,7 @@ public final class CircuitSession {
                 settle();
             }
         } else if (!op.equals("sample")) throw new IllegalArgumentException("Unknown command");
-        if (Arrays.asList("poke", "input", "step", "memory-write").contains(op))
+        if (Arrays.asList("poke", "input", "inputs", "step", "memory-write").contains(op))
             trace.capture(view.resolve(state), ticks, op);
         version++;
     }

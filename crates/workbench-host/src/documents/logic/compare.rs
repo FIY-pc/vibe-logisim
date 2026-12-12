@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 #[serde(rename_all = "camelCase")]
 pub struct LogicComparison {
     input_pins: Vec<String>,
+    input_components: Vec<String>,
     selected_rows: Vec<usize>,
     failures: Vec<usize>,
     reachable_rows: usize,
@@ -86,6 +87,12 @@ fn compare(
     let reachable_rows = selected_rows.iter().collect::<BTreeSet<_>>().len();
     Ok(LogicComparison {
         input_pins: board.read.inputs.clone(),
+        input_components: board
+            .read
+            .inputs
+            .iter()
+            .map(|name| board.pins[name].id.clone())
+            .collect(),
         selected_rows,
         failures,
         reachable_rows,

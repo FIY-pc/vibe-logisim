@@ -89,6 +89,52 @@ try {
     "Separate documents must retain identity",
   );
 
+  const input = first.circuits[0].components.find((c) => c.name === "Pin")!.id;
+  const replay = (
+    document: Document,
+    value: boolean,
+    extra: Record<string, unknown> = {},
+  ) =>
+    command<{ commandSequence: number }>({
+      op: "simulationInputs",
+      documentId: document.id,
+      revision: document.revision,
+      circuit: "main",
+      pins: { [input]: value },
+      ...extra,
+    });
+  await assert.rejects(replay(first, true, { pins: {} }));
+  await assert.rejects(replay(first, true, { revision: "old" }));
+  assert.equal(run.mirror().run, null);
+  const played = await replay(first, true);
+  await run.until(
+    (m) =>
+      m.run?.documentId === first.id &&
+      (m.frame?.commandSequence ?? -1) >= played.commandSequence,
+    "binary input replay",
+  );
+  assert.equal(run.bits(input), "1");
+  const active = run.mirror().run!;
+  await assert.rejects(replay(second, false), /另一电路/);
+  await assert.rejects(replay(first, false, { circuit: "bank" }), /另一电路/);
+  await assert.rejects(
+    replay(first, false, { pins: { [input]: false, missing: true } }),
+  );
+  assert.equal(run.bits(input), "1");
+  await run.settled((await replay(first, false)).commandSequence);
+  assert.equal(run.bits(input), "0");
+  assert(sameRun(active, run.mirror().run));
+  assert.equal(
+    (await command<Document>({ op: "read", id: first.id })).revision,
+    first.revision,
+  );
+  assert.equal(await readFile(firstPath, "utf8"), source);
+  await run.stop();
+  await run.ended();
+  console.log(
+    "PASS: atomic root inputs, stale and different target guards, no save or revision.",
+  );
+
   const main = await run.start(first, "main", 7.5);
   assert.equal(main.rootCircuit, "main");
   assert.equal(clock().automatic, true, "A run starts with propagation on");
@@ -98,6 +144,7 @@ try {
 
   await run.act({ kind: "toggle-propagation" });
   assert.equal(clock().automatic, false);
+  await assert.rejects(replay(first, true));
   assert.equal(clock().frequency, 7.5);
   await run.act({ kind: "toggle-propagation" });
   assert.equal(clock().automatic, true);
@@ -163,6 +210,7 @@ try {
     run.act({ kind: "button", componentId: id, value });
   await run.start(first, "main");
   await run.navigate([instances[0].id]);
+  await assert.rejects(replay(first, true), /父电路|父图|root instance/);
   assert.equal(buttonValue(), "0");
   await press();
   assert.equal(buttonValue(), "1");

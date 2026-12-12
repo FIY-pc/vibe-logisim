@@ -35,6 +35,16 @@ pub enum SimulationRequest {
         #[ts(optional)]
         frequency: Option<f64>,
     },
+    /// Explicitly replay one binary assignment at this root. Starts if idle.
+    SimulationInputs {
+        document_id: String,
+        revision: String,
+        circuit: String,
+        pins: BTreeMap<String, bool>,
+        #[serde(default)]
+        #[ts(optional)]
+        frequency: Option<f64>,
+    },
     /// Sends a command to the run. Returns `{commandSequence}`: a frame with
     /// at least that sequence shows its effect.
     SimulationCommand {
@@ -138,6 +148,7 @@ fn page_frame(
 impl SimulationRequest {
     pub(crate) const OPS: &[&str] = &[
         "simulationStart",
+        "simulationInputs",
         "simulationCommand",
         "simulationNavigate",
         "simulationStop",
@@ -153,6 +164,7 @@ impl SimulationRequest {
     pub(crate) fn meta(&self) -> Meta {
         match self {
             Self::SimulationStart { .. }
+            | Self::SimulationInputs { .. }
             | Self::SimulationCommand { .. }
             | Self::SimulationNavigate { .. } => Meta::new(Read).stage(Stage::Simulation),
             Self::SimulationStop => Meta::new(Read),
@@ -182,6 +194,20 @@ impl Host {
                 let (revision, view) = self.revision_view(&document_id, &revision).await?;
                 let document = RunDocument { revision, view };
                 value(self.simulation.start(document, &circuit, frequency).await?)
+            }
+            SimulationRequest::SimulationInputs {
+                document_id,
+                revision,
+                circuit,
+                pins,
+                frequency,
+            } => {
+                let (revision, view) = self.revision_view(&document_id, &revision).await?;
+                let sequence = self
+                    .simulation
+                    .set_inputs(RunDocument { revision, view }, &circuit, &pins, frequency)
+                    .await?;
+                value(json!({"commandSequence":sequence}))
             }
             SimulationRequest::SimulationCommand { command } => {
                 let sequence = self.simulation.command(command).await?;

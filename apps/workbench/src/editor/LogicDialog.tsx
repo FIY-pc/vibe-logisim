@@ -7,9 +7,10 @@ import {
   LockKeyhole,
   SlidersHorizontal,
 } from "lucide-react";
-import { useEditor, useSettings, useView } from "../app/hooks";
+import { useEditor, useSettings, useSimulation, useView } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 import { currentView } from "../app/view";
+import { live, ofView } from "../simulation/store";
 import { Button, TextArea, TextField } from "../design/ui";
 import type { EditResult } from "../generated/EditResult";
 import type { LogicComparison } from "../generated/LogicComparison";
@@ -85,7 +86,19 @@ function LogicDialog({
   onClose: (fields: LogicFields) => void;
 }) {
   const { stores, actions } = useWorkbench();
-  const { doc, circuit } = useView();
+  const view = useView();
+  const { doc, circuit } = view;
+  const replayHint = useSimulation((state) => {
+    if (view.instance.length) return "请先单独打开此电路";
+    if (!state.run) return "";
+    if (!ofView(state, view) || state.run.documentPath !== doc?.path)
+      return "请先停止其他仿真";
+    const frame = live(state, view)?.frame;
+    if (!frame) return "等待当前电路的仿真画面";
+    if (frame.clock.running) return "请先暂停时钟";
+    if (!frame.clock.automatic) return "请先开启自动传播";
+    return "";
+  });
   const keys = useSettings((s) => s.labels);
   const { id, revision, path } = target;
   const base = { id, revision, circuit: target.circuit };
@@ -106,8 +119,8 @@ function LogicDialog({
   }>();
   const checked = !!review || !!comparison;
   const [error, setError] = useState("");
-  const [pending, setPending] = useState<"preview" | "apply">();
-  const applying = pending === "apply";
+  const [pending, setPending] = useState<"preview" | "apply" | "replay">();
+  const applying = pending === "apply" || pending === "replay";
   const input = useRef<HTMLTextAreaElement>(null);
   const panel = useRef<HTMLElement>(null);
   const sequence = useRef(0);
@@ -285,6 +298,65 @@ function LogicDialog({
       setReview(undefined);
     }
   }
+  async function replay(row: number) {
+    if (!active || pending || replayHint || !comparison) return;
+    const { result } = comparison;
+    const { inputComponents, failures, outputs } = result;
+    if (!failures.includes(row) || !inputComponents.length) return;
+    const latest = currentView(stores);
+    if (
+      latest.scope !== view.scope ||
+      latest.doc?.path !== path ||
+      latest.doc?.revision !== revision ||
+      latest.instance.length
+    )
+      return;
+    const pins = Object.fromEntries(
+      inputComponents.map((component, i) => [
+        component,
+        !!((row >> (inputComponents.length - i - 1)) & 1),
+      ]),
+    );
+    setPending("replay");
+    setError("");
+    try {
+      const accepted = await actions.simulation.setInputs(latest, pins);
+      if (!accepted) {
+        setError(
+          stores.simulation.getState().error ||
+            "暂时无法仿真，请检查电路状态。",
+        );
+        return;
+      }
+      const current = currentView(stores);
+      if (
+        current.scope !== latest.scope ||
+        current.doc?.path !== path ||
+        current.doc?.revision !== revision
+      )
+        return;
+      const failed = outputs.filter(
+        (o) => o.expected[row] !== "x" && o.expected[row] !== o.actual[row],
+      );
+      const editor = stores.editor.getState();
+      editor.setPlace(null);
+      editor.setTool("select");
+      editor.setSelected({
+        scope: current.scope,
+        ids: failed.map((o) => o.component),
+      });
+      editor.requestFit();
+      const expected = failed
+        .map((o) => o.name + " 期望 " + o.expected[row])
+        .join("、");
+      stores.notices.getState().setNotice("已设置反例输入 · " + expected);
+      onClose({ ...fields, compare: true });
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setPending(undefined);
+    }
+  }
   function locate(id: string) {
     if (!active) return;
     const view = currentView(stores);
@@ -380,7 +452,7 @@ function LogicDialog({
             {feedback ? (
               <span role="alert">{feedback}</span>
             ) : comparing ? (
-              <span>只核对当前页，不改动电路、文件或正在运行的仿真</span>
+              <span>仅核对当前页。重现只改变仿真输入。</span>
             ) : review ? (
               <span>
                 {review.result.autoSave
@@ -676,7 +748,10 @@ function LogicDialog({
                 <LogicComparePanel
                   inputs={comparison.inputs}
                   comparison={comparison.result}
-                  locate={active ? locate : undefined}
+                  locate={active && !pending ? locate : undefined}
+                  replay={active && !pending ? replay : undefined}
+                  replayHint={replayHint}
+                  playing={pending === "replay"}
                 />
               ) : review ? (
                 <LogicPreviewPanel

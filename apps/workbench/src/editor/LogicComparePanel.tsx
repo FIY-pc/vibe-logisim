@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   LocateFixed,
+  Play,
 } from "lucide-react";
 import { Button, IconButton } from "../design/ui";
 import type { LogicComparison } from "../generated/LogicComparison";
@@ -15,10 +16,16 @@ export function LogicComparePanel({
   inputs,
   comparison,
   locate,
+  replay,
+  replayHint,
+  playing,
 }: {
   inputs: string[];
   comparison: LogicComparison;
   locate?: (id: string) => void;
+  replay?: (row: number) => void;
+  replayHint: string;
+  playing: boolean;
 }) {
   const { inputPins, selectedRows, failures, reachableRows, outputs } =
     comparison;
@@ -69,14 +76,14 @@ export function LogicComparePanel({
               <div className="logic-chips">
                 <IconButton
                   aria-label="上一个反例"
-                  disabled={!index}
+                  disabled={playing || !index}
                   onClick={() => setIndex(index - 1)}
                 >
                   <ChevronLeft />
                 </IconButton>
                 <IconButton
                   aria-label="下一个反例"
-                  disabled={index + 1 === failures.length}
+                  disabled={playing || index + 1 === failures.length}
                   onClick={() => setIndex(index + 1)}
                 >
                   <ChevronRight />
@@ -101,6 +108,21 @@ export function LogicComparePanel({
             </div>
           )}
           {signals.length > 0 && <span>已有信号　{signals.join("，")}</span>}
+          {inputPins.length > 0 && (
+            <div className="logic-row">
+              <Button
+                variant="soft"
+                disabled={!replay || !!replayHint}
+                onClick={() => replay?.(row)}
+              >
+                <Play size={14} aria-hidden />
+                {playing ? "正在设置输入…" : "在画布上重现"}
+              </Button>
+              <span className="logic-note">
+                {replayHint || "将这一组值送入仿真"}
+              </span>
+            </div>
+          )}
         </section>
       )}
       <div className="logic-table-scroll">
