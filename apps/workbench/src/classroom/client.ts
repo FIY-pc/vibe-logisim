@@ -58,7 +58,7 @@ export async function classroomRequest<T>(
   } catch (e) {
     if (signal?.aborted) throw e;
     throw new Error(
-      `无法连接课堂服务 ${server}，请检查服务地址和网络${new URL(server).hostname === "lovej.site" ? "。线上地址应为 https://lovej.site/vibe-classroom（不加端口）" : "，确认端口及 HTTPS 证书有效"}`,
+      `无法连接课堂服务 ${server}，请检查服务地址、端口和网络。使用 HTTPS 时请确认证书有效。`,
     );
   }
   const result = await response.json().catch(() => {

@@ -1,9 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
-import { existsSync } from "node:fs";
-import path from "node:path";
 import { nativeGrader } from "../src/native-grader.mts";
+const fullAdder = new URL("./fixtures/full-adder.circ", import.meta.url);
 const classPath = process.env.CLASSROOM_TEST_GRADER_CP;
 test(
   "annotations and custom appearance preserve full-adder grading without allowing external visual content",
@@ -13,10 +12,7 @@ test(
       java: process.env.CLASSROOM_TEST_GRADER_JAVA || "java",
       classPath: classPath!,
     });
-    const source = await fs.readFile(
-      "packages/showcase/public/assets/full-adder.circ",
-      "utf8",
-    );
+    const source = await fs.readFile(fullAdder, "utf8");
     const tests = Array.from({ length: 8 }, (_, n) => {
       const A = n >> 2,
         B = (n >> 1) & 1,
@@ -92,10 +88,7 @@ test(
       java: process.env.CLASSROOM_TEST_GRADER_JAVA || "java",
       classPath: classPath!,
     });
-    const xml = await fs.readFile(
-      "packages/showcase/public/assets/full-adder.circ",
-      "utf8",
-    );
+    const xml = await fs.readFile(fullAdder, "utf8");
     const tests = Array.from({ length: 8 }, (_, n) => {
       const b = n.toString(2).padStart(3, "0").split("").map(Number),
         sum = b.reduce((a, b) => a + b, 0);

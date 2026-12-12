@@ -36,7 +36,7 @@ tmp/
 *.tsbuildinfo
 /.workbench-state/
 /.workbench-cache/
-/.classroom-data/
+/.*-data/
 *.sqlite-wal
 *.sqlite-shm
 *.ai-key
@@ -44,9 +44,6 @@ tmp/
 # bun writes its own lock file; package-lock.json is the one in use
 bun.lock
 bun.lockb
-
-# Product showcase private state
-/.showcase-data/
 
 # Local course presentations and rehearsal media
 /reports/
