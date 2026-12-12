@@ -68,9 +68,12 @@ export async function synthesizeLogic(
   context: ToolContext,
   args: Record<string, any>,
 ) {
-  const { action, inputs, outputs, twoInputOnly, previewId } = args;
+  const { action, inputs, outputs, twoInputOnly, nandOnly, previewId } = args;
   const draft =
-    inputs !== undefined || outputs !== undefined || twoInputOnly !== undefined;
+    inputs !== undefined ||
+    outputs !== undefined ||
+    twoInputOnly !== undefined ||
+    nandOnly !== undefined;
   const valid =
     (action === "read" && !draft && previewId === undefined) ||
     (action === "preview" &&
@@ -100,13 +103,20 @@ export async function synthesizeLogic(
     const preview = await context.host.call<LogicPreview>({
       op: "logicPreview",
       ...base,
-      draft: { inputs, outputs, twoInputOnly: twoInputOnly ?? false },
+      draft: {
+        inputs,
+        outputs,
+        twoInputOnly: twoInputOnly ?? false,
+        nandOnly: nandOnly ?? false,
+      },
     });
     return {
       ...identity,
       previewId: preview.previewId,
       autoSave: preview.autoSave,
       inputs,
+      twoInputOnly: twoInputOnly ?? false,
+      nandOnly: nandOnly ?? false,
       functions: preview.functions,
       check: preview.check,
       added: {

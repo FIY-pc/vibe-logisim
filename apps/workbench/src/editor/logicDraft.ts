@@ -1,7 +1,8 @@
 import type { LogicDraft } from "../generated/LogicDraft";
 import type { LogicOutput } from "../generated/LogicOutput";
 
-export interface LogicFields {
+import type { GateOptions } from "../shared/settings";
+export interface LogicFields extends GateOptions {
   mode: "expression" | "table";
   text: string;
   inputs: string;
@@ -9,7 +10,6 @@ export interface LogicFields {
   // Columns belong to a particular input order, even when the number of
   // variables stays the same. Switching back restores that column.
   columns: Record<string, string>;
-  twoInputOnly: boolean;
 }
 
 export const emptyLogic: LogicFields = {
@@ -19,6 +19,7 @@ export const emptyLogic: LogicFields = {
   outputs: "",
   columns: {},
   twoInputOnly: false,
+  nandOnly: false,
 };
 export const halfAdder = "S = A ^ B\nC = A & B";
 
@@ -45,15 +46,21 @@ export function tableDraft(fields: LogicFields): LogicDraft {
       fields.columns[columnKey(inputs, name)] ??
       "x".repeat(2 ** Math.min(inputs.length, 10)),
   }));
-  return { inputs, outputs, twoInputOnly: fields.twoInputOnly };
+  return {
+    inputs,
+    outputs,
+    twoInputOnly: fields.twoInputOnly,
+    nandOnly: fields.nandOnly,
+  };
 }
 
 // Only split assignments and collect variable names. The same upstream
 // expression parser and synthesis limits apply to the editor and the tools.
-export function expressionDraft(
-  text: string,
-  twoInputOnly: boolean,
-): LogicDraft {
+export function expressionDraft({
+  text,
+  twoInputOnly,
+  nandOnly,
+}: LogicFields): LogicDraft {
   const inputs = new Set<string>(),
     outputs: LogicOutput[] = [];
   for (const [index, raw] of text.split(/\r?\n/).entries()) {
@@ -71,5 +78,5 @@ export function expressionDraft(
     outputs.push({ name, expression });
   }
   if (!outputs.length) throw new Error("请先填写一个输出表达式。");
-  return { inputs: [...inputs], outputs, twoInputOnly };
+  return { inputs: [...inputs], outputs, twoInputOnly, nandOnly };
 }

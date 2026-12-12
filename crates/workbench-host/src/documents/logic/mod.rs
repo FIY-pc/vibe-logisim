@@ -192,7 +192,7 @@ impl Host {
                 .await
                 .map_err(|_| invalid("未能完成综合，请简化表达式后重试。"))??;
         board.check(&draft)?;
-        let mut plan = layout::plan(&board, &built.circuit)?;
+        let mut plan = layout::plan(&board, &built.circuit, draft.nand_only)?;
         plan.edits = self
             .resolve_batch(id, revision, circuit, plan.edits)
             .await?;

@@ -18,9 +18,6 @@ pub(super) struct Plan {
 fn point(x: i32, y: i32) -> Point {
     Point { x, y }
 }
-fn native(p: Site) -> Point {
-    point(p.x, p.y)
-}
 impl Plan {
     fn join(&mut self, a: Point, b: Point) {
         self.links.push((a, b));
@@ -305,32 +302,74 @@ fn tap(
     }))
 }
 
-pub(super) fn plan(board: &Board, circuit: &Circuit) -> Result<Plan> {
-    let mut plan = Plan::default();
-    let net = drivers(circuit)?;
-    if board.read.blank {
-        for part in &circuit.components {
-            plan.part(board, part, native(part.position))?;
-            for p in part
-                .ports()
-                .into_iter()
-                .skip(if part.kind == Kind::Pin && part.output {
-                    0
-                } else {
-                    1
-                })
-            {
-                plan.links
-                    .push((native(source(&net, p)?.position), native(p)));
+/// Preserve the synthesizer's fanout, including tied NAND inputs and shared
+/// nodes in XOR. On an existing sheet the rails terminate in named tunnels
+/// attached to the original pins. Nothing is inferred from old crossings.
+fn draw_block(
+    board: &Board,
+    circuit: &Circuit,
+    net: &BTreeMap<Site, &Component>,
+    plan: &mut Plan,
+    busy: &mut Vec<Rect>,
+) -> Result<()> {
+    let mut offset = point(0, 0);
+    if !board.read.blank {
+        for pin in circuit.components.iter().filter(|p| p.kind == Kind::Pin) {
+            if pin.output {
+                if board.tunnels.contains_key(&pin.label) {
+                    return Err(invalid("目标名称已有同名隧道，请检查接线。"));
+                }
+                tap(board, plan, busy, &pin.label, true)?;
+            } else {
+                offset.x = offset.x.max((label_width(&pin.label) + 9) / 10 * 10);
             }
         }
-        for w in &circuit.wires {
-            plan.edits.push(Edit::Wire {
-                points: vec![native(w.a), native(w.b)],
-            });
-        }
-        return Ok(plan);
+        offset.y = (busy.iter().map(|b| b.3).max().unwrap_or(0).max(0) + 9) / 10 * 10;
     }
+    let native = |p: Site| point(p.x + offset.x, p.y + offset.y);
+    for part in &circuit.components {
+        let at = native(part.position);
+        if part.kind == Kind::Pin && !board.read.blank {
+            if !part.output
+                && !circuit
+                    .wires
+                    .iter()
+                    .any(|w| w.a == part.position || w.b == part.position)
+            {
+                continue; // A free truth-table dimension may disappear during minimisation.
+            }
+            plan.tunnel(
+                board,
+                &part.label,
+                at,
+                if part.output { "west" } else { "east" },
+            );
+            let end = board
+                .tunnels
+                .get(&part.label)
+                .or_else(|| board.pins.get(&part.label))
+                .ok_or_else(|| invalid("连接端已改变，请重新预览。"))?;
+            plan.links.push((end.at, at));
+        } else {
+            plan.part(board, part, at)?;
+        }
+        let skip_driver = usize::from(part.kind != Kind::Pin || !part.output);
+        for port in part.ports().into_iter().skip(skip_driver) {
+            plan.links
+                .push((native(source(net, port)?.position), native(port)));
+        }
+    }
+    for w in &circuit.wires {
+        plan.edits.push(Edit::Wire {
+            points: vec![native(w.a), native(w.b)],
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn plan(board: &Board, circuit: &Circuit, nand_only: bool) -> Result<Plan> {
+    let mut plan = Plan::default();
+    let net = drivers(circuit)?;
     let mut busy: Vec<_> = board
         .scene
         .components
@@ -338,6 +377,10 @@ pub(super) fn plan(board: &Board, circuit: &Circuit) -> Result<Plan> {
         .map(|c| Rect::bounds(&c.bounds))
         .chain(board.scene.wires.iter().map(|w| Rect::line(w.from, w.to)))
         .collect();
+    if board.read.blank {
+        draw_block(board, circuit, &net, &mut plan, &mut busy)?;
+        return Ok(plan);
+    }
     let mut used = BTreeSet::new();
     for wire in &circuit.wires {
         let part = source(&net, wire.a)?;
@@ -347,6 +390,10 @@ pub(super) fn plan(board: &Board, circuit: &Circuit) -> Result<Plan> {
         {
             tap(board, &mut plan, &mut busy, &part.label, false)?;
         }
+    }
+    if nand_only {
+        draw_block(board, circuit, &net, &mut plan, &mut busy)?;
+        return Ok(plan);
     }
     let mut budget = 512;
     let outputs: Vec<_> = circuit

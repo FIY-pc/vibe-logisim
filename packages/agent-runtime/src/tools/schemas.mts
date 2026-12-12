@@ -214,7 +214,14 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
           8,
           "Preview only. Supply exactly one expression or column per output.",
         ),
-        twoInputOnly: bool,
+        twoInputOnly: {
+          ...bool,
+          description: "Preview only. Limit multi-input gates to two inputs.",
+        },
+        nandOnly: {
+          ...bool,
+          description: "Preview only. Use NAND for all logic gates.",
+        },
         previewId: str(
           "Apply only. Use the previewId from the reviewed candidate.",
         ),

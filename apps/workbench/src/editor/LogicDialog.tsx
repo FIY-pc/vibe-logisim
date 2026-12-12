@@ -5,6 +5,7 @@ import {
   CircuitBoard,
   LoaderCircle,
   LockKeyhole,
+  SlidersHorizontal,
 } from "lucide-react";
 import { useEditor, useSettings, useView } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
@@ -14,7 +15,13 @@ import type { EditResult } from "../generated/EditResult";
 import type { LogicDraft } from "../generated/LogicDraft";
 import type { LogicPreview } from "../generated/LogicPreview";
 import type { LogicRead } from "../generated/LogicRead";
-import { Checkbox } from "../shared/Checkbox";
+import { standardGates, type GateOptions } from "../shared/settings";
+import {
+  Menu,
+  MenuCheckboxItem,
+  MenuItem,
+  MenuSeparator,
+} from "../shared/Menu";
 import { DialogBody, DialogFrame } from "../shared/Dialog";
 import { command, desktop } from "../shared/transport";
 import { bindingLabel } from "../shared/shortcuts";
@@ -38,6 +45,7 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function LogicDialogRegion() {
   const target = useEditor((s) => s.logicTarget);
+  const gates = useSettings((s) => s.gates);
   const { stores } = useWorkbench();
   const [last, setLast] = useState<{
     target: LogicTarget;
@@ -53,7 +61,7 @@ export function LogicDialogRegion() {
   return (
     <LogicDialog
       target={target}
-      initial={resume ? last.fields : emptyLogic}
+      initial={resume ? last.fields : { ...emptyLogic, ...gates }}
       onClose={(fields) => {
         setLast({ target, fields });
         stores.editor.getState().setLogicTarget(null);
@@ -85,6 +93,7 @@ function LogicDialog({
   const [picture, setPicture] = useState("");
   const [pictureFailed, setPictureFailed] = useState(false);
   const [fields, setFields] = useState(initial);
+  const defaults = useSettings((s) => s.gates);
   const [review, setReview] = useState<Review>();
   const [error, setError] = useState("");
   const [pending, setPending] = useState<"preview" | "apply">();
@@ -142,6 +151,14 @@ function LogicDialog({
     setError("");
     setFields((old) => ({ ...old, ...patch }));
   }
+  function remember(gates: GateOptions) {
+    try {
+      stores.settings.getState().saveGates(gates);
+      setError("");
+    } catch {
+      setError("未能保存默认选项。本次生成仍可使用当前选项。");
+    }
+  }
   function insert(token: string, output = false) {
     if (table) {
       change(
@@ -177,9 +194,7 @@ function LogicDialog({
     setError("");
     setReview(undefined);
     try {
-      const draft = table
-        ? tableDraft(fields)
-        : expressionDraft(fields.text, fields.twoInputOnly);
+      const draft = table ? tableDraft(fields) : expressionDraft(fields);
       setPending("preview");
       const result = await command<LogicPreview>({
         op: "logicPreview",
@@ -233,7 +248,7 @@ function LogicDialog({
           result.saveError ||
             result.referenceWarning ||
             result.historyWarning ||
-            `已生成 ${review.result.functions.map((f) => f.name).join("、")} · ${result.change.dirty ? "待保存" : "已保存"} · ${keys.undo} 撤销本次生成`,
+            `已生成 ${review.result.functions.map((f) => f.name).join("、")} · ${keys.undo} 撤销本次生成`,
         );
       onClose(fields);
     } catch (e) {
@@ -414,14 +429,62 @@ function LogicDialog({
                         真值表
                       </SegmentedControl.Item>
                     </SegmentedControl.Root>
-                    {sheet.blank && !table && !fields.text.trim() && (
-                      <Button
-                        variant="ghost"
-                        onClick={() => change({ text: halfAdder })}
+                    <Menu
+                      label="生成选项"
+                      title="设置门类型和输入数"
+                      disabled={applying}
+                      trigger={
+                        <>
+                          <SlidersHorizontal size={15} />
+                          {fields.nandOnly
+                            ? fields.twoInputOnly
+                              ? "二输入与非门"
+                              : "仅与非门"
+                            : fields.twoInputOnly
+                              ? "二输入门"
+                              : "标准门"}
+                        </>
+                      }
+                    >
+                      <MenuCheckboxItem
+                        checked={fields.nandOnly}
+                        onCheckedChange={(value) => change({ nandOnly: value })}
                       >
-                        填入半加器示例
-                      </Button>
-                    )}
+                        只用与非门 (NAND)
+                      </MenuCheckboxItem>
+                      <MenuCheckboxItem
+                        checked={fields.twoInputOnly}
+                        onCheckedChange={(value) =>
+                          change({ twoInputOnly: value })
+                        }
+                      >
+                        多输入逻辑只用二输入门
+                      </MenuCheckboxItem>
+                      <MenuSeparator />
+                      <MenuItem
+                        disabled={
+                          defaults.twoInputOnly === fields.twoInputOnly &&
+                          defaults.nandOnly === fields.nandOnly
+                        }
+                        onSelect={() => remember(fields)}
+                      >
+                        将当前门设置为默认
+                      </MenuItem>
+                      <MenuItem
+                        disabled={
+                          !fields.nandOnly &&
+                          !fields.twoInputOnly &&
+                          !defaults.twoInputOnly &&
+                          !defaults.nandOnly
+                        }
+                        onSelect={() => {
+                          change(standardGates);
+                          remember(standardGates);
+                        }}
+                      >
+                        恢复标准门并清除默认设置
+                      </MenuItem>
+                    </Menu>
                   </div>
                   {table ? (
                     <>
@@ -501,16 +564,6 @@ function LogicDialog({
                       {chips("输入引脚", sheet.inputs)}
                     </>
                   )}
-                  <label className="logic-option">
-                    <Checkbox
-                      checked={fields.twoInputOnly}
-                      disabled={applying}
-                      onCheckedChange={(value) =>
-                        change({ twoInputOnly: value })
-                      }
-                    />
-                    多输入逻辑只用二输入门
-                  </label>
                 </>
               ) : (
                 <div>
@@ -565,6 +618,17 @@ function LogicDialog({
                     <>
                       <strong>从表达式生成门和导线</strong>
                       <span>预览时会验证每组输入，应用后可继续编辑。</span>
+                      {!fields.text.trim() && (
+                        <Button
+                          variant="soft"
+                          onClick={() => {
+                            change({ text: halfAdder });
+                            input.current?.focus();
+                          }}
+                        >
+                          填入半加器示例
+                        </Button>
+                      )}
                     </>
                   ) : pictureFailed ? (
                     "未能读取原图，可通过预览重试。"

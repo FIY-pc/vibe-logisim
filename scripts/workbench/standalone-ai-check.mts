@@ -43,6 +43,8 @@ const model = await startScriptedModel(({ question, calls, request }) => {
           assert.deepEqual(result.outputs, ["Sum", "Carry"]);
           return step("preview", {
             inputs: ["A", "B"],
+            twoInputOnly: true,
+            nandOnly: true,
             outputs: [
               { name: "Sum", expression: "A ^ B" },
               { name: "Carry", column: "0001" },
@@ -52,6 +54,8 @@ const model = await startScriptedModel(({ question, calls, request }) => {
           assert.equal(result.revision, calls[0].result.revision);
           assert.equal(result.autoSave, false);
           assert.equal(result.check.rows, 4);
+          assert.equal(result.nandOnly, true);
+          assert.equal(result.twoInputOnly, true);
           assert.deepEqual(result.check.preserved, ["Copy"]);
           assert.deepEqual(
             result.functions.map((f: any) => f.column),
@@ -314,6 +318,15 @@ try {
   assert(done.dirty);
   assert.equal(await readFile(logic, "utf8"), before);
   assert.notEqual(done.revision, src.revision);
+  const gates = done.circuits[0].components.filter((c: any) =>
+    c.name.endsWith(" Gate"),
+  );
+  assert.equal(gates.length, 6);
+  assert(
+    gates.every(
+      (g: any) => g.name === "NAND Gate" && g.attributes.inputs === "2",
+    ),
+  );
   const undo = await command({
     op: "undo",
     id: src.id,

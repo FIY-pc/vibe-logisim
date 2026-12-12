@@ -4,7 +4,7 @@ use super::invalid;
 use crate::Result;
 use logisim_core::{
     Circuit,
-    generation::{Analysis, Cell, GenerationOptions, Minimizer},
+    generation::{Analysis, Cell, GateBasis, GenerationOptions, Minimizer},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -16,6 +16,8 @@ pub struct LogicDraft {
     pub outputs: Vec<LogicOutput>,
     #[serde(default)]
     pub two_input_only: bool,
+    #[serde(default)]
+    pub nand_only: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, ts_rs::TS)]
@@ -140,7 +142,11 @@ pub(super) fn build(draft: &LogicDraft) -> Result<Synthesis> {
     }
     let options = GenerationOptions {
         two_input_only: draft.two_input_only,
-        ..Default::default()
+        basis: if draft.nand_only {
+            GateBasis::Nand
+        } else {
+            GateBasis::Standard
+        },
     };
     let (circuit, resolved) = Minimizer::default()
         .generate_with_expressions(&analysis, options, || false)
