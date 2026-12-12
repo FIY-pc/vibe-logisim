@@ -263,11 +263,75 @@ fn tap(
             return Ok(tip);
         }
     }
+    if !output && let Some(tip) = side_tap(board, plan, busy, name, pin) {
+        return Ok(tip);
+    }
     Err(invalid(if output {
         format!("请给空输出「{name}」旁留出放置隧道的空间，或分批生成。")
     } else {
         format!("请给信号「{name}」旁留出放置隧道的空间，或先手动接上同名隧道。")
     }))
+}
+
+/// A driven pin can have its only axial exit occupied by a retained
+/// wire. Leave *at the terminal* and turn into the gap between rows.
+/// Never split or route over the old conductor to take this branch.
+fn side_tap(
+    board: &Board,
+    plan: &mut Plan,
+    busy: &mut Vec<Rect>,
+    name: &str,
+    pin: &super::binding::Terminal,
+) -> Option<Point> {
+    let dx = match pin.facing.as_str() {
+        "west" => 1,
+        "east" => -1,
+        _ => return None,
+    };
+    let at = pin.at;
+    let parts = &board.scene.components;
+    let own = parts.iter().position(|c| c.id == pin.id)?;
+    let body = Rect::bounds(&parts[own].bounds);
+    if at.x != body.0 && at.x != body.2 {
+        return None;
+    }
+    // The initial obstacles in plan() are bodies, then pin labels.
+    // Only a wire may enter the two pixels of vertical rendering bleed
+    // outside the font box (ExactRuntimeObserver.pinLabelBounds).
+    let labels =
+        parts.len()..parts.len() + parts.iter().filter(|c| c.label_bounds.is_some()).count();
+    let width = label_width(name);
+    for dy in [20, -20, 30, -30, 40, -40, 50, -50, 60, -60] {
+        let bend = point(at.x, at.y + dy);
+        let stem = Rect::line(point(at.x, at.y + dy.signum() * 3), bend);
+        for length in (30..=180).step_by(10) {
+            let tip = point(at.x + dx * length, bend.y);
+            let far = tip.x + dx * width;
+            let area = Rect(tip.x.min(far), tip.y - 12, tip.x.max(far), tip.y + 12);
+            if area.0 < 0 || area.1 < 0 {
+                continue;
+            }
+            let lead = Rect::line(bend, tip);
+            if busy.iter().enumerate().any(|(i, &r)| {
+                let obstacle = if labels.contains(&i) {
+                    Rect(r.0, r.1 + 2, r.2, r.3 - 2)
+                } else {
+                    r
+                };
+                area.hits(r) || lead.hits(obstacle) || (i != own && stem.hits(obstacle))
+            }) {
+                continue;
+            }
+            plan.tunnel(board, name, tip, if dx > 0 { "west" } else { "east" });
+            plan.links.push((at, tip));
+            plan.edits.push(Edit::Wire {
+                points: vec![at, bend, tip],
+            });
+            busy.extend([area, stem, lead]);
+            return Some(tip);
+        }
+    }
+    None
 }
 
 fn attach(

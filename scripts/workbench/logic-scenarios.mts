@@ -439,6 +439,71 @@ export async function verifyLogic(post: (request: any) => Promise<any>) {
     await board.unchanged();
   }
 
+  // Each retained wire already occupies the facing side of an output.
+  // An elbow below the pin fits between rows, without crossing the next
+  // label or splitting the conductor. Reject when the text closes the gap.
+  for (const pitch of [50, 40]) {
+    const invert = (input: string, output: string, y: number) =>
+      pin(input, 100, y) +
+      wire("100," + y, "220," + y) +
+      `<comp name="NOT Gate" lib="1" loc="(250,${y})"><a name="size" val="30"/></comp>` +
+      wire("250," + y, "280," + y) +
+      pin(output, 280, y, true);
+    const board = await load(
+      "inverter-bank-" + pitch,
+      project(
+        sheet(
+          "main",
+          invert("A", "Left", 100) +
+            invert("B", "Right", 100 + pitch) +
+            pin("Unused", 280, 100 + 2 * pitch, true) +
+            pin("Parity", 610, 340, true),
+        ),
+      ),
+    );
+    const draft = {
+      inputs: ["Left", "Right"],
+      outputs: [{ name: "Parity", expression: "Left ^ Right" }],
+    };
+    if (pitch === 40) {
+      await assert.rejects(
+        board.call("logicPreview", { draft }),
+        /放置隧道的空间/,
+      );
+      await board.unchanged();
+      continue;
+    }
+    const review = await board.call("logicPreview", { draft });
+    assert.deepEqual(review.check.preserved, ["Left", "Right"]);
+    const { revision } = await board.call("logicApply", {
+      preview_id: review.previewId,
+    });
+    const { focus } = await board.call("observe", { revision });
+    assertClearLabels(focus);
+    for (const y of [100, 150]) {
+      assert(
+        focus.wires.some(
+          ({ from, to }: any) =>
+            from.x === 250 && to.x === 280 && from.y === y && to.y === y,
+        ),
+      );
+    }
+    const result = await board.call("simulate", {
+      revision,
+      vectors: [0, 1, 2, 3].map((row) => {
+        const A = row >> 1,
+          B = row & 1;
+        return {
+          inputs: { A, B },
+          expected: { Left: 1 - A, Right: 1 - B, Parity: A ^ B },
+        };
+      }),
+    });
+    assert.equal(result.passed, 4);
+    await board.call("undo", { revision });
+    await board.unchanged();
+  }
+
   // Both ends of a retained wire are candidates, but neither the
   // conductor nor the text above the source may be cut to add a tap.
   const simple = await load(
