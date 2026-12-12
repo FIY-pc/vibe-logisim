@@ -51,6 +51,16 @@ pub(super) fn valid_name(name: &str) -> bool {
         && chars.all(|c| c.is_alphanumeric() || c == '_')
 }
 
+pub(super) fn check_name(name: &str) -> Result<()> {
+    if valid_name(name) {
+        Ok(())
+    } else {
+        Err(invalid(format!(
+            "请修改名称「{name}」。须以字母或汉字开头，只含字母、汉字、数字和下划线，最多 32 个字符。"
+        )))
+    }
+}
+
 pub(super) fn build(draft: &LogicDraft) -> Result<Synthesis> {
     // The native independent check can drive at most 1024 combinations.
     if draft.inputs.len() > 10 || !(1..=8).contains(&draft.outputs.len()) {
@@ -63,11 +73,7 @@ pub(super) fn build(draft: &LogicDraft) -> Result<Synthesis> {
         .iter()
         .chain(draft.outputs.iter().map(|o| &o.name))
     {
-        if !valid_name(name) {
-            return Err(invalid(format!(
-                "名称「{name}」须以字母或汉字开头，只含字母、汉字、数字和下划线，最多 32 个字符。"
-            )));
-        }
+        check_name(name)?;
         if !names.insert(name) {
             return Err(invalid(format!(
                 "名称「{name}」重复了。请为每个输入和输出使用不同名称。"

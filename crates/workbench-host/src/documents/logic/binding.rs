@@ -1,6 +1,9 @@
 //! Bind labels to the actual one-bit nets of this revision. A tunnel and an
 //! input pin with the same name are one choice only if Logisim agrees.
-use super::{LogicDraft, invalid, spec::valid_name};
+use super::{
+    LogicDraft, invalid,
+    spec::{check_name, valid_name},
+};
 use crate::{
     Result,
     documents::interfaces::routing::{self, Scene, on, point},
@@ -226,6 +229,11 @@ impl Board {
             return Err(invalid(
                 "逐行验证支持最多 10 个单比特输入、64 个引脚和 1500 个元件。请选较小的组合模块。",
             ));
+        }
+        // These labels can be inserted into an expression or a delimited
+        // table header. Never offer a label that parses as other terminals.
+        for name in read.inputs.iter().chain(&read.outputs) {
+            check_name(name)?;
         }
         for name in wide_tunnels {
             if pins.contains_key(&name) || tunnels.contains_key(&name) {

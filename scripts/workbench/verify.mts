@@ -9,6 +9,7 @@ import { once } from "node:events";
 import { eventStream } from "./event-stream.mts";
 import { verifySimulation } from "./simulation-scenarios.mts";
 import { verifyEditing } from "./editing-scenarios.mts";
+import { verifyLogic } from "./logic-scenarios.mts";
 import { verifySimulationPaint } from "./paint-scenarios.mts";
 import { sameRun, simulationClient } from "./simulation-client.mts";
 import { agentScript, verifyAgentTurn } from "./agent-scenarios.mts";
@@ -455,6 +456,7 @@ try {
   await verifyAgentTurn(command, stream!, state);
   await verifyAtomicConnect(post);
   await verifyToolDiscovery(post);
+  await verifyLogic(post);
   console.log(
     "Verified: native placement and property rejection; NOT simulation; isolated vector comparisons and tick traces; transient stimuli; recovery and undo; folder auto-save and external explicit save; Save As identity; external reload and undo; guarded close and simulation cleanup; a scripted AI turn's edit, folder checkpoint and undo; a turn that rewrites the open file reads it again.",
   );

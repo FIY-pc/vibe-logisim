@@ -182,7 +182,11 @@ function LogicDialog({
     const prefix = output
       ? before + (before ? "\n" : "") + token + " = "
       : before + (join ? " & " : "") + token;
-    change({ text: prefix + after });
+    const following =
+      /^\p{L}/u.test(token) && /^[ \t]*[\p{L}\p{N}_(]/u.test(after)
+        ? " & " + after
+        : after;
+    change({ text: prefix + following });
     field.focus();
     requestAnimationFrame(() =>
       field.setSelectionRange(prefix.length, prefix.length),
