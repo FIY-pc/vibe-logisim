@@ -11,7 +11,7 @@ use crate::{
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use vibe_circuit_document::{Document, Point};
+use vibe_circuit_document::{Document, Edit, Point};
 
 #[derive(Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
@@ -38,6 +38,7 @@ pub(super) struct Board {
     pub scene: Scene,
     pub pins: BTreeMap<String, Terminal>,
     pub tunnels: BTreeMap<String, Terminal>,
+    obscured: BTreeMap<String, Point>,
     pub gates: String,
     pub wiring: String,
 }
@@ -73,6 +74,23 @@ pub(super) fn scene(doc: &Document, circuit: &str, obs: &Value) -> Result<Scene>
         ));
     }
     Ok(scene)
+}
+
+// Some labels that Logisim treats as different nets have identical
+// drawings. Compare a display-only key, never use it for electrical joins.
+fn visible_name(name: &str) -> Option<String> {
+    let plain: String = name
+        .chars()
+        .filter(|c| {
+            !matches!(c,
+                '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{180e}' |
+                '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' |
+                '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+            )
+        })
+        .collect();
+    let trimmed = plain.trim();
+    (trimmed != name && valid_name(trimmed)).then(|| trimmed.to_owned())
 }
 
 impl Board {
@@ -128,6 +146,7 @@ impl Board {
         let mut pins = BTreeMap::new();
         let mut tunnels = BTreeMap::new();
         let mut wide_tunnels = BTreeSet::new();
+        let mut obscured = BTreeMap::new();
         let mut drivers = BTreeMap::new();
         let mut contacts = BTreeMap::new();
         for c in &scene.components {
@@ -202,6 +221,9 @@ impl Board {
                     )));
                 }
                 continue;
+            }
+            if let Some(key) = visible_name(&name) {
+                obscured.entry(key).or_insert(c.location);
             }
             let end = c
                 .ends
@@ -309,10 +331,31 @@ impl Board {
             scene,
             pins,
             tunnels,
+            obscured,
             gates,
             wiring,
         })
     }
+    /// Only a new tunnel with an ambiguous label requires a rename.
+    /// Checking the original circuit or editing another net is still safe.
+    pub fn check_labels(&self, edits: &[Edit]) -> Result<()> {
+        for edit in edits {
+            if let Edit::Place {
+                name, attributes, ..
+            } = edit
+                && name == "Tunnel"
+                && let Some(label) = attributes.get("label")
+                && let Some(at) = self.obscured.get(label)
+            {
+                return Err(invalid(format!(
+                    "({},{}) 的旧标签含空白或不可见字符，和新增隧道「{label}」看起来相同。请先确认这两条信号并改名。",
+                    at.x, at.y
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub fn check_inputs(&self, draft: &LogicDraft) -> Result<()> {
         for name in &draft.inputs {
             if !self.read.inputs.contains(name) && !self.read.signals.contains(name) {

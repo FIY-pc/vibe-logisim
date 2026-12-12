@@ -331,6 +331,30 @@ fn attach(
     None
 }
 
+/// On an empty sheet the generator puts input and output pins in two
+/// outer columns. Extend their straight leads if half a label would reach
+/// a vertical rail or gate. Moving the whole block would not fix this.
+fn pin_gutter(circuit: &Circuit, output: bool) -> Option<(i32, i32)> {
+    let pins = || {
+        circuit
+            .components
+            .iter()
+            .filter(|c| c.kind == Kind::Pin && c.output == output)
+    };
+    let edge = pins().next()?.position.x;
+    let width = pins().map(|c| label_width(&c.label)).max()?;
+    let gap = circuit
+        .wires
+        .iter()
+        .flat_map(|w| [w.a.x, w.b.x])
+        .chain(circuit.components.iter().map(|c| c.position.x))
+        .map(|x| if output { edge - x } else { x - edge })
+        .filter(|&distance| distance > 0)
+        .min()?;
+    let extra = ((width / 2 + 32 - gap).max(0) + 9) / 10 * 10;
+    Some((edge, extra))
+}
+
 /// Preserve the synthesizer's fanout, including tied NAND inputs and shared
 /// nodes in XOR. On an existing sheet the rails terminate in named tunnels
 /// attached to the original pins. Nothing is inferred from old crossings.
@@ -343,9 +367,20 @@ fn draw_block(
     shared: &BTreeSet<String>,
 ) -> Result<()> {
     let mut offset = point(0, 0);
+    let mut input_gap = None;
+    let mut output_gap = None;
     if board.read.blank {
+        input_gap = pin_gutter(circuit, false);
+        output_gap = pin_gutter(circuit, true);
         let width = shared.iter().map(|n| label_width(n)).max().unwrap_or(0);
-        offset.x = ((width - 60).max(0) + 9) / 10 * 10;
+        let input_label = circuit
+            .components
+            .iter()
+            .filter(|p| p.kind == Kind::Pin && !p.output)
+            .map(|p| label_width(&p.label) / 2 + 16)
+            .max()
+            .unwrap_or(0);
+        offset.x = ((width.max(input_label) - 60).max(0) + 9) / 10 * 10;
     } else {
         for pin in circuit.components.iter().filter(|p| p.kind == Kind::Pin) {
             if pin.output {
@@ -359,7 +394,20 @@ fn draw_block(
         }
         offset.y = (busy.iter().map(|b| b.3).max().unwrap_or(0).max(0) + 9) / 10 * 10;
     }
-    let native = |p: Site| point(p.x + offset.x, p.y + offset.y);
+    let native = |p: Site| {
+        let mut x = p.x + offset.x;
+        if let Some((edge, extra)) = input_gap
+            && p.x > edge
+        {
+            x += extra;
+        }
+        if let Some((edge, extra)) = output_gap
+            && p.x >= edge
+        {
+            x += extra;
+        }
+        point(x, p.y + offset.y)
+    };
     for part in &circuit.components {
         let at = native(part.position);
         if board.read.blank && part.kind == Kind::Pin && shared.contains(&part.label) {

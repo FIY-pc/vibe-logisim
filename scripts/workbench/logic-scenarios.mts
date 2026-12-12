@@ -77,6 +77,43 @@ export async function verifyLogic(post: (request: any) => Promise<any>) {
   {
     const tunnel = (name: string, point: string) =>
       `<comp name="Tunnel" lib="0" loc="(${point})"><a name="label" val="${name}"/></comp>`;
+    // The renderer can draw these labels identically. Never strip
+    // formatting and connect to an old, electrically different net.
+    for (const [file, tail] of [
+      ["spaced", "\u00a0"],
+      ["zero-width", "\u200b"],
+      ["bom", "\ufeff"],
+    ]) {
+      const copy = await load(
+        file,
+        project(
+          sheet(
+            "main",
+            pin("A", 160, 120) +
+              pin("B", 160, 400) +
+              pin("Permit", 720, 120, true) +
+              pin("Grant", 720, 260, true) +
+              pin("Old", 720, 400, true) +
+              wire("160,400", "350,400") +
+              tunnel("Permit" + tail, "350,400") +
+              wire("350,400", "720,400"),
+          ),
+        ),
+      );
+      const outputs = [
+        { name: "Permit", expression: "A" },
+        { name: "Grant", expression: "Permit" },
+      ];
+      await assert.rejects(
+        copy.call("logicPreview", { draft: { inputs: ["A"], outputs } }),
+        /350,400.*不可见.*Permit/,
+      );
+      const separate = await copy.call("logicPreview", {
+        draft: { inputs: ["A"], outputs: [{ name: "Grant", expression: "A" }] },
+      });
+      assert.deepEqual(separate.check.preserved, ["Old"]);
+      await copy.unchanged();
+    }
     const linked = await load(
       "linked",
       project(
@@ -142,6 +179,40 @@ export async function verifyLogic(post: (request: any) => Promise<any>) {
       /反馈/,
     );
     await loop.unchanged();
+  }
+
+  // Expanding the empty sheet must make room on both sides of
+  // long labels. Even a wire that touches no port can obscure a name.
+  {
+    const empty = await load("leads", project(sheet("main", "")));
+    const input = "条件".repeat(14),
+      shared = "结果".repeat(15);
+    const draft = {
+      inputs: ["A", input],
+      outputs: [
+        { name: shared, expression: "A & " + input },
+        { name: "Y", expression: shared + " | A" },
+      ],
+    };
+    const p = await empty.call("logicPreview", { draft });
+    const { revision } = await empty.call("logicApply", {
+      preview_id: p.previewId,
+    });
+    const { focus } = await empty.call("observe", { revision });
+    for (const c of focus.components) {
+      const b = c.factoryName === "Tunnel" ? c.bounds : c.labelBounds;
+      if (!b) continue;
+      for (const { from: a, to: z } of focus.wires) {
+        assert(
+          Math.max(a.x, z.x) <= b.x + 2 ||
+            Math.min(a.x, z.x) >= b.x + b.width - 2 ||
+            Math.max(a.y, z.y) <= b.y + 2 ||
+            Math.min(a.y, z.y) >= b.y + b.height - 2,
+        );
+      }
+    }
+    await empty.call("undo", { revision });
+    await empty.unchanged();
   }
 
   // Both ends of a retained wire are candidates, but neither the
