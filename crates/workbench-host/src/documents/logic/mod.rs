@@ -200,7 +200,7 @@ impl Host {
             revision,
             circuit,
             Edit::Batch {
-                edits: std::mem::take(&mut plan.edits),
+                edits: plan.edits.clone(),
             },
             "生成组合逻辑",
         )?;
