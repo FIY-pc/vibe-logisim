@@ -47,6 +47,32 @@ export async function verifyLogic(post: (request: any) => Promise<any>) {
     await board.unchanged();
   }
 
+  // Only the first or last letters distinguish these labels. The image
+  // used on first opening must include them, including text outside x=0.
+  const wide = await load(
+    "wide",
+    project(
+      sheet(
+        "main",
+        pin("PrimaryRequestValid", 40, 80) +
+          pin("SecondaryRequestValid", 40, 160) +
+          pin("RequestReadyA", 540, 80, true) +
+          pin("RequestReadyB", 540, 160, true),
+      ),
+    ),
+  );
+  const { focus } = await wide.call("observe");
+  const { viewport } = await wide.call("render");
+  for (const { labelBounds: b } of focus.components) {
+    assert(b.width > 35 && b.height > 0);
+    assert(b.x >= viewport.x && b.y >= viewport.y);
+    assert(
+      b.x + b.width <= viewport.x + viewport.width &&
+        b.y + b.height <= viewport.y + viewport.height,
+    );
+  }
+  await wide.unchanged();
+
   const wire = (a: string, b: string) => `<wire from="(${a})" to="(${b})"/>`;
   {
     const tunnel = (name: string, point: string) =>

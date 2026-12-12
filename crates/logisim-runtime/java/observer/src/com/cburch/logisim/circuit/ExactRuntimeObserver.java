@@ -30,6 +30,7 @@ import com.cburch.logisim.tools.AddTool;
 import com.cburch.logisim.tools.Library;
 import com.cburch.logisim.tools.Tool;
 
+import java.awt.FontMetrics;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
@@ -245,6 +246,34 @@ public final class ExactRuntimeObserver {
         } finally { g.dispose(); }
     }
 
+    // Some runtimes return zero text width without an active text caret.
+    // Measure the pin label with its chosen font. Keep this separate from
+    // the selection rectangle and electrical endpoints. The small bleed
+    // allows for text hinting across different image scales.
+    private static Map<String, Object> pinLabelBounds(Component c, Graphics2D g) {
+        if (!(c.getFactory() instanceof Pin)) return null;
+        String label = componentLabel(c);
+        if (label == null) return null;
+        AttributeSet attrs = c.getAttributeSet();
+        Direction loc = attrs.getValue(Pin.ATTR_LABEL_LOC);
+        boolean besidePort = loc == attrs.getValue(StdAttr.FACING);
+        FontMetrics font = g.getFontMetrics(attrs.getValue(StdAttr.LABEL_FONT));
+        int width = font.stringWidth(label);
+        int height = font.getHeight();
+        Bounds box = c.getBounds();
+        int x = box.getX() + box.getWidth() / 2;
+        int y = box.getY() + box.getHeight() / 2;
+        if (loc == Direction.WEST || loc == Direction.EAST) {
+            x = loc == Direction.WEST ? box.getX() - 2 - width : box.getX() + box.getWidth() + 2;
+            y -= besidePort ? height + 2 : height / 2;
+        } else {
+            x += besidePort ? 2 : -(width / 2);
+            y = loc == Direction.SOUTH ? box.getY() + box.getHeight() + 2 : box.getY() - 2 - height;
+        }
+        int bleed = 2 + width / 40;
+        return obj("x", x - bleed, "y", y - 2, "width", width + 2 * bleed, "height", height + 4);
+    }
+
     private List<Object> observeComponents(NetIndex nets) {
         List<Component> ordered = sortedComponents(focus);
         List<Object> result = new ArrayList<Object>();
@@ -318,6 +347,7 @@ public final class ExactRuntimeObserver {
                 "location", location(component.getLocation()),
                 "bounds", bounds(componentBounds),
                 "visualBounds", bounds(component.getBounds(measurement)),
+                "labelBounds", pinLabelBounds(component, measurement),
                 "attributes", attributes(component.getAttributeSet()),
                 "ends", ends,
                 "subcircuit", component.getFactory() instanceof SubcircuitFactory

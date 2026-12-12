@@ -13,7 +13,7 @@ pub use spec::LogicDraft;
 
 use crate::{
     ErrorCode, Host, HostError, Result,
-    api::document::{edit_result, fitted_viewport},
+    api::document::{edit_result, viewport_fit},
     documents::interfaces::source_ready,
 };
 use binding::Board;
@@ -87,49 +87,6 @@ impl Prepared {
         }
         Ok(())
     }
-}
-// Native circuit bounds omit the text above a pin. Include the horizontal
-// span of labels, even when they extend past the drawing or into negative x.
-fn preview_view(observation: &serde_json::Value) -> Result<Viewport> {
-    let mut view = fitted_viewport(observation);
-    let mut left = i64::from(view.x);
-    let mut right = left + i64::from(view.width);
-    for c in observation["focus"]["components"]
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
-        if c["factoryName"] != "Pin" {
-            continue;
-        }
-        let Some(label) = binding::attr(c, "label") else {
-            continue;
-        };
-        let Some(x) = c["bounds"]["x"].as_i64() else {
-            continue;
-        };
-        let w = c["bounds"]["width"].as_i64().unwrap_or(20);
-        let span = i64::from(layout::label_width(label));
-        let (start, end) = match binding::attr(c, "labelloc") {
-            Some("west") => (x - span, x),
-            Some("east") => (x + w, x + w + span),
-            _ => (x + (w - span) / 2, x + (w + span) / 2),
-        };
-        left = left.min(start - 8);
-        right = right.max(end + 8);
-    }
-    if right - left > 8000
-        || observation["focus"]["bounds"]["height"]
-            .as_i64()
-            .unwrap_or(0)
-            > 7952
-    {
-        return Err(invalid("电路超出可完整预览的画面，请拆分输出。"));
-    }
-    view.x = left as i32;
-    view.width = (right - left) as u32;
-    view.scale = view.scale.min(1400. / f64::from(view.width));
-    Ok(view)
 }
 
 fn areas(
@@ -239,7 +196,10 @@ impl Host {
             let obs = native.observe(&snapshot, circuit).await?;
             let after = binding::scene(&candidate, circuit, &obs)?;
             check::connections(&board, &after, &draft.outputs, &plan)?;
-            let view = preview_view(&obs)?;
+            let (view, complete) = viewport_fit(&obs);
+            if !complete {
+                return Err(invalid("电路超出可完整预览的画面，请拆分输出。"));
+            }
             let highlights = areas(&board, &after, view);
             if highlights
                 .iter()

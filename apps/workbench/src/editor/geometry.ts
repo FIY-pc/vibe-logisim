@@ -188,6 +188,13 @@ export function fitView(
   minY -= 45;
   maxX += 45;
   maxY += 45;
+  // Recorded ink includes long labels. Keep the hit regions unchanged.
+  for (const { ink } of scene.parts) {
+    minX = Math.min(minX, ink.x - 12);
+    minY = Math.min(minY, ink.y - 12);
+    maxX = Math.max(maxX, ink.x + ink.width + 12);
+    maxY = Math.max(maxY, ink.y + ink.height + 12);
+  }
   const height = Math.max(1, size.height - insets.top - insets.bottom);
   const scale = Math.min(
     2,

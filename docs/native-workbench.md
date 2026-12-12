@@ -80,6 +80,8 @@ Selection moves are Logisim's: on release its move gesture (`MoveGesture.forceRe
 
 The component palette offers missing TTL, Wiring and Gates libraries. Searching for `74` or `TTL` also finds the TTL option. Confirming it runs an `edit` with `{kind: "addLibrary", library: "TTL"}`. The host checks that the selected runtime exposes usable tools before committing one declaration. Existing library numbers, component references and toolbar entries are preserved. A search alone leaves the file unchanged. The same choices are available to `define_circuit` through `addLibrary`. Loading TTL uses the file's native `#TTL` library. A receiving runtime needs to support that library.
 
+For labeled pins the native observation includes `labelBounds`, measured with the pin font. Default render and history viewports include these rectangles within the existing size limit. The live editor fits to the recorded ink, with unchanged component selection bounds and electrical endpoints.
+
 ### Local combinational synthesis
 
 `logicRead {id, revision, circuit}` lists single-bit inputs, driven tunnel signals, open output pins and connected outputs. A blank, unused circuit can create its own pins. On an existing sheet only isolated output pins can be targets. Pin names must be unique. Selectable pin names must start with a letter and contain up to 32 letters, numbers or underscores. Rename ambiguous labels before synthesis so a single pin cannot turn into several operands. A pin and a tunnel sharing a name must share a native net.

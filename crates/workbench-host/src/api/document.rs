@@ -512,6 +512,12 @@ impl DocumentRequest {
 /// Fits the whole definition into a bounded image: the viewport covers the
 /// observed bounds plus a margin, scaled to the pixel budget.
 pub(crate) fn fitted_viewport(observation: &Value) -> Viewport {
+    viewport_fit(observation).0
+}
+
+/// Keep the render limit for large sheets, but let reviewers require a
+/// complete image. The selection bounds of a pin exclude its label.
+pub(crate) fn viewport_fit(observation: &Value) -> (Viewport, bool) {
     // JSON numbers arrive as integers; a float would lose the grid.
     let number = |value: &Value| {
         value
@@ -520,18 +526,42 @@ pub(crate) fn fitted_viewport(observation: &Value) -> Viewport {
             .unwrap_or(0)
     };
     let bounds = &observation["focus"]["bounds"];
-    let margin = 24;
-    let width = (number(&bounds["width"]) + margin * 2).clamp(160, 8000);
-    let height = (number(&bounds["height"]) + margin * 2).clamp(100, 8000);
-    Viewport {
-        x: (number(&bounds["x"]) - margin) as i32,
-        y: (number(&bounds["y"]) - margin) as i32,
-        width: width as u32,
-        height: height as u32,
-        scale: (1400. / width as f64)
-            .min(900. / height as f64)
-            .clamp(0.05, 2.),
+    let mut left = number(&bounds["x"]);
+    let mut top = number(&bounds["y"]);
+    let mut right = left + number(&bounds["width"]);
+    let mut bottom = top + number(&bounds["height"]);
+    for c in observation["focus"]["components"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let label = &c["labelBounds"];
+        if label.is_object() {
+            let x = number(&label["x"]);
+            let y = number(&label["y"]);
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x + number(&label["width"]));
+            bottom = bottom.max(y + number(&label["height"]));
+        }
     }
+    let margin = 24;
+    let full_width = right - left + margin * 2;
+    let full_height = bottom - top + margin * 2;
+    let width = full_width.clamp(160, 8000);
+    let height = full_height.clamp(100, 8000);
+    (
+        Viewport {
+            x: (left - margin) as i32,
+            y: (top - margin) as i32,
+            width: width as u32,
+            height: height as u32,
+            scale: (1400. / width as f64)
+                .min(900. / height as f64)
+                .clamp(0.05, 2.),
+        },
+        full_width <= width && full_height <= height,
+    )
 }
 
 /// Which component records each key: the first of the circuit with exactly
