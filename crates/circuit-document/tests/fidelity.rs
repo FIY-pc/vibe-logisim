@@ -1071,3 +1071,50 @@ fn optional_library_addition_is_a_single_reversible_declaration() {
     );
     assert_eq!(empty.view().unwrap().libraries[0].descriptor, "#Wiring");
 }
+
+#[test]
+fn prepared_edit_belongs_to_one_open_revision_and_keeps_its_undo_title() {
+    let mut doc = open(NEWER);
+    let old = doc.revision();
+    let edit = Edit::Batch {
+        edits: vec![
+            Edit::Place {
+                name: "Pin".into(),
+                library: Some("0".into()),
+                location: Point { x: 230, y: 100 },
+                attributes: BTreeMap::new(),
+            },
+            Edit::Wire {
+                points: vec![Point { x: 200, y: 100 }, Point { x: 230, y: 100 }],
+            },
+        ],
+    };
+    let expected = doc.preview(&old, "main", edit.clone()).unwrap();
+    let (preview, prepared) = doc.prepare_edit(&old, "main", edit, "Add logic").unwrap();
+    assert_eq!(doc.bytes(), NEWER.as_bytes());
+    assert_eq!(preview.bytes(), expected.bytes());
+    let mut reopened = open(NEWER);
+    reopened.id = doc.id.clone();
+    assert!(matches!(
+        reopened.apply_prepared(&prepared),
+        Err(Error::StaleRevision)
+    ));
+    assert_eq!(reopened.bytes(), doc.bytes());
+    let outcome = doc.apply_prepared(&prepared).unwrap();
+    assert_eq!(doc.bytes(), preview.bytes());
+    assert_eq!(outcome.components.len(), 1);
+    assert!(!outcome.wires.is_empty());
+    assert_eq!(outcome.changed_circuits, ["main"]);
+    assert!(matches!(
+        doc.apply_prepared(&prepared),
+        Err(Error::StaleRevision)
+    ));
+    assert_eq!(doc.undo(&preview.revision()).unwrap().title, "Add logic");
+    assert_eq!(doc.bytes(), NEWER.as_bytes());
+    assert!(matches!(
+        doc.apply_prepared(&prepared),
+        Err(Error::StaleRevision)
+    ));
+    assert_eq!(doc.redo(&old).unwrap().title, "Add logic");
+    assert_eq!(doc.bytes(), expected.bytes());
+}

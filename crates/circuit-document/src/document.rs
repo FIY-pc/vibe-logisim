@@ -372,13 +372,19 @@ pub(crate) enum Op {
     },
 }
 
-/// A short-lived proposal belongs to this open source, even if a later
-/// reopen of identical bytes reuses both the document id and the digest.
-/// Pending proposals must not keep large source buffers alive.
-pub struct OpenRevision(std::sync::Weak<Source>);
-impl OpenRevision {
+/// A verified preview can be applied without replaying its editing and
+/// routing work. Keep only a patch and the result of the original edit.
+/// The weak reference rejects reopening or undoing to identical bytes
+/// without keeping either document alive.
+pub struct PreparedEdit {
+    base: std::sync::Weak<Source>,
+    patch: Vec<u8>,
+    result: String,
+    outcome: EditOutcome,
+}
+impl PreparedEdit {
     pub fn matches(&self, doc: &Document) -> bool {
-        self.0.ptr_eq(&Arc::downgrade(&doc.source))
+        self.base.ptr_eq(&Arc::downgrade(&doc.source))
     }
 }
 
@@ -585,9 +591,6 @@ impl Document {
             _ => Ok(self.bytes().to_vec()),
         }
     }
-    pub fn open_revision(&self) -> OpenRevision {
-        OpenRevision(Arc::downgrade(&self.source))
-    }
     /// This revision, for the native side: bytes, ids and the difference to a
     /// later revision without either file being written.
     pub fn snapshot(&self) -> crate::Revision {
@@ -778,6 +781,14 @@ impl Document {
     /// history. For checking what an edit does before applying it; applying
     /// the same edit afterwards gives the same revision.
     pub fn preview(&self, expected: &str, circuit: &str, edit: Edit) -> Result<Document> {
+        Ok(self.preview_edit(expected, circuit, edit)?.0)
+    }
+    fn preview_edit(
+        &self,
+        expected: &str,
+        circuit: &str,
+        edit: Edit,
+    ) -> Result<(Document, EditOutcome)> {
         let mut preview = Document {
             id: self.id.clone(),
             path: self.path.clone(),
@@ -788,8 +799,39 @@ impl Document {
             redo: Vec::new(),
             pending: None,
         };
-        preview.edit(expected, circuit, edit)?;
-        Ok(preview)
+        let outcome = preview.edit(expected, circuit, edit)?;
+        Ok((preview, outcome))
+    }
+    /// Prepare the same change as `preview` along with a short-lived patch.
+    /// The caller owns checks on mutable external state (path, libraries).
+    pub fn prepare_edit(
+        &self,
+        expected: &str,
+        circuit: &str,
+        edit: Edit,
+        title: &str,
+    ) -> Result<(Document, PreparedEdit)> {
+        let (preview, mut outcome) = self.preview_edit(expected, circuit, edit)?;
+        outcome.title = title.to_owned();
+        let prepared = PreparedEdit {
+            base: Arc::downgrade(&self.source),
+            patch: patch::diff(self.bytes(), preview.bytes()),
+            result: preview.revision(),
+            outcome,
+        };
+        Ok((preview, prepared))
+    }
+    /// Commit the exact, previously checked bytes using normal history
+    /// and journal recording. No buffer from the caller can be substituted.
+    pub fn apply_prepared(&mut self, prepared: &PreparedEdit) -> Result<EditOutcome> {
+        if !prepared.matches(self) {
+            return Err(Error::StaleRevision);
+        }
+        let bytes = patch::apply(self.bytes(), &prepared.patch)?;
+        if digest(&bytes) != prepared.result {
+            return Err(Error::StaleRevision);
+        }
+        self.change(bytes, prepared.outcome.clone())
     }
     /// Applies an edit as splices of the stored file, so bytes the edit does
     /// not touch stay as they are. `Replace` keeps the current bytes of every

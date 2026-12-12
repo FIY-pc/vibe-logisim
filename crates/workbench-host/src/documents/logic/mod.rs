@@ -1,5 +1,5 @@
 //! Combinational synthesis onto the current revision, through ordinary edits.
-//! A preview freezes just the resolved insertions, never a second document.
+//! A preview freezes just the checked byte patch, never a second document.
 mod binding;
 mod check;
 mod layout;
@@ -18,7 +18,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     path::PathBuf,
 };
-use vibe_circuit_document::{Document, Edit, OpenRevision};
+use vibe_circuit_document::{Document, Edit, PreparedEdit};
 use vibe_logisim_runtime::{Viewport, revision_dependencies};
 
 #[derive(Serialize, ts_rs::TS)]
@@ -45,15 +45,13 @@ struct LogicArea {
 }
 struct Prepared {
     token: String,
-    base: OpenRevision,
     folder: Option<String>,
     id: String,
     revision: String,
     circuit: String,
     path: Option<PathBuf>,
     dependencies: BTreeMap<PathBuf, String>,
-    edit: Edit,
-    result: String,
+    edit: PreparedEdit,
 }
 #[derive(Default)]
 pub(crate) struct Previews(VecDeque<Prepared>);
@@ -70,7 +68,7 @@ impl Prepared {
             || self.revision != doc.revision()
             || self.circuit != circuit
             || self.path != doc.path
-            || !self.base.matches(doc)
+            || !self.edit.matches(doc)
             || self.folder.as_deref() != folder
         {
             return Err(stale());
@@ -198,12 +196,13 @@ impl Host {
         plan.edits = self
             .resolve_batch(id, revision, circuit, plan.edits)
             .await?;
-        let candidate = doc.preview(
+        let (candidate, edit) = doc.prepare_edit(
             revision,
             circuit,
             Edit::Batch {
-                edits: plan.edits.clone(),
+                edits: std::mem::take(&mut plan.edits),
             },
+            "生成组合逻辑",
         )?;
         let old = doc.circuit_view(circuit)?.ok_or_else(stale)?;
         let next = candidate.circuit_view(circuit)?.ok_or_else(stale)?;
@@ -244,15 +243,13 @@ impl Host {
         let preview_id = uuid::Uuid::new_v4().to_string();
         let prepared = Prepared {
             token: preview_id.clone(),
-            base: doc.open_revision(),
             folder,
             id: id.into(),
             revision: revision.into(),
             circuit: circuit.into(),
             path: doc.path.clone(),
             dependencies: deps,
-            edit: Edit::Batch { edits: plan.edits },
-            result: candidate.revision(),
+            edit,
         };
         let folder = self.folder.lock().await;
         let workspace = self.workspace.lock().await;
@@ -304,11 +301,7 @@ impl Host {
         let prepared = &previews.0[index];
         prepared.check(doc, circuit, folder.as_ref().map(|f| f.id.as_str()))?;
         let mut next = doc.clone();
-        let mut outcome = next.edit(revision, circuit, prepared.edit.clone())?;
-        if next.revision() != prepared.result {
-            return Err(stale());
-        }
-        outcome.title = "生成组合逻辑".to_string();
+        let outcome = next.apply_prepared(&prepared.edit)?;
         let change = next.view_change(revision, &outcome.changed_circuits)?;
         *doc = next;
         previews.0.retain(|p| p.id != id);
