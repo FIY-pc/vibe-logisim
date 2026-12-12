@@ -91,13 +91,22 @@ export async function defineCircuit(
 ) {
   let document = await context.resolveDocument(args.path);
   let steps = 0;
+  const warnings: string[] = [];
   const step = async (circuit: string, edit: any) => {
     const applied = await context.send(document, [
       (revision) => ({ op: "edit", id: document.id, revision, circuit, edit }),
     ]);
+    for (const warning of [
+      applied.result.saveError,
+      applied.result.historyWarning,
+      applied.result.referenceWarning,
+    ])
+      if (warning) warnings.push(warning);
     document = applied.change;
     steps++;
   };
+  if (args.addLibrary)
+    await step(document.main, { kind: "addLibrary", library: args.addLibrary });
   for (const name of args.add ?? [])
     await step(document.main, { kind: "addCircuit", name });
   for (const { from, to } of args.rename ?? []) {
@@ -115,9 +124,20 @@ export async function defineCircuit(
   if (!steps)
     throw new CircuitToolError(
       "INVALID_ARGUMENT",
-      "请给出 add、rename、remove 或 main 中的至少一项。",
+      "请给出 addLibrary、add、rename、remove 或 main 中的至少一项。",
     );
-  return summary(context, document);
+  return {
+    ...summary(context, document),
+    dirty: document.dirty,
+    ...(args.addLibrary
+      ? {
+          addedLibrary: document.libraries.find(
+            (l) => l.descriptor === "#" + args.addLibrary,
+          ),
+        }
+      : {}),
+    ...(warnings.length ? { warnings } : {}),
+  };
 }
 
 export async function undoEdit(

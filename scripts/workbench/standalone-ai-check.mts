@@ -19,6 +19,16 @@ const model = await startScriptedModel(({ question, calls, request }) => {
     const tools = request.tools.map((t: any) => t.function.name);
     assert(tools.includes("place_component"));
     assert(tools.includes("synthesize_logic"));
+    if (question === "optional") {
+      if (!calls.length)
+        return {
+          tool: { name: "define_circuit", args: { addLibrary: "TTL" } },
+        };
+      assert.equal(calls[0].error, null, JSON.stringify(calls[0].error));
+      assert.equal(calls[0].result.addedLibrary.descriptor, "#TTL");
+      assert.equal(calls[0].result.dirty, true);
+      return { text: "已添加 TTL 元件库。" };
+    }
     if (question === "combinational") {
       const step = (action: string, fields = {}) => ({
         tool: { name: "synthesize_logic", args: { action, ...fields } },
@@ -310,6 +320,19 @@ try {
     revision: done.revision,
   });
   assert.equal(undo.revision, src.revision);
+  await ask(src.id, "optional");
+  const added = await command({ op: "read", id: src.id });
+  assert.equal(added.libraries.at(-1).descriptor, "#TTL");
+  assert.equal(await readFile(logic, "utf8"), before);
+  const rollback = await command({
+    op: "undo",
+    id: src.id,
+    revision: added.revision,
+  });
+  assert.equal(rollback.revision, src.revision);
+  console.log(
+    "PASS: scripted addLibrary with nonstandard library ids and exact undo.",
+  );
   console.log(
     "PASS: scripted synthesis read, preview image, checked outputs, apply and one-step undo.",
   );

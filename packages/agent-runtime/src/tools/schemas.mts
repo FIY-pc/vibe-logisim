@@ -109,9 +109,10 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
     name: "define_circuit",
     label: "管理电路定义",
     description:
-      "Add, rename or remove definitions of a file, or set its main one. A definition used as a subcircuit cannot be removed. Returns the definitions afterwards.",
+      "Add, rename or remove definitions of a file, set its main one, or enable a missing built-in library via addLibrary. A definition used as a subcircuit cannot be removed. Returns the definitions afterwards.",
     parameters: object({
       path: PATH,
+      addLibrary: { type: "string", enum: ["TTL", "Wiring", "Gates"] },
       add: array(str(), 32),
       rename: array(object({ from: str(), to: str() }, ["from", "to"]), 32),
       remove: array(str(), 32),

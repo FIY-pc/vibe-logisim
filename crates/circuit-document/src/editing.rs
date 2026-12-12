@@ -303,6 +303,37 @@ pub(crate) fn apply(tree: &Tree, circuit: &str, edit: Edit) -> Result<Option<Str
     let node = find(tree, circuit)?;
     let mut out = Splices::new(tree);
     match edit {
+        Edit::AddLibrary { library } => {
+            let desc = library.descriptor();
+            if tree.named(root, "lib").any(|l| tree.get(l, "desc") == desc) {
+                return Err(Error::InvalidCommand(format!(
+                    "元件库 {desc} 已在当前文件中。"
+                )));
+            }
+            // Reserve references as well as existing library definitions.
+            // An orphaned toolbar or component must never bind by accident.
+            let mut ids = HashSet::new();
+            let mut nodes = vec![root];
+            while let Some(n) = nodes.pop() {
+                if tree.tag(n) == "lib" {
+                    ids.insert(tree.get(n, "name"));
+                }
+                if let Some(id) = tree.attr(n, "lib") {
+                    ids.insert(id);
+                }
+                nodes.extend_from_slice(tree.children(n));
+            }
+            let id = (0..=ids.len())
+                .map(|n| n.to_string())
+                .find(|id| !ids.contains(id.as_str()))
+                .unwrap();
+            let item = Element::new("lib").attr("desc", desc).attr("name", id);
+            if let Some(last) = tree.named(root, "lib").last() {
+                out.insert_after(last, &[item]);
+            } else {
+                out.insert_before(tree.children(root)[0], &[item]);
+            }
+        }
         Edit::AddCircuit { name } => {
             check_name(tree, &name)?;
             let last = tree.named(root, "circuit").last().unwrap_or(node);

@@ -187,6 +187,25 @@ pub enum SourceStatus {
     Missing,
     Unreadable { message: String },
 }
+/// Optional native libraries that the application can enable explicitly.
+/// External descriptors and filesystem paths are never accepted here.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, schemars::JsonSchema, ts_rs::TS)]
+pub enum BuiltinLibrary {
+    Wiring,
+    Gates,
+    #[serde(rename = "TTL")]
+    Ttl,
+}
+impl BuiltinLibrary {
+    pub fn descriptor(self) -> &'static str {
+        match self {
+            Self::Wiring => "#Wiring",
+            Self::Gates => "#Gates",
+            Self::Ttl => "#TTL",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 #[derive(ts_rs::TS)]
@@ -218,6 +237,9 @@ pub enum Edit {
     Attributes {
         id: String,
         values: BTreeMap<String, String>,
+    },
+    AddLibrary {
+        library: BuiltinLibrary,
     },
     AddCircuit {
         name: String,
@@ -1208,6 +1230,7 @@ fn edit_title(edit: &Edit, circuit: &str, doc: &Document) -> String {
             }
             all => format!("{} 处修改", all.len()),
         },
+        Edit::AddLibrary { library } => format!("添加元件库 {}", library.descriptor()),
         Edit::AddCircuit { .. } => "添加电路".into(),
         Edit::RenameCircuit { .. } => "重命名电路".into(),
         Edit::DeleteCircuit => "删除电路".into(),

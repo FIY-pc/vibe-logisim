@@ -415,6 +415,7 @@ export function WorkspaceRail({
 }
 export function ComponentPalette({
   catalog,
+  additions,
   search,
   onSearch,
   inputRef,
@@ -423,6 +424,7 @@ export function ComponentPalette({
   onSelect,
 }: {
   catalog: CatalogGroup[];
+  additions?: ReactNode;
   search: string;
   onSearch: (s: string) => void;
   inputRef: RefObject<HTMLInputElement | null>;
@@ -447,10 +449,10 @@ export function ComponentPalette({
         {catalog.map((group) => {
           // Parts match by their label, native name or the runtime's name.
           const tools = group.tools.filter((t) =>
-            [t.name, t.label, t.nativeLabel]
+            [group.label, t.name, t.label, t.nativeLabel]
               .join(" ")
               .toLowerCase()
-              .includes(search.toLowerCase()),
+              .includes(search.trim().toLowerCase()),
           );
           return tools.length ? (
             <details key={group.id} open>
@@ -475,6 +477,7 @@ export function ComponentPalette({
             </details>
           ) : null;
         })}
+        {additions}
       </div>
     </>
   );

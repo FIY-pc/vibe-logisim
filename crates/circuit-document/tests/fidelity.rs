@@ -1024,3 +1024,50 @@ fn a_batch_selects_new_wires_after_deleting_old_ones() {
     assert_eq!(d.bytes(), original);
     assert!(!d.view().unwrap().can_undo);
 }
+
+#[test]
+fn optional_library_addition_is_a_single_reversible_declaration() {
+    use vibe_circuit_document::BuiltinLibrary;
+    for original in [CLASSIC, NEWER] {
+        let mut d = open(original);
+        let first = d.revision();
+        let key = d.palette_identity();
+        let add = Edit::AddLibrary {
+            library: BuiltinLibrary::Ttl,
+        };
+        let preview = d.preview(&first, "main", add.clone()).unwrap();
+        assert_eq!(text(&d), original);
+        let change = d.edit(&first, "main", add.clone()).unwrap();
+        assert!(change.changed_circuits.is_empty());
+        assert_eq!(d.revision(), preview.revision());
+        assert_ne!(d.palette_identity(), key);
+        let delta = diff(original, &text(&d));
+        assert_eq!(delta.len(), 1);
+        assert!(delta[0].contains("desc=\"#TTL\" name=\"2\""));
+        let second = d.revision();
+        assert!(d.edit(&first, "main", add.clone()).is_err());
+        assert!(d.edit(&second, "main", add).is_err());
+        assert_eq!(d.revision(), second);
+        d.undo(&second).unwrap();
+        assert_eq!(text(&d), original);
+        assert_eq!(d.palette_identity(), key);
+    }
+    let mut d = open(&CLASSIC.replace("lib=\"0\" map=", "lib=\"2\" map="));
+    edit(
+        &mut d,
+        "main",
+        Edit::AddLibrary {
+            library: BuiltinLibrary::Ttl,
+        },
+    );
+    assert_eq!(d.view().unwrap().libraries.last().unwrap().id, "3");
+    let mut empty = open(r#"<project version="1.0"><circuit name="main"/></project>"#);
+    edit(
+        &mut empty,
+        "main",
+        Edit::AddLibrary {
+            library: BuiltinLibrary::Wiring,
+        },
+    );
+    assert_eq!(empty.view().unwrap().libraries[0].descriptor, "#Wiring");
+}

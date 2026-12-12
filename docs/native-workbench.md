@@ -76,6 +76,10 @@ The document title opens file information and a ZIP export containing the curren
 
 Selection moves are Logisim's: on release its move gesture (`MoveGesture.forceRequest`, as the select tool runs it) decides which wires stretch, appear or go, and the translation with those wire edits is one undo step. A part dropped onto a wire or another port connects there; Shift while dragging moves without keeping connections. Dragging itself waits for no request.
 
+### Optional built-in libraries
+
+The component palette offers missing TTL, Wiring and Gates libraries. Searching for `74` or `TTL` also finds the TTL option. Confirming it runs an `edit` with `{kind: "addLibrary", library: "TTL"}`. The host checks that the selected runtime exposes usable tools before committing one declaration. Existing library numbers, component references and toolbar entries are preserved. A search alone leaves the file unchanged. The same choices are available to `define_circuit` through `addLibrary`. Loading TTL uses the file's native `#TTL` library. A receiving runtime needs to support that library.
+
 ### Local combinational synthesis
 
 `logicRead {id, revision, circuit}` lists single-bit inputs, driven tunnel signals, open output pins and connected outputs. A blank, unused circuit can create its own pins. On an existing sheet only isolated output pins can be targets. Pin names must be unique. A pin and a tunnel sharing a name must share a native net.

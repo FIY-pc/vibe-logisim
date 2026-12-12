@@ -679,6 +679,36 @@ impl Host {
         edit: Edit,
     ) -> Result<(Edit, Option<Value>)> {
         match edit {
+            Edit::AddLibrary { library } => {
+                let doc = self.checked_document(id, revision).await?;
+                crate::documents::interfaces::source_ready(&doc)?;
+                let next = doc
+                    .preview(revision, circuit, Edit::AddLibrary { library })?
+                    .snapshot();
+                let library_id = next
+                    .libraries()
+                    .into_iter()
+                    .find(|(_, desc)| desc == library.descriptor())
+                    .ok_or("无法确定新增元件库。")?
+                    .0;
+                let palette = self.native.lock().await.catalog(&next, circuit).await?;
+                if !palette["children"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|group| {
+                        group["attributes"]["id"] == library_id
+                            && group["children"].as_array().is_some_and(|tools| {
+                                tools.iter().any(|t| t["attributes"]["disabled"].is_null())
+                            })
+                    })
+                {
+                    return Err(
+                        format!("当前运行时无法提供 {} 元件库。", library.descriptor()).into(),
+                    );
+                }
+                Ok((Edit::AddLibrary { library }, None))
+            }
             Edit::Place {
                 name,
                 library,
