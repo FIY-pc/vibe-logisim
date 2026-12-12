@@ -66,8 +66,9 @@ fn input_nodes(inputs: &BTreeMap<String, u32>) -> Result<Vec<Element>> {
 fn children(node: &Element) -> impl Iterator<Item = &Element> {
     node.children.iter().filter_map(XMLNode::as_element)
 }
-fn outputs(row: &Element) -> BTreeMap<String, Value> {
+fn outputs(row: &Element, tag: &str) -> BTreeMap<String, Value> {
     children(row)
+        .filter(|node| node.name == tag)
         .map(|out| {
             let value = out
                 .attributes
@@ -80,12 +81,57 @@ fn outputs(row: &Element) -> BTreeMap<String, Value> {
         })
         .collect()
 }
+fn watch_nodes(
+    selected: &vibe_circuit_document::Circuit,
+    watches: &[TraceWatch],
+) -> Result<Vec<Element>> {
+    let mut nodes = Vec::new();
+    let mut seen = BTreeSet::new();
+    for watch in watches {
+        let key = watch
+            .name
+            .clone()
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| format!("{}:{}", watch.component, watch.port));
+        if !seen.insert(key.clone()) || watch.port > 255 {
+            return Err("观察端口重复或无效".into());
+        }
+        let component = selected
+            .components
+            .iter()
+            .find(|c| c.id == watch.component)
+            .ok_or("观察元件已改变")?;
+        nodes.push(xml(
+            "watch",
+            &[
+                ("name", key),
+                ("factory", component.name.clone()),
+                ("x", component.location.x.to_string()),
+                ("y", component.location.y.to_string()),
+                ("port", watch.port.to_string()),
+            ],
+            vec![],
+        ));
+    }
+    Ok(nodes)
+}
 impl Host {
     pub(crate) async fn verify_vectors_document(
         &self,
         doc: &vibe_circuit_document::Document,
         circuit: &str,
         vectors: Vec<TestVector>,
+    ) -> Result<Value> {
+        self.verify_with_signals(doc, circuit, vectors, &[]).await
+    }
+    // For checking derived signals against the original inputs without adding
+    // temporary pins or changing the live simulation.
+    pub(crate) async fn verify_with_signals(
+        &self,
+        doc: &vibe_circuit_document::Document,
+        circuit: &str,
+        vectors: Vec<TestVector>,
+        watches: &[TraceWatch],
     ) -> Result<Value> {
         if vectors.is_empty() || vectors.len() > 1024 {
             return Err("请提供 1–1024 组测试向量".into());
@@ -108,10 +154,11 @@ impl Host {
                 return Err("预期输出必须使用输出引脚的标签".into());
             }
         }
-        let rows = vectors
+        let mut rows = vectors
             .iter()
             .map(|v| input_nodes(&v.inputs).map(|inputs| xml("vector", &[], inputs)))
             .collect::<Result<Vec<_>>>()?;
+        rows.extend(watch_nodes(&selected, watches)?);
         let result = self
             .simulation
             .verify(
@@ -130,11 +177,13 @@ impl Host {
         let mut failed = 0;
         let mut unchecked = 0;
         let rows: Vec<_> = returned.into_iter().zip(vectors).enumerate().map(|(index, (row, vector))| {
-            let actual = outputs(row);
+            let actual = outputs(row, "output");
             let oscillating = row.attributes.get("oscillating").is_some_and(|v| v == "true");
             let matched = vector.expected.iter().all(|(key, value)| actual.get(key).is_some_and(|a| a["value"].as_u64() == Some(u64::from(*value))));
             let status = if oscillating || !matched { failed += 1; "failed" } else if vector.expected.is_empty() { unchecked += 1; "unchecked" } else { passed += 1; "passed" };
-            json!({"index":index,"inputs":vector.inputs,"expected":vector.expected,"outputs":actual,"oscillating":oscillating,"status":status})
+            let mut record = json!({"index":index,"inputs":vector.inputs,"expected":vector.expected,"outputs":actual,"oscillating":oscillating,"status":status});
+            if !watches.is_empty() { record["signals"] = json!(outputs(row, "signal")); }
+            record
         }).collect();
         Ok(
             json!({"documentId":id,"revision":revision,"circuit":circuit,"runtime":result.attributes,"isolated":true,"passed":passed,"failed":failed,"unchecked":unchecked,"rows":rows}),
@@ -171,33 +220,7 @@ impl Host {
             .map_err(|e| e.to_string())?
             .ok_or("找不到电路")?;
         let mut nodes = input_nodes(&inputs)?;
-        let mut seen = BTreeSet::new();
-        for watch in &watches {
-            let key = watch
-                .name
-                .clone()
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| format!("{}:{}", watch.component, watch.port));
-            if !seen.insert(key.clone()) || watch.port > 255 {
-                return Err("观察端口重复或无效".into());
-            }
-            let component = selected
-                .components
-                .iter()
-                .find(|c| c.id == watch.component)
-                .ok_or("观察元件已改变")?;
-            nodes.push(xml(
-                "watch",
-                &[
-                    ("name", key),
-                    ("factory", component.name.clone()),
-                    ("x", component.location.x.to_string()),
-                    ("y", component.location.y.to_string()),
-                    ("port", watch.port.to_string()),
-                ],
-                vec![],
-            ));
-        }
+        nodes.extend(watch_nodes(&selected, &watches)?);
         if let Some(id) = &reset {
             let button = selected
                 .components
@@ -290,7 +313,7 @@ impl Host {
             // The runtime's own text names what the check rejected; the generic
             // code text would lose it.
             .map_err(|error| error.detail().unwrap_or(&error.message).to_owned())?;
-        let samples: Vec<_> = children(&result).filter(|r| r.name == "sample").map(|row| json!({"tick":row.attributes.get("tick").and_then(|s| s.parse::<u32>().ok()),"oscillating":row.attributes.get("oscillating").is_some_and(|v|v=="true"),"signals":outputs(row)})).collect();
+        let samples: Vec<_> = children(&result).filter(|r| r.name == "sample").map(|row| json!({"tick":row.attributes.get("tick").and_then(|s| s.parse::<u32>().ok()),"oscillating":row.attributes.get("oscillating").is_some_and(|v|v=="true"),"signals":outputs(row, "signal")})).collect();
         let completed = samples.len() == ticks as usize + 1
             && !samples.iter().any(|r| r["oscillating"] == true);
         Ok(

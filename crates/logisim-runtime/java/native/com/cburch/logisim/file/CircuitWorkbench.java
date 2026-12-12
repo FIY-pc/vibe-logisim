@@ -40,6 +40,28 @@ public final class CircuitWorkbench {
         if (number < 0 || number > maximum) throw inputRangeError(pin, raw, context, bits, maximum);
         return Value.createKnown(width, (int) number);
     }
+    private static Map<String, Location> watchPoints(Circuit circuit, Element request) {
+        NodeList watches = request.getElementsByTagName("watch");
+        Map<String, Location> points = new LinkedHashMap<>();
+        for (int i = 0; i < watches.getLength(); i++) {
+            Element watch = (Element) watches.item(i);
+            Component c = selected(circuit, watch);
+            int index = Integer.parseInt(watch.getAttribute("port"));
+            points.put(watch.getAttribute("name"), c.getEnd(index).getLocation());
+        }
+        return points;
+    }
+    private static void appendSignals(CircuitState state, Map<String, Location> points, Element sample) {
+        Document result = sample.getOwnerDocument();
+        for (Map.Entry<String, Location> entry : points.entrySet()) {
+            Value value = state.getValue(entry.getValue());
+            Element signal = result.createElement("signal");
+            signal.setAttribute("name", entry.getKey());
+            signal.setAttribute("bits", value.toDisplayString(2));
+            if (value.isFullyDefined()) signal.setAttribute("value", Integer.toUnsignedString(value.toIntValue()));
+            sample.appendChild(signal);
+        }
+    }
     static void simulate(LogisimFile file, Element request, Document result) {
         Circuit circuit = file.getCircuit(request.getAttribute("circuit"));
         if (circuit == null) throw new IllegalArgumentException("Unknown circuit");
@@ -48,6 +70,7 @@ public final class CircuitWorkbench {
             if (label(pin).isEmpty() || pins.put(label(pin), pin) != null)
                 throw new IllegalArgumentException("Pins must have unique labels");
         }
+        Map<String, Location> points = watchPoints(circuit, request);
         Project project = new Project(file);
         try {
             NodeList vectors = request.getElementsByTagName("vector");
@@ -77,6 +100,7 @@ public final class CircuitWorkbench {
                     if (value.isFullyDefined()) out.setAttribute("value", Integer.toUnsignedString(value.toIntValue()));
                     row.appendChild(out);
                 }
+                appendSignals(state, points, row);
                 result.getDocumentElement().appendChild(row);
             }
         } finally {
@@ -141,14 +165,7 @@ public final class CircuitWorkbench {
             Pin.FACTORY.setValue(state.getInstanceState(pin), inputValue(pin, supplied, "inputs"));
         }
         if (!inputs.isEmpty()) throw new IllegalArgumentException("Unknown input");
-        NodeList watches = request.getElementsByTagName("watch");
-        Map<String, Location> points = new LinkedHashMap<>();
-        for (int i = 0; i < watches.getLength(); i++) {
-            Element watch = (Element) watches.item(i);
-            Component c = selected(circuit, watch);
-            int index = Integer.parseInt(watch.getAttribute("port"));
-            points.put(watch.getAttribute("name"), c.getEnd(index).getLocation());
-        }
+        Map<String, Location> points = watchPoints(circuit, request);
         state.getPropagator().propagate();
         NodeList resets = request.getElementsByTagName("reset");
         if (resets.getLength() == 1) {
@@ -199,14 +216,7 @@ public final class CircuitWorkbench {
             Element sample = result.createElement("sample");
             sample.setAttribute("tick", String.valueOf(tick));
             sample.setAttribute("oscillating", String.valueOf(state.getPropagator().isOscillating()));
-            for (Map.Entry<String, Location> entry : points.entrySet()) {
-                Value value = state.getValue(entry.getValue());
-                Element signal = result.createElement("signal");
-                signal.setAttribute("name", entry.getKey());
-                signal.setAttribute("bits", value.toDisplayString(2));
-                if (value.isFullyDefined()) signal.setAttribute("value", Integer.toUnsignedString(value.toIntValue()));
-                sample.appendChild(signal);
-            }
+            appendSignals(state, points, sample);
             result.getDocumentElement().appendChild(sample);
             if (state.getPropagator().isOscillating()) break;
             if (tick < ticks) {

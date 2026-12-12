@@ -303,6 +303,23 @@ pub enum DocumentRequest {
         program: Option<TraceProgramInput>,
         watches: Vec<TraceWatch>,
     },
+    LogicRead {
+        id: String,
+        revision: String,
+        circuit: String,
+    },
+    LogicPreview {
+        id: String,
+        revision: String,
+        circuit: String,
+        draft: crate::LogicDraft,
+    },
+    LogicApply {
+        id: String,
+        revision: String,
+        circuit: String,
+        preview_id: String,
+    },
     InterfaceRead {
         id: String,
         revision: String,
@@ -397,6 +414,9 @@ impl DocumentRequest {
         "render",
         "simulate",
         "trace",
+        "logicRead",
+        "logicPreview",
+        "logicApply",
         "interfaceRead",
         "interfacePreview",
         "interfaceApply",
@@ -457,6 +477,13 @@ impl DocumentRequest {
             Self::Simulate { .. } | Self::Trace { .. } => {
                 Meta::new(Read).stage(Stage::Verify).agent()
             }
+            Self::LogicRead { .. } | Self::LogicPreview { .. } => {
+                Meta::new(Read).stage(Stage::Verify).agent()
+            }
+            Self::LogicApply { id, .. } => Meta::new(AutoSave)
+                .stage(Stage::Edit)
+                .history(Action::document("logic", "生成组合逻辑", id))
+                .agent(),
             Self::InterfaceRead { .. } | Self::InterfacePreview { .. } => Meta::new(Read).agent(),
             Self::InterfaceApply { id, .. } => Meta::new(AutoSave)
                 .stage(Stage::Edit)
@@ -714,7 +741,7 @@ impl Host {
     /// runtime checks each placement against the circuit as it is; the new
     /// parts are checked against each other here, as the runtime would once
     /// they are in: no exclusive port on another's, no two alike on one spot.
-    async fn resolve_batch(
+    pub(crate) async fn resolve_batch(
         &self,
         id: &str,
         revision: &str,
@@ -788,7 +815,7 @@ impl Host {
         Ok(resolved)
     }
     /// A copy of the document at the revision the caller saw.
-    async fn checked_document(&self, id: &str, revision: &str) -> Result<Document> {
+    pub(crate) async fn checked_document(&self, id: &str, revision: &str) -> Result<Document> {
         let workspace = self.workspace.lock().await;
         let doc = workspace.get(id)?;
         doc.check(revision)?;
@@ -1223,6 +1250,29 @@ impl Host {
                     },
                 )
                 .await
+            }
+            DocumentRequest::LogicRead {
+                id,
+                revision,
+                circuit,
+            } => value(self.read_logic(&id, &revision, &circuit).await?),
+            DocumentRequest::LogicPreview {
+                id,
+                revision,
+                circuit,
+                draft,
+            } => value(self.preview_logic(&id, &revision, &circuit, draft).await?),
+            DocumentRequest::LogicApply {
+                id,
+                revision,
+                circuit,
+                preview_id,
+            } => {
+                let mut result = self
+                    .apply_logic(&id, &revision, &circuit, &preview_id)
+                    .await?;
+                self.add_width_errors(&mut result).await;
+                edit_value(result)
             }
             DocumentRequest::InterfaceRead {
                 id,

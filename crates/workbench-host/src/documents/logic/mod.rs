@@ -1,0 +1,254 @@
+//! Combinational synthesis onto the current revision, through ordinary edits.
+//! A preview freezes just the resolved insertions, never a second document.
+mod binding;
+mod check;
+mod layout;
+mod spec;
+pub use binding::LogicRead;
+pub use spec::LogicDraft;
+
+use crate::{
+    ErrorCode, Host, HostError, Result,
+    api::document::{edit_result, fitted_viewport},
+    documents::interfaces::source_ready,
+};
+use binding::Board;
+use serde::Serialize;
+use std::{
+    collections::{BTreeMap, VecDeque},
+    path::PathBuf,
+};
+use vibe_circuit_document::{Document, Edit};
+use vibe_logisim_runtime::Viewport;
+
+#[derive(Serialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LogicPreview {
+    preview_id: String,
+    functions: Vec<spec::LogicFunction>,
+    gates: usize,
+    tunnels: usize,
+    components: usize,
+    wires: usize,
+    check: check::LogicCheck,
+    image: String,
+    previous_image: Option<String>,
+    highlights: Vec<LogicArea>,
+}
+#[derive(Serialize, ts_rs::TS)]
+struct LogicArea {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+struct Prepared {
+    token: String,
+    id: String,
+    revision: String,
+    circuit: String,
+    path: Option<PathBuf>,
+    dependencies: BTreeMap<PathBuf, String>,
+    edit: Edit,
+    result: String,
+}
+#[derive(Default)]
+pub(crate) struct Previews(VecDeque<Prepared>);
+
+fn invalid(message: impl Into<String>) -> HostError {
+    HostError::new(ErrorCode::InvalidCommand, message)
+}
+fn stale() -> HostError {
+    HostError::new(ErrorCode::StaleRevision, "工程或预览已改变，请重新预览。")
+}
+impl Prepared {
+    fn check(&self, host: &Host, doc: &Document, circuit: &str) -> Result<()> {
+        if self.id != doc.id
+            || self.revision != doc.revision()
+            || self.circuit != circuit
+            || self.path != doc.path
+        {
+            return Err(stale());
+        }
+        source_ready(doc)?;
+        if self.dependencies != host.dependencies(doc)? {
+            return Err(HostError::new(
+                ErrorCode::DependencyChanged,
+                "元件库已变化，请重新预览。",
+            ));
+        }
+        Ok(())
+    }
+}
+fn areas(
+    before: &Board,
+    after: &crate::documents::interfaces::routing::Scene,
+    view: Viewport,
+) -> Vec<LogicArea> {
+    after
+        .components
+        .iter()
+        .filter(|c| !before.scene.components.iter().any(|p| p.id == c.id))
+        .map(|c| {
+            let b = &c.bounds;
+            LogicArea {
+                x: f64::from(b.x - view.x - 3) / f64::from(view.width),
+                y: f64::from(b.y - view.y - 3) / f64::from(view.height),
+                width: f64::from(b.width + 6) / f64::from(view.width),
+                height: f64::from(b.height + 6) / f64::from(view.height),
+            }
+        })
+        .collect()
+}
+
+impl Host {
+    async fn logic_board(&self, doc: &Document, circuit: &str) -> Result<Board> {
+        source_ready(doc)?;
+        let observation = self
+            .native
+            .lock()
+            .await
+            .observe(&doc.snapshot(), circuit)
+            .await?;
+        Board::read(doc, circuit, &observation)
+    }
+    pub(crate) async fn read_logic(
+        &self,
+        id: &str,
+        revision: &str,
+        circuit: &str,
+    ) -> Result<LogicRead> {
+        let doc = self.checked_document(id, revision).await?;
+        let board = self.logic_board(&doc, circuit).await?;
+        self.revision_at(id, revision).await?;
+        Ok(board.read)
+    }
+    pub(crate) async fn preview_logic(
+        &self,
+        id: &str,
+        revision: &str,
+        circuit: &str,
+        draft: LogicDraft,
+    ) -> Result<LogicPreview> {
+        let doc = self.checked_document(id, revision).await?;
+        let deps = self.dependencies(&doc)?;
+        if deps.values().any(|d| d == "missing") {
+            return Err(HostError::new(
+                ErrorCode::DependencyChanged,
+                "项目缺少元件库，请先补齐依赖。",
+            ));
+        }
+        let board = self.logic_board(&doc, circuit).await?;
+        let (draft, built) =
+            tokio::task::spawn_blocking(move || spec::build(&draft).map(|built| (draft, built)))
+                .await
+                .map_err(|_| invalid("未能完成综合，请简化表达式后重试。"))??;
+        board.check(&draft)?;
+        let mut plan = layout::plan(&board, &built.circuit)?;
+        plan.edits = self
+            .resolve_batch(id, revision, circuit, plan.edits)
+            .await?;
+        let candidate = doc.preview(
+            revision,
+            circuit,
+            Edit::Batch {
+                edits: plan.edits.clone(),
+            },
+        )?;
+        let old = doc.circuit_view(circuit)?.ok_or_else(stale)?;
+        let next = candidate.circuit_view(circuit)?.ok_or_else(stale)?;
+        // Even an electrically equivalent split would change how the old
+        // document selects and edits wires. Refuse it for this operation.
+        if !old
+            .wires
+            .iter()
+            .all(|w| next.wires.iter().any(|n| n.from == w.from && n.to == w.to))
+        {
+            return Err(invalid("新增连线会分割原有导线，请给接点留出空间。"));
+        }
+        let snapshot = candidate.snapshot();
+        let (image, previous_image, highlights) = {
+            let mut native = self.native.lock().await;
+            let obs = native.observe(&snapshot, circuit).await?;
+            let after = binding::scene(&candidate, circuit, &obs)?;
+            check::connections(&board, &after, &draft, &plan)?;
+            let view = fitted_viewport(&obs);
+            let highlights = areas(&board, &after, view);
+            if highlights
+                .iter()
+                .any(|r| r.x + r.width > 1. || r.y + r.height > 1.)
+            {
+                return Err(invalid("生成范围超出可预览画面，请拆分输出。"));
+            }
+            let image = native.render(&snapshot, circuit, view).await?;
+            let previous = if board.read.blank {
+                None
+            } else {
+                Some(native.render(&doc.snapshot(), circuit, view).await?)
+            };
+            (image, previous, highlights)
+        };
+        let check = self
+            .check_logic(&doc, &candidate, circuit, &board, &draft, &built.functions)
+            .await?;
+        let preview_id = uuid::Uuid::new_v4().to_string();
+        let prepared = Prepared {
+            token: preview_id.clone(),
+            id: id.into(),
+            revision: revision.into(),
+            circuit: circuit.into(),
+            path: doc.path.clone(),
+            dependencies: deps,
+            edit: Edit::Batch { edits: plan.edits },
+            result: candidate.revision(),
+        };
+        let workspace = self.workspace.lock().await;
+        prepared.check(self, workspace.get(id)?, circuit)?;
+        let mut previews = self.logic_previews.lock().await;
+        if previews.0.len() >= 8 {
+            previews.0.pop_front();
+        }
+        previews.0.push_back(prepared);
+        Ok(LogicPreview {
+            preview_id,
+            functions: built.functions,
+            check,
+            gates: plan.gates,
+            tunnels: plan.tunnels,
+            components: next.components.len() - old.components.len(),
+            wires: next.wires.len() - old.wires.len(),
+            image,
+            previous_image,
+            highlights,
+        })
+    }
+    pub(crate) async fn apply_logic(
+        &self,
+        id: &str,
+        revision: &str,
+        circuit: &str,
+        token: &str,
+    ) -> Result<crate::EditResult> {
+        let mut workspace = self.workspace.lock().await;
+        let doc = workspace.get_mut(id)?;
+        doc.check(revision)?;
+        let mut previews = self.logic_previews.lock().await;
+        let index = previews
+            .0
+            .iter()
+            .position(|p| p.token == token)
+            .ok_or_else(stale)?;
+        let prepared = &previews.0[index];
+        prepared.check(self, doc, circuit)?;
+        let mut next = doc.clone();
+        let mut outcome = next.edit(revision, circuit, prepared.edit.clone())?;
+        if next.revision() != prepared.result {
+            return Err(stale());
+        }
+        outcome.title = "生成组合逻辑".to_string();
+        let change = next.view_change(revision, &outcome.changed_circuits)?;
+        *doc = next;
+        previews.0.retain(|p| p.id != id);
+        Ok(edit_result(&outcome, change, false))
+    }
+}

@@ -1,5 +1,5 @@
 //! Frozen symbol drafts. Only a matching, natively checked preview may publish a revision.
-mod routing;
+pub(crate) mod routing;
 use crate::{Host, Result, value};
 use routing::{Bit, Changes, Component, End, Scene, point};
 use serde::Serialize;
@@ -58,7 +58,7 @@ struct Prepared {
 pub(crate) struct Previews {
     items: VecDeque<Prepared>,
 }
-fn source_ready(doc: &Document) -> Result<()> {
+pub(crate) fn source_ready(doc: &Document) -> Result<()> {
     if !matches!(
         doc.source_status(),
         SourceStatus::Untitled | SourceStatus::Unchanged { .. }

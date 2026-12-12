@@ -1,0 +1,383 @@
+//! Keep the synthesizer's netlist. For an empty sheet keep its rails too.
+//! In an existing sheet, lay each tree out from the fixed output inward.
+//! No old wire or component is moved to make room.
+use super::{binding::Board, invalid};
+use crate::{Result, documents::interfaces::routing::Bounds};
+use logisim_core::{Circuit, Component, Kind, Point as Site};
+use std::collections::{BTreeMap, BTreeSet};
+use vibe_circuit_document::{Edit, Point};
+
+#[derive(Default)]
+pub(super) struct Plan {
+    pub edits: Vec<Edit>,
+    /// Electrical obligations at native terminals, independent of the routes.
+    pub links: Vec<(Point, Point)>,
+    pub gates: usize,
+    pub tunnels: usize,
+}
+fn point(x: i32, y: i32) -> Point {
+    Point { x, y }
+}
+fn native(p: Site) -> Point {
+    point(p.x, p.y)
+}
+impl Plan {
+    fn join(&mut self, a: Point, b: Point) {
+        self.links.push((a, b));
+        if a != b {
+            self.edits.push(Edit::Wire { points: vec![a, b] });
+        }
+    }
+    fn part(&mut self, board: &Board, c: &Component, at: Point) -> Result<()> {
+        let mut attr = BTreeMap::new();
+        let (name, lib) = match c.kind {
+            Kind::Pin => {
+                attr.insert("label".into(), c.label.clone());
+                attr.insert("output".into(), c.output.to_string());
+                attr.insert(
+                    "facing".into(),
+                    if c.output { "west" } else { "east" }.into(),
+                );
+                attr.insert("tristate".into(), "false".into());
+                ("Pin", &board.wiring)
+            }
+            Kind::Constant => {
+                attr.insert("value".into(), format!("0x{:x}", c.constant));
+                ("Constant", &board.wiring)
+            }
+            Kind::Gate(g) => {
+                self.gates += 1;
+                attr.insert("size".into(), c.gate_width().to_string());
+                if !g.unary() {
+                    attr.insert("inputs".into(), c.input_count().to_string());
+                }
+                if c.gate_options.xor_odd {
+                    attr.insert("xor".into(), "odd".into());
+                }
+                (g.name(), &board.gates)
+            }
+            _ => return Err(invalid("综合结果包含无法映射的元件。")),
+        };
+        self.edits.push(Edit::Place {
+            name: name.into(),
+            library: Some(lib.clone()),
+            location: at,
+            attributes: attr,
+        });
+        Ok(())
+    }
+    fn tunnel(&mut self, board: &Board, name: &str, at: Point, facing: &str) {
+        self.tunnels += 1;
+        self.edits.push(Edit::Place {
+            name: "Tunnel".into(),
+            library: Some(board.wiring.clone()),
+            location: at,
+            attributes: BTreeMap::from([
+                ("label".into(), name.into()),
+                ("facing".into(), facing.into()),
+            ]),
+        });
+    }
+}
+
+/// The core normalises *generated* wires at fanout points. Following only
+/// shared endpoints preserves the distinction between crossings and taps.
+fn drivers(circuit: &Circuit) -> Result<BTreeMap<Site, &Component>> {
+    let mut edges = BTreeMap::<_, Vec<_>>::new();
+    for w in &circuit.wires {
+        edges.entry(w.a).or_default().push(w.b);
+        edges.entry(w.b).or_default().push(w.a);
+    }
+    let mut sources = BTreeMap::new();
+    for part in &circuit.components {
+        if part.kind == Kind::Pin && part.output {
+            continue;
+        }
+        let mut walk = vec![part.position];
+        while let Some(p) = walk.pop() {
+            if let Some(other) = sources.insert(p, part) {
+                if other.id != part.id {
+                    return Err(invalid("综合结果中有多路驱动。"));
+                }
+                continue;
+            }
+            if let Some(ends) = edges.get(&p) {
+                walk.extend(ends);
+            }
+        }
+    }
+    Ok(sources)
+}
+fn source<'a>(net: &BTreeMap<Site, &'a Component>, p: Site) -> Result<&'a Component> {
+    net.get(&p)
+        .copied()
+        .ok_or_else(|| invalid("综合结果中有未连接的输入。"))
+}
+
+#[derive(Clone, Copy)]
+struct Rect(i32, i32, i32, i32);
+impl Rect {
+    fn bounds(b: &Bounds) -> Self {
+        Self(b.x, b.y, b.x + b.width, b.y + b.height)
+    }
+    fn line(a: Point, b: Point) -> Self {
+        Self(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y))
+    }
+    fn hits(self, r: Self) -> bool {
+        self.0 <= r.2 && self.2 >= r.0 && self.1 <= r.3 && self.3 >= r.1
+    }
+}
+fn label_width(s: &str) -> i32 {
+    14 + s
+        .chars()
+        .map(|c| if c.is_ascii() { 8 } else { 14 })
+        .sum::<i32>()
+}
+struct Tree<'a> {
+    part: &'a Component,
+    branches: Vec<(i32, Self)>,
+    height: i32,
+    width: i32,
+    gap: i32,
+}
+impl<'a> Tree<'a> {
+    fn build(
+        part: &'a Component,
+        net: &BTreeMap<Site, &'a Component>,
+        budget: &mut usize,
+    ) -> Result<Self> {
+        *budget = budget
+            .checked_sub(1)
+            .ok_or_else(|| invalid("综合结构过大或包含反馈。"))?;
+        let mut branches = Vec::new();
+        let mut width = if part.kind == Kind::Pin {
+            label_width(&part.label)
+        } else {
+            24
+        };
+        let mut height = 0;
+        let mut gap = 60;
+        if let Kind::Gate(_) = part.kind {
+            let ports = part.ports();
+            gap = gap.max(40 + 10 * (part.input_count() as i32 / 2));
+            for port in &ports[1..] {
+                let child = Self::build(source(net, *port)?, net, budget)?;
+                width = width.max(part.gate_depth() + gap + child.width);
+                branches.push((height + child.height / 2, child));
+                height += branches.last().unwrap().1.height;
+            }
+            // A row of two leaf terminals can sit directly on the gate's
+            // two input levels. Larger trees have a separate band per limb.
+            if branches.len() == 2 && branches.iter().all(|(_, b)| b.branches.is_empty()) {
+                height = 40;
+                branches[0].0 = 10;
+                branches[1].0 = 30;
+            }
+            for (offset, _) in &mut branches {
+                *offset -= height / 2;
+            }
+        }
+        Ok(Self {
+            part,
+            branches,
+            width,
+            height: height.max(40),
+            gap,
+        })
+    }
+    fn draw(&self, board: &Board, plan: &mut Plan, at: Point) -> Result<()> {
+        if self.part.kind == Kind::Pin {
+            let name = &self.part.label;
+            let src = board
+                .tunnels
+                .get(name)
+                .or_else(|| board.pins.get(name))
+                .ok_or_else(|| invalid("输入已改变，请重新预览。"))?;
+            plan.tunnel(board, name, at, "east");
+            plan.links.push((src.at, at));
+            return Ok(());
+        }
+        plan.part(board, self.part, at)?;
+        let ports = self.part.local_ports();
+        for (i, (offset, branch)) in self.branches.iter().enumerate() {
+            let to = point(at.x + ports[i + 1].x, at.y + ports[i + 1].y);
+            let from = point(to.x - self.gap, at.y + offset);
+            branch.draw(board, plan, from)?;
+            if from.y == to.y {
+                plan.join(from, to);
+                continue;
+            }
+            let channel = if from.y < to.y {
+                i
+            } else {
+                self.branches.len() - 1 - i
+            };
+            let elbow = to.x - 20 - 10 * channel as i32;
+            plan.links.push((from, to));
+            plan.edits.push(Edit::Wire {
+                points: vec![from, point(elbow, from.y), point(elbow, to.y), to],
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Attach a named tap in a free direction at an existing terminal. Never
+/// split an existing segment, including at a crossing.
+fn tap(
+    board: &Board,
+    plan: &mut Plan,
+    busy: &mut Vec<Rect>,
+    name: &str,
+    output: bool,
+) -> Result<Point> {
+    let pin = &board.pins[name];
+    let at = pin.at;
+    let w = label_width(name);
+    let mut directions = [
+        ("east", 1, 0, "west"),
+        ("west", -1, 0, "east"),
+        ("south", 0, 1, "north"),
+        ("north", 0, -1, "south"),
+    ];
+    directions.sort_by_key(|(f, _, _, _)| *f != pin.facing);
+    let own = board.scene.components.iter().position(|c| c.id == pin.id);
+    let body = own.map(|i| Rect::bounds(&board.scene.components[i].bounds));
+    for (_, dx, dy, facing) in directions {
+        let tip = point(at.x + dx * 30, at.y + dy * 30);
+        let far = point(tip.x + dx * w, tip.y + dy * 30);
+        let area = if dx == 0 {
+            Rect(
+                at.x - w / 2,
+                tip.y.min(far.y),
+                at.x + w / 2,
+                tip.y.max(far.y),
+            )
+        } else {
+            Rect(far.x.min(tip.x), tip.y - 12, far.x.max(tip.x), tip.y + 12)
+        };
+        let stem = Rect::line(point(at.x + dx * 3, at.y + dy * 3), tip);
+        if area.0 < 0
+            || area.1 < 0
+            || busy
+                .iter()
+                .enumerate()
+                .any(|(i, r)| area.hits(*r) || (Some(i) != own && stem.hits(*r)))
+            || body.is_some_and(|b| {
+                stem.hits(b)
+                    && (if dx == 0 {
+                        at.x > b.0 && at.x < b.2
+                    } else {
+                        at.y > b.1 && at.y < b.3
+                    })
+            })
+        {
+            continue;
+        }
+        plan.tunnel(board, name, tip, facing);
+        plan.join(at, tip);
+        busy.extend([area, stem]);
+        return Ok(tip);
+    }
+    let kind = if output { "输出" } else { "输入" };
+    Err(invalid(format!(
+        "请给{kind}「{name}」旁留出放置隧道的空间，或先手动接上同名隧道。"
+    )))
+}
+
+pub(super) fn plan(board: &Board, circuit: &Circuit) -> Result<Plan> {
+    let mut plan = Plan::default();
+    let net = drivers(circuit)?;
+    if board.read.blank {
+        for part in &circuit.components {
+            plan.part(board, part, native(part.position))?;
+            for p in part
+                .ports()
+                .into_iter()
+                .skip(if part.kind == Kind::Pin && part.output {
+                    0
+                } else {
+                    1
+                })
+            {
+                plan.links
+                    .push((native(source(&net, p)?.position), native(p)));
+            }
+        }
+        for w in &circuit.wires {
+            plan.edits.push(Edit::Wire {
+                points: vec![native(w.a), native(w.b)],
+            });
+        }
+        return Ok(plan);
+    }
+    let mut busy: Vec<_> = board
+        .scene
+        .components
+        .iter()
+        .map(|c| Rect::bounds(&c.bounds))
+        .chain(board.scene.wires.iter().map(|w| Rect::line(w.from, w.to)))
+        .collect();
+    let mut used = BTreeSet::new();
+    for wire in &circuit.wires {
+        let part = source(&net, wire.a)?;
+        if part.kind == Kind::Pin
+            && !board.tunnels.contains_key(&part.label)
+            && used.insert(&part.label)
+        {
+            tap(board, &mut plan, &mut busy, &part.label, false)?;
+        }
+    }
+    let mut budget = 512;
+    for out in circuit
+        .components
+        .iter()
+        .filter(|c| c.kind == Kind::Pin && c.output)
+    {
+        let target = &board.pins[&out.label];
+        let p = target.at;
+        if p.x % 10 != 0 || p.y % 10 != 0 {
+            return Err(invalid(format!(
+                "输出「{}」未对齐 10 单位网格。",
+                out.label
+            )));
+        }
+        let tree = Tree::build(source(&net, out.position)?, &net, &mut budget)?;
+        let h = tree.height / 2;
+        let direct = [50, 40, 30, 20].into_iter().find_map(|distance| {
+            let area = Rect(p.x - distance - tree.width, p.y - h, p.x - 1, p.y + h);
+            (target.facing == "west"
+                && area.0 >= 0
+                && area.1 >= 0
+                && !busy.iter().any(|b| area.hits(*b)))
+            .then_some((point(p.x - distance, p.y), area))
+        });
+        if let Some((at, area)) = direct {
+            tree.draw(board, &mut plan, at)?;
+            plan.join(at, p);
+            busy.push(area);
+        } else {
+            if board.tunnels.contains_key(&out.label) {
+                return Err(invalid("目标名称已有同名隧道，请检查接线。"));
+            }
+            let tip = tap(board, &mut plan, &mut busy, &out.label, true)?;
+            let bottom = busy.iter().map(|b| b.3).max().unwrap_or(0);
+            let at = point(
+                ((tree.width + 69) / 10 * 10).max(220),
+                (bottom + 59) / 10 * 10 + h,
+            );
+            tree.draw(board, &mut plan, at)?;
+            let send = point(at.x + 40, at.y);
+            plan.tunnel(board, &out.label, send, "west");
+            plan.join(at, send);
+            plan.links.push((send, tip));
+            busy.push(Rect(
+                at.x - tree.width,
+                at.y - h,
+                send.x + label_width(&out.label),
+                at.y + h,
+            ));
+        }
+    }
+    Ok(plan)
+}

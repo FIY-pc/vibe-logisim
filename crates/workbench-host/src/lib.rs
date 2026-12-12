@@ -12,13 +12,14 @@ pub use api::{
     HostError, MovePreview, Request, Selection, SimulationRequest, TraceProgramInput, Warning,
 };
 use app::{diagnostics, feedback};
-use documents::interfaces;
 pub use documents::{
     ButtonEvent, HistoryList, HistoryReview, InputEvent, InterfaceImpact, InterfacePreview,
     InterfaceRead, TestVector, TraceWatch,
 };
+use documents::{interfaces, logic};
 pub use folder::recent::RecentProject;
 pub use folder::{ImportAction, ImportChoice};
+pub use logic::{LogicDraft, LogicPreview, LogicRead};
 use serde::Serialize;
 use serde_json::{Value, json};
 pub use simulation::{ObservationRecord, ObservationSummary};
@@ -54,6 +55,7 @@ pub struct Host {
     feedback: Arc<Mutex<feedback::Feedback>>,
     failures: Arc<Mutex<diagnostics::FailureLog>>,
     interface_previews: Arc<Mutex<interfaces::Previews>>,
+    logic_previews: Arc<Mutex<logic::Previews>>,
     state: PathBuf,
     root: PathBuf,
     agent: Arc<Mutex<Option<Arc<agent::Agent>>>>,
@@ -161,6 +163,7 @@ impl Host {
             feedback: Arc::new(Mutex::new(feedback::Feedback::new(&state))),
             failures: Arc::new(Mutex::new(diagnostics::FailureLog::default())),
             interface_previews: Arc::new(Mutex::new(interfaces::Previews::default())),
+            logic_previews: Arc::default(),
             folder: Arc::new(Mutex::new(folder)),
             history: Arc::new(DocumentHistory::new(state.join("document-history"))),
             digests: Arc::default(),

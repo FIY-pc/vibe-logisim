@@ -3,6 +3,7 @@
 pub(crate) mod files;
 pub(crate) mod history;
 pub(crate) mod interfaces;
+pub(crate) mod logic;
 pub(crate) mod movement;
 pub(crate) mod project_info;
 pub(crate) mod verification;

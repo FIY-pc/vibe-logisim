@@ -1,0 +1,237 @@
+use super::{LogicDraft, binding::Board, invalid, layout::Plan, spec::LogicFunction};
+use crate::{
+    Host, Result, TestVector, TraceWatch,
+    documents::interfaces::routing::{Scene, assert_connections},
+};
+use serde::Serialize;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use vibe_circuit_document::{Document, Edit};
+
+/// Do not compare the local net *names* across revisions. Check a bijection
+/// on old terminals, then independently check the new joins and drivers.
+pub(super) fn connections(
+    board: &Board,
+    after: &Scene,
+    draft: &LogicDraft,
+    plan: &Plan,
+) -> Result<()> {
+    let prior = &board.scene;
+    let placed = plan
+        .edits
+        .iter()
+        .filter(|e| matches!(e, Edit::Place { .. }))
+        .count();
+    let old: BTreeMap<_, _> = prior.components.iter().map(|c| (&c.id, c)).collect();
+    let now: BTreeMap<_, _> = after.components.iter().map(|c| (&c.id, c)).collect();
+    if old.len() != prior.components.len() || now.len() != old.len() + placed {
+        return Err(invalid("新旧元件数量与预览不一致，已停止生成。"));
+    }
+    let mut pairs = Vec::new();
+    let mut nets = HashMap::new();
+    let mut drivers = BTreeMap::new();
+    let mut new_drivers = BTreeSet::new();
+    for part in &after.components {
+        let previous = old.get(&part.id);
+        if let Some(before) = previous
+            && (before.key() != part.key() || before.ends.len() != part.ends.len())
+        {
+            return Err(invalid("原有端口或元件发生变化，已停止生成。"));
+        }
+        for end in &part.ends {
+            if end.width == Some(1)
+                && let Some(net) = end.bits.first().and_then(|b| b.net.as_deref())
+            {
+                nets.insert(end.location, net);
+                if end.direction.as_deref() == Some("output") {
+                    *drivers.entry(net).or_insert(0usize) += 1;
+                    if previous.is_none() {
+                        new_drivers.insert(net);
+                    }
+                }
+            }
+        }
+    }
+    let targets: HashSet<_> = draft
+        .outputs
+        .iter()
+        .filter_map(|o| board.pins.get(&o.name).map(|p| &p.id))
+        .collect();
+    for (id, before) in &old {
+        let part = now.get(id).ok_or_else(|| invalid("生成时丢失原有元件。"))?;
+        for end in &before.ends {
+            let found = part
+                .ends
+                .iter()
+                .find(|e| {
+                    e.index == end.index
+                        && e.location == end.location
+                        && e.width == end.width
+                        && e.direction == end.direction
+                })
+                .ok_or_else(|| invalid("原有端口发生变化，已停止生成。"))?;
+            if !targets.contains(id) {
+                if found
+                    .bits
+                    .iter()
+                    .any(|b| b.net.as_deref().is_some_and(|n| new_drivers.contains(n)))
+                {
+                    return Err(invalid("新增驱动会接入未选择的端口，请检查输出和接线。"));
+                }
+                pairs.push((end.clone(), found.clone()));
+            }
+        }
+    }
+    assert_connections(&pairs).map_err(|_| invalid("原有信号会断开或短接，已停止生成。"))?;
+    for (from, to) in &plan.links {
+        let net = nets.get(from);
+        if net.is_none() || net != nets.get(to) || net.and_then(|n| drivers.get(n)) != Some(&1) {
+            return Err(invalid(format!(
+                "未能确认 ({}, {}) 到 ({}, {}) 的单驱动连接，请检查附近的元件和接线。",
+                from.x, from.y, to.x, to.y
+            )));
+        }
+    }
+    for (index, a) in after.components.iter().enumerate() {
+        for b in &after.components[index + 1..] {
+            if old.contains_key(&a.id) && old.contains_key(&b.id) {
+                continue;
+            }
+            let (a, b) = (&a.bounds, &b.bounds);
+            if (a.x + a.width).min(b.x + b.width) - a.x.max(b.x) >= 10
+                && (a.y + a.height).min(b.y + b.height) - a.y.max(b.y) >= 10
+            {
+                return Err(invalid(format!(
+                    "生成后 ({}, {}) 附近会有元件重叠，请留出更多空间。",
+                    a.x, a.y
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Serialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LogicCheck {
+    pub rows: usize,
+    pub input_pins: Vec<String>,
+    pub preserved: Vec<String>,
+    pub reachable_rows: usize,
+}
+
+fn vectors(names: &[String]) -> Vec<TestVector> {
+    (0..1usize << names.len())
+        .map(|i| TestVector {
+            inputs: names
+                .iter()
+                .enumerate()
+                .map(|(j, name)| (name.clone(), ((i >> (names.len() - 1 - j)) & 1) as u32))
+                .collect(),
+            expected: BTreeMap::new(),
+        })
+        .collect()
+}
+
+fn bit(row: &Value, key: &str, name: &str) -> Result<usize> {
+    let signal = &row[key][name];
+    signal["value"]
+        .as_u64()
+        .filter(|v| *v <= 1)
+        .map(|v| v as usize)
+        .ok_or_else(|| {
+            invalid(format!(
+                "输入 {} 时「{}」没有稳定的 0 或 1。请检查悬空端口和驱动。",
+                row["inputs"], name
+            ))
+        })
+}
+
+impl Host {
+    pub(super) async fn check_logic(
+        &self,
+        original: &Document,
+        candidate: &Document,
+        circuit: &str,
+        board: &Board,
+        draft: &LogicDraft,
+        functions: &[LogicFunction],
+    ) -> Result<LogicCheck> {
+        let input_pins = if board.read.blank {
+            &draft.inputs
+        } else {
+            &board.read.inputs
+        };
+        let watches: Vec<_> = draft
+            .inputs
+            .iter()
+            .filter(|name| board.read.signals.contains(name))
+            .map(|name| TraceWatch {
+                component: board.tunnels[name].id.clone(),
+                port: 0,
+                name: Some(name.clone()),
+            })
+            .collect();
+        let baseline = if board.read.blank {
+            Value::Null
+        } else {
+            self.verify_with_signals(original, circuit, vectors(input_pins), &watches)
+                .await?
+        };
+        let result = self
+            .verify_vectors_document(candidate, circuit, vectors(input_pins))
+            .await?;
+        let rows = 1usize << input_pins.len();
+        let mut reached = BTreeSet::new();
+        for index in 0..rows {
+            let row = &result["rows"][index];
+            let old = &baseline["rows"][index];
+            if row["oscillating"] != false || !board.read.blank && old["oscillating"] != false {
+                return Err(invalid(format!("输入 {} 时电路未稳定。", row["inputs"])));
+            }
+            for name in &board.read.connected {
+                if bit(old, "outputs", name)? != bit(row, "outputs", name)? {
+                    return Err(invalid(format!(
+                        "输入 {} 时旧输出「{name}」发生变化，已停止生成。",
+                        row["inputs"]
+                    )));
+                }
+            }
+            for name in &board.read.outputs {
+                if !draft.outputs.iter().any(|o| &o.name == name)
+                    && old["outputs"][name] != row["outputs"][name]
+                {
+                    return Err(invalid(format!(
+                        "未选中的引脚「{name}」发生变化，已停止生成。"
+                    )));
+                }
+            }
+            let mut selected = 0;
+            for name in &draft.inputs {
+                let value = if let Some(v) = row["inputs"][name].as_u64() {
+                    v as usize
+                } else {
+                    bit(old, "signals", name)?
+                };
+                selected = selected * 2 + value;
+            }
+            reached.insert(selected);
+            for f in functions {
+                let expected = f.column.as_bytes()[selected] - b'0';
+                let actual = bit(row, "outputs", &f.name)?;
+                if actual != expected as usize {
+                    return Err(invalid(format!(
+                        "输入 {} 时「{}」应为 {expected}，实际为 {actual}。未应用。",
+                        row["inputs"], f.name
+                    )));
+                }
+            }
+        }
+        Ok(LogicCheck {
+            rows,
+            input_pins: input_pins.clone(),
+            preserved: board.read.connected.clone(),
+            reachable_rows: reached.len(),
+        })
+    }
+}
