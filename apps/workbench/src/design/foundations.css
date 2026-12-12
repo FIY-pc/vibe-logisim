@@ -14,6 +14,7 @@
 @import "../editor/editor-controls.css" layer(layout);
 @import "../editor/inspector.css" layer(layout);
 @import "../editor/InterfaceEditor.css" layer(layout);
+@import "../editor/LogicDialog.css" layer(layout);
 @import "../history/DocumentHistory.css" layer(layout);
 @import "../history/HistoryReview.css" layer(layout);
 @import "../shared/CodeEditor.css" layer(layout);

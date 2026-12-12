@@ -1,0 +1,75 @@
+import type { LogicDraft } from "../generated/LogicDraft";
+import type { LogicOutput } from "../generated/LogicOutput";
+
+export interface LogicFields {
+  mode: "expression" | "table";
+  text: string;
+  inputs: string;
+  outputs: string;
+  // Columns belong to a particular input order, even when the number of
+  // variables stays the same. Switching back restores that column.
+  columns: Record<string, string>;
+  twoInputOnly: boolean;
+}
+
+export const emptyLogic: LogicFields = {
+  mode: "expression",
+  text: "",
+  inputs: "",
+  outputs: "",
+  columns: {},
+  twoInputOnly: false,
+};
+export const halfAdder = "S = A ^ B\nC = A & B";
+
+export function names(text: string) {
+  return text
+    .trim()
+    .split(/[\s,，]+/u)
+    .filter(Boolean);
+}
+export function toggleName(text: string, name: string) {
+  const list = names(text);
+  return (
+    list.includes(name) ? list.filter((n) => n !== name) : [...list, name]
+  ).join(" ");
+}
+export function columnKey(inputs: string[], name: string) {
+  return JSON.stringify([inputs, name]);
+}
+export function tableDraft(fields: LogicFields): LogicDraft {
+  const inputs = names(fields.inputs);
+  const outputs = names(fields.outputs).map((name) => ({
+    name,
+    column:
+      fields.columns[columnKey(inputs, name)] ??
+      "x".repeat(2 ** Math.min(inputs.length, 10)),
+  }));
+  return { inputs, outputs, twoInputOnly: fields.twoInputOnly };
+}
+
+// Only split assignments and collect variable names. The same upstream
+// expression parser and synthesis limits apply to the editor and the tools.
+export function expressionDraft(
+  text: string,
+  twoInputOnly: boolean,
+): LogicDraft {
+  const inputs = new Set<string>(),
+    outputs: LogicOutput[] = [];
+  for (const [index, raw] of text.split(/\r?\n/).entries()) {
+    const line = raw.trim();
+    if (!line) continue;
+    const match = /^([^=＝]+)[=＝]([^=＝]+)$/u.exec(line);
+    if (!match)
+      throw new Error(
+        `第 ${index + 1} 行请按“输出 = 表达式”填写，每行一个输出。`,
+      );
+    const name = match[1].trim(),
+      expression = match[2].trim();
+    for (const item of expression.matchAll(/\p{L}[\p{L}\p{N}_]*/gu))
+      inputs.add(item[0]);
+    outputs.push({ name, expression });
+  }
+  if (!outputs.length) throw new Error("请先填写一个输出表达式。");
+  return { inputs: [...inputs], outputs, twoInputOnly };
+}

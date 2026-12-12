@@ -45,6 +45,9 @@ export function CircuitList({ doc: d }: { doc: Document }) {
             </Button>
             {c.name === circuit?.name && (
               <Menu label="电路操作">
+                <MenuItem onSelect={() => editing.openLogic(view)}>
+                  生成组合逻辑…
+                </MenuItem>
                 <MenuItem onSelect={() => setRenameCircuit(true)}>
                   重命名…
                 </MenuItem>

@@ -60,6 +60,18 @@ export function createEditorActions(stores: Stores) {
     }
   };
 
+  const openLogic = ({ doc, circuit }: View) => {
+    if (doc && circuit)
+      editor
+        .getState()
+        .setLogicTarget({
+          id: doc.id,
+          revision: doc.revision,
+          circuit: circuit.name,
+          path: doc.path,
+        });
+  };
+
   /** Commits a placement the canvas made at `revision`. */
   const placeComponent = async (
     doc: Document,
@@ -252,6 +264,7 @@ export function createEditorActions(stores: Stores) {
 
   return {
     edit,
+    openLogic,
     placeComponent,
     history,
     select,

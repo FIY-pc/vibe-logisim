@@ -1,0 +1,245 @@
+.circuit-actions {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.logic-dialog .logic-circuit {
+  margin-inline-start: var(--space-2);
+  color: var(--muted);
+  font-size: var(--font-size-2);
+  font-weight: normal;
+}
+.logic-dialog .logic-body {
+  display: grid;
+  grid-template-columns: minmax(330px, 38%) minmax(0, 1fr);
+  height: min(630px, calc(100dvh - 215px));
+  min-height: 0;
+  overflow: hidden;
+  padding: 0;
+}
+.logic-settings,
+.logic-panel {
+  padding: var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.logic-settings > * {
+  flex: none;
+}
+.logic-panel {
+  background: var(--surface-subtle);
+  border-left: 1px solid var(--border);
+}
+.logic-row,
+.logic-chips,
+.logic-option,
+.logic-protected,
+.logic-success {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.logic-row {
+  justify-content: space-between;
+}
+.logic-chips {
+  gap: var(--space-1);
+}
+.logic-chips .ui-button {
+  white-space: normal;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.logic-group,
+.logic-checked {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.logic-note,
+.logic-protected,
+.logic-footer-note {
+  font-size: var(--font-size-1);
+  line-height: var(--line-height-1);
+  color: var(--muted);
+}
+.logic-dialog .logic-expression {
+  min-height: 110px;
+}
+.logic-expression textarea,
+.logic-group code,
+.logic-table {
+  font-family: var(--code-font-family, monospace);
+}
+.logic-expression textarea {
+  line-height: var(--line-height-4);
+}
+.logic-wait {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  flex: 1;
+  grid-column: 1 / -1;
+  text-align: center;
+  color: var(--muted);
+  padding: var(--space-5);
+}
+.logic-wait strong {
+  color: var(--text);
+}
+.logic-footer-note {
+  flex: 1;
+  overflow-wrap: anywhere;
+  max-height: 5lh;
+  overflow: auto;
+}
+.logic-dialog [role="alert"] {
+  color: var(--danger);
+  font-size: var(--font-size-2);
+  line-height: var(--line-height-2);
+}
+.logic-picture {
+  container-type: size;
+  display: flex;
+  position: relative;
+  flex: 1;
+  min-height: 150px;
+  background: white;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-2);
+  overflow: auto;
+}
+.logic-paper {
+  margin: auto;
+  position: relative;
+  flex: none;
+}
+.logic-paper img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.logic-paper span {
+  position: absolute;
+  background: var(--selection-fill);
+  outline: 1px solid var(--accent);
+  border-radius: var(--radius-1);
+}
+.logic-zoom {
+  display: flex;
+  position: sticky;
+  inset: var(--space-2) var(--space-2) auto auto;
+  height: fit-content;
+  width: 0;
+  overflow: visible;
+  justify-content: flex-end;
+}
+.logic-zoom .ui-icon-button {
+  flex: none;
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
+}
+.logic-checked {
+  flex: none;
+}
+.logic-success {
+  color: var(--success);
+  font-weight: 500;
+}
+.logic-table-scroll {
+  min-height: 120px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-2);
+}
+.logic-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+  background: var(--surface);
+}
+.logic-table td,
+.logic-table th {
+  text-align: center;
+  padding: var(--space-1) var(--space-2);
+  min-width: 46px;
+}
+.logic-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--gray-3);
+  white-space: nowrap;
+}
+.logic-table tr + tr td {
+  border-top: 1px solid var(--border);
+}
+.logic-table .logic-output {
+  background: var(--accent-soft);
+}
+.logic-table-scroll:focus-visible {
+  outline: 2px solid var(--accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes logic-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  .logic-spinner {
+    animation: logic-spin 1s linear infinite;
+  }
+}
+@media (max-width: 900px), (max-height: 640px) {
+  .logic-dialog .logic-body {
+    grid-template-columns: minmax(260px, 38%) minmax(0, 1fr);
+  }
+  .logic-settings,
+  .logic-panel {
+    padding: var(--space-3);
+    gap: var(--space-2);
+  }
+  .logic-dialog .logic-expression {
+    min-height: 90px;
+  }
+}
+@media (max-width: 680px) {
+  .logic-dialog .logic-body {
+    display: block;
+    overflow: auto;
+  }
+  .logic-settings {
+    overflow: visible;
+  }
+  .logic-panel {
+    border-top: 1px solid var(--border);
+    border-left: none;
+    min-height: 290px;
+  }
+  .logic-picture {
+    height: clamp(210px, 45dvh, 400px);
+    flex: none;
+  }
+  .logic-table-scroll {
+    max-height: 360px;
+  }
+}
+@media (max-width: 610px) {
+  .logic-dialog .dialog-footer {
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .logic-footer-note {
+    flex-basis: 100%;
+  }
+  .logic-dialog .logic-body {
+    height: auto;
+  }
+}

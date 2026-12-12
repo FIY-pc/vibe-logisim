@@ -38,6 +38,13 @@ export interface FocusTarget {
 }
 export type FindMode = "component" | "circuit";
 
+export interface LogicTarget {
+  id: string;
+  revision: string;
+  circuit: string;
+  path: string | null;
+}
+
 export interface EditorState {
   /** The shown circuit of the active document. A missing name shows the first circuit. */
   circuitName: string;
@@ -76,6 +83,7 @@ export interface EditorState {
   /** Whether the rename-circuit prompt is open. */
   renameCircuit: boolean;
   /** The circuit whose interface editor is open. */
+  logicTarget: LogicTarget | null;
   interfaceTarget: { doc: Document; circuit: string } | null;
   /** Bumped by every navigation. Edits, source reads and simulation actions
    * that started before a navigation do not apply their results after it. */
@@ -112,6 +120,7 @@ export interface EditorState {
   setFocusTarget(target: Update<FocusTarget | null>): void;
   setCircuitPrompt(open: Update<boolean>): void;
   setRenameCircuit(open: Update<boolean>): void;
+  setLogicTarget(target: LogicTarget | null): void;
   setInterfaceTarget(target: Update<EditorState["interfaceTarget"]>): void;
 }
 
@@ -137,6 +146,7 @@ export function createEditorStore() {
     focusTarget: null,
     circuitPrompt: false,
     renameCircuit: false,
+    logicTarget: null,
     interfaceTarget: null,
     navigation: createCounter(),
     sourceRequest: createCounter(),
@@ -174,6 +184,7 @@ export function createEditorStore() {
     setFocusTarget: field(set, "focusTarget"),
     setCircuitPrompt: field(set, "circuitPrompt"),
     setRenameCircuit: field(set, "renameCircuit"),
+    setLogicTarget: field(set, "logicTarget"),
     setInterfaceTarget: field(set, "interfaceTarget"),
   }));
 }

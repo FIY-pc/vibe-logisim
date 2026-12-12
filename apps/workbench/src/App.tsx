@@ -8,6 +8,7 @@ import { CanvasRegion } from "./editor/CanvasRegion";
 import { CircuitPrompts } from "./editor/CircuitPrompts";
 import { EditorToolbarRegion } from "./editor/EditorToolbarRegion";
 import { FindRegion } from "./editor/FindRegion";
+import { LogicDialogRegion } from "./editor/LogicDialog";
 import { InterfaceEditorRegion } from "./editor/InterfaceEditorRegion";
 import { SourceDialog } from "./editor/SourceDialog";
 import { Aside } from "./shell/Aside";
@@ -146,6 +147,7 @@ function Shell() {
       <FeedbackDialogRegion feedback={feedback} />
       <DecisionRegion />
       <ObservationsRegion />
+      <LogicDialogRegion />
       <InterfaceEditorRegion />
       <CircuitPrompts />
       <SourceDialog />

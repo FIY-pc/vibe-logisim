@@ -57,6 +57,7 @@ export function handleShortcuts(stores: Stores, actions: Actions): () => void {
           placement.current.rotate();
       } else if (shortcut === "save") workspace.save(view);
       else if (shortcut === "undo") editing.history(view, "undo");
+      else if (shortcut === "logic") editing.openLogic(view);
       else if (shortcut === "find" && doc)
         editor.getState().setFind("component");
       else if (shortcut === "circuitSearch" && doc) {
