@@ -219,6 +219,174 @@ export async function verifyLogic(post: (request: any) => Promise<any>) {
     await empty.unchanged();
   }
 
+  // One package can contain several independent gates. Check the
+  // factory and native pinout, including cross-gate links and supplies.
+  {
+    const ttl = (model: string, body: string, powered = false) =>
+      project(
+        sheet(
+          "main",
+          `<comp name="${model}" lib="7" loc="(220,160)">${powered ? '<a name="VccGndPorts" val="true"/>' : ""}</comp>` +
+            body,
+        ),
+      ).replace("<main ", '<lib name="7" desc="#TTL"/><main ');
+    const inputs =
+      pin("A", 90, 260) +
+      pin("B", 90, 320) +
+      wire("90,260", "230,260") +
+      wire("230,260", "230,190") +
+      wire("90,320", "250,320") +
+      wire("250,320", "250,190");
+    const outputs = pin("Y", 430, 260, true) + pin("Z", 650, 380, true);
+    const pins =
+      inputs +
+      outputs +
+      wire("270,190", "270,260") +
+      wire("270,260", "430,260");
+    const draft = { inputs: ["Y"], outputs: [{ name: "Z", expression: "!Y" }] };
+    for (const [model, expression, column] of [
+      ["7400", "!(A & B)", "1110"],
+      ["7408", "A & B", "0001"],
+      ["7432", "A | B", "0111"],
+      ["7486", "A ^ B", "0110"],
+      ["7404", "!A", "10"],
+    ]) {
+      const inverter = model === "7404";
+      const body = inverter
+        ? pin("A", 90, 260) +
+          wire("90,260", "230,260") +
+          wire("230,260", "230,190") +
+          outputs +
+          wire("250,190", "250,260") +
+          wire("250,260", "430,260")
+        : pins;
+      const board = await load(model, ttl(model, body));
+      const cmp = await board.call("logicCompare", {
+        draft: {
+          inputs: inverter ? ["A"] : ["A", "B"],
+          outputs: [{ name: "Y", expression }],
+        },
+      });
+      assert.deepEqual(cmp.failures, []);
+      assert.equal(cmp.outputs[0].actual, column);
+      const p = await board.call("logicPreview", { draft });
+      assert.deepEqual(p.check.preserved, ["Y"]);
+      const { revision } = await board.call("logicApply", {
+        preview_id: p.previewId,
+      });
+      const check = await board.call("logicCompare", { revision, draft });
+      assert.deepEqual(check.failures, []);
+      assert.equal(
+        check.outputs[0].actual,
+        [...column].map((v) => 1 - Number(v)).join(""),
+      );
+      await board.call("undo", { revision });
+      await board.unchanged();
+    }
+    const linked = await load(
+      "same-package",
+      ttl(
+        "7400",
+        inputs +
+          wire("270,190", "270,220") +
+          wire("270,220", "290,220") +
+          wire("290,220", "290,190") +
+          wire("290,220", "310,220") +
+          wire("310,220", "310,190") +
+          wire("330,190", "330,260") +
+          wire("330,260", "430,260") +
+          outputs,
+      ),
+    );
+    assert.equal((await linked.call("logicRead")).feedback, false);
+    const chained = await linked.call("logicCompare", {
+      draft: {
+        inputs: ["A", "B"],
+        outputs: [{ name: "Y", expression: "A & B" }],
+      },
+    });
+    assert.deepEqual(chained.failures, []);
+    assert.equal((await linked.call("logicPreview", { draft })).check.rows, 4);
+    await linked.unchanged();
+    // Equal values do not establish that an output has a single source.
+    const drivers = await load(
+      "agreeing",
+      ttl(
+        "7400",
+        pins +
+          wire("230,260", "230,410") +
+          wire("230,410", "290,410") +
+          wire("290,410", "290,190") +
+          wire("250,320", "310,320") +
+          wire("310,320", "310,190") +
+          wire("270,260", "270,290") +
+          wire("270,290", "330,290") +
+          wire("330,290", "330,190"),
+      ),
+    );
+    const info = await drivers.call("logicRead");
+    assert(info.connected.includes("Y") && !info.signals.includes("Y"));
+    const match = await drivers.call("logicCompare", {
+      draft: {
+        inputs: ["A", "B"],
+        outputs: [{ name: "Y", expression: "!(A & B)" }],
+      },
+    });
+    assert.deepEqual(match.failures, []);
+    await assert.rejects(drivers.call("logicPreview", { draft }), /单驱动/);
+    await drivers.unchanged();
+    const loop = await load(
+      "loop",
+      ttl(
+        "7400",
+        wire("230,190", "230,230") +
+          wire("230,230", "270,230") +
+          wire("270,230", "270,190"),
+      ),
+    );
+    assert.equal((await loop.call("logicRead")).feedback, true);
+    await assert.rejects(loop.call("logicPreview", { draft }), /反馈/);
+    const powered = await load(
+      "supply",
+      ttl(
+        "7400",
+        pins +
+          pin("VCC", 230, 80) +
+          pin("GND", 350, 230) +
+          wire("230,80", "230,130") +
+          wire("350,190", "350,230"),
+        true,
+      ),
+    );
+    const nand = {
+      inputs: ["A", "B"],
+      outputs: [{ name: "Y", expression: "!(A & B)" }],
+    };
+    const source = await powered.call("logicCompare", { draft: nand });
+    assert.equal(source.outputs[0].actual, "xxxxxxxx1110xxxx");
+    assert.equal(source.failures.length, 12);
+    await assert.rejects(powered.call("logicPreview", { draft }), /供电/);
+    await powered.unchanged();
+    const minimal = await load(
+      "minimal",
+      ttl("7400", pins).replace('<lib name="1" desc="#Gates"/>', ""),
+    );
+    assert.deepEqual(
+      (await minimal.call("logicCompare", { draft: nand })).failures,
+      [],
+    );
+    await assert.rejects(minimal.call("logicPreview", { draft }), /Gates/);
+    await minimal.unchanged();
+    for (const chip of ["7402", "74165"]) {
+      const unsupported = await load(chip, ttl(chip, ""));
+      await assert.rejects(
+        unsupported.call("logicRead"),
+        chip === "7402" ? /2\.15.*2\.16/ : /74165/,
+      );
+      await unsupported.unchanged();
+    }
+  }
+
   // Opposing tunnel labels fill the straight routes between fixed pins.
   // A short bend into the adjacent lane keeps both terminals in place.
   {

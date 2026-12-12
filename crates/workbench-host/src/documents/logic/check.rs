@@ -16,7 +16,7 @@ pub(super) fn connections(
     outputs: &[super::spec::LogicOutput],
     plan: &Plan,
 ) -> Result<()> {
-    if board.read.feedback || super::feedback::possible(after) {
+    if board.read.feedback || super::feedback::possible(after, &board.packages) {
         return Err(invalid(
             "检测到可能的反馈回路，无法保证所有输入历史下的行为，已停止生成。",
         ));
@@ -188,7 +188,7 @@ fn bit(row: &Value, key: &str, name: &str) -> Result<usize> {
         .map(|v| v as usize)
         .ok_or_else(|| {
             invalid(format!(
-                "输入 {} 时「{}」没有稳定的 0 或 1。请检查悬空端口和驱动。",
+                "输入 {} 时「{}」没有稳定的 0 或 1。请检查供电、悬空端口和驱动。",
                 row["inputs"], name
             ))
         })

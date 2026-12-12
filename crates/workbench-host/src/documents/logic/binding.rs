@@ -39,7 +39,8 @@ pub(super) struct Board {
     pub pins: BTreeMap<String, Terminal>,
     pub tunnels: BTreeMap<String, Terminal>,
     obscured: BTreeMap<String, Point>,
-    pub gates: String,
+    pub gates: Option<String>,
+    pub packages: super::feedback::Packages,
     pub wiring: String,
 }
 
@@ -108,20 +109,29 @@ impl Board {
         }
         let scene = scene(doc, circuit, obs)?;
         let view = doc.view()?;
-        let library = |desc: &str| -> Result<String> {
+        let library = |desc: &str| -> Result<Option<String>> {
             let mut libs = view.libraries.iter().filter(|l| l.descriptor == desc);
             let Some(lib) = libs.next() else {
-                return Err(invalid(format!("工程缺少 {desc} 元件库。")));
+                return Ok(None);
             };
             if libs.next().is_some()
                 || view.libraries.iter().filter(|l| l.id == lib.id).count() != 1
             {
                 return Err(invalid(format!("无法唯一确定 {desc} 元件库。")));
             }
-            Ok(lib.id.clone())
+            Ok(Some(lib.id.clone()))
         };
-        let wiring = library("#Wiring")?;
+        let wiring = library("#Wiring")?
+            .ok_or_else(|| invalid("请先在元件面板中添加线路元件库（Wiring）。"))?;
         let gates = library("#Gates")?;
+        let declared: BTreeMap<_, _> = view
+            .circuits
+            .iter()
+            .filter(|page| page.name == circuit)
+            .flat_map(|page| &page.components)
+            .map(|c| (&c.id, c.library.as_deref()))
+            .collect();
+        let mut packages = super::feedback::Packages::new();
         let blank = scene.components.is_empty() && scene.wires.is_empty();
         let parents = if allowed.is_none() {
             super::parents::collect(&view, obs, circuit)?
@@ -135,7 +145,7 @@ impl Board {
         }
         let mut read = LogicRead {
             blank,
-            feedback: super::feedback::possible(&scene),
+            feedback: false,
             inputs: Vec::new(),
             signals: Vec::new(),
             outputs: Vec::new(),
@@ -172,7 +182,21 @@ impl Board {
             .collect();
         parts.sort_by_key(|(c, _)| (c.location.y, c.location.x));
         for (c, data) in parts {
-            match (data["factoryProvenance"].as_str(), c.factory.as_str()) {
+            let origin = data["factoryProvenance"].as_str();
+            // A file library can share the name of a built-in library.
+            // Require the actual file reference as well as the runtime origin.
+            if let Some(name) = origin.and_then(|o| o.strip_prefix("library:"))
+                && !matches!(
+                    (declared.get(&c.id).copied().flatten(), library(&format!("#{name}"))?),
+                    (Some(id), Some(expected)) if id == expected
+                )
+            {
+                return Err(invalid(format!(
+                    "「{}」的来源不是对应的内置库，请核对元件库。",
+                    c.factory
+                )));
+            }
+            match (origin, c.factory.as_str()) {
                 (Some(origin), name)
                     if origin.strip_prefix("project-circuit:") == Some(name)
                         && allowed.is_some_and(|set| set.contains(name)) =>
@@ -195,6 +219,17 @@ impl Board {
                             }
                         }
                     }
+                    continue;
+                }
+                (Some("library:TTL"), "7402") => {
+                    return Err(invalid(
+                        "7402 的输出脚在 2.15 与 2.16 中位置不同。请在交付版本检查接线，或改用普通或非门后再核对。",
+                    ));
+                }
+                (Some("library:TTL"), name) => {
+                    let size = super::feedback::package(&c.ends, name, data["factoryClass"].as_str())
+                        .ok_or_else(|| invalid(format!("暂不支持核对 TTL「{name}」。可用基础门芯片有 7400、7404、7408、7432、7486。")))?;
+                    packages.insert(c.id.clone(), size);
                     continue;
                 }
                 (Some("library:Wiring"), "Pin" | "Tunnel") => {}
@@ -279,6 +314,7 @@ impl Board {
                 "逐行验证支持最多 10 个单比特输入、64 个引脚和 1500 个元件。请选较小的组合模块。",
             ));
         }
+        read.feedback = super::feedback::possible(&scene, &packages);
         // These labels can be inserted into an expression or a delimited
         // table header. Never offer a label that parses as other terminals.
         if allowed.is_none() {
@@ -332,6 +368,7 @@ impl Board {
             pins,
             tunnels,
             obscured,
+            packages,
             gates,
             wiring,
         })

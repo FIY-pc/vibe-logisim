@@ -51,7 +51,7 @@ impl Plan {
                 if c.gate_options.xor_odd {
                     attr.insert("xor".into(), "odd".into());
                 }
-                (g.name(), &board.gates)
+                (g.name(), board.gates.as_ref().ok_or_else(|| invalid("这次生成需要逻辑门。请先在元件面板中搜索 Gates，添加逻辑门元件库后重试。"))?)
             }
             _ => return Err(invalid("综合结果包含无法映射的元件。")),
         };
