@@ -63,8 +63,30 @@ const model = await startScriptedModel(({ question, calls, request }) => {
           );
           assert(previous.image);
           assert(result.previewId);
-          return step("apply", { previewId: result.previewId });
+          assert.deepEqual(result.sharedOutputs, []);
+          assert.equal(result.added.gates, 6);
+          return step("preview", {
+            inputs: ["A", "B"],
+            twoInputOnly: true,
+            nandOnly: true,
+            outputs: [
+              { name: "Sum", expression: "A ^ B" },
+              { name: "Carry", expression: "A & !Sum" },
+            ],
+          });
         case 3:
+          assert.equal(result.revision, calls[0].result.revision);
+          assert.deepEqual(result.sharedOutputs, ["Sum"]);
+          assert.equal(result.added.gates, 7);
+          assert.deepEqual(result.check.preserved, ["Copy"]);
+          assert.deepEqual(
+            result.functions.map((f: any) => f.column),
+            ["0110", "0001"],
+          );
+          assert(previous.image);
+          assert.notEqual(result.previewId, calls[1].result.previewId);
+          return step("apply", { previewId: result.previewId });
+        case 4:
           assert.equal(result.dirty, true);
           assert.notEqual(result.revision, calls[0].result.revision);
           assert(result.ids.components.length && result.ids.wires.length);
@@ -75,8 +97,8 @@ const model = await startScriptedModel(({ question, calls, request }) => {
               { name: "Carry", column: "x001" },
             ],
           });
-        case 4:
-          assert.equal(result.revision, calls[2].result.revision);
+        case 5:
+          assert.equal(result.revision, calls[3].result.revision);
           assert.equal(result.failedRows, 1);
           assert.deepEqual(result.outputs, [
             { name: "Sum", checked: 4, mismatches: 1 },
@@ -343,7 +365,7 @@ try {
   const gates = done.circuits[0].components.filter((c: any) =>
     c.name.endsWith(" Gate"),
   );
-  assert.equal(gates.length, 6);
+  assert.equal(gates.length, 7);
   assert(
     gates.every(
       (g: any) => g.name === "NAND Gate" && g.attributes.inputs === "2",

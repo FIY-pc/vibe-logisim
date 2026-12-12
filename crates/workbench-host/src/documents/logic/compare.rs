@@ -119,7 +119,7 @@ impl Host {
         if board.read.blank {
             return Err(invalid("空白页没有可核对的输出。"));
         }
-        let spec = spec::parse(&draft)?;
+        let spec = spec::parse(&draft)?.truth;
         board.check_inputs(&draft)?;
         for out in &draft.outputs {
             if !board.read.connected.contains(&out.name) && !board.read.outputs.contains(&out.name)

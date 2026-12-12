@@ -340,9 +340,13 @@ fn draw_block(
     net: &BTreeMap<Site, &Component>,
     plan: &mut Plan,
     busy: &mut Vec<Rect>,
+    shared: &BTreeSet<String>,
 ) -> Result<()> {
     let mut offset = point(0, 0);
-    if !board.read.blank {
+    if board.read.blank {
+        let width = shared.iter().map(|n| label_width(n)).max().unwrap_or(0);
+        offset.x = ((width - 60).max(0) + 9) / 10 * 10;
+    } else {
         for pin in circuit.components.iter().filter(|p| p.kind == Kind::Pin) {
             if pin.output {
                 if board.tunnels.contains_key(&pin.label) {
@@ -358,7 +362,24 @@ fn draw_block(
     let native = |p: Site| point(p.x + offset.x, p.y + offset.y);
     for part in &circuit.components {
         let at = native(part.position);
-        if part.kind == Kind::Pin && !board.read.blank {
+        if board.read.blank && part.kind == Kind::Pin && shared.contains(&part.label) {
+            // A shared operand is a reference to the output on this very
+            // sheet. Only that output (not a second input pin) is public.
+            if part.output {
+                plan.part(board, part, at)?;
+                let tap = point(at.x, at.y + 30);
+                plan.tunnel(board, &part.label, tap, "north");
+                plan.join(at, tap);
+            } else {
+                let driver = circuit
+                    .components
+                    .iter()
+                    .find(|c| c.kind == Kind::Pin && c.output && c.label == part.label)
+                    .ok_or_else(|| invalid("找不到共用信号的输出引脚。"))?;
+                plan.tunnel(board, &part.label, at, "east");
+                plan.links.push((native(driver.position), at));
+            }
+        } else if part.kind == Kind::Pin && !board.read.blank {
             if !part.output
                 && !circuit
                     .wires
@@ -396,7 +417,12 @@ fn draw_block(
     Ok(())
 }
 
-pub(super) fn plan(board: &Board, circuit: &Circuit, nand_only: bool) -> Result<Plan> {
+pub(super) fn plan(
+    board: &Board,
+    circuit: &Circuit,
+    nand_only: bool,
+    shared: &BTreeSet<String>,
+) -> Result<Plan> {
     let mut plan = Plan::default();
     let net = drivers(circuit)?;
     let mut busy: Vec<_> = board
@@ -414,13 +440,14 @@ pub(super) fn plan(board: &Board, circuit: &Circuit, nand_only: bool) -> Result<
         .chain(board.scene.wires.iter().map(|w| Rect::line(w.from, w.to)))
         .collect();
     if board.read.blank {
-        draw_block(board, circuit, &net, &mut plan, &mut busy)?;
+        draw_block(board, circuit, &net, &mut plan, &mut busy, shared)?;
         return Ok(plan);
     }
     let mut used = BTreeSet::new();
     for wire in &circuit.wires {
         let part = source(&net, wire.a)?;
         if part.kind == Kind::Pin
+            && !shared.contains(&part.label)
             && !board.tunnels.contains_key(&part.label)
             && used.insert(&part.label)
         {
@@ -428,7 +455,7 @@ pub(super) fn plan(board: &Board, circuit: &Circuit, nand_only: bool) -> Result<
         }
     }
     if nand_only {
-        draw_block(board, circuit, &net, &mut plan, &mut busy)?;
+        draw_block(board, circuit, &net, &mut plan, &mut busy, shared)?;
         return Ok(plan);
     }
     let mut budget = 512;
@@ -475,10 +502,21 @@ pub(super) fn plan(board: &Board, circuit: &Circuit, nand_only: bool) -> Result<
                     }))
                 .then_some((point(p.x - distance, p.y), area))
             });
-        if let Some((at, area)) = direct {
+        let direct = direct.filter(|(_, area)| {
+            busy.push(*area);
+            if shared.contains(&out.label)
+                && tap(board, &mut plan, &mut busy, &out.label, true).is_err()
+            {
+                // No free side for a reference next to this output. The
+                // separate row below already includes a named connection.
+                busy.pop();
+                return false;
+            }
+            true
+        });
+        if let Some((at, _)) = direct {
             tree.draw(board, &mut plan, at)?;
             plan.join(at, p);
-            busy.push(area);
         } else {
             if board.tunnels.contains_key(&out.label) {
                 return Err(invalid("目标名称已有同名隧道，请检查接线。"));

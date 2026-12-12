@@ -6,6 +6,7 @@ mod compare;
 mod feedback;
 pub use compare::LogicComparison;
 mod layout;
+mod linked;
 mod parents;
 mod spec;
 pub use binding::LogicRead;
@@ -31,6 +32,7 @@ pub struct LogicPreview {
     preview_id: String,
     auto_save: bool,
     functions: Vec<spec::LogicFunction>,
+    shared_outputs: Vec<String>,
     gates: usize,
     tunnels: usize,
     components: usize,
@@ -167,7 +169,7 @@ impl Host {
                 .await
                 .map_err(|_| invalid("未能完成综合，请简化表达式后重试。"))??;
         board.check(&draft)?;
-        let mut plan = layout::plan(&board, &built.circuit, draft.nand_only)?;
+        let mut plan = layout::plan(&board, &built.circuit, draft.nand_only, &built.shared)?;
         plan.edits = self
             .resolve_batch(id, revision, circuit, plan.edits)
             .await?;
@@ -249,6 +251,7 @@ impl Host {
                     .is_some_and(|path| path.starts_with(&f.path))
             }),
             functions: built.functions,
+            shared_outputs: built.shared.into_iter().collect(),
             check,
             samples,
             gates: plan.gates,

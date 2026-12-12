@@ -197,7 +197,7 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
         inputs: array(
           str(),
           10,
-          "Compare or preview. Input or signal names, first most significant. Use [] for constants.",
+          "Compare or preview. External inputs or signal names, first most significant. Omit outputs assigned by this request. Use [] for constants.",
         ),
         outputs: array(
           object(
@@ -206,7 +206,7 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
                 "Compare an existing output. Preview an available output or a new name on a blank definition.",
               ),
               expression: str(
-                "Use input names, 0, 1, !, &, ^, | and parentheses.",
+                "Use input names, 0, 1, !, &, ^, | and parentheses. In an all-expression request later equations can reference earlier outputs. Preview wires those references and reports sharedOutputs. Compare uses earlier expected values.",
               ),
               column: str(
                 "One character per binary row in ascending order: 0, 1 or x (unconstrained).",

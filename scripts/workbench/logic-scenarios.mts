@@ -234,6 +234,42 @@ export async function verifyLogic(post: (request: any) => Promise<any>) {
   await simple.call("undo", { revision: added });
   await simple.unchanged();
 
+  // A chain shares an actual net. A wrong upstream expectation must
+  // also fail its consumers, even if they agree with the actual source.
+  const chain = (condition: string) => ({
+    inputs: ["Ready", "Valid"],
+    outputs: [
+      { name: "Accept", expression: condition },
+      { name: "Wait", expression: "Valid & !Accept" },
+    ],
+  });
+  const request = chain("Ready & Valid");
+  await assert.rejects(
+    simple.call("logicPreview", {
+      draft: { ...request, outputs: [...request.outputs].reverse() },
+    }),
+    /引用.*Accept/,
+  );
+  const joined = await simple.call("logicPreview", { draft: request });
+  assert.deepEqual(joined.sharedOutputs, ["Accept"]);
+  await simple.unchanged();
+  const { revision } = await simple.call("logicApply", {
+    preview_id: joined.previewId,
+  });
+  const compare = await simple.call("logicCompare", {
+    revision,
+    draft: chain("Ready | Valid"),
+  });
+  assert.deepEqual(
+    compare.outputs.map((o: any) => [o.name, o.mismatches]),
+    [
+      ["Accept", 2],
+      ["Wait", 1],
+    ],
+  );
+  await simple.call("undo", { revision });
+  await simple.unchanged();
+
   // An open output of the edited sheet can already be tied to an active
   // source one or more levels above it. Check callers before auto-save.
   const leaf = sheet(

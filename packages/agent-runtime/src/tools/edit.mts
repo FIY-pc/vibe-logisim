@@ -162,6 +162,7 @@ export async function synthesizeLogic(
       twoInputOnly: twoInputOnly ?? false,
       nandOnly: nandOnly ?? false,
       functions: preview.functions,
+      sharedOutputs: preview.sharedOutputs,
       check: preview.check,
       added: {
         components: preview.components,

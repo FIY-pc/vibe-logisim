@@ -42,6 +42,7 @@ pub struct LogicFunction {
 pub(super) struct Synthesis {
     pub circuit: Circuit,
     pub functions: Vec<LogicFunction>,
+    pub shared: BTreeSet<String>,
 }
 
 pub(super) fn valid_name(name: &str) -> bool {
@@ -61,7 +62,45 @@ pub(super) fn check_name(name: &str) -> Result<()> {
     }
 }
 
-pub(super) fn parse(draft: &LogicDraft) -> Result<Analysis> {
+pub(super) struct Parsed {
+    pub truth: Analysis,
+    pub linked: Option<super::linked::Linked>,
+}
+
+pub(super) fn check_text(name: &str, text: &str) -> Result<()> {
+    if text.trim().is_empty() {
+        return Err(invalid(format!("输出「{name}」缺少表达式。")));
+    }
+    if text.len() > 1024 {
+        return Err(invalid(format!(
+            "输出「{name}」的表达式太长，请拆成几部分。"
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn expression_error(name: &str, e: logisim_core::generation::Error) -> crate::HostError {
+    let error = |why: &str| invalid(format!("输出「{name}」{why}"));
+    match e.message {
+        "Unknown input variable:" => error(&format!(
+            "引用了未选择的输入「{}」。请检查名称或选中该输入。",
+            e.detail
+        )),
+        "Expected closing parenthesis at character:" => {
+            error(&format!("第 {} 个字符前缺少右括号。", e.detail))
+        }
+        "Expected an operand at character:" => error(&format!(
+            "第 {} 个字符处需要输入名、0、1 或括号。",
+            e.detail
+        )),
+        "Unexpected expression token at character:" => {
+            error(&format!("第 {} 个字符无法识别。", e.detail))
+        }
+        _ => error("的表达式过于复杂，请简化后重试。"),
+    }
+}
+
+pub(super) fn parse(draft: &LogicDraft) -> Result<Parsed> {
     // The native independent check can drive at most 1024 combinations.
     if draft.inputs.len() > 10 || !(1..=8).contains(&draft.outputs.len()) {
         return Err(invalid("请选择至多 10 个输入，填写 1 到 8 个输出。"));
@@ -92,31 +131,15 @@ pub(super) fn parse(draft: &LogicDraft) -> Result<Analysis> {
             .map_err(|e| invalid(e.to_string()))?;
         match (&out.expression, &out.column) {
             (Some(text), None) => {
-                if text.trim().is_empty() {
-                    return Err(error("缺少表达式。"));
+                check_text(&out.name, text)?;
+                if let Err(e) = analysis.apply_expression(index, text) {
+                    if e.message == "Unknown input variable:"
+                        && draft.outputs.iter().any(|v| v.name == e.detail)
+                    {
+                        return super::linked::parse(draft);
+                    }
+                    return Err(expression_error(&out.name, e));
                 }
-                if text.len() > 1024 {
-                    return Err(error("的表达式太长，请拆成几部分。"));
-                }
-                analysis
-                    .apply_expression(index, text)
-                    .map_err(|e| match e.message {
-                        "Unknown input variable:" => error(&format!(
-                            "引用了未选择的输入「{}」。请检查名称或选中该输入。",
-                            e.detail
-                        )),
-                        "Expected closing parenthesis at character:" => {
-                            error(&format!("第 {} 个字符前缺少右括号。", e.detail))
-                        }
-                        "Expected an operand at character:" => error(&format!(
-                            "第 {} 个字符处需要输入名、0、1 或括号。",
-                            e.detail
-                        )),
-                        "Unexpected expression token at character:" => {
-                            error(&format!("第 {} 个字符无法识别。", e.detail))
-                        }
-                        _ => error("的表达式过于复杂，请简化后重试。"),
-                    })?;
             }
             (None, Some(column)) => {
                 if column.len() != analysis.rows()
@@ -146,11 +169,18 @@ pub(super) fn parse(draft: &LogicDraft) -> Result<Analysis> {
             _ => return Err(error("须提供一条表达式或一列真值。")),
         }
     }
-    Ok(analysis)
+    Ok(Parsed {
+        truth: analysis,
+        linked: None,
+    })
 }
 
 pub(super) fn build(draft: &LogicDraft) -> Result<Synthesis> {
-    let analysis = parse(draft)?;
+    let Parsed {
+        truth: analysis,
+        linked,
+    } = parse(draft)?;
+    let generator = linked.as_ref().map_or(&analysis, |l| &l.generator);
     let options = GenerationOptions {
         two_input_only: draft.two_input_only,
         basis: if draft.nand_only {
@@ -159,8 +189,8 @@ pub(super) fn build(draft: &LogicDraft) -> Result<Synthesis> {
             GateBasis::Standard
         },
     };
-    let (circuit, resolved) = Minimizer::default()
-        .generate_with_expressions(&analysis, options, || false)
+    let (mut circuit, resolved) = Minimizer::default()
+        .generate_with_expressions(generator, options, || false)
         .map_err(|e| invalid(format!("综合规模过大，请拆分输出或简化逻辑。{e}")))?;
     if circuit.components.len() > 160 || circuit.wires.len() > 800 {
         return Err(invalid("生成的电路过大，请分批补接或简化输入条件。"));
@@ -172,7 +202,8 @@ pub(super) fn build(draft: &LogicDraft) -> Result<Synthesis> {
             .ok_or_else(|| invalid("没有得到综合表达式。"))?;
         let mut column = String::with_capacity(analysis.rows());
         for (row, expected) in output.values().iter().enumerate() {
-            let found = exp.evaluate(row, draft.inputs.len());
+            let bits = linked.as_ref().map_or(row, |l| l.assignments[row]);
+            let found = exp.evaluate(bits, generator.inputs().len());
             if *expected != Cell::DontCare && *expected != Cell::from(found) {
                 return Err(invalid(format!(
                     "输出「{}」的第 {} 行化简结果不符。",
@@ -184,9 +215,18 @@ pub(super) fn build(draft: &LogicDraft) -> Result<Synthesis> {
         }
         functions.push(LogicFunction {
             name: output.name().to_string(),
-            expression: exp.text(&draft.inputs),
+            expression: exp.text(generator.inputs()),
             column,
         });
     }
-    Ok(Synthesis { circuit, functions })
+    let shared = if let Some(links) = linked {
+        links.restore(&mut circuit, draft)?
+    } else {
+        BTreeSet::new()
+    };
+    Ok(Synthesis {
+        circuit,
+        functions,
+        shared,
+    })
 }
