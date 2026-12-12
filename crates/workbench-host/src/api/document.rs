@@ -320,6 +320,14 @@ pub enum DocumentRequest {
         circuit: String,
         draft: crate::LogicDraft,
     },
+    LogicRender {
+        id: String,
+        revision: String,
+        circuit: String,
+        preview_id: String,
+        row: usize,
+        before: bool,
+    },
     LogicApply {
         id: String,
         revision: String,
@@ -423,6 +431,7 @@ impl DocumentRequest {
         "logicRead",
         "logicCompare",
         "logicPreview",
+        "logicRender",
         "logicApply",
         "interfaceRead",
         "interfacePreview",
@@ -487,6 +496,7 @@ impl DocumentRequest {
             Self::LogicRead { .. } | Self::LogicCompare { .. } | Self::LogicPreview { .. } => {
                 Meta::new(Read).stage(Stage::Verify).agent()
             }
+            Self::LogicRender { .. } => Meta::new(Read).stage(Stage::Render),
             Self::LogicApply { id, .. } => Meta::new(AutoSave)
                 .stage(Stage::Edit)
                 .history(Action::document("logic", "生成组合逻辑", id))
@@ -1335,6 +1345,17 @@ impl Host {
                 circuit,
                 draft,
             } => value(self.preview_logic(&id, &revision, &circuit, draft).await?),
+            DocumentRequest::LogicRender {
+                id,
+                revision,
+                circuit,
+                preview_id,
+                row,
+                before,
+            } => value(
+                self.render_logic(&id, &revision, &circuit, &preview_id, row, before)
+                    .await?,
+            ),
             DocumentRequest::LogicApply {
                 id,
                 revision,

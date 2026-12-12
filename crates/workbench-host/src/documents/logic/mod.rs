@@ -9,6 +9,7 @@ mod layout;
 mod linked;
 mod parents;
 mod spec;
+mod trial;
 pub use binding::LogicRead;
 pub use spec::LogicDraft;
 
@@ -22,6 +23,7 @@ use serde::Serialize;
 use std::{
     collections::{BTreeMap, VecDeque},
     path::PathBuf,
+    sync::Arc,
 };
 use vibe_circuit_document::{Document, Edit, PreparedEdit};
 use vibe_logisim_runtime::{Viewport, revision_dependencies};
@@ -42,6 +44,7 @@ pub struct LogicPreview {
     image: String,
     previous_image: Option<String>,
     highlights: Vec<LogicArea>,
+    input_areas: Vec<LogicArea>,
 }
 #[derive(Serialize, ts_rs::TS)]
 struct LogicArea {
@@ -49,6 +52,16 @@ struct LogicArea {
     y: f64,
     width: f64,
     height: f64,
+}
+impl LogicArea {
+    fn of(b: &crate::documents::interfaces::routing::Bounds, view: Viewport, margin: i32) -> Self {
+        Self {
+            x: f64::from(b.x - view.x - margin) / f64::from(view.width),
+            y: f64::from(b.y - view.y - margin) / f64::from(view.height),
+            width: f64::from(b.width + margin * 2) / f64::from(view.width),
+            height: f64::from(b.height + margin * 2) / f64::from(view.height),
+        }
+    }
 }
 struct Prepared {
     token: String,
@@ -59,9 +72,10 @@ struct Prepared {
     path: Option<PathBuf>,
     dependencies: BTreeMap<PathBuf, String>,
     edit: PreparedEdit,
+    trial: trial::Trial,
 }
 #[derive(Default)]
-pub(crate) struct Previews(VecDeque<Prepared>);
+pub(crate) struct Previews(VecDeque<Arc<Prepared>>);
 
 fn invalid(message: impl Into<String>) -> HostError {
     HostError::new(ErrorCode::InvalidCommand, message)
@@ -100,15 +114,7 @@ fn areas(
         .components
         .iter()
         .filter(|c| !before.scene.components.iter().any(|p| p.id == c.id))
-        .map(|c| {
-            let b = &c.bounds;
-            LogicArea {
-                x: f64::from(b.x - view.x - 3) / f64::from(view.width),
-                y: f64::from(b.y - view.y - 3) / f64::from(view.height),
-                width: f64::from(b.width + 6) / f64::from(view.width),
-                height: f64::from(b.height + 6) / f64::from(view.height),
-            }
-        })
+        .map(|c| LogicArea::of(&c.bounds, view, 3))
         .collect()
 }
 
@@ -193,7 +199,7 @@ impl Host {
             return Err(invalid("新增连线会分割原有导线，请给接点留出空间。"));
         }
         let snapshot = candidate.snapshot();
-        let (image, previous_image, highlights) = {
+        let (view, highlights, input_areas) = {
             let mut native = self.native.lock().await;
             let obs = native.observe(&snapshot, circuit).await?;
             let after = binding::scene(&candidate, circuit, &obs)?;
@@ -209,17 +215,33 @@ impl Host {
             {
                 return Err(invalid("生成范围超出可预览画面，请拆分输出。"));
             }
-            let image = native.render(&snapshot, circuit, view).await?;
-            let previous = if board.read.blank {
-                None
+            let pins = if board.read.blank {
+                &draft.inputs
             } else {
-                Some(native.render(&doc.snapshot(), circuit, view).await?)
+                &board.read.inputs
             };
-            (image, previous, highlights)
+            (
+                trial::detailed(view),
+                highlights,
+                trial::pins(&after, &obs, view, pins)?,
+            )
         };
         let (check, samples) = self
             .check_logic(&doc, &candidate, circuit, &board, &draft, &built.functions)
             .await?;
+        let trial = trial::Trial::new(view, board.read.blank, &check, &samples, &built.functions);
+        let (image, previous_image) = {
+            let mut native = self.native.lock().await;
+            let image = trial
+                .draw(&mut native, &candidate, circuit, 0, false)
+                .await?;
+            let previous = if board.read.blank {
+                None
+            } else {
+                Some(trial.draw(&mut native, &doc, circuit, 0, true).await?)
+            };
+            (image, previous)
+        };
         let preview_id = uuid::Uuid::new_v4().to_string();
         let prepared = Prepared {
             token: preview_id.clone(),
@@ -229,6 +251,7 @@ impl Host {
             circuit: circuit.into(),
             path: doc.path.clone(),
             dependencies: deps,
+            trial,
             edit,
         };
         let folder = self.folder.lock().await;
@@ -242,7 +265,7 @@ impl Host {
         if previews.0.len() >= 8 {
             previews.0.pop_front();
         }
-        previews.0.push_back(prepared);
+        previews.0.push_back(Arc::new(prepared));
         Ok(LogicPreview {
             preview_id,
             auto_save: folder.as_ref().is_some_and(|f| {
@@ -260,6 +283,7 @@ impl Host {
             wires: next.wires.len() - old.wires.len(),
             image,
             previous_image,
+            input_areas,
             highlights,
         })
     }

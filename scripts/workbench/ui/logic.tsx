@@ -40,6 +40,7 @@ export async function verifyLogicDialog() {
     components: 8,
     wires: 7,
     highlights: [],
+    inputAreas: [],
     image: "data:,",
     previousImage: null,
     check: {

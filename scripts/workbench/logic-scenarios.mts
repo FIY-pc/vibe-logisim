@@ -252,6 +252,21 @@ export async function verifyLogic(post: (request: any) => Promise<any>) {
   );
   const joined = await simple.call("logicPreview", { draft: request });
   assert.deepEqual(joined.sharedOutputs, ["Accept"]);
+  assert.equal(joined.inputAreas.length, 2);
+  const render = (row: number, before = false) =>
+    simple.call("logicRender", {
+      preview_id: joined.previewId,
+      row,
+      before,
+    });
+  assert.equal(await render(0, true), joined.previousImage);
+  assert.equal(await render(0), joined.image);
+  const switched = await render(3);
+  assert.match(switched, /^data:image\/png;base64,/);
+  assert.notEqual(switched, joined.image);
+  assert.notEqual(await render(3, true), joined.previousImage);
+  assert.equal(await render(0), joined.image);
+  await assert.rejects(render(4), /超出/);
   await simple.unchanged();
   const { revision } = await simple.call("logicApply", {
     preview_id: joined.previewId,
@@ -269,6 +284,7 @@ export async function verifyLogic(post: (request: any) => Promise<any>) {
   );
   await simple.call("undo", { revision });
   await simple.unchanged();
+  await assert.rejects(render(0), /预览/);
 
   // An open output of the edited sheet can already be tied to an active
   // source one or more levels above it. Check callers before auto-save.

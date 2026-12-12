@@ -132,8 +132,8 @@ pub struct LogicCheck {
 #[derive(Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LogicSamples {
-    selected_rows: Vec<usize>,
-    preserved_columns: Vec<String>,
+    pub(super) selected_rows: Vec<usize>,
+    pub(super) preserved_columns: Vec<String>,
 }
 
 pub(super) fn vectors(names: &[String]) -> Vec<TestVector> {
