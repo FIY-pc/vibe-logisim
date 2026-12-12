@@ -10,10 +10,16 @@ export function LogicTable({
   draft: { inputs, outputs },
   onChange,
   onError,
+  review,
 }: {
   draft: LogicDraft;
   onChange?: (name: string, value: string) => void;
   onError?: (message: string) => void;
+  review?: {
+    specified: Column[];
+    selectedRows: number[];
+    show: (externalRow: number) => void;
+  };
 }) {
   const [page, setPage] = useState(0);
   if (inputs.length > 10 || outputs.length > 8)
@@ -33,7 +39,7 @@ export function LogicTable({
         <span>
           {onChange
             ? "点击切换 1、0、x（无关项）"
-            : "综合后的真值（含无关项取值）"}
+            : "综合后的真值（x 表示无关项）"}
         </span>
         {rows > pageSize && (
           <div className="logic-row">
@@ -75,11 +81,13 @@ export function LogicTable({
                   {label}
                 </th>
               ))}
+              {review && <th scope="col">输入引脚</th>}
             </tr>
           </thead>
           <tbody>
             {Array.from({ length: last - first }, (_, r) => {
               const row = first + r;
+              const example = review?.selectedRows.indexOf(row) ?? -1;
               const bits = inputs.length
                 ? row.toString(2).padStart(inputs.length, "0")
                 : "";
@@ -130,12 +138,30 @@ export function LogicTable({
                           >
                             {value}
                           </Button>
+                        ) : review?.specified[i].column?.[row].toLowerCase() ===
+                          "x" ? (
+                          "x → " + value
                         ) : (
                           value
                         )}
                       </td>
                     );
                   })}
+                  {review && (
+                    <td>
+                      {example < 0 ? (
+                        <span className="logic-note">不可达</span>
+                      ) : (
+                        <Button
+                          variant="ghost"
+                          aria-label={"试输入 " + (bits || "常量")}
+                          onClick={() => review.show(example)}
+                        >
+                          试这行
+                        </Button>
+                      )}
+                    </td>
+                  )}
                 </tr>
               );
             })}

@@ -32,6 +32,7 @@ pub struct LogicPreview {
     components: usize,
     wires: usize,
     check: check::LogicCheck,
+    samples: check::LogicSamples,
     image: String,
     previous_image: Option<String>,
     highlights: Vec<LogicArea>,
@@ -237,7 +238,7 @@ impl Host {
             };
             (image, previous, highlights)
         };
-        let check = self
+        let (check, samples) = self
             .check_logic(&doc, &candidate, circuit, &board, &draft, &built.functions)
             .await?;
         let preview_id = uuid::Uuid::new_v4().to_string();
@@ -272,6 +273,7 @@ impl Host {
             }),
             functions: built.functions,
             check,
+            samples,
             gates: plan.gates,
             tunnels: plan.tunnels,
             components: next.components.len() - old.components.len(),

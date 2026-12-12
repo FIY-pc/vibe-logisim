@@ -120,6 +120,16 @@ pub struct LogicCheck {
     pub reachable_rows: usize,
 }
 
+/// In ascending external-pin order, the corresponding row of the supplied
+/// truth table and the original output columns. The result at that row was
+/// checked on the candidate. Interactive inspection needs no live stimulus.
+#[derive(Serialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LogicSamples {
+    selected_rows: Vec<usize>,
+    preserved_columns: Vec<String>,
+}
+
 fn vectors(names: &[String]) -> Vec<TestVector> {
     (0..1usize << names.len())
         .map(|i| TestVector {
@@ -156,7 +166,7 @@ impl Host {
         board: &Board,
         draft: &LogicDraft,
         functions: &[LogicFunction],
-    ) -> Result<LogicCheck> {
+    ) -> Result<(LogicCheck, LogicSamples)> {
         let input_pins = if board.read.blank {
             &draft.inputs
         } else {
@@ -183,19 +193,44 @@ impl Host {
             .await?;
         let rows = 1usize << input_pins.len();
         let mut reached = BTreeSet::new();
+        let mut samples = LogicSamples {
+            selected_rows: Vec::with_capacity(rows),
+            preserved_columns: board
+                .read
+                .connected
+                .iter()
+                .map(|_| String::with_capacity(rows))
+                .collect(),
+        };
         for index in 0..rows {
             let row = &result["rows"][index];
             let old = &baseline["rows"][index];
             if row["oscillating"] != false || !board.read.blank && old["oscillating"] != false {
                 return Err(invalid(format!("输入 {} 时电路未稳定。", row["inputs"])));
             }
-            for name in &board.read.connected {
-                if bit(old, "outputs", name)? != bit(row, "outputs", name)? {
+            // Do not attach a result to the wrong switch setting if a
+            // runtime reorders or drops any input assignment.
+            for (i, name) in input_pins.iter().enumerate() {
+                let expected = (index >> (input_pins.len() - 1 - i)) & 1;
+                if row["inputs"][name].as_u64() != Some(expected as u64)
+                    || !board.read.blank && old["inputs"][name] != row["inputs"][name]
+                {
+                    return Err(invalid("原生验证返回的输入顺序不一致，请重新预览。"));
+                }
+            }
+            for (column, name) in samples
+                .preserved_columns
+                .iter_mut()
+                .zip(&board.read.connected)
+            {
+                let original = bit(old, "outputs", name)?;
+                if original != bit(row, "outputs", name)? {
                     return Err(invalid(format!(
                         "输入 {} 时旧输出「{name}」发生变化，已停止生成。",
                         row["inputs"]
                     )));
                 }
+                column.push(if original == 1 { '1' } else { '0' });
             }
             for name in &board.read.outputs {
                 if !draft.outputs.iter().any(|o| &o.name == name)
@@ -216,6 +251,7 @@ impl Host {
                 selected = selected * 2 + value;
             }
             reached.insert(selected);
+            samples.selected_rows.push(selected);
             for f in functions {
                 let expected = f.column.as_bytes()[selected] - b'0';
                 let actual = bit(row, "outputs", &f.name)?;
@@ -227,11 +263,14 @@ impl Host {
                 }
             }
         }
-        Ok(LogicCheck {
-            rows,
-            input_pins: input_pins.clone(),
-            preserved: board.read.connected.clone(),
-            reachable_rows: reached.len(),
-        })
+        Ok((
+            LogicCheck {
+                rows,
+                input_pins: input_pins.clone(),
+                preserved: board.read.connected.clone(),
+                reachable_rows: reached.len(),
+            },
+            samples,
+        ))
     }
 }

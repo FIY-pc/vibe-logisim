@@ -4,6 +4,7 @@ import { CheckCircle2, Focus, Maximize, ZoomIn, ZoomOut } from "lucide-react";
 import { Button, IconButton } from "../design/ui";
 import type { LogicPreview } from "../generated/LogicPreview";
 import type { LogicDraft } from "../generated/LogicDraft";
+import { LogicInputs } from "./LogicInputs";
 import { LogicTable } from "./LogicTable";
 import { tip } from "../shared/Tooltips";
 
@@ -130,6 +131,7 @@ export function LogicPreviewPanel({
   table: boolean;
 }) {
   const [view, setView] = useState("after");
+  const [row, choose] = useState(0);
   const { check, functions } = preview;
   const original = view === "before" && preview.previousImage;
   return (
@@ -145,19 +147,37 @@ export function LogicPreviewPanel({
           )}
           <SegmentedControl.Item value="after">生成后</SegmentedControl.Item>
           <SegmentedControl.Item value="values">真值表</SegmentedControl.Item>
+          <SegmentedControl.Item value="inputs">试输入</SegmentedControl.Item>
         </SegmentedControl.Root>
         {view === "values" ? (
           <Button variant="ghost" onClick={editTable} disabled={applying}>
             {table ? "修改真值表" : "用真值表修改"}
           </Button>
-        ) : (
+        ) : view === "inputs" ? null : (
           <span className="logic-note">
             {original ? "原有接线" : "框选新增元件"} · 静态图
           </span>
         )}
       </div>
       {view === "values" ? (
-        <LogicTable draft={{ ...draft, outputs: functions }} />
+        <LogicTable
+          draft={{ ...draft, outputs: functions }}
+          review={{
+            specified: draft.outputs,
+            selectedRows: preview.samples.selectedRows,
+            show: (index) => {
+              choose(index);
+              setView("inputs");
+            },
+          }}
+        />
+      ) : view === "inputs" ? (
+        <LogicInputs
+          preview={preview}
+          draft={draft}
+          row={row}
+          choose={choose}
+        />
       ) : (
         <LogicPicture
           image={original || preview.image}

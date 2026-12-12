@@ -2,5 +2,6 @@
 import type { LogicArea } from "./LogicArea.ts";
 import type { LogicCheck } from "./LogicCheck.ts";
 import type { LogicFunction } from "./LogicFunction.ts";
+import type { LogicSamples } from "./LogicSamples.ts";
 
-export type LogicPreview = { previewId: string, autoSave: boolean, functions: Array<LogicFunction>, gates: number, tunnels: number, components: number, wires: number, check: LogicCheck, image: string, previousImage: string | null, highlights: Array<LogicArea>, };
+export type LogicPreview = { previewId: string, autoSave: boolean, functions: Array<LogicFunction>, gates: number, tunnels: number, components: number, wires: number, check: LogicCheck, samples: LogicSamples, image: string, previousImage: string | null, highlights: Array<LogicArea>, };

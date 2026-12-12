@@ -148,6 +148,29 @@
 .logic-checked {
   flex: none;
 }
+.logic-try {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.logic-driver-results {
+  background: var(--surface);
+  border-radius: var(--radius-2);
+  border: 1px solid var(--border);
+}
+.logic-driver-results .logic-row {
+  padding: var(--space-2) var(--space-3);
+}
+.logic-driver-results .logic-row + .logic-row {
+  border-top: 1px solid var(--border);
+}
+.logic-try .logic-chips span {
+  margin-inline-end: var(--space-3);
+}
+.logic-table td {
+  white-space: nowrap;
+}
 .logic-success {
   color: var(--success);
   font-weight: 500;
