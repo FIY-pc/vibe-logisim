@@ -1,3 +1,4 @@
+import { paletteKey } from "./palette";
 import { useEffect, useState } from "react";
 import { command } from "../shared/transport";
 import type { CatalogTool, Circuit, Document, XmlNode } from "../shared/types";
@@ -21,12 +22,18 @@ export function usePlacement(
   circuit: Circuit | undefined,
   tool: CatalogTool | null,
 ): PlacementState {
-  const preference = `${doc?.id}:${tool?.library}:${tool?.name}`;
+  const preference = `${doc?.id}:${paletteKey(tool)}`;
   const scope = `${preference}:${circuit?.name}`;
   const [preferences, setPreferences] = useState<
     Record<string, Record<string, string>>
   >({});
-  const attributes = preferences[preference] || {};
+  const attributes: Record<string, string> = {
+    ...(tool?.pinRole && {
+      facing: tool.pinRole === "output" ? "west" : "east",
+      output: String(tool.pinRole === "output"),
+    }),
+    ...preferences[preference],
+  };
   const attributeKey = JSON.stringify(attributes);
   const [result, setResult] = useState<{
     scope: string;

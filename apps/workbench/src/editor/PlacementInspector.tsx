@@ -19,7 +19,11 @@ export function PlacementInspector({
     setFields(
       placement.template.children
         .filter(
-          (n) => n.tag === "attribute" && n.attributes.editable === "true",
+          (n) =>
+            n.tag === "attribute" &&
+            n.attributes.editable === "true" &&
+            // Choose the role in the palette. Placed pins still expose it.
+            !(placement.tool?.pinRole && n.attributes.name === "output"),
         )
         .sort(
           (a, b) =>

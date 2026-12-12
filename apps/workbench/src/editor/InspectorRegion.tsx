@@ -1,3 +1,4 @@
+import { paletteKey } from "./palette";
 import { Button } from "../design/ui";
 import { Inspector } from "./Inspector";
 import { PlacementInspector } from "./PlacementInspector";
@@ -32,7 +33,7 @@ export function InspectorRegion({ placement }: { placement: PlacementState }) {
   if (place)
     return (
       <PlacementInspector
-        key={`${doc?.id}:${place.library}:${place.name}`}
+        key={`${doc?.id}:${paletteKey(place)}`}
         placement={placement}
       />
     );

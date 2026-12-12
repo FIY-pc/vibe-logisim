@@ -2,6 +2,7 @@ import { verifyWelcome } from "./welcome";
 import { verifyUpdates } from "./updates";
 import { verifyDocumentWorkspace } from "./document-workspace";
 import { verifyFilePreview } from "./file-preview";
+import { verifyPinPresets } from "./pin-presets";
 import { verifySearchControls } from "./search-controls";
 import { verifyMenusUI } from "./menus";
 import { verifySourceEditor } from "./source-editor";
@@ -748,6 +749,8 @@ assert.equal(edits.length, 0);
 console.log(
   "PASS: revision change cancels in-flight canvas drag instead of editing new revision",
 );
+
+await verifyPinPresets(cd as any);
 
 // Native template requests and placement commits must carry the same facing.
 let rotationReady = false;
