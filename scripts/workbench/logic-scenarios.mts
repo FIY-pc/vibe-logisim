@@ -144,6 +144,96 @@ export async function verifyLogic(post: (request: any) => Promise<any>) {
     await loop.unchanged();
   }
 
+  // Both ends of a retained wire are candidates, but neither the
+  // conductor nor the text above the source may be cut to add a tap.
+  const simple = await load(
+    "source",
+    project(
+      sheet(
+        "main",
+        pin("Ready", 160, 120) +
+          pin("Valid", 160, 170) +
+          pin("Copy", 400, 120, true) +
+          wire("160,120", "400,120") +
+          pin("Accept", 680, 220, true) +
+          pin("Wait", 680, 350, true),
+      ),
+    ),
+  );
+  const fill = async (
+    revision: string | undefined,
+    name: string,
+    inputs: string[],
+    expression: string,
+  ) => {
+    const scope = revision ? { revision } : {};
+    const p = await simple.call("logicPreview", {
+      ...scope,
+      draft: { inputs, outputs: [{ name, expression }] },
+    });
+    const change = await simple.call("logicApply", {
+      ...scope,
+      preview_id: p.previewId,
+    });
+    return change.revision as string;
+  };
+  const added = await fill(
+    undefined,
+    "Accept",
+    ["Ready", "Valid"],
+    "Ready & Valid",
+  );
+  const observed = (await simple.call("observe", { revision: added })).focus;
+  const source = observed.components.find(
+    (c: any) => c.selector.label === "Ready" && c.factoryName === "Pin",
+  );
+  const label = source.labelBounds;
+  for (const { from, to } of observed.wires) {
+    assert(
+      Math.min(from.x, to.x) > label.x + label.width ||
+        Math.max(from.x, to.x) < label.x ||
+        Math.min(from.y, to.y) > label.y + label.height ||
+        Math.max(from.y, to.y) < label.y,
+    );
+  }
+  const available = await simple.call("logicRead", { revision: added });
+  assert(
+    available.signals.includes("Accept") && available.signals.includes("Copy"),
+  );
+  assert(
+    !observed.components.some(
+      (c: any) => c.factoryName === "Tunnel" && c.selector.label === "Accept",
+    ),
+  );
+  const reused = await fill(
+    added,
+    "Wait",
+    ["Accept", "Valid"],
+    "Valid & !Accept",
+  );
+  const verified = await simple.call("simulate", {
+    revision: reused,
+    vectors: Array.from({ length: 4 }, (_, v) => {
+      const Ready = v >> 1,
+        Valid = v & 1;
+      return {
+        inputs: { Ready, Valid },
+        expected: {
+          Copy: Ready,
+          Accept: Ready & Valid,
+          Wait: Valid & (1 - Ready),
+        },
+      };
+    }),
+  });
+  assert.equal(verified.passed, 4);
+  assert.equal(
+    (await simple.call("undo", { revision: reused })).revision,
+    added,
+  );
+  await simple.call("undo", { revision: added });
+  await simple.unchanged();
+
   // An open output of the edited sheet can already be tied to an active
   // source one or more levels above it. Check callers before auto-save.
   const leaf = sheet(
@@ -233,6 +323,6 @@ export async function verifyLogic(post: (request: any) => Promise<any>) {
   await safe.call("undo", { revision: applied.revision });
   await safe.unchanged();
   console.log(
-    "Verified synthesis names, parent driver conflict, nested output checks, auto-save and undo.",
+    "Verified label fit and routing, feedback and partial coverage, connected output reuse, parent driver conflicts, nested output checks, auto-save and undo.",
   );
 }

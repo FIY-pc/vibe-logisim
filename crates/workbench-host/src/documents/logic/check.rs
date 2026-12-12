@@ -199,10 +199,13 @@ pub(super) fn watches(board: &Board, draft: &LogicDraft) -> Vec<TraceWatch> {
         .inputs
         .iter()
         .filter(|name| board.read.signals.contains(name))
-        .map(|name| TraceWatch {
-            component: board.tunnels[name].id.clone(),
-            port: 0,
-            name: Some(name.clone()),
+        .filter_map(|name| {
+            let source = board.tunnels.get(name).or_else(|| board.pins.get(name))?;
+            Some(TraceWatch {
+                component: source.id.clone(),
+                port: 0,
+                name: Some(name.clone()),
+            })
         })
         .collect()
 }

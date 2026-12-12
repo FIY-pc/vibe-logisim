@@ -248,6 +248,35 @@ fn tap(
     output: bool,
 ) -> Result<Point> {
     let pin = &board.pins[name];
+    // Prefer the named pin. When it is packed against another label or an
+    // existing wire, an endpoint on the very same bit net is also safe.
+    // Never create a junction in the middle of a retained segment.
+    let alternatives = board
+        .pins
+        .values()
+        .filter(|other| !output && other.id != pin.id && other.net == pin.net);
+    for endpoint in std::iter::once(pin).chain(alternatives) {
+        if let Some(tip) = attach(board, plan, busy, name, endpoint) {
+            if endpoint.id != pin.id {
+                plan.links.push((pin.at, tip));
+            }
+            return Ok(tip);
+        }
+    }
+    Err(invalid(if output {
+        format!("请给空输出「{name}」旁留出放置隧道的空间，或分批生成。")
+    } else {
+        format!("请给信号「{name}」旁留出放置隧道的空间，或先手动接上同名隧道。")
+    }))
+}
+
+fn attach(
+    board: &Board,
+    plan: &mut Plan,
+    busy: &mut Vec<Rect>,
+    name: &str,
+    pin: &super::binding::Terminal,
+) -> Option<Point> {
     let at = pin.at;
     let w = label_width(name);
     let mut directions = [
@@ -260,46 +289,46 @@ fn tap(
     let own = board.scene.components.iter().position(|c| c.id == pin.id);
     let body = own.map(|i| Rect::bounds(&board.scene.components[i].bounds));
     for (_, dx, dy, facing) in directions {
-        let tip = point(at.x + dx * 30, at.y + dy * 30);
-        let far = point(tip.x + dx * w, tip.y + dy * 30);
-        let area = if dx == 0 {
-            Rect(
-                at.x - w / 2,
-                tip.y.min(far.y),
-                at.x + w / 2,
-                tip.y.max(far.y),
-            )
-        } else {
-            Rect(far.x.min(tip.x), tip.y - 12, far.x.max(tip.x), tip.y + 12)
-        };
-        let stem = Rect::line(point(at.x + dx * 3, at.y + dy * 3), tip);
-        if area.0 < 0
-            || area.1 < 0
-            || busy
-                .iter()
-                .enumerate()
-                .any(|(i, r)| area.hits(*r) || (Some(i) != own && stem.hits(*r)))
-            || body.is_some_and(|b| {
-                stem.hits(b)
-                    && (if dx == 0 {
-                        at.x > b.0 && at.x < b.2
-                    } else {
-                        at.y > b.1 && at.y < b.3
-                    })
-            })
-        {
-            continue;
+        // A long label may extend past the usual tap. Keep a straight
+        // lead and move the tunnel beyond it rather than crossing text.
+        for distance in (30..=230).step_by(10) {
+            let tip = point(at.x + dx * distance, at.y + dy * distance);
+            let far = point(tip.x + dx * w, tip.y + dy * 30);
+            let area = if dx == 0 {
+                Rect(
+                    at.x - w / 2,
+                    tip.y.min(far.y),
+                    at.x + w / 2,
+                    tip.y.max(far.y),
+                )
+            } else {
+                Rect(far.x.min(tip.x), tip.y - 12, far.x.max(tip.x), tip.y + 12)
+            };
+            let stem = Rect::line(point(at.x + dx * 3, at.y + dy * 3), tip);
+            if area.0 < 0
+                || area.1 < 0
+                || busy
+                    .iter()
+                    .enumerate()
+                    .any(|(i, r)| area.hits(*r) || (Some(i) != own && stem.hits(*r)))
+                || body.is_some_and(|b| {
+                    stem.hits(b)
+                        && (if dx == 0 {
+                            at.x > b.0 && at.x < b.2
+                        } else {
+                            at.y > b.1 && at.y < b.3
+                        })
+                })
+            {
+                continue;
+            }
+            plan.tunnel(board, name, tip, facing);
+            plan.join(at, tip);
+            busy.extend([area, stem]);
+            return Some(tip);
         }
-        plan.tunnel(board, name, tip, facing);
-        plan.join(at, tip);
-        busy.extend([area, stem]);
-        return Ok(tip);
     }
-    Err(invalid(if output {
-        format!("请给空输出「{name}」旁留出放置隧道的空间，或分批生成。")
-    } else {
-        format!("请给输入「{name}」旁留出放置隧道的空间，或先手动接上同名隧道。")
-    }))
+    None
 }
 
 /// Preserve the synthesizer's fanout, including tied NAND inputs and shared
@@ -375,6 +404,13 @@ pub(super) fn plan(board: &Board, circuit: &Circuit, nand_only: bool) -> Result<
         .components
         .iter()
         .map(|c| Rect::bounds(&c.bounds))
+        .chain(
+            board
+                .scene
+                .components
+                .iter()
+                .filter_map(|c| c.label_bounds.as_ref().map(Rect::bounds)),
+        )
         .chain(board.scene.wires.iter().map(|w| Rect::line(w.from, w.to)))
         .collect();
     if board.read.blank {
@@ -414,26 +450,31 @@ pub(super) fn plan(board: &Board, circuit: &Circuit, nand_only: bool) -> Result<
         }
         let tree = Tree::build(source(&net, out.position)?, &net, &mut budget)?;
         let h = tree.height / 2;
-        let direct = [50, 40, 30, 20].into_iter().find_map(|distance| {
-            let area = Rect(p.x - distance - tree.width, p.y - h, p.x - 1, p.y + h);
-            (target.facing == "west"
-                && area.0 >= 0
-                && area.1 >= 0
-                && !busy.iter().any(|b| area.hits(*b))
-                && !outputs[index + 1..].iter().any(|other| {
-                    let pin = &board.pins[&other.label];
-                    let p = pin.at;
-                    let w = 30 + label_width(&other.label);
-                    let outlet = match pin.facing.as_str() {
-                        "east" => Rect(p.x, p.y - 12, p.x + w, p.y + 12),
-                        "north" => Rect(p.x - w / 2, p.y - 60, p.x + w / 2, p.y),
-                        "south" => Rect(p.x - w / 2, p.y, p.x + w / 2, p.y + 60),
-                        _ => Rect(p.x - w, p.y - 12, p.x, p.y + 12),
-                    };
-                    area.hits(outlet)
-                }))
-            .then_some((point(p.x - distance, p.y), area))
-        });
+        let direct = [50, 40, 30, 20]
+            .into_iter()
+            .chain((60..=240).step_by(10))
+            .find_map(|distance| {
+                let area = Rect(p.x - distance - tree.width, p.y - h, p.x - 1, p.y + h);
+                let tree_area = Rect(area.0, area.1, p.x - distance + 1, area.3);
+                let lead = Rect(p.x - distance, p.y, p.x - 1, p.y);
+                (target.facing == "west"
+                    && area.0 >= 0
+                    && area.1 >= 0
+                    && !busy.iter().any(|b| tree_area.hits(*b) || lead.hits(*b))
+                    && !outputs[index + 1..].iter().any(|other| {
+                        let pin = &board.pins[&other.label];
+                        let p = pin.at;
+                        let w = 30 + label_width(&other.label);
+                        let outlet = match pin.facing.as_str() {
+                            "east" => Rect(p.x, p.y - 12, p.x + w, p.y + 12),
+                            "north" => Rect(p.x - w / 2, p.y - 60, p.x + w / 2, p.y),
+                            "south" => Rect(p.x - w / 2, p.y, p.x + w / 2, p.y + 60),
+                            _ => Rect(p.x - w, p.y - 12, p.x, p.y + 12),
+                        };
+                        area.hits(outlet)
+                    }))
+                .then_some((point(p.x - distance, p.y), area))
+            });
         if let Some((at, area)) = direct {
             tree.draw(board, &mut plan, at)?;
             plan.join(at, p);

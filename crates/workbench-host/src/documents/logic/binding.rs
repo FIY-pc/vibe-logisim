@@ -286,6 +286,17 @@ impl Board {
                 read.signals.push(name.clone());
             }
         }
+        // A direct output and a tunnel naming that same output represent
+        // the same logical source. Its availability must not depend on
+        // whether an earlier placement needed a tunnel to reach the pin.
+        for name in &read.connected {
+            if !tunnels.contains_key(name)
+                && valid_name(name)
+                && drivers.get(pins[name].net.as_str()) == Some(&1)
+            {
+                read.signals.push(name.clone());
+            }
+        }
         read.comparable = read
             .connected
             .iter()
@@ -306,7 +317,7 @@ impl Board {
         for name in &draft.inputs {
             if !self.read.inputs.contains(name) && !self.read.signals.contains(name) {
                 return Err(invalid(format!(
-                    "「{name}」不是可用的输入或单驱动隧道。请按当前页名称选择。"
+                    "「{name}」不是可用的输入或已有信号。请选用输入引脚、单驱动隧道或已接通的输出。"
                 )));
             }
         }
