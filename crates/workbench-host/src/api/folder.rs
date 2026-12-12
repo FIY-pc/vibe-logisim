@@ -104,6 +104,14 @@ pub enum FolderRequest {
         folder_id: String,
         id: String,
     },
+    /// Validates a `.circ` file on disk with both document rules and the native
+    /// Logisim loader, without mutating any open document.
+    FolderValidateCirc {
+        path: String,
+        #[serde(default)]
+        #[ts(optional)]
+        folder_id: Option<String>,
+    },
 }
 
 impl FolderRequest {
@@ -126,6 +134,7 @@ impl FolderRequest {
         "folderHistory",
         "folderHistoryDetail",
         "folderHistoryUndo",
+        "folderValidateCirc",
     ];
     pub(crate) fn meta(&self) -> Meta {
         match self {
@@ -136,7 +145,9 @@ impl FolderRequest {
             | Self::FolderPreview { .. }
             | Self::FolderResolve { .. } => Meta::new(Read).stage(Stage::Files),
             Self::FolderClose { .. } => Meta::new(Write).stage(Stage::Files),
-            Self::FolderRead { .. } => Meta::new(Read).stage(Stage::Files).agent(),
+            Self::FolderRead { .. } | Self::FolderValidateCirc { .. } => {
+                Meta::new(Read).stage(Stage::Files).agent()
+            }
             Self::FolderList { .. } | Self::FolderHistory { .. } => Meta::new(Read).agent(),
             Self::FolderImportPrepare { .. }
             | Self::FolderImportCancel { .. }
@@ -345,6 +356,19 @@ impl Host {
             } => self.move_project_entry(&folder_id, &from, &to).await,
             FolderRequest::FolderTrash { folder_id, path } => {
                 self.trash_project_entry(&folder_id, &path).await
+            }
+            FolderRequest::FolderValidateCirc { path, folder_id } => {
+                let target = {
+                    let guard = self.folder.lock().await;
+                    let folder = guard.as_ref().ok_or("请先打开工程文件夹")?;
+                    if folder_id.as_ref().is_some_and(|id| id != &folder.id) {
+                        return Err("工程文件夹已改变，未校验同名文件".into());
+                    }
+                    folder.resolve(&path, true)?
+                };
+                let bytes = std::fs::read(&target)?;
+                self.validate_circ_bytes(&target, bytes).await?;
+                Ok(json!({"valid": true}))
             }
         }
     }

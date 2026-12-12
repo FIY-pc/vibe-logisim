@@ -16,6 +16,12 @@ import {
   OUTPUT_MOUNT,
   type OutputArtifact,
 } from "./output-store.mts";
+import {
+  guardCircuitCommand,
+  digestFile,
+  isCircPath,
+  type ValidateCirc,
+} from "./circuit-guard.mts";
 import { shellCommand } from "./shell-command.mts";
 /**
  * The bundled circuit-knowledge directory. In development it sits two levels
@@ -277,6 +283,7 @@ function fileTools({
   root,
   runtimeRoot,
   assertCurrent,
+  validateCirc,
   vision = true,
   outputs = new ToolOutputStore(
     path.join(tmpdir(), `vibe-tool-output-${randomUUID()}`),
@@ -285,15 +292,14 @@ function fileTools({
   root: string | null;
   runtimeRoot?: string | null;
   assertCurrent: () => void;
+  validateCirc?: ValidateCirc;
   vision?: boolean;
   outputs?: ToolOutputStore;
 }) {
   const versions = new Map<string, string | null>();
-  const digestFile = async (file: string) => {
+  const existingDigest = async (file: string) => {
     try {
-      return createHash("sha256")
-        .update(await fs.readFile(file))
-        .digest("hex");
+      return await digestFile(file);
     } catch (error: any) {
       if (error.code === "ENOENT") return null;
       throw error;
@@ -403,14 +409,17 @@ function fileTools({
         if (Buffer.byteLength(args.content) > 2 * 1024 * 1024)
           throw new Error("单次写入超过 2 MB");
         const baseline = versions.get(file) ?? null;
-        const current = await digestFile(file);
+        const current = await existingDigest(file);
         if (current !== baseline)
           throw new Error(
             "文件已存在或读取后发生变化，请先用 read_file 重新读取再修改",
           );
+        // Validate in the same directory so libraries resolve as they will
+        // after publication. A rejected draft never touches the destination.
+        const check = isCircPath(file) ? validateCirc : undefined;
         const temp = path.join(
           path.dirname(file),
-          `.vibe-write-${randomUUID()}.tmp`,
+          `.vibe-file-${randomUUID()}.${check ? "circ" : "tmp"}`,
         );
         try {
           const mode = current === null ? 0o600 : (await fs.stat(file)).mode;
@@ -421,17 +430,28 @@ function fileTools({
           } finally {
             await staged.close();
           }
+          const digest = createHash("sha256")
+            .update(args.content)
+            .digest("hex");
+          if (check && root) {
+            try {
+              await check(path.relative(root, temp).split(path.sep).join("/"));
+            } catch (error) {
+              throw new Error(
+                `未写入 ${args.path}，电路未通过 Logisim 加载校验：${error instanceof Error ? error.message : String(error)}`,
+              );
+            }
+            if ((await digestFile(temp)) !== digest)
+              throw new Error("校验期间草稿发生变化，未写入");
+          }
           await resolveFile(root, args.path, true, outputs);
-          if ((await digestFile(file)) !== baseline)
+          if ((await existingDigest(file)) !== baseline)
             throw new Error("文件在写入前发生变化，请重新读取");
           assertCurrent();
           signal?.throwIfAborted();
           if (current === null) await fs.link(temp, file);
           else await fs.rename(temp, file);
-          versions.set(
-            file,
-            createHash("sha256").update(args.content).digest("hex"),
-          );
+          versions.set(file, digest);
         } finally {
           await fs.rm(temp, { force: true });
         }
@@ -488,14 +508,32 @@ function fileTools({
       }),
       execute: async (_id: any, args: any, signal: any, onUpdate) => {
         assertCurrent();
-        return command(args.command, {
+        const run = () => {
+          assertCurrent();
+          return command(args.command, {
+            root,
+            runtimeRoot,
+            signal,
+            timeout: args.timeout,
+            outputs,
+            onUpdate,
+          });
+        };
+        // The shell returns a structured cancellation result, including
+        // when the request has already been cancelled before execution.
+        if (!validateCirc || signal?.aborted) return run();
+        const { output, problems } = await guardCircuitCommand(
           root,
-          runtimeRoot,
-          signal,
-          timeout: args.timeout,
-          outputs,
-          onUpdate,
-        });
+          validateCirc,
+          run,
+        );
+        if (!problems.length) return output;
+        const warning =
+          "\n\n[命令修改的电路未通过检查]\n" + problems.join("\n");
+        const content = Array.isArray(output.content)
+          ? [...output.content, { type: "text" as const, text: warning }]
+          : [{ type: "text" as const, text: warning }];
+        return { ...output, content, isError: true };
       },
     });
   return root ? tools : tools.filter((tool) => tool.name === "read_file");

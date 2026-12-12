@@ -310,8 +310,31 @@ impl Host {
         let folder_write = matches!(request, Request::Folder(_))
             && !matches!(request, Request::Folder(FolderRequest::FolderClose { .. }))
             && meta.effect != Effect::Read;
-        if files {
-            self.follow_files(false).await;
+        match &request {
+            // A preflight must not publish the command's unverified files.
+            Request::Folder(FolderRequest::FolderValidateCirc { .. }) => {}
+            // Validate manual reloads too, before taking the write gate. The
+            // actual reload checks both revisions again before applying.
+            Request::Document(DocumentRequest::Reload {
+                id,
+                revision,
+                source_revision,
+                ..
+            }) => {
+                let path = {
+                    let workspace = self.workspace.lock().await;
+                    let document = workspace.get(id)?;
+                    document.check(revision)?;
+                    document.path.clone().ok_or("文档没有对应的磁盘路径")?
+                };
+                let bytes = std::fs::read(&path)?;
+                if vibe_circuit_document::digest(&bytes) != *source_revision {
+                    return Err(vibe_circuit_document::Error::ExternalChange.into());
+                }
+                self.validate_circ_bytes(&path, bytes).await?;
+            }
+            _ if files => self.follow_files(false).await,
+            _ => {}
         }
         let reply = self.apply_gated(request, meta).await;
         if folder_write {

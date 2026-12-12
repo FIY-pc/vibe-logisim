@@ -77,49 +77,53 @@ impl Host {
         let mut closed = false;
         for (id, path, saved, dirty) in open {
             let now = seen(&path);
-            let known = self.stamps().get(&id).cloned();
-            if let Some(stamp) = &known
-                && now.is_some()
-                && stamp.path == path
-                && stamp.saved == saved
-                && stamp.seen == now
-            {
+            let known = self.stamps().get(&id).cloned().filter(|stamp| {
+                now.is_some() && stamp.path == path && stamp.saved == saved && stamp.seen == now
+            });
+            // Some editors preserve size and mtime when repairing a file. Once
+            // rejected, compare the actual digest before skipping another load.
+            if known.as_ref().is_some_and(|stamp| stamp.problem.is_none()) {
                 continue;
             }
-            let mut status = match std::fs::read(&path) {
+            let mut saved = saved;
+            let mut problem = None;
+            let status = match std::fs::read(&path) {
                 Ok(bytes) => {
                     let revision = digest(&bytes);
-                    if saved.as_deref() == Some(revision.as_str()) {
+                    if known.as_ref().is_some_and(|stamp| matches!(
+                        &stamp.status, SourceStatus::Modified { revision: old } if old == &revision
+                    )) {
+                        continue;
+                    }
+                    if saved.as_deref() != Some(&revision)
+                        && !dirty
+                        && self.recovery_error.is_none()
+                    {
+                        match self
+                            .reload_from_file(&id, &path, saved.as_deref(), &revision, bytes)
+                            .await
+                        {
+                            Ok(()) => saved = Some(revision.clone()),
+                            Err(error) => problem = Some(error.message),
+                        }
+                    }
+                    if saved.as_deref() == Some(&revision) {
                         SourceStatus::Unchanged { revision }
                     } else {
                         SourceStatus::Modified { revision }
                     }
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => SourceStatus::Missing,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    if close_missing && !dirty && self.close_clean(&id).await {
+                        closed = true;
+                        continue;
+                    }
+                    SourceStatus::Missing
+                }
                 Err(e) => SourceStatus::Unreadable {
                     message: e.to_string(),
                 },
             };
-            let mut saved = saved;
-            let mut problem = None;
-            match &status {
-                SourceStatus::Modified { revision } if !dirty && self.recovery_error.is_none() => {
-                    match self.reload_from_file(&id, revision).await {
-                        Ok(()) => {
-                            saved = Some(revision.clone());
-                            status = SourceStatus::Unchanged {
-                                revision: revision.clone(),
-                            };
-                        }
-                        Err(error) => problem = Some(error.message),
-                    }
-                }
-                SourceStatus::Missing if close_missing && !dirty && self.close_clean(&id).await => {
-                    closed = true;
-                    continue;
-                }
-                _ => {}
-            }
             self.record(
                 &id,
                 Stamp {
@@ -135,18 +139,64 @@ impl Host {
             self.emit_workspace(&*self.workspace.lock().await);
         }
     }
+    /// Validates `.circ` bytes with both XML/document rules and the native
+    /// Logisim loader, without mutating any open document.
+    pub(crate) async fn validate_circ_bytes(&self, path: &Path, bytes: Vec<u8>) -> Result<()> {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("circuit.circ")
+            .to_string();
+        let doc = vibe_circuit_document::Document::from_bytes(
+            name,
+            Some(path.to_path_buf()),
+            bytes,
+            false,
+        )?;
+        let view = doc.view()?;
+        let circuit = if !view.main.is_empty() {
+            view.main
+        } else {
+            view.circuits
+                .first()
+                .map(|c| c.name.clone())
+                .ok_or_else(|| HostError::from("工程中不包含任何电路"))?
+        };
+        let revision = doc.snapshot();
+        self.native
+            .lock()
+            .await
+            .interface(&revision, &circuit)
+            .await?;
+        Ok(())
+    }
     /// Reads a clean document's changed file into it, as `reload` does, with
     /// the same history entry, and broadcasts the change.
-    async fn reload_from_file(&self, id: &str, revision: &str) -> Result<()> {
+    async fn reload_from_file(
+        &self,
+        id: &str,
+        path: &Path,
+        saved: Option<&str>,
+        revision: &str,
+        bytes: Vec<u8>,
+    ) -> Result<()> {
+        self.validate_circ_bytes(path, bytes).await?;
         let _gate = self.history_gate.lock().await;
         let action = Action::document("reload", "读取磁盘版本", id);
         let before = self.history_before(&action).await?;
         let change = {
             let mut workspace = self.workspace.lock().await;
             let document = workspace.get_mut(id)?;
+            if document.path.as_deref() != Some(path) {
+                return Err(vibe_circuit_document::Error::ExternalChange.into());
+            }
             if document.saved_revision() == Some(revision) {
                 return Ok(());
             }
+            if document.saved_revision() != saved {
+                return Err(vibe_circuit_document::Error::ExternalChange.into());
+            }
+            // reload checks for new drafts and verifies the source digest again.
             let base = document.revision();
             let changed = document.reload(&base, revision, false)?;
             document.view_change(&base, &changed)?
