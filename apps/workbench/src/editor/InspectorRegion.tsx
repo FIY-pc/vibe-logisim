@@ -33,6 +33,7 @@ export function InspectorRegion({ placement }: { placement: PlacementState }) {
     return (
       <PlacementInspector
         key={`${doc?.id}:${place.library}:${place.name}`}
+        doc={doc}
         placement={placement}
       />
     );

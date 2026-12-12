@@ -26,6 +26,7 @@ const model = await startScriptedModel(({ question, calls, request }) => {
         };
       assert.equal(calls[0].error, null, JSON.stringify(calls[0].error));
       assert.equal(calls[0].result.addedLibrary.descriptor, "#TTL");
+      assert.match(calls[0].result.warnings.join(" "), /7402.*2\.15.*2\.16/);
       assert.equal(calls[0].result.dirty, true);
       return { text: "已添加 TTL 元件库。" };
     }

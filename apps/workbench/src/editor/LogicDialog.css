@@ -78,6 +78,10 @@
 .logic-expression textarea {
   line-height: var(--line-height-4);
 }
+.logic-read-error {
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
 .logic-wait {
   display: flex;
   flex-direction: column;

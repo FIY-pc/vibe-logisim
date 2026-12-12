@@ -107,6 +107,10 @@ export async function defineCircuit(
   };
   if (args.addLibrary)
     await step(document.main, { kind: "addLibrary", library: args.addLibrary });
+  if (args.addLibrary === "TTL")
+    warnings.push(
+      "7402 的输出脚在 2.15 与 2.16 中位置不同。跨版本交付请使用普通或非门，或先确认目标版本并在该版本核对接线。",
+    );
   for (const name of args.add ?? [])
     await step(document.main, { kind: "addCircuit", name });
   for (const { from, to } of args.rename ?? []) {

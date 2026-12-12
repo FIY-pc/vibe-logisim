@@ -428,6 +428,22 @@ function LogicDialog({
   }
   const feedback =
     !active && !applying ? "电路已改变，请关闭后重新打开。" : error;
+  if (!sheet && feedback)
+    return (
+      <DialogFrame
+        className="logic-dialog"
+        title="暂时无法生成或核对"
+        maxWidth="480px"
+        onClose={() => onClose(fields)}
+        footer={<Button onClick={() => onClose(fields)}>返回电路</Button>}
+      >
+        <DialogBody>
+          <div className="logic-read-error" role="alert">
+            {feedback}
+          </div>
+        </DialogBody>
+      </DialogFrame>
+    );
   return (
     <DialogFrame
       className="logic-dialog"
@@ -524,7 +540,7 @@ function LogicDialog({
       <DialogBody className="logic-body">
         {!sheet ? (
           <div role="status" className="logic-wait">
-            {error ? "当前电路暂不支持逻辑生成或核对" : "正在读取引脚和连接…"}
+            正在读取引脚和连接…
           </div>
         ) : (
           <>

@@ -13,6 +13,7 @@ import {
 import { command } from "../shared/transport";
 import { inputBits, inputDisplay } from "../simulation/simulationInputs";
 import { formatSignal } from "../simulation/simulation";
+import { PartWarning } from "./PartWarning";
 import { PropertyField } from "../shared/PropertyField";
 import { tip } from "../shared/Tooltips";
 
@@ -219,6 +220,7 @@ function SelectedInspector({
         {title}
       </div>
       <div className="inspector-content">
+        <PartWarning doc={doc} part={selected} />
         {title !== subtitle && (
           <p className="inspector-description">{subtitle}</p>
         )}
