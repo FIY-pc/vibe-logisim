@@ -8,6 +8,14 @@
 
 要核对实际使用的运行文件，可将 `sha256sum path/to/runtime.jar` 的结果与 `runtime.runtimeJarSha256` 比较。文件可以是 `.jar` 或含 Java 类的课程 `.exe`。独立检查仍应自行确定期望、覆盖案例，并按需另写脚本。
 
+## 核对时钟与写入顺序
+
+外部时钟引脚从低电平起步时，在 `trace_circuit` 中用 `inputs: {CLK: 0}` 和 `inputClocks: [{name: "CLK", firstRiseTick: 2, cycles: 2}]`。补齐其余输入和 `watches`，设 `ticks: 5`。默认高、低各一拍，tick 2、4 上升，3、5 下降。可用 `highTicks`、`lowTicks` 调脉宽，最后一次下降沿必须落在范围内。省略这对新参数会沿用旧窗口，`firstTick` 重复初值，低起始可能少一次上升沿。
+
+把写使能和数据提前一拍设好，观察时钟、输入和写后读回。每个 tick 依次处理自动时钟、手写输入和按钮，各组按声明顺序逐项传播，最后采样一次。要指定同拍先后，可将数据和时钟一起按顺序写入 `inputEvents`，此时不要再给同一引脚配置自动时钟。
+
+`stimulus.clocks` 汇总到 `throughTick` 为止送出的首沿和沿数，`firstSameTick` 定位第一次同拍多事件，`sameTickEvents` 列出当前页的同拍顺序。工具送出的刺激与端口实测分开核对。即使 `completed` 为真，同一行显示的新数据也可能是在上升沿之后才送到的。
+
 ## 脚本生成的大批量输入
 
 Windows 的 `exec_command` 使用 PowerShell 5.1，工作目录就是工程文件夹。应用附带 Node.js，可写 `generate.mjs` 后用 `node ./generate.mjs` 批量生成、分析或修改文件；无需额外安装 Python。打包版本还提供 `java`，运行资源在 `$env:VIBE_RUNTIME`，参考文档在 `$env:VIBE_CIRCUIT_REFERENCE`。PowerShell 5.1 的文件命令在带方括号的目录下应使用绝对路径，例如 `Get-Content -LiteralPath (Join-Path $env:VIBE_PROJECT_ROOT 'checks/inputs.json') -Raw`；Node 脚本可正常使用工程相对路径。Windows Java classpath 用 `;` 分隔，PowerShell 中含空格的路径用引号、执行路径用 `&`。

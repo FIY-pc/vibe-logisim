@@ -288,7 +288,7 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
     name: "trace_circuit",
     label: "观察时钟执行",
     description:
-      "Run one definition for ticks in an isolated runtime from fresh state and sample the watched ports after every tick. Input pins by label: inputs (initial values), inputClocks (periodic toggles), inputEvents (a value at a tick); buttonEvents press buttons; resetButton is pulsed first; program preloads a ROM. Rows page with rowStart and rowLimit. A tick is one propagation step. Not the user's live simulation.",
+      "Trace a fresh isolated run, sampling watched ports at ticks 0..ticks. Set inputs by pin label. For exact clocks use inputClocks with firstRiseTick and cycles. At each tick apply clock events, then inputEvents in list order, then buttonEvents in list order. Each event settles separately before the single sample. Set data before the edge. program preloads ROM and resetButton pulses before tick 0. stimulus reports scheduled edges and same-tick order; check samples for observed values. Page with rowStart and rowLimit.",
     parameters: object(
       {
         path: PATH,
@@ -299,12 +299,15 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
           object(
             {
               name: str(),
-              firstTick: int(),
+              firstRiseTick: int({ minimum: 1, maximum: 9999 }),
+              cycles: int({ minimum: 1, maximum: 3000 }),
+              firstTick: int({ minimum: 0 }),
               lastTick: int(),
               highTicks: int({ minimum: 1 }),
               lowTicks: int({ minimum: 1 }),
             },
             ["name"],
+            "Use firstRiseTick + cycles together with initial input 0. Each pulse rises at firstRiseTick + n*(highTicks+lowTicks), then falls after highTicks. Both durations default to 1. All falling edges must fit. Each pulse uses two of 6000 events shared with inputs, buttons and program words. Omit firstTick and lastTick. Without the pair, legacy timing repeats the initial level at firstTick (default 1) and may skip a rise.",
           ),
           16,
         ),
