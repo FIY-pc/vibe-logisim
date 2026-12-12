@@ -76,6 +76,14 @@ The document title opens file information and a ZIP export containing the curren
 
 Selection moves are Logisim's: on release its move gesture (`MoveGesture.forceRequest`, as the select tool runs it) decides which wires stretch, appear or go, and the translation with those wire edits is one undo step. A part dropped onto a wire or another port connects there; Shift while dragging moves without keeping connections. Dragging itself waits for no request.
 
+### Local combinational synthesis
+
+`logicRead {id, revision, circuit}` lists single-bit inputs, driven tunnel signals, open output pins and connected outputs. A blank, unused circuit can create its own pins. On an existing sheet only isolated output pins can be targets. Pin names must be unique. A pin and a tunnel sharing a name must share a native net.
+
+`logicPreview {id, revision, circuit, draft}` takes ordered `inputs`, up to eight `outputs` (each a name and either an `expression` or a `column` of 0/1/x, first input most significant), and `twoInputOnly`. It invokes [logisim-rs](https://github.com/Zebraine/logisim-rs) on the specification alone. The host maps its gates to the document's libraries and resolves insertions through the native runtime. The response includes the generated functions, a before/after picture, added object counts, and checks on every binary input assignment of the sheet (up to ten input pins). Existing driven outputs must retain their defined values. Internal signals are sampled on the original circuit with the same stimuli. Reachable signal combinations may be a subset of the specification. The check establishes agreement with the supplied specification in settled binary operation. It cannot decide whether the specification itself is correct.
+
+`logicApply {id, revision, circuit, preview_id}` consumes the frozen insertions identified by `previewId` after rechecking the source, document, path and libraries. It returns an `EditResult` and uses the same history, save and undo paths as other edits. The last eight previews are available in process. An application invalidates the document's other pending logic previews. No source file is written by reading or previewing.
+
 ## Verification
 
 Use the check that covers the changed boundary:
