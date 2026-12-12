@@ -2,6 +2,16 @@ import assert from "node:assert/strict";
 import { act } from "react";
 import { createRoot } from "./themed-root";
 import { createWorkbench } from "../../../apps/workbench/src/app/createWorkbench";
+import {
+  coverage,
+  pastedColumns,
+  tableDiffers,
+  tableValues,
+} from "../../../apps/workbench/src/editor/logicTableDraft";
+import {
+  emptyLogic,
+  tableDraft,
+} from "../../../apps/workbench/src/editor/logicDraft";
 import { Notice } from "../../../apps/workbench/src/shell/Notices";
 import { currentView } from "../../../apps/workbench/src/app/view";
 import { WorkbenchProvider } from "../../../apps/workbench/src/app/provider";
@@ -11,6 +21,48 @@ import type { Document } from "../../../apps/workbench/src/shared/types";
 
 /** Draft changes invalidate previous previews, including a pending response. */
 export async function verifyLogicDialog() {
+  const paste = (text: string, col = 0) =>
+    pastedColumns(text, 4, ["Sum", "Carry"], col);
+  assert.deepEqual(paste("0 1 1 0"), [["Sum", "0110"]]);
+  assert.deepEqual(paste("0\n0\n0\n1\n", 1), [["Carry", "0001"]]);
+  const both = paste("0\t0\r\n1\t0\r\n1\t0\r\n0\t1\r\n");
+  assert.deepEqual(both, [
+    ["Sum", "0110"],
+    ["Carry", "0001"],
+  ]);
+  for (const invalid of [
+    "0\t0\n1\t0",
+    "0\t0\n1\t0\n1\t0\n0\t",
+    "0\t0\n1\t0\n1\n0\t1",
+    "0\t0\n1\t0\n1\t0\n0\t2",
+    "0\t0\n1\t0\n1\t0\n0\t1\n1\t0",
+  ])
+    assert.throws(() => paste(invalid));
+  assert.throws(() => paste("0\t0\n1\t0\n1\t0\n0\t1", 1));
+  const partial = tableDraft({
+    ...emptyLogic,
+    inputs: "A B",
+    outputs: "Sum Carry",
+    columns: tableValues(
+      emptyLogic,
+      ["A", "B"],
+      paste("x\tx\n1\tx\n1\tx\nx\t1"),
+    ),
+  });
+  assert.deepEqual(coverage(partial), { specified: 3, total: 8, free: 5 });
+  const complete = tableDraft({
+    ...emptyLogic,
+    inputs: "A B",
+    outputs: "Sum Carry",
+    columns: tableValues(emptyLogic, ["A", "B"], both),
+  });
+  const functions = [
+    { name: "Sum", column: "0110", expression: "A ^ B" },
+    { name: "Carry", column: "0001", expression: "A & B" },
+  ];
+  assert(!tableDiffers(complete, ["A", "B"], functions));
+  assert(tableDiffers(complete, ["B", "A"], functions));
+  assert(tableDiffers(partial, ["A", "B"], functions));
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -132,6 +184,46 @@ export async function verifyLogicDialog() {
     assert.equal(message(), undefined);
     assert.equal(apply()?.disabled, true);
     assert.equal(stores.documents.getState().docs[0].revision, target.revision);
+    const click = async (scope: string, name: string) => {
+      const button = [
+        ...document.querySelectorAll<HTMLButtonElement>(scope + " button"),
+      ].find(
+        (el) =>
+          el.getAttribute("aria-label") === name ||
+          el.textContent?.startsWith(name),
+      );
+      assert(button, name);
+      await act(async () => button.click());
+    };
+    await change(text);
+    await check();
+    await click(".logic-settings", "真值表");
+    assert(
+      !document.querySelector(".logic-output button"),
+      "Changing editors cannot flatten shared nets",
+    );
+    await click(".logic-settings", "表达式");
+    const field = document.querySelector<HTMLTextAreaElement>(
+      ".logic-dialog textarea",
+    )!;
+    assert.equal(field.value, text);
+    const previewAgain = async () => click(".logic-dialog", "预览并验证");
+    await previewAgain();
+    await click(".logic-panel", "真值表");
+    await click(".logic-panel", "用真值表修改");
+    await click(".logic-panel", "合 在 00 时为 0");
+    assert(document.querySelector('[aria-label="合 在 00 时为 x"]'));
+    await click(".logic-panel", "将 x 全填 0");
+    assert(document.querySelector('[aria-label="合 在 00 时为 0"]'));
+    await click(".logic-panel", "撤销表格修改");
+    await click(".logic-settings", "表达式");
+    await previewAgain();
+    assert.match(message()!, /真值表草稿不同/);
+    await click(".logic-settings", "真值表");
+    assert(document.querySelector('[aria-label="合 在 00 时为 x"]'));
+    await previewAgain();
+    assert.match(message()!, /7 \/ 8/);
+    assert(!document.querySelector(".logic-success"));
     await act(async () => {
       stores.editor.getState().setLogicTarget(null);
       stores.notices
@@ -154,7 +246,7 @@ export async function verifyLogicDialog() {
     await act(async () => stores.documents.getState().setActive(doc.id));
     assert.equal(stores.notices.getState().notice, "Save failed");
     console.log(
-      "PASS: shared operands, late preview cancellation edit invalidation and scoped undo hints",
+      "PASS: shared operands, separate table drafts, rectangular paste, partial coverage, invalidation and scoped undo hints",
     );
   } finally {
     await act(async () => root.unmount());

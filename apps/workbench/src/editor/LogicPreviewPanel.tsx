@@ -4,6 +4,7 @@ import { CheckCircle2 } from "lucide-react";
 import { Button } from "../design/ui";
 import type { LogicPreview } from "../generated/LogicPreview";
 import type { LogicDraft } from "../generated/LogicDraft";
+import { coverage } from "./logicTableDraft";
 import { LogicInputs } from "./LogicInputs";
 import { LogicTable } from "./LogicTable";
 import { TrialPicture } from "./LogicPicture";
@@ -14,6 +15,7 @@ export function LogicPreviewPanel({
   preview,
   draft,
   editTable,
+  different,
   applying,
   table,
 }: {
@@ -21,12 +23,14 @@ export function LogicPreviewPanel({
   preview: LogicPreview;
   draft: LogicDraft;
   editTable: () => void;
+  different: boolean;
   applying: boolean;
   table: boolean;
 }) {
   const [view, setView] = useState("after");
   const [row, choose] = useState(0);
   const { check, functions } = preview;
+  const { free, total, specified } = coverage(draft);
   const original = view === "before";
   return (
     <>
@@ -45,7 +49,11 @@ export function LogicPreviewPanel({
         </SegmentedControl.Root>
         {view === "values" ? (
           <Button variant="ghost" onClick={editTable} disabled={applying}>
-            {table ? "修改真值表" : "用真值表修改"}
+            {table
+              ? "修改真值表"
+              : different
+                ? "用预览值替换表格草稿"
+                : "用真值表修改"}
           </Button>
         ) : view === "inputs" ? (
           <Button variant="ghost" onClick={() => setView("after")}>
@@ -88,6 +96,19 @@ export function LogicPreviewPanel({
         />
       )}
       <div className="logic-checked" role="status">
+        {different && (
+          <div className="logic-caution">
+            预览采用表达式，与保留的真值表草稿不同。切回真值表可查看另一份草稿。
+          </div>
+        )}
+        {!!free && (
+          <div className="logic-caution">
+            表中仅指定 {specified} / {total} 项，其余 {free} 个 x 可取 0 或 1。
+            <Button variant="ghost" onClick={editTable} disabled={applying}>
+              修改指定值
+            </Button>
+          </div>
+        )}
         {Object.keys(check.unreached).length > 0 ? (
           <div>
             已核对 {check.rows.toLocaleString()}{" "}
@@ -96,6 +117,10 @@ export function LogicPreviewPanel({
               .map(([name, count]) => name + " " + count + " 项")
               .join("、")}
             。
+          </div>
+        ) : free ? (
+          <div>
+            已指定的值均一致 · 遍历 {check.rows.toLocaleString()} 组引脚输入
           </div>
         ) : (
           <div className="logic-success">

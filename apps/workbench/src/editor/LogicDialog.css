@@ -179,6 +179,17 @@
   color: var(--success);
   font-weight: 500;
 }
+.logic-caution {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-2);
+  color: var(--warning);
+  background: var(--warning-soft);
+  font-size: var(--font-size-2);
+  line-height: 1.55;
+}
+.logic-caution button {
+  margin-inline-start: var(--space-2);
+}
 .logic-table-scroll {
   min-height: 120px;
   overflow: auto;

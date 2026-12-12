@@ -1,23 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import { SegmentedControl } from "@radix-ui/themes";
-import {
-  ArrowRight,
-  CircuitBoard,
-  LoaderCircle,
-  LockKeyhole,
-} from "lucide-react";
+import { ArrowRight, CircuitBoard, LoaderCircle } from "lucide-react";
 import { useEditor, useSettings, useSimulation, useView } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 import { currentView } from "../app/view";
 import { live, ofView } from "../simulation/store";
-import { Button, TextArea, TextField } from "../design/ui";
+import { Button } from "../design/ui";
 import type { EditResult } from "../generated/EditResult";
 import type { LogicComparison } from "../generated/LogicComparison";
 import type { LogicDraft } from "../generated/LogicDraft";
 import type { LogicPreview } from "../generated/LogicPreview";
 import type { LogicRead } from "../generated/LogicRead";
 import { standardGates } from "../shared/settings";
-import { LogicGateMenu } from "./LogicGateMenu";
+import { LogicSpecification } from "./LogicSpecification";
 import { DialogBody, DialogFrame } from "../shared/Dialog";
 import { command, desktop } from "../shared/transport";
 import { bindingLabel } from "../shared/shortcuts";
@@ -26,15 +20,14 @@ import { LogicPicture } from "./LogicPicture";
 import { LogicPreviewPanel } from "./LogicPreviewPanel";
 import { LogicComparePanel } from "./LogicComparePanel";
 import { LogicTable } from "./LogicTable";
+import { tableDiffers, tableValues } from "./logicTableDraft";
+import { useTableHistory } from "./useTableHistory";
 import {
-  assignedNames,
-  columnKey,
   emptyLogic,
   expressionDraft,
   halfAdder,
-  names,
+  hasTableDraft,
   tableDraft,
-  toggleName,
   type LogicFields,
 } from "./logicDraft";
 import type { LogicTarget } from "./store";
@@ -119,12 +112,16 @@ function LogicDialog({
   }>();
   const checked = !!review || !!comparison;
   const [error, setError] = useState("");
+  const [pasteError, setPasteError] = useState("");
   const [pending, setPending] = useState<"preview" | "apply" | "replay">();
   const applying = pending === "apply" || pending === "replay";
   const input = useRef<HTMLTextAreaElement>(null);
   const panel = useRef<HTMLElement>(null);
   const sequence = useRef(0);
   const table = fields.mode === "table";
+  const hasTable = hasTableDraft(fields);
+  const tableEdits = useTableHistory(fields, change);
+  const blocked = table && !!pasteError;
   const generatingAvailable =
     !sheet?.feedback && (sheet?.blank || !!sheet?.outputs.length);
   const comparing =
@@ -178,43 +175,16 @@ function LogicDialog({
     setReview(undefined);
     setComparison(undefined);
     setError("");
+    if (
+      patch.columns ||
+      patch.inputs !== undefined ||
+      patch.outputs !== undefined
+    )
+      setPasteError("");
     setFields((old) => ({ ...old, ...patch }));
   }
-  function insert(token: string, output = false) {
-    if (table) {
-      change(
-        output
-          ? { outputs: toggleName(fields.outputs, token) }
-          : { inputs: toggleName(fields.inputs, token) },
-      );
-      return;
-    }
-    const field = input.current;
-    if (!field) return;
-    const { selectionStart: start, selectionEnd: end, value } = field;
-    const before = output ? value.trimEnd() : value.slice(0, start);
-    const after = output ? "" : value.slice(end);
-    // The parser treats adjacent terms as AND. Make that operator explicit
-    // to avoid concatenating two chips into an unrelated signal name.
-    const join =
-      /^[\p{L}!]/u.test(token) &&
-      /[\p{L}\p{N}_)']\s*$/u.test(before) &&
-      !before.endsWith("\n");
-    const prefix = output
-      ? before + (before ? "\n" : "") + token + " = "
-      : before + (join ? " & " : "") + token;
-    const following =
-      /^\p{L}/u.test(token) && /^[ \t]*[\p{L}\p{N}_(]/u.test(after)
-        ? " & " + after
-        : after;
-    change({ text: prefix + following });
-    field.focus();
-    requestAnimationFrame(() =>
-      field.setSelectionRange(prefix.length, prefix.length),
-    );
-  }
   async function preview() {
-    if (pending || !active || !open) return;
+    if (pending || !active || !open || blocked) return;
     const serial = ++sequence.current;
     setError("");
     setReview(undefined);
@@ -384,14 +354,14 @@ function LogicDialog({
     if (!review || applying) return;
     if (table) return editAgain();
     const { inputs } = review.draft;
-    const columns = { ...fields.columns };
-    for (const f of review.result.functions)
-      columns[columnKey(inputs, f.name)] = f.column;
-    change({
-      mode: "table",
+    const values = review.result.functions.map((item): [string, string] => [
+      item.name,
+      item.column,
+    ]);
+    tableEdits.commit({
       inputs: inputs.join(" "),
       outputs: review.result.functions.map((f) => f.name).join(" "),
-      columns,
+      columns: tableValues(fields, inputs, values),
     });
     requestAnimationFrame(() =>
       panel.current
@@ -400,48 +370,17 @@ function LogicDialog({
     );
   }
   const grid = tableDraft(fields);
-  const assigned = assignedNames(table ? "" : fields.text);
-  const targets = (comparing ? sheet?.comparable : sheet?.outputs) ?? [];
-  const references = [...assigned].filter(
-    (name) => sheet?.blank || targets.includes(name),
-  );
-  // An already driven output can be a requirement or an observed input.
-  // Once a target is chosen, also offer the other driven outputs as sources.
-  const chosen = table ? new Set(names(fields.outputs)) : assigned;
-  const operands = table ? names(fields.inputs) : [];
-  function chips(label: string, items: string[], output = false) {
-    if (!items.length) return null;
-    const selected = names(output ? fields.outputs : fields.inputs);
-    return (
-      <div className="logic-group">
-        <span className="logic-note">{label}</span>
-        <div className="logic-chips">
-          {items.map((item) => (
-            <Button
-              key={item}
-              aria-label={
-                comparing &&
-                !output &&
-                !assigned.has(item) &&
-                targets.includes(item)
-                  ? `引用已有信号 ${item}`
-                  : undefined
-              }
-              variant="soft"
-              color={table && selected.includes(item) ? undefined : "gray"}
-              aria-pressed={table ? selected.includes(item) : undefined}
-              disabled={applying}
-              onClick={() => insert(item, output)}
-            >
-              {item}
-            </Button>
-          ))}
-        </div>
-      </div>
-    );
-  }
+  const different =
+    !!review &&
+    !table &&
+    hasTable &&
+    tableDiffers(grid, review.draft.inputs, review.result.functions);
   const feedback =
-    !active && !applying ? "电路已改变，请关闭后重新打开。" : error;
+    !active && !applying
+      ? "电路已改变，请关闭后重新打开。"
+      : blocked
+        ? "未粘贴，原表未变。" + pasteError
+        : error;
   if (!sheet && feedback)
     return (
       <DialogFrame
@@ -471,6 +410,20 @@ function LogicDialog({
       onClose={() => onClose(fields)}
       closeDisabled={applying}
       onKeyDown={(e) => {
+        if (
+          table &&
+          !applying &&
+          (e.metaKey || e.ctrlKey) &&
+          !e.altKey &&
+          !(e.target instanceof HTMLInputElement) &&
+          !e.nativeEvent.isComposing &&
+          ["z", "y"].includes(e.key.toLowerCase())
+        ) {
+          e.preventDefault();
+          if (e.shiftKey || e.key.toLowerCase() === "y") tableEdits.redo?.();
+          else tableEdits.undo?.();
+          return;
+        }
         if (
           e.key === "Enter" &&
           (e.ctrlKey || e.metaKey) &&
@@ -508,7 +461,9 @@ function LogicDialog({
           >
             {comparing ? "关闭" : "取消"}
           </Button>
-          {checked ? (
+          {blocked ? (
+            <Button onClick={() => setPasteError("")}>沿用原表</Button>
+          ) : checked ? (
             <Button
               ref={editButton}
               color="gray"
@@ -558,202 +513,18 @@ function LogicDialog({
           </div>
         ) : (
           <>
-            <section className="logic-settings" aria-label="生成规格">
-              {(!!sheet.connected.length || !!sheet.comparable.length) && (
-                <div className="logic-row">
-                  {comparing ? (
-                    <span className="logic-note">
-                      填写期望结果，查找不符的输入
-                    </span>
-                  ) : sheet.connected.length ? (
-                    <div className="logic-protected">
-                      <LockKeyhole size={15} />
-                      保留 {sheet.connected.join("、")}
-                    </div>
-                  ) : (
-                    <span className="logic-note">补接未连接的输出</span>
-                  )}
-                  {generatingAvailable && !!sheet.comparable.length && (
-                    <Button
-                      variant="ghost"
-                      disabled={applying}
-                      onClick={() => {
-                        change({ compare: !comparing });
-                        requestAnimationFrame(() =>
-                          (input.current ?? inputNames.current)?.focus(),
-                        );
-                      }}
-                    >
-                      {comparing ? "返回生成" : "核对已有"}
-                    </Button>
-                  )}
-                </div>
-              )}
-              {sheet.feedback && (
-                <span className="logic-note">
-                  可能存在反馈回路，已暂停生成。核对时每组输入独立启动，画布结果可能受先前状态影响。
-                </span>
-              )}
-              {comparing && !generatingAvailable && !sheet.feedback && (
-                <span className="logic-note">
-                  没有空输出。要生成新逻辑，请先在画布上放置并命名输出引脚。
-                </span>
-              )}
-              {!comparing && !!sheet.parents.length && (
-                <span className="logic-note">
-                  还将核对本文件的上层电路 {sheet.parents.join("、")}
-                </span>
-              )}
-              {open ? (
-                <>
-                  <div className="logic-row">
-                    <SegmentedControl.Root
-                      aria-label="输入方式"
-                      value={fields.mode}
-                      disabled={applying}
-                      onValueChange={(mode) => {
-                        if (mode === "table" && review)
-                          return tableFromReview();
-                        change({ mode: mode as LogicFields["mode"] });
-                      }}
-                    >
-                      <SegmentedControl.Item value="expression">
-                        表达式
-                      </SegmentedControl.Item>
-                      <SegmentedControl.Item value="table">
-                        真值表
-                      </SegmentedControl.Item>
-                    </SegmentedControl.Root>
-                    {!comparing && (
-                      <LogicGateMenu
-                        fields={fields}
-                        applying={applying}
-                        change={change}
-                        onError={setError}
-                      />
-                    )}
-                  </div>
-                  {table ? (
-                    <>
-                      <label className="logic-group">
-                        输入顺序
-                        <TextField.Root
-                          ref={inputNames}
-                          value={fields.inputs}
-                          maxLength={400}
-                          readOnly={applying}
-                          placeholder="A B"
-                          onChange={(e) => change({ inputs: e.target.value })}
-                        />
-                      </label>
-                      <label className="logic-group">
-                        输出名称
-                        <TextField.Root
-                          value={fields.outputs}
-                          maxLength={320}
-                          readOnly={applying}
-                          placeholder="S C"
-                          onChange={(e) => change({ outputs: e.target.value })}
-                        />
-                      </label>
-                      <span className="logic-note">
-                        名称用空格分开。改变输入顺序后，需重新填写真值。
-                        {!comparing &&
-                          grid.outputs.length > 1 &&
-                          " 各列独立生成。要引用其他输出，请用表达式。"}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <label className="logic-group">
-                        {comparing ? "期望逻辑，每行一个输出" : "每行一个输出"}
-                        <TextArea
-                          ref={input}
-                          aria-label="逻辑表达式"
-                          value={fields.text}
-                          readOnly={applying}
-                          spellCheck={false}
-                          maxLength={8192}
-                          className="logic-expression"
-                          placeholder={
-                            sheet.blank
-                              ? halfAdder
-                              : "输出名 = 信号 & 输入名\n点下方名称可插入"
-                          }
-                          onChange={(e) => change({ text: e.target.value })}
-                        />
-                      </label>
-                      <div className="logic-chips">
-                        {["& 与", "| 或", "^ 异或", "! 非"].map((label) => (
-                          <Button
-                            key={label}
-                            variant="ghost"
-                            color="gray"
-                            disabled={applying}
-                            onClick={() =>
-                              insert(
-                                label[0] === "!" ? "!" : " " + label[0] + " ",
-                              )
-                            }
-                          >
-                            {label}
-                          </Button>
-                        ))}
-                      </div>
-                      <span className="logic-note">
-                        {comparing
-                          ? "可引用前面输出的期望值。"
-                          : "引用前面定义的输出，就能共用这条信号。"}
-                      </span>
-                      {chips("引用本次输出", references)}
-                    </>
-                  )}
-                  {sheet.blank ? (
-                    <span className="logic-note">
-                      空白电路将按名称新建输入和输出引脚。支持 10
-                      个单比特输入、8 个输出。
-                    </span>
-                  ) : (
-                    <>
-                      {chips(
-                        comparing ? "要核对的输出" : "可补接的输出",
-                        targets.filter(
-                          (name) =>
-                            !assigned.has(name) && !operands.includes(name),
-                        ),
-                        true,
-                      )}
-                      {chips(
-                        "已有信号",
-                        sheet.signals.filter(
-                          (name) =>
-                            !chosen.has(name) &&
-                            (!comparing ||
-                              !targets.includes(name) ||
-                              !!chosen.size ||
-                              operands.includes(name)),
-                        ),
-                      )}
-                      {chips("输入引脚", sheet.inputs)}
-                    </>
-                  )}
-                </>
-              ) : (
-                <div>
-                  没有空输出。请先在画布上放置并命名一个未接线的输出引脚。
-                </div>
-              )}
-              {review && (
-                <div className="logic-group">
-                  <span className="logic-note">综合表达式</span>
-                  {review.result.functions.map((f) => (
-                    <code key={f.name}>
-                      {f.name} = {f.expression}
-                    </code>
-                  ))}
-                </div>
-              )}
-            </section>
+            <LogicSpecification
+              sheet={sheet}
+              fields={fields}
+              input={input}
+              inputNames={inputNames}
+              review={review?.result}
+              applying={applying}
+              comparing={comparing}
+              generatingAvailable={!!generatingAvailable}
+              change={change}
+              onError={setError}
+            />
             <section ref={panel} className="logic-panel" aria-label="电路预览">
               {comparison ? (
                 <LogicComparePanel
@@ -771,19 +542,22 @@ function LogicDialog({
                   draft={review.draft}
                   preview={review.result}
                   editTable={tableFromReview}
+                  different={different}
                   applying={applying}
                   table={table}
                 />
               ) : table ? (
                 <LogicTable
                   draft={grid}
-                  onError={setError}
-                  onChange={(name, value) =>
-                    change({
-                      columns: {
-                        ...fields.columns,
-                        [columnKey(grid.inputs, name)]: value,
-                      },
+                  onError={(message) => {
+                    change({});
+                    setPasteError(message);
+                  }}
+                  undo={tableEdits.undo}
+                  redo={tableEdits.redo}
+                  onChange={(edits) =>
+                    tableEdits.commit({
+                      columns: tableValues(fields, grid.inputs, edits),
                     })
                   }
                 />

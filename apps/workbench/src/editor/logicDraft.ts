@@ -39,6 +39,13 @@ export function toggleName(text: string, name: string) {
 export function columnKey(inputs: string[], name: string) {
   return JSON.stringify([inputs, name]);
 }
+export function hasTableDraft(fields: LogicFields) {
+  return !!(
+    fields.inputs.trim() ||
+    fields.outputs.trim() ||
+    Object.keys(fields.columns).length
+  );
+}
 export function tableDraft(fields: LogicFields): LogicDraft {
   const inputs = names(fields.inputs);
   const outputs = names(fields.outputs).map((name) => ({
