@@ -47,6 +47,7 @@ export async function verifyDocumentLoadError() {
     dirty: false,
     canUndo: true,
     canRedo: false,
+    libraries: [],
     circuits: [circuitAt(x)],
   });
   /** A reload from disk as the host broadcasts it. */

@@ -22,6 +22,7 @@ export async function verifyEditorRequestLifetimes() {
     dirty: false,
     canUndo: false,
     canRedo: false,
+    libraries: [],
     circuits: [
       {
         name: "main",
