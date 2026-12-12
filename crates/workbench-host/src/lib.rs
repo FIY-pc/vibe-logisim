@@ -354,11 +354,14 @@ impl Host {
         if writes && let Some(error) = &self.recovery_error {
             return Err(HostError::new(ErrorCode::RecoveryFailed, error.clone()));
         }
-        let _history_guard = if writes {
-            Some(self.history_gate.lock().await)
-        } else {
-            None
-        };
+        // Opening a folder changes the scope of auto-save. Do not let it
+        // slip between checking a proposal's scope and writing its changes.
+        let _history_guard =
+            if writes || matches!(&request, Request::Folder(FolderRequest::FolderOpen { .. })) {
+                Some(self.history_gate.lock().await)
+            } else {
+                None
+            };
         let history_before = if let Some(action) = &meta.history {
             let _history = timing::span("history.before");
             self.history_before(action).await?

@@ -71,6 +71,12 @@ pub(super) fn scene(doc: &Document, circuit: &str, obs: &Value) -> Result<Scene>
 
 impl Board {
     pub fn read(doc: &Document, circuit: &str, obs: &Value) -> Result<Self> {
+        if obs["project"]["loaderMessages"]
+            .as_array()
+            .is_some_and(|reports| !reports.is_empty())
+        {
+            return Err(invalid("原生加载器报告了问题，请先核对工程格式和元件库。"));
+        }
         let scene = scene(doc, circuit, obs)?;
         let view = doc.view()?;
         let library = |desc: &str| -> Result<String> {
@@ -88,12 +94,19 @@ impl Board {
         let wiring = library("#Wiring")?;
         let gates = library("#Gates")?;
         let blank = scene.components.is_empty() && scene.wires.is_empty();
+        let has_instance = obs["project"]["circuits"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|page| page["instances"].as_array().into_iter().flatten())
+            .any(|instance| instance["target"] == circuit);
         if blank
-            && view.circuits.iter().any(|s| {
-                s.components
-                    .iter()
-                    .any(|c| c.library.is_none() && c.name == circuit)
-            })
+            && (has_instance
+                || view.circuits.iter().any(|s| {
+                    s.components.iter().any(|c| {
+                        c.library.as_deref().is_none_or(str::is_empty) && c.name == circuit
+                    })
+                }))
         {
             return Err(invalid(
                 "其他电路正在使用这张空白页。请先通过“封装与接口”建立引脚，再补接输出。",
@@ -108,6 +121,7 @@ impl Board {
         };
         let mut pins = BTreeMap::new();
         let mut tunnels = BTreeMap::new();
+        let mut wide_tunnels = BTreeSet::new();
         let mut drivers = BTreeMap::new();
         let mut contacts = BTreeMap::new();
         for c in &scene.components {
@@ -167,6 +181,7 @@ impl Board {
                 if pin {
                     return Err(invalid(format!("「{name}」需要是位宽为 1 的引脚。")));
                 }
+                wide_tunnels.insert(name);
                 continue;
             }
             let net = end.bits[0].net.clone().unwrap();
@@ -211,6 +226,11 @@ impl Board {
             return Err(invalid(
                 "逐行验证支持最多 10 个单比特输入、64 个引脚和 1500 个元件。请选较小的组合模块。",
             ));
+        }
+        for name in wide_tunnels {
+            if pins.contains_key(&name) || tunnels.contains_key(&name) {
+                return Err(invalid(format!("同名隧道「{name}」的位宽不匹配。请先改名或检查连接。")));
+            }
         }
         for (name, tunnel) in &tunnels {
             if let Some(pin) = pins.get(name) {

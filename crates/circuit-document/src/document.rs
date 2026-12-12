@@ -350,6 +350,16 @@ pub(crate) enum Op {
     },
 }
 
+/// A short-lived proposal belongs to this open source, even if a later
+/// reopen of identical bytes reuses both the document id and the digest.
+/// Pending proposals must not keep large source buffers alive.
+pub struct OpenRevision(std::sync::Weak<Source>);
+impl OpenRevision {
+    pub fn matches(&self, doc: &Document) -> bool {
+        self.0.ptr_eq(&Arc::downgrade(&doc.source))
+    }
+}
+
 #[derive(Clone)]
 pub struct Document {
     pub id: String,
@@ -552,6 +562,9 @@ impl Document {
             (Some(from), Some(to)) => rebase_libraries(self.bytes(), from, to),
             _ => Ok(self.bytes().to_vec()),
         }
+    }
+    pub fn open_revision(&self) -> OpenRevision {
+        OpenRevision(Arc::downgrade(&self.source))
     }
     /// This revision, for the native side: bytes, ids and the difference to a
     /// later revision without either file being written.

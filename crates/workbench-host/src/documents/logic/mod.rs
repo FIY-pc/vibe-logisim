@@ -18,13 +18,14 @@ use std::{
     collections::{BTreeMap, VecDeque},
     path::PathBuf,
 };
-use vibe_circuit_document::{Document, Edit};
-use vibe_logisim_runtime::Viewport;
+use vibe_circuit_document::{Document, Edit, OpenRevision};
+use vibe_logisim_runtime::{Viewport, revision_dependencies};
 
 #[derive(Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct LogicPreview {
     preview_id: String,
+    auto_save: bool,
     functions: Vec<spec::LogicFunction>,
     gates: usize,
     tunnels: usize,
@@ -44,6 +45,8 @@ struct LogicArea {
 }
 struct Prepared {
     token: String,
+    base: OpenRevision,
+    folder: Option<String>,
     id: String,
     revision: String,
     circuit: String,
@@ -62,16 +65,18 @@ fn stale() -> HostError {
     HostError::new(ErrorCode::StaleRevision, "工程或预览已改变，请重新预览。")
 }
 impl Prepared {
-    fn check(&self, host: &Host, doc: &Document, circuit: &str) -> Result<()> {
+    fn check(&self, doc: &Document, circuit: &str, folder: Option<&str>) -> Result<()> {
         if self.id != doc.id
             || self.revision != doc.revision()
             || self.circuit != circuit
             || self.path != doc.path
+            || !self.base.matches(doc)
+            || self.folder.as_deref() != folder
         {
             return Err(stale());
         }
         source_ready(doc)?;
-        if self.dependencies != host.dependencies(doc)? {
+        if self.dependencies != revision_dependencies(&doc.snapshot())? {
             return Err(HostError::new(
                 ErrorCode::DependencyChanged,
                 "元件库已变化，请重新预览。",
@@ -131,7 +136,8 @@ impl Host {
         draft: LogicDraft,
     ) -> Result<LogicPreview> {
         let doc = self.checked_document(id, revision).await?;
-        let deps = self.dependencies(&doc)?;
+        let folder = self.folder.lock().await.as_ref().map(|f| f.id.clone());
+        let deps = revision_dependencies(&doc.snapshot())?;
         if deps.values().any(|d| d == "missing") {
             return Err(HostError::new(
                 ErrorCode::DependencyChanged,
@@ -194,6 +200,8 @@ impl Host {
         let preview_id = uuid::Uuid::new_v4().to_string();
         let prepared = Prepared {
             token: preview_id.clone(),
+            base: doc.open_revision(),
+            folder,
             id: id.into(),
             revision: revision.into(),
             circuit: circuit.into(),
@@ -202,8 +210,13 @@ impl Host {
             edit: Edit::Batch { edits: plan.edits },
             result: candidate.revision(),
         };
+        let folder = self.folder.lock().await;
         let workspace = self.workspace.lock().await;
-        prepared.check(self, workspace.get(id)?, circuit)?;
+        prepared.check(
+            workspace.get(id)?,
+            circuit,
+            folder.as_ref().map(|f| f.id.as_str()),
+        )?;
         let mut previews = self.logic_previews.lock().await;
         if previews.0.len() >= 8 {
             previews.0.pop_front();
@@ -211,6 +224,9 @@ impl Host {
         previews.0.push_back(prepared);
         Ok(LogicPreview {
             preview_id,
+            auto_save: folder.as_ref().is_some_and(|f|
+                doc.path.as_ref().is_some_and(|path| path.starts_with(&f.path))
+            ),
             functions: built.functions,
             check,
             gates: plan.gates,
@@ -229,6 +245,7 @@ impl Host {
         circuit: &str,
         token: &str,
     ) -> Result<crate::EditResult> {
+        let folder = self.folder.lock().await;
         let mut workspace = self.workspace.lock().await;
         let doc = workspace.get_mut(id)?;
         doc.check(revision)?;
@@ -239,7 +256,7 @@ impl Host {
             .position(|p| p.token == token)
             .ok_or_else(stale)?;
         let prepared = &previews.0[index];
-        prepared.check(self, doc, circuit)?;
+        prepared.check(doc, circuit, folder.as_ref().map(|f| f.id.as_str()))?;
         let mut next = doc.clone();
         let mut outcome = next.edit(revision, circuit, prepared.edit.clone())?;
         if next.revision() != prepared.result {

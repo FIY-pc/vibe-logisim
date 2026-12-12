@@ -954,6 +954,17 @@ fn libraries(revision: &Revision) -> Vec<Element> {
         .collect()
 }
 
+/// Fresh content digests for a draft and all its transitive libraries. Do
+/// not trust file stamps across a preview and a later conditional write.
+pub fn revision_dependencies(revision: &Revision) -> Result<BTreeMap<PathBuf, String>> {
+    let descs = revision
+        .libraries()
+        .into_iter()
+        .map(|(_, desc)| desc)
+        .collect();
+    KnownFiles::default().dependencies(revision.directory(), descs)
+}
+
 /// The library files a circuit file on disk loads, with the digest of each,
 /// and theirs in turn; a file that cannot be found is recorded as `missing`.
 pub fn library_dependencies(file: &Path) -> Result<BTreeMap<PathBuf, String>> {
