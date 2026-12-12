@@ -21,6 +21,7 @@ pub struct LogicRead {
     pub signals: Vec<String>,
     pub outputs: Vec<String>,
     pub connected: Vec<String>,
+    pub comparable: Vec<String>,
     pub parents: Vec<String>,
 }
 
@@ -119,6 +120,7 @@ impl Board {
             signals: Vec::new(),
             outputs: Vec::new(),
             connected: Vec::new(),
+            comparable: Vec::new(),
             parents,
         };
         let mut pins = BTreeMap::new();
@@ -282,6 +284,13 @@ impl Board {
                 read.signals.push(name.clone());
             }
         }
+        read.comparable = read
+            .connected
+            .iter()
+            .chain(&read.outputs)
+            .filter(|n| valid_name(n))
+            .cloned()
+            .collect();
         Ok(Self {
             read,
             scene,
@@ -291,10 +300,7 @@ impl Board {
             wiring,
         })
     }
-    pub fn check(&self, draft: &LogicDraft) -> Result<()> {
-        if self.read.blank {
-            return Ok(());
-        }
+    pub fn check_inputs(&self, draft: &LogicDraft) -> Result<()> {
         for name in &draft.inputs {
             if !self.read.inputs.contains(name) && !self.read.signals.contains(name) {
                 return Err(invalid(format!(
@@ -302,11 +308,18 @@ impl Board {
                 )));
             }
         }
+        Ok(())
+    }
+    pub fn check(&self, draft: &LogicDraft) -> Result<()> {
+        if self.read.blank {
+            return Ok(());
+        }
+        self.check_inputs(draft)?;
         let mut targets = BTreeSet::new();
         for out in &draft.outputs {
             if self.read.connected.contains(&out.name) {
                 return Err(invalid(format!(
-                    "输出「{}」已有连接。为保留原有逻辑，只能选择空引脚。",
+                    "输出「{}」已有连接。生成只能补接空引脚。要验证原有逻辑，请选择“核对已有”。",
                     out.name
                 )));
             }

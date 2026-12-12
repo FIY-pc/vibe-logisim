@@ -21,6 +21,7 @@ import type {
   ToolContext,
 } from "./context.mts";
 import type { LogicRead } from "../generated/LogicRead.ts";
+import type { LogicComparison } from "../generated/LogicComparison.ts";
 import type { LogicPreview } from "../generated/LogicPreview.ts";
 import type { Edit } from "../generated/Edit.ts";
 import type { EditResult } from "../protocol/host.mts";
@@ -76,7 +77,10 @@ export async function synthesizeLogic(
     nandOnly !== undefined;
   const valid =
     (action === "read" && !draft && previewId === undefined) ||
-    (action === "preview" &&
+    ((action === "preview" ||
+      (action === "compare" &&
+        twoInputOnly === undefined &&
+        nandOnly === undefined)) &&
       Array.isArray(inputs) &&
       Array.isArray(outputs) &&
       previewId === undefined) ||
@@ -87,7 +91,7 @@ export async function synthesizeLogic(
   if (!valid)
     throw new CircuitToolError(
       "INVALID_ARGUMENT",
-      "read 只需指定电路，preview 需要 inputs 和 outputs，apply 只接受已预览的 previewId。",
+      "read 只需指定电路，compare 和 preview 需要 inputs 和 outputs，只有 preview 可指定门类型，apply 只接受已预览的 previewId。",
     );
   const { document, circuit } = await context.target(args);
   const base = { id: document.id, revision: document.revision, circuit };
@@ -98,6 +102,44 @@ export async function synthesizeLogic(
       ...base,
     });
     return { ...identity, ...info };
+  }
+  if (action === "compare") {
+    const result = await context.host.call<LogicComparison>({
+      op: "logicCompare",
+      ...base,
+      draft: { inputs, outputs, twoInputOnly: false, nandOnly: false },
+    });
+    const { inputPins, selectedRows, failures } = result;
+    const bits = (names: string[], row: number) =>
+      Object.fromEntries(
+        names.map((name, i) => [name, (row >> (names.length - i - 1)) & 1]),
+      );
+    // Return reproducible counterexamples, not thousands of repeated rows.
+    return {
+      ...identity,
+      inputPins,
+      rows: selectedRows.length,
+      reachableRows: result.reachableRows,
+      failedRows: failures.length,
+      outputs: result.outputs.map(({ name, checked, mismatches }) => ({
+        name,
+        checked,
+        mismatches,
+      })),
+      examples: failures.slice(0, 3).map((row) => ({
+        inputs: bits(inputPins, row),
+        selected: bits(inputs, selectedRows[row]),
+        outputs: result.outputs
+          .filter(
+            (o) => o.expected[row] !== "x" && o.actual[row] !== o.expected[row],
+          )
+          .map((o) => ({
+            name: o.name,
+            expected: o.expected[row],
+            actual: o.actual[row],
+          })),
+      })),
+    };
   }
   if (action === "preview") {
     const preview = await context.host.call<LogicPreview>({

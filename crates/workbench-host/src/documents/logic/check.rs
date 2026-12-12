@@ -157,6 +157,32 @@ fn bit(row: &Value, key: &str, name: &str) -> Result<usize> {
         })
 }
 
+pub(super) fn watches(board: &Board, draft: &LogicDraft) -> Vec<TraceWatch> {
+    draft
+        .inputs
+        .iter()
+        .filter(|name| board.read.signals.contains(name))
+        .map(|name| TraceWatch {
+            component: board.tunnels[name].id.clone(),
+            port: 0,
+            name: Some(name.clone()),
+        })
+        .collect()
+}
+
+pub(super) fn selected_row(row: &Value, original: &Value, inputs: &[String]) -> Result<usize> {
+    let mut selected = 0;
+    for name in inputs {
+        let value = if let Some(v) = row["inputs"][name].as_u64().filter(|v| *v <= 1) {
+            v as usize
+        } else {
+            bit(original, "signals", name)?
+        };
+        selected = selected * 2 + value;
+    }
+    Ok(selected)
+}
+
 impl Host {
     pub(super) async fn check_logic(
         &self,
@@ -172,16 +198,7 @@ impl Host {
         } else {
             &board.read.inputs
         };
-        let watches: Vec<_> = draft
-            .inputs
-            .iter()
-            .filter(|name| board.read.signals.contains(name))
-            .map(|name| TraceWatch {
-                component: board.tunnels[name].id.clone(),
-                port: 0,
-                name: Some(name.clone()),
-            })
-            .collect();
+        let watches = watches(board, draft);
         let baseline = if board.read.blank {
             Value::Null
         } else {
@@ -241,15 +258,7 @@ impl Host {
                     )));
                 }
             }
-            let mut selected = 0;
-            for name in &draft.inputs {
-                let value = if let Some(v) = row["inputs"][name].as_u64() {
-                    v as usize
-                } else {
-                    bit(old, "signals", name)?
-                };
-                selected = selected * 2 + value;
-            }
+            let selected = selected_row(row, old, &draft.inputs)?;
             reached.insert(selected);
             samples.selected_rows.push(selected);
             for f in functions {

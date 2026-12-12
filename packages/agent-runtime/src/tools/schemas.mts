@@ -185,22 +185,25 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
     name: "synthesize_logic",
     label: "生成组合逻辑",
     description:
-      "Read, preview or apply combinational logic on a blank definition or isolated output pins. Read lists usable one-bit inputs, driven tunnel signals, available outputs and protected connections. Preview takes ordered inputs and outputs, checks every external input combination against the specification and previous outputs, and returns a drawing, checks and a single-use previewId. Apply takes that previewId on the same definition and revision, as one undoable edit. Preview checks the supplied logic, so also test the intended behavior independently.",
+      "Read, compare, preview or apply combinational logic. Compare checks current outputs against supplied expectations without edits. Reports counts and up to three failing input combinations. Unreachable and unconstrained cases do not count toward checked values. Read lists usable one-bit inputs, driven tunnel signals, available outputs and protected connections. Preview fills isolated outputs or a blank sheet, checks every external input combination against the specification and previous outputs, and returns a drawing, checks and a single-use previewId. Apply takes that previewId on the same definition and revision, as one undoable edit. Preview checks the supplied logic, so also test the intended behavior independently.",
     parameters: object(
       {
         path: PATH,
         circuit: CIRCUIT,
-        action: { type: "string", enum: ["read", "preview", "apply"] },
+        action: {
+          type: "string",
+          enum: ["read", "compare", "preview", "apply"],
+        },
         inputs: array(
           str(),
           10,
-          "Preview only. Input or signal names, first most significant. Use [] for constants.",
+          "Compare or preview. Input or signal names, first most significant. Use [] for constants.",
         ),
         outputs: array(
           object(
             {
               name: str(
-                "An available output, or a new name on a blank definition.",
+                "Compare an existing output. Preview an available output or a new name on a blank definition.",
               ),
               expression: str(
                 "Use input names, 0, 1, !, &, ^, | and parentheses.",
@@ -212,7 +215,7 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
             ["name"],
           ),
           8,
-          "Preview only. Supply exactly one expression or column per output.",
+          "Compare or preview. Supply exactly one expression or column per output.",
         ),
         twoInputOnly: {
           ...bool,

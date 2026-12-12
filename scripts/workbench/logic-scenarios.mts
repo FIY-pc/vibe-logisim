@@ -96,6 +96,10 @@ export async function verifyLogic(post: (request: any) => Promise<any>) {
   );
   assert.deepEqual((await safe.call("logicRead")).parents, ["stage", "main"]);
   const preview = await safe.call("logicPreview", { draft });
+  const open = await safe.call("logicCompare", { draft });
+  assert.deepEqual(open.failures, [0, 1, 2, 3]);
+  assert.equal(open.outputs[0].actual, "xxxx");
+  assert.equal(open.previewId, undefined);
   await safe.unchanged();
   assert.deepEqual(
     preview.check.parents,
@@ -119,6 +123,17 @@ export async function verifyLogic(post: (request: any) => Promise<any>) {
     vectors,
   });
   assert.equal(result.passed, 4);
+  const current = await safe.call("logicCompare", {
+    revision: applied.revision,
+    draft: {
+      inputs: ["B", "A"],
+      outputs: [{ name: "Y", column: "xx01" }],
+    },
+  });
+  assert.deepEqual(current.selectedRows, [0, 2, 1, 3]);
+  assert.equal(current.outputs[0].expected, "x0x1");
+  assert.equal(current.outputs[0].checked, 2);
+  assert.deepEqual(current.failures, []);
   await safe.call("undo", { revision: applied.revision });
   await safe.unchanged();
   console.log(

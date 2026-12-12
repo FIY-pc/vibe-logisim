@@ -68,7 +68,29 @@ const model = await startScriptedModel(({ question, calls, request }) => {
           assert.equal(result.dirty, true);
           assert.notEqual(result.revision, calls[0].result.revision);
           assert(result.ids.components.length && result.ids.wires.length);
-          return { text: "已生成并核对两个输出。" };
+          return step("compare", {
+            inputs: ["A", "B"],
+            outputs: [
+              { name: "Sum", expression: "A | B" },
+              { name: "Carry", column: "x001" },
+            ],
+          });
+        case 4:
+          assert.equal(result.revision, calls[2].result.revision);
+          assert.equal(result.failedRows, 1);
+          assert.deepEqual(result.outputs, [
+            { name: "Sum", checked: 4, mismatches: 1 },
+            { name: "Carry", checked: 3, mismatches: 0 },
+          ]);
+          assert.deepEqual(result.examples, [
+            {
+              inputs: { A: 1, B: 1 },
+              selected: { A: 1, B: 1 },
+              outputs: [{ name: "Sum", expected: "1", actual: "0" }],
+            },
+          ]);
+          assert.equal(result.previewId, undefined);
+          return { text: "已生成两个输出，并识别出另一份规格的反例。" };
         default:
           throw new Error("Unexpected synthesis step");
       }
@@ -347,7 +369,7 @@ try {
     "PASS: scripted addLibrary with nonstandard library ids and exact undo.",
   );
   console.log(
-    "PASS: scripted synthesis read, preview image, checked outputs, apply and one-step undo.",
+    "PASS: scripted synthesis read, preview image, checked outputs, apply, compare with a counterexample and one-step undo.",
   );
   const read = fileTools({
     root: null,

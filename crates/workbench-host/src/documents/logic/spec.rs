@@ -61,7 +61,7 @@ pub(super) fn check_name(name: &str) -> Result<()> {
     }
 }
 
-pub(super) fn build(draft: &LogicDraft) -> Result<Synthesis> {
+pub(super) fn parse(draft: &LogicDraft) -> Result<Analysis> {
     // The native independent check can drive at most 1024 combinations.
     if draft.inputs.len() > 10 || !(1..=8).contains(&draft.outputs.len()) {
         return Err(invalid("请选择至多 10 个输入，填写 1 到 8 个输出。"));
@@ -146,6 +146,11 @@ pub(super) fn build(draft: &LogicDraft) -> Result<Synthesis> {
             _ => return Err(error("须提供一条表达式或一列真值。")),
         }
     }
+    Ok(analysis)
+}
+
+pub(super) fn build(draft: &LogicDraft) -> Result<Synthesis> {
+    let analysis = parse(draft)?;
     let options = GenerationOptions {
         two_input_only: draft.two_input_only,
         basis: if draft.nand_only {

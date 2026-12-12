@@ -19,7 +19,7 @@ pub use documents::{
 use documents::{interfaces, logic};
 pub use folder::recent::RecentProject;
 pub use folder::{ImportAction, ImportChoice};
-pub use logic::{LogicDraft, LogicPreview, LogicRead};
+pub use logic::{LogicComparison, LogicDraft, LogicPreview, LogicRead};
 use serde::Serialize;
 use serde_json::{Value, json};
 pub use simulation::{ObservationRecord, ObservationSummary};

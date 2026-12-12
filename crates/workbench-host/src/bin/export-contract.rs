@@ -33,6 +33,7 @@ fn export_host_contract(directory: &Path) -> Result<()> {
     vibe_workbench_host::Request::export_all(&config)?;
     vibe_workbench_host::LogicRead::export_all(&config)?;
     vibe_workbench_host::LogicPreview::export_all(&config)?;
+    vibe_workbench_host::LogicComparison::export_all(&config)?;
     vibe_workbench_host::HostError::export_all(&config)?;
     vibe_circuit_document::DocumentView::export_all(&config)?;
     vibe_circuit_document::SourceStatus::export_all(&config)?;

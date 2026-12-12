@@ -2,6 +2,8 @@
 //! A preview freezes just the checked byte patch, never a second document.
 mod binding;
 mod check;
+mod compare;
+pub use compare::LogicComparison;
 mod layout;
 mod parents;
 mod spec;
@@ -151,6 +153,20 @@ fn areas(
 }
 
 impl Host {
+    async fn logic_dependencies(&self, doc: &Document) -> Result<BTreeMap<PathBuf, String>> {
+        let deps = self
+            .native
+            .lock()
+            .await
+            .refresh_dependencies(&doc.snapshot())?;
+        if deps.values().any(|d| d == "missing") {
+            return Err(HostError::new(
+                ErrorCode::DependencyChanged,
+                "项目缺少元件库，请先补齐依赖。",
+            ));
+        }
+        Ok(deps)
+    }
     async fn logic_board(&self, doc: &Document, circuit: &str) -> Result<Board> {
         source_ready(doc)?;
         let observation = self
@@ -181,17 +197,7 @@ impl Host {
     ) -> Result<LogicPreview> {
         let doc = self.checked_document(id, revision).await?;
         let folder = self.folder.lock().await.as_ref().map(|f| f.id.clone());
-        let deps = self
-            .native
-            .lock()
-            .await
-            .refresh_dependencies(&doc.snapshot())?;
-        if deps.values().any(|d| d == "missing") {
-            return Err(HostError::new(
-                ErrorCode::DependencyChanged,
-                "项目缺少元件库，请先补齐依赖。",
-            ));
-        }
+        let deps = self.logic_dependencies(&doc).await?;
         let board = self.logic_board(&doc, circuit).await?;
         let (draft, built) =
             tokio::task::spawn_blocking(move || spec::build(&draft).map(|built| (draft, built)))

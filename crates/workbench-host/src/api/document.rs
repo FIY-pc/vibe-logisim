@@ -308,6 +308,12 @@ pub enum DocumentRequest {
         revision: String,
         circuit: String,
     },
+    LogicCompare {
+        id: String,
+        revision: String,
+        circuit: String,
+        draft: crate::LogicDraft,
+    },
     LogicPreview {
         id: String,
         revision: String,
@@ -415,6 +421,7 @@ impl DocumentRequest {
         "simulate",
         "trace",
         "logicRead",
+        "logicCompare",
         "logicPreview",
         "logicApply",
         "interfaceRead",
@@ -477,7 +484,7 @@ impl DocumentRequest {
             Self::Simulate { .. } | Self::Trace { .. } => {
                 Meta::new(Read).stage(Stage::Verify).agent()
             }
-            Self::LogicRead { .. } | Self::LogicPreview { .. } => {
+            Self::LogicRead { .. } | Self::LogicCompare { .. } | Self::LogicPreview { .. } => {
                 Meta::new(Read).stage(Stage::Verify).agent()
             }
             Self::LogicApply { id, .. } => Meta::new(AutoSave)
@@ -1286,6 +1293,12 @@ impl Host {
                 revision,
                 circuit,
             } => value(self.read_logic(&id, &revision, &circuit).await?),
+            DocumentRequest::LogicCompare {
+                id,
+                revision,
+                circuit,
+                draft,
+            } => value(self.compare_logic(&id, &revision, &circuit, draft).await?),
             DocumentRequest::LogicPreview {
                 id,
                 revision,
