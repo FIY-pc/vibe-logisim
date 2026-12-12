@@ -5,6 +5,7 @@ import {
   Waypoints,
   Hand,
   MousePointerClick,
+  CopyPlus,
   Undo2,
   Redo2,
   Trash2,
@@ -30,6 +31,7 @@ interface Props {
   onTool: (tool: Tool) => void;
   onCancelPlace: () => void;
   onHistory: (op: "undo" | "redo") => void;
+  onDuplicate: () => void;
   onDelete: () => void;
   onFit: () => void;
   onZoom: (factor: number) => void;
@@ -66,6 +68,7 @@ export function EditorToolbar({
   onTool,
   onCancelPlace,
   onHistory,
+  onDuplicate,
   onDelete,
   onFit,
   onZoom,
@@ -121,6 +124,14 @@ export function EditorToolbar({
           <Redo2 size={16} />,
           () => onHistory("redo"),
           !canRedo || Boolean(pending),
+        )}
+        {actionButton(
+          "复制并放置选区",
+          "复制并放置选区",
+          shortcuts.duplicate,
+          <CopyPlus size={16} />,
+          onDuplicate,
+          !hasSelection || Boolean(pending) || Boolean(place),
         )}
         {actionButton(
           "删除选中对象",

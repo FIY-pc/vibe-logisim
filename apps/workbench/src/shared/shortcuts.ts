@@ -6,6 +6,12 @@ export const shortcutCommands = [
   { id: "palette", label: "添加元件", group: "工具", key: "A" },
   { id: "rotate", label: "旋转待放置元件", group: "工具", key: "R" },
   { id: "save", label: "保存", group: "编辑与视图", key: "Mod+S" },
+  {
+    id: "duplicate",
+    label: "复制并放置选区",
+    group: "编辑与视图",
+    key: "Mod+D",
+  },
   { id: "undo", label: "撤销", group: "编辑与视图", key: "Mod+Z" },
   { id: "find", label: "查找元件", group: "编辑与视图", key: "Mod+F" },
   { id: "circuitSearch", label: "查找电路", group: "编辑与视图", key: "/" },
@@ -163,6 +169,12 @@ export function loadBindings(value: unknown): Bindings {
     if (normalized === undefined) return { ...defaultBindings };
     next[item.id] = normalized;
   }
+  // Keep existing custom bindings when introducing the canvas shortcut.
+  if (
+    !("duplicate" in value) &&
+    bindingProblem("duplicate", next.duplicate, next)
+  )
+    next.duplicate = null;
   return shortcutCommands.some((c) => bindingProblem(c.id, next[c.id], next))
     ? { ...defaultBindings }
     : next;

@@ -40,6 +40,12 @@ export function handleShortcuts(stores: Stores, actions: Actions): () => void {
       if (shortcut && !["rail", "review"].includes(shortcut)) return;
       if (["Mod+Shift+S", "Mod+Shift+Z", "Mod+Y"].includes(key)) return;
     }
+    if (shortcut === "duplicate") {
+      if (!(e.target as HTMLElement).matches(".canvas")) return;
+      e.preventDefault();
+      if (!e.repeat) editor.getState().requestDuplicate();
+      return;
+    }
     if (shortcut) {
       e.preventDefault();
       if (["select", "wire", "poke", "pan"].includes(shortcut)) {

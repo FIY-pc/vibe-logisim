@@ -21,6 +21,7 @@ export function CanvasRegion({ placement }: { placement: PlacementState }) {
   const place = useEditor((state) => state.place);
   const fitToken = useEditor((state) => state.fitToken);
   const zoomRequest = useEditor((state) => state.zoomRequest);
+  const duplicateRequest = useEditor((state) => state.duplicateRequest);
   const deleteRequest = useEditor((state) => state.deleteRequest);
   const showGrid = useEditor((state) => state.showGrid);
   const focusTarget = useEditor((state) => state.focusTarget);
@@ -55,6 +56,7 @@ export function CanvasRegion({ placement }: { placement: PlacementState }) {
       onStale={() => stores.documents.getState().reread(doc.id)}
       fitToken={fitToken}
       zoomRequest={zoomRequest}
+      duplicateRequest={duplicateRequest}
       deleteRequest={deleteRequest}
       onZoomChange={setZoom}
       onObservation={setCanvasObservation}
