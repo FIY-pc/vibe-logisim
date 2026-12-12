@@ -358,6 +358,8 @@ fn wires(wires: impl Iterator<Item = (Point, Point)>) -> String {
 #[derive(Clone, Debug, Default)]
 pub struct MoveResult {
     pub wires: WireEdit,
+    /// Real component ports under shared endpoints after the translation.
+    pub ports: Vec<Point>,
     pub unconnected: Vec<Point>,
 }
 
@@ -756,6 +758,7 @@ impl Native {
             remove: Vec<String>,
             add: Vec<[i32; 4]>,
             unconnected: Vec<[i32; 2]>,
+            ports: Vec<[i32; 2]>,
         }
         let moved: Moved = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         Ok(MoveResult {
@@ -767,6 +770,11 @@ impl Native {
                     .map(|[x0, y0, x1, y1]| (Point { x: x0, y: y0 }, Point { x: x1, y: y1 }))
                     .collect(),
             },
+            ports: moved
+                .ports
+                .into_iter()
+                .map(|[x, y]| Point { x, y })
+                .collect(),
             unconnected: moved
                 .unconnected
                 .into_iter()

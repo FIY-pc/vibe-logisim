@@ -27,7 +27,16 @@ impl Host {
     /// What the native side's `MoveGesture` makes of `ids` moving by `delta`
     /// in `revision`; nothing to rewire when the move detaches.
     async fn gesture(&self, revision: &Revision, circuit: &str, step: &Move) -> Result<MoveResult> {
-        if !step.connect {
+        // A detached multi-wire move still needs to recognize real ports at
+        // coincident wire breaks, even though it requests no new routes.
+        if !step.connect
+            && step
+                .ids
+                .iter()
+                .filter(|id| id.starts_with('w'))
+                .nth(1)
+                .is_none()
+        {
             return Ok(MoveResult::default());
         }
         let _gesture = timing::span("move.gesture");
@@ -35,7 +44,7 @@ impl Host {
             .native
             .lock()
             .await
-            .moves(revision, circuit, &step.ids, step.delta, true)
+            .moves(revision, circuit, &step.ids, step.delta, step.connect)
             .await?)
     }
     /// Moves, each by its own offset, as one change. Several are resolved in
@@ -55,7 +64,14 @@ impl Host {
             let current = workspace.get_mut(id)?;
             let outcome = {
                 let _apply = timing::span("move.apply");
-                current.translate(revision, circuit, &step.ids, step.delta, gesture.wires)?
+                current.translate_with_ports(
+                    revision,
+                    circuit,
+                    &step.ids,
+                    step.delta,
+                    gesture.wires,
+                    &gesture.ports,
+                )?
             };
             let change = {
                 let _view = timing::span("move.view");
@@ -76,12 +92,13 @@ impl Host {
         let mut unconnected = Vec::new();
         for step in moves {
             let gesture = self.gesture(&doc.snapshot(), circuit, step).await?;
-            let moved = doc.translate(
+            let moved = doc.translate_with_ports(
                 &doc.revision(),
                 circuit,
                 &step.ids,
                 step.delta,
                 gesture.wires,
+                &gesture.ports,
             )?;
             components.extend(moved.components);
             // Wire ids follow file order, which a later move may change.

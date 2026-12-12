@@ -574,6 +574,179 @@ fn moved_wire_selection_follows_the_written_pieces_only() {
 }
 
 #[test]
+fn moving_a_split_run_across_an_intact_wire_keeps_it_intact() {
+    let input = r#"<project><circuit name="main">
+        <wire from="(0,20)" to="(40,20)"/>
+        <wire from="(40,0)" to="(40,100)"/>
+        <wire from="(100,20)" to="(40,20)"/>
+    </circuit></project>"#;
+    for all in [false, true] {
+        let mut d = open(input);
+        let mut ids = vec!["w0".into(), "w2".into()];
+        if all {
+            ids.push("w1".into());
+        }
+        let outcome = d
+            .edit(
+                &d.revision(),
+                "main",
+                Edit::Move {
+                    ids,
+                    delta: p(0, 20),
+                    detach: Some(true),
+                },
+            )
+            .unwrap();
+        let offset = if all { 20 } else { 0 };
+        assert_eq!(
+            wires(&d, "main"),
+            [
+                (p(0, 40), p(40, 40)),
+                (p(40, offset), p(40, 100 + offset)),
+                (p(100, 40), p(40, 40)),
+            ]
+        );
+        assert_eq!(
+            outcome.wires,
+            if all {
+                vec!["w0", "w1", "w2"]
+            } else {
+                vec!["w0", "w2"]
+            }
+        );
+        d.undo(&d.revision()).unwrap();
+        assert_eq!(text(&d), input);
+    }
+}
+
+#[test]
+fn moving_onto_two_straight_breaks_only_coalesces_the_moved_run() {
+    // The middle piece comes first and the file directions are mixed.
+    let input = r#"<project><circuit name="main">
+        <wire from="(60,20)" to="(40,20)"/>
+        <wire from="(40,0)" to="(40,40)"/>
+        <wire from="(40,100)" to="(40,40)"/>
+        <wire from="(0,20)" to="(40,20)"/>
+        <wire from="(60,40)" to="(60,0)"/>
+        <wire from="(60,40)" to="(60,100)"/>
+        <wire from="(60,20)" to="(100,20)"/>
+    </circuit></project>"#;
+    let mut d = open(input);
+    let outcome = d
+        .translate(
+            &d.revision(),
+            "main",
+            &["w3".into(), "w0".into(), "w6".into()],
+            p(0, 20),
+            WireEdit::default(),
+        )
+        .unwrap();
+    let result = wires(&d, "main");
+    assert_eq!(result.len(), 5);
+    assert_eq!(outcome.wires, ["w0"]);
+    assert_eq!(result[0], (p(100, 40), p(0, 40)));
+    let original = wires(&open(input), "main");
+    assert_eq!(
+        result[1..],
+        [original[1], original[2], original[4], original[5]]
+    );
+    d.translate(
+        &d.revision(),
+        "main",
+        &outcome.wires,
+        p(0, 10),
+        WireEdit::default(),
+    )
+    .unwrap();
+    assert_eq!(wires(&d, "main")[0], (p(100, 50), p(0, 50)));
+    d.undo(&d.revision()).unwrap();
+    assert_eq!(wires(&d, "main"), result);
+    d.undo(&d.revision()).unwrap();
+    assert_eq!(text(&d), input);
+    for extra in [
+        input.replace("from=\"(0,20)\"", "name=\"keep\" from=\"(0,20)\""),
+        input.replace("to=\"(100,20)\"/>", "to=\"(100,20)\"><!-- keep --></wire>"),
+    ] {
+        let mut d = open(&extra);
+        assert!(
+            d.translate(
+                &d.revision(),
+                "main",
+                &["w3".into(), "w0".into(), "w6".into()],
+                p(0, 20),
+                WireEdit::default()
+            )
+            .is_err()
+        );
+        assert_eq!(text(&d), extra);
+    }
+}
+
+#[test]
+fn moving_a_tee_keeps_the_new_return_route_joined() {
+    let input = r#"<project><circuit name="main">
+        <wire from="(100,100)" to="(200,100)"/>
+        <wire from="(200,100)" to="(300,100)"/>
+        <wire from="(200,40)" to="(200,100)"/>
+        <wire from="(200,160)" to="(200,240)"/>
+    </circuit></project>"#;
+    // The route to the old branch meets an existing tip. Even though
+    // their ends are collinear, the new wire must attach to what moved.
+    let mut d = open(input);
+    let outcome = d
+        .translate(
+            &d.revision(),
+            "main",
+            &["w0".into(), "w1".into()],
+            p(0, 60),
+            WireEdit {
+                removed: vec!["w2".into()],
+                added: vec![(p(200, 40), p(200, 160))],
+            },
+        )
+        .unwrap();
+    assert_eq!(outcome.wires, ["w0", "w1"]);
+    let at = p(200, 160);
+    assert_eq!(
+        wires(&d, "main")
+            .iter()
+            .filter(|&&(a, b)| a == at || b == at)
+            .count(),
+        4
+    );
+    d.undo(&d.revision()).unwrap();
+    assert_eq!(text(&d), input);
+}
+
+#[test]
+fn moving_a_four_way_junction_keeps_all_four_ends() {
+    let input = r#"<project><circuit name="main">
+        <wire from="(0,20)" to="(40,20)"/>
+        <wire from="(40,0)" to="(40,20)"/>
+        <wire from="(100,20)" to="(40,20)"/>
+        <wire from="(40,20)" to="(40,100)"/>
+    </circuit></project>"#;
+    let mut d = open(input);
+    let ids = (0..4).map(|n| format!("w{n}")).collect();
+    edit(
+        &mut d,
+        "main",
+        Edit::Move {
+            ids,
+            delta: p(10, 20),
+            detach: None,
+        },
+    );
+    let result = wires(&d, "main");
+    assert_eq!(result.len(), 4);
+    assert!(
+        result
+            .iter()
+            .all(|&(a, b)| a == p(50, 40) || b == p(50, 40))
+    );
+}
+
+#[test]
 fn moved_wire_ending_on_a_trunk_splits_it() {
     let mut d = trunk();
     edit(

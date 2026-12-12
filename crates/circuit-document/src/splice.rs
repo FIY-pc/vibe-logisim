@@ -496,6 +496,13 @@ impl Tree {
         &self.text[self.nodes[n].span.clone()]
     }
 
+    /// Whether a wire has just its two required endpoints. Do not discard
+    /// extension attributes, text or comments when joining two segments.
+    pub(crate) fn plain_wire(&self, n: usize) -> bool {
+        let node = &self.nodes[n];
+        node.attrs.len() == 2 && self.text[node.open_end..node.close_start].trim().is_empty()
+    }
+
     /// The element's start tag, attributes included.
     pub(crate) fn open_tag(&self, n: usize) -> &str {
         &self.text[self.nodes[n].span.start..self.nodes[n].open_end]

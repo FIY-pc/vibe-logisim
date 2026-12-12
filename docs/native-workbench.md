@@ -76,6 +76,8 @@ The document title opens file information and a ZIP export containing the curren
 
 Selection moves are Logisim's: on release its move gesture (`MoveGesture.forceRequest`, as the select tool runs it) decides which wires stretch, appear or go, and the translation with those wire edits is one undo step. A part dropped onto a wire or another port connects there; Shift while dragging moves without keeping connections. Dragging itself waits for no request.
 
+The canvas treats a straight wire drawn as several collinear elements as a single run up to a branch, bend or component port. An intact wire crossing an internal break stays independent. Moving a run keeps these breaks unless one would land on another straight run's internal break and create a four-way junction. In that case only the moved pair is joined. The runtime reports component ports at coincident endpoints after translation, including pins away from a component’s anchor. Both port contacts and endpoints of new return routes keep their junctions. The move is refused before writing if joining would discard extra wire data. An explicit four-way junction still connects.
+
 ### Optional built-in libraries
 
 The component palette offers missing TTL, Wiring and Gates libraries. Searching for `74` or `TTL` also finds the TTL option. Confirming it runs an `edit` with `{kind: "addLibrary", library: "TTL"}`. The host checks that the selected runtime exposes usable tools before committing one declaration. Existing library numbers, component references and toolbar entries are preserved. A search alone leaves the file unchanged. The same choices are available to `define_circuit` through `addLibrary`. Loading TTL uses the file's native `#TTL` library. A receiving runtime needs to support that library.

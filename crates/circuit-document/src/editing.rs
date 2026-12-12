@@ -598,6 +598,7 @@ pub(crate) fn translate(
     ids: &[String],
     delta: Point,
     edit: &crate::WireEdit,
+    landing_ports: &[Point],
 ) -> Result<Option<(String, Vec<String>)>> {
     let sheet = &Sheet::new(tree, find(tree, circuit)?)?;
     let mut out = Splices::new(tree);
@@ -630,11 +631,8 @@ pub(crate) fn translate(
         }
     }
     let mut plan = Plan::new(sheet);
-    let mut ends = Vec::new();
     for &k in &wires {
-        let moved = sheet.wires[k].segment.translated(delta)?;
-        ends.extend([moved.from, moved.to]);
-        plan.wires[k] = vec![moved];
+        plan.wires[k] = vec![sheet.wires[k].segment.translated(delta)?];
     }
     for &k in &gone {
         if !wires.contains(&k) {
@@ -648,7 +646,7 @@ pub(crate) fn translate(
             plan.added.push(Segment { from, to });
         }
     }
-    plan.split(&ends);
+    plan.split_move(sheet, &wires, landing_ports)?;
     // An added piece that duplicates a wire adds nothing.
     let mut kept: Vec<Segment> = Vec::new();
     for piece in std::mem::take(&mut plan.added) {
@@ -785,6 +783,104 @@ impl Plan {
             wires: sheet.wires.iter().map(|w| vec![w.segment]).collect(),
             added: Vec::new(),
         }
+    }
+
+    /// Two opposite ends moving together are a straight run. A crossing
+    /// wire must not be cut at an incidental file break in that run.
+    /// Actual branches and ports still split the run on native load.
+    fn split_move(
+        &mut self,
+        sheet: &Sheet,
+        moved: &BTreeSet<usize>,
+        ports: &[Point],
+    ) -> Result<()> {
+        if moved.is_empty() {
+            return Ok(());
+        }
+        let mut ends = HashMap::<Point, Vec<(usize, Point)>>::new();
+        for &k in moved {
+            let Segment { from, to } = self.wires[k][0];
+            ends.entry(from).or_default().push((k, to));
+            ends.entry(to).or_default().push((k, from));
+        }
+        let mut cuts = Vec::new();
+        let mut straight = HashMap::new();
+        for (at, incident) in ends {
+            if let &[(i, a), (j, b)] = incident.as_slice()
+                && (Segment { from: a, to: b }).inside(at)
+            {
+                straight.insert(at, (i, j, a.x == b.x));
+            } else {
+                cuts.push(at);
+            }
+        }
+
+        // A port or a return route from MoveGesture is a true contact,
+        // not a second incidental break in the stationary wiring.
+        for at in ports {
+            straight.remove(at);
+        }
+        for added in &self.added {
+            straight.remove(&added.from);
+            straight.remove(&added.to);
+        }
+
+        // If the other run ALSO has a break here, writing all four ends
+        // would create a junction. Join just the moving pair. Keep all
+        // stationary elements and unrelated waypoints byte-for-byte.
+        if !straight.is_empty() {
+            let mut fixed = HashMap::<Point, Vec<Point>>::new();
+            for segment in self
+                .wires
+                .iter()
+                .enumerate()
+                .filter(|(k, _)| !moved.contains(k))
+                .flat_map(|(_, pieces)| pieces)
+            {
+                for (at, far) in [(segment.from, segment.to), (segment.to, segment.from)] {
+                    if straight.contains_key(&at) {
+                        fixed.entry(at).or_default().push(far);
+                    }
+                }
+            }
+            straight.retain(|&at, &mut (_, _, vertical)| {
+                matches!(fixed.get(&at).map(Vec::as_slice), Some(&[a,b])
+                    if vertical != (a.x == b.x) && (Segment { from: a, to: b }).inside(at))
+            });
+            for &k in moved {
+                if straight.is_empty() {
+                    break;
+                }
+                let Some(mut run) = self.wires[k].first().copied() else {
+                    continue;
+                };
+                // A chain can start in either direction and cross several breaks.
+                for end in [&mut run.from, &mut run.to] {
+                    let mut current = k;
+                    while let Some((i, j, _)) = straight.remove(end) {
+                        let next = if i == current { j } else { i };
+                        if !sheet.tree.plain_wire(sheet.wires[next].node)
+                            || !sheet.tree.plain_wire(sheet.wires[k].node)
+                        {
+                            return Err(Error::InvalidCommand(format!(
+                                "移动到 {} 会误接两条交叉线，带附加信息的导线无法安全合并。请移到相邻网格。",
+                                end.xml()
+                            )));
+                        }
+                        let other = self.wires[next].pop().ok_or_else(stale)?;
+                        *end = if other.from == *end {
+                            other.to
+                        } else {
+                            other.from
+                        };
+                        current = next;
+                    }
+                }
+                self.wires[k][0] = run;
+            }
+        }
+        self.split(&cuts);
+        Ok(())
     }
 
     /// The junction rule: every wire is split at the given points inside it.

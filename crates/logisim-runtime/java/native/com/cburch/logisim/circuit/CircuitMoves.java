@@ -28,11 +28,13 @@ import org.w3c.dom.Element;
  * Request {@code <move circuit dx dy connect components wires/>}: the ids to
  * move, space-separated; connect="false" moves without keeping connections
  * (Logisim's shift-drag). Reply (JSON): {"remove": [wire ids], "add":
- * [[x0, y0, x1, y1], …], "unconnected": [[x, y], …]}: the document wires the
+ * [[x0, y0, x1, y1], …], "unconnected": [[x, y], …], "ports": [[x, y], …]}:
+ * the document wires the
  * move takes out (a wire that keeps a part comes back as that part in "add"),
  * the segments it adds, at their place after the move, and where a moved end
  * touched something the gesture found no route back to (the end's place
  * before the move; SelectTool marks it there and at the end's new place).
+ * Ports are component contacts at shared moved endpoints after the move.
  */
 public final class CircuitMoves {
     private CircuitMoves() {}
@@ -59,8 +61,9 @@ public final class CircuitMoves {
             if (k < 0) throw new IllegalArgumentException("找不到导线: " + id);
             chosen[k] = true;
         }
+        Set<Location> ports = landingPorts(circuit, sheet, wireIds, selected, dx, dy);
         if ("false".equals(request.getAttribute("connect")) || dx == 0 && dy == 0)
-            return new Moved(reply(Collections.emptyList(), Collections.emptyList(), Collections.emptyList()), false);
+            return new Moved(reply(Collections.emptyList(), Collections.emptyList(), Collections.emptyList(), ports), false);
         // A native wire that only partly lies on moved wires (two wires in line
         // that the load merged) is split there for the gesture, then put back.
         Set<Wire> partial = new LinkedHashSet<>();
@@ -103,7 +106,28 @@ public final class CircuitMoves {
         ReplacementMap replacements = result.getReplacementMap();
         for (Component component : replacements.getRemovals()) if (component instanceof Wire) removed.add((Wire) component);
         for (Component component : replacements.getAdditions()) if (component instanceof Wire) added.add((Wire) component);
-        return new Moved(document(sheet, chosen, removed, added, result.getUnconnectedLocations()), !partial.isEmpty());
+        return new Moved(document(sheet, chosen, removed, added, result.getUnconnectedLocations(), ports), !partial.isEmpty());
+    }
+
+    /** A shared document endpoint may land on an actual component port.
+     * Use the circuit's contacts, including ports away from a part's anchor.
+     * Moved components bring their ports with them. */
+    private static Set<Location> landingPorts(Circuit circuit, DocumentIds.Sheet sheet, String[] ids,
+            Set<Component> moving, int dx, int dy) {
+        if (ids.length < 2) return Collections.emptySet();
+        Set<Location> seen = new HashSet<>(), ports = new TreeSet<>();
+        for (String id : ids) {
+            int k = sheet.wire(id);
+            for (Location from : Arrays.asList(sheet.from(k), sheet.to(k))) {
+                if (seen.add(from)) continue;
+                Location to = Location.create(from.getX() + dx, from.getY() + dy);
+                for (Component c : circuit.getComponents(to))
+                    if (!(c instanceof Wire) && !moving.contains(c)) ports.add(to);
+                for (Component c : circuit.getComponents(from))
+                    if (!(c instanceof Wire) && moving.contains(c)) ports.add(to);
+            }
+        }
+        return ports;
     }
 
     /** Whether the moved document wires cover a native wire end to end. */
@@ -153,7 +177,7 @@ public final class CircuitMoves {
      * the added wires come as they are.
      */
     private static byte[] document(DocumentIds.Sheet sheet, boolean[] chosen, List<Wire> removed, List<Wire> added,
-            java.util.Collection<Location> unconnected) {
+            java.util.Collection<Location> unconnected, Set<Location> ports) {
         Set<Wire> kept = new HashSet<>(removed);
         kept.retainAll(added);
         TreeSet<Integer> affected = new TreeSet<>();
@@ -187,10 +211,11 @@ public final class CircuitMoves {
             if (kept.contains(wire)) continue;
             add.add(new int[] {wire.getEnd0().getX(), wire.getEnd0().getY(), wire.getEnd1().getX(), wire.getEnd1().getY()});
         }
-        return reply(remove, add, unconnected);
+        return reply(remove, add, unconnected, ports);
     }
 
-    private static byte[] reply(List<String> remove, List<int[]> add, java.util.Collection<Location> unconnected) {
+    private static byte[] reply(List<String> remove, List<int[]> add, java.util.Collection<Location> unconnected,
+            Set<Location> ports) {
         StringBuilder out = new StringBuilder(256).append("{\"remove\":[");
         for (int i = 0; i < remove.size(); i++) {
             if (i > 0) out.append(',');
@@ -205,6 +230,13 @@ public final class CircuitMoves {
         out.append("],\"unconnected\":[");
         boolean first = true;
         for (Location at : new TreeSet<Location>(unconnected)) {
+            if (!first) out.append(',');
+            first = false;
+            out.append('[').append(at.getX()).append(',').append(at.getY()).append(']');
+        }
+        out.append("],\"ports\":[");
+        first = true;
+        for (Location at : ports) {
             if (!first) out.append(',');
             first = false;
             out.append('[').append(at.getX()).append(',').append(at.getY()).append(']');

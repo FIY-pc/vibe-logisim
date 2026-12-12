@@ -1143,6 +1143,20 @@ impl Document {
         delta: Point,
         wires: crate::WireEdit,
     ) -> Result<EditOutcome> {
+        self.translate_with_ports(expected, circuit, ids, delta, wires, &[])
+    }
+
+    /// Apply a native move with the component contacts at its destination.
+    /// Two wire ends that land on a port must remain independently selectable.
+    pub fn translate_with_ports(
+        &mut self,
+        expected: &str,
+        circuit: &str,
+        ids: &[String],
+        delta: Point,
+        wires: crate::WireEdit,
+        ports: &[Point],
+    ) -> Result<EditOutcome> {
         self.check(expected)?;
         let title = format!("移动 {} 个对象", ids.len());
         let outcome = EditOutcome {
@@ -1151,7 +1165,8 @@ impl Document {
             ..EditOutcome::default()
         };
         let before = self.source.clone();
-        let Some((text, selected)) = editing::translate(&before.tree, circuit, ids, delta, &wires)?
+        let Some((text, selected)) =
+            editing::translate(&before.tree, circuit, ids, delta, &wires, ports)?
         else {
             return Ok(outcome);
         };
