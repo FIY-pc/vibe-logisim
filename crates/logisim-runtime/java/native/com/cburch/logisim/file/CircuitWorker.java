@@ -135,12 +135,15 @@ public final class CircuitWorker {
                     } else if(kind.equals("symbols")) {
                         response=CircuitSymbols.describe(loaded.file,loaded.project(),loaded.ids,operation);
                         WorkerTiming.mark("symbols");
-                    } else if(kind.equals("render")) {
+                    } else if(kind.equals("render") || kind.equals("render-trial")) {
+                        Element trial=child(operation, "trial");
+                        if(kind.equals("render-trial") != (trial != null))throw new IllegalArgumentException("Invalid render request");
                         Circuit circuit=loaded.file.getCircuit(operation.getAttribute("circuit"));
                         if(circuit==null)throw new IllegalArgumentException("Unknown circuit");
                         response=CircuitRenderer.draw(loaded.project(),circuit,Integer.parseInt(operation.getAttribute("x")),
                             Integer.parseInt(operation.getAttribute("y")),Integer.parseInt(operation.getAttribute("width")),
-                            Integer.parseInt(operation.getAttribute("height")),Double.parseDouble(operation.getAttribute("scale")));
+                            Integer.parseInt(operation.getAttribute("height")),Double.parseDouble(operation.getAttribute("scale")),
+                            trial);
                         WorkerTiming.mark("render");
                     } else {
                         Document result=factory.newDocumentBuilder().newDocument();result.appendChild(result.createElement("result"));

@@ -932,6 +932,46 @@ impl Native {
         circuit: &str,
         viewport: Viewport,
     ) -> Result<String> {
+        self.draw(revision, circuit, viewport, vec![]).await
+    }
+
+    /// Render a complete trial assignment in a private circuit state. The
+    /// painting worker must agree with the verification worker's outputs.
+    pub async fn render_trial(
+        &mut self,
+        revision: &Revision,
+        circuit: &str,
+        viewport: Viewport,
+        inputs: &[(String, bool)],
+        expected: &[(String, bool)],
+    ) -> Result<String> {
+        let pins = |tag: &str, values: &[(String, bool)]| -> Vec<Element> {
+            values
+                .iter()
+                .map(|(name, value)| {
+                    xml(
+                        tag,
+                        &[
+                            ("name", name.clone()),
+                            ("value", u8::from(*value).to_string()),
+                        ],
+                        vec![],
+                    )
+                })
+                .collect()
+        };
+        let mut nodes = pins("input", inputs);
+        nodes.extend(pins("expected", expected));
+        self.draw(revision, circuit, viewport, vec![xml("trial", &[], nodes)])
+            .await
+    }
+    async fn draw(
+        &mut self,
+        revision: &Revision,
+        circuit: &str,
+        viewport: Viewport,
+        children: Vec<Element>,
+    ) -> Result<String> {
         let Viewport {
             x,
             y,
@@ -952,7 +992,11 @@ impl Native {
             .request(
                 revision,
                 xml(
-                    "render",
+                    if children.is_empty() {
+                        "render"
+                    } else {
+                        "render-trial"
+                    },
                     &[
                         ("circuit", circuit.into()),
                         ("x", x.to_string()),
@@ -961,7 +1005,7 @@ impl Native {
                         ("height", height.to_string()),
                         ("scale", scale.to_string()),
                     ],
-                    vec![],
+                    children,
                 ),
             )
             .await?;
@@ -1165,6 +1209,51 @@ mod tests {
         );
         let observed = native.observe(&revision, "main").await.unwrap();
         assert!(observed.is_object(), "{observed}");
+    }
+
+    #[tokio::test]
+    #[ignore = "starts JVMs"]
+    async fn trial_pictures_reject_disagreement_and_do_not_mutate_the_project() {
+        let (mut native, _state) = native();
+        let bytes = br##"<project source="2.7.1" version="1.0">
+          <lib name="0" desc="#Wiring"/><main name="main"/>
+          <options/><mappings/><toolbar/><circuit name="main">
+            <comp name="Pin" lib="0" loc="(100,100)"><a name="label" val="A"/></comp>
+            <comp name="Pin" lib="0" loc="(200,100)"><a name="label" val="Y"/><a name="output" val="true"/><a name="facing" val="west"/></comp>
+            <wire from="(100,100)" to="(200,100)"/>
+          </circuit></project>"##;
+        let doc = Document::from_bytes("drawing.circ".into(), None, bytes.to_vec(), false).unwrap();
+        let revision = doc.snapshot();
+        let view = Viewport {
+            x: 20,
+            y: 20,
+            width: 260,
+            height: 180,
+            scale: 1.0,
+        };
+        let original = native.render(&revision, "main", view).await.unwrap();
+        let mut frames = Vec::new();
+        for bit in [false, true, false] {
+            let pins = [("A".to_owned(), bit)];
+            let wrong = native
+                .render_trial(&revision, "main", view, &pins, &[("Y".to_owned(), !bit)])
+                .await
+                .unwrap_err();
+            assert!(wrong.contains("不符"), "{wrong}");
+            let picture = native
+                .render_trial(&revision, "main", view, &pins, &[("Y".to_owned(), bit)])
+                .await
+                .unwrap();
+            assert!(picture.starts_with("data:image/png;base64,"));
+            frames.push(picture);
+        }
+        assert_ne!(frames[0], frames[1]);
+        assert_eq!(frames[0], frames[2]);
+        assert_eq!(
+            original,
+            native.render(&revision, "main", view).await.unwrap()
+        );
+        native.shutdown().await;
     }
 
     async fn errors(native: &mut Native, doc: &Document) -> Vec<Option<Vec<[i32; 2]>>> {
