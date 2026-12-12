@@ -55,7 +55,6 @@ jobs:
       - run: npm run check
       - run: npm run test:diagnostics
       - run: npm run test:classroom
-      - run: npm run test:showcase
       - run: npm run test:ui
 
   integration:
@@ -99,7 +98,6 @@ jobs:
           npm run test:diagnostics
           npm run test:runtime
           npm run test:classroom
-          npm run test:showcase
           npm run test:ui
           npm run build
       - name: Verify classroom grading with the real Logisim runtime

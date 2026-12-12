@@ -6,15 +6,14 @@
     "apps/workbench",
     "packages/agent-runtime",
     "packages/circuit-diagnostics",
-    "packages/classroom",
-    "packages/showcase"
+    "packages/classroom"
   ],
   "scripts": {
     "release:version": "node scripts/workbench/version.mts",
     "dev": "node scripts/workbench/dev.mts",
     "desktop": "cd apps/workbench && npm run desktop",
     "build": "cd apps/workbench && npm run build",
-    "check": "tsc -b apps/workbench && tsc -p packages/agent-runtime/tsconfig.json && tsc -p packages/circuit-diagnostics/tsconfig.json && tsc -p scripts/workbench/tsconfig.json && tsc -p packages/classroom/tsconfig.json && tsc -p packages/showcase/tsconfig.json && tsc -p packages/showcase/tsconfig.demo.json",
+    "check": "tsc -b apps/workbench && tsc -p packages/agent-runtime/tsconfig.json && tsc -p packages/circuit-diagnostics/tsconfig.json && tsc -p scripts/workbench/tsconfig.json && tsc -p packages/classroom/tsconfig.json",
     "classroom": "node packages/classroom/src/main.mts",
     "test:classroom": "node --test packages/classroom/test/*.test.mts",
     "test:diagnostics": "cd packages/circuit-diagnostics && npm test",
@@ -40,8 +39,6 @@
     "test:ui": "node scripts/workbench/presentation-check.mts && node scripts/workbench/presentation-history-check.mts && node scripts/workbench/presentation-history-check.mts --cjs && node scripts/workbench/presentation-navigation-check.mts && node scripts/workbench/verify-ui.mts",
     "test:interfaces": "cargo build -p vibe-workbench-host --bin vibe-workbench-host && node scripts/workbench/interface-check.mts",
     "test:history": "cargo build -p vibe-workbench-host --bin vibe-workbench-host && node scripts/workbench/history-check.mts",
-    "showcase": "node packages/showcase/src/main.mts",
-    "test:showcase": "node --test packages/showcase/test/*.test.mts",
     "test:conversation-browser": "node scripts/workbench/verify-conversation-browser.mts",
     "test:conversation-export": "node scripts/workbench/verify-conversation-export.mts",
     "postinstall": "patch-package --error-on-fail"
