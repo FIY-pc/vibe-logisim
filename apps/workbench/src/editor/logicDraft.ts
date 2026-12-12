@@ -55,6 +55,16 @@ export function tableDraft(fields: LogicFields): LogicDraft {
   };
 }
 
+/** Include the left side of unfinished equations when offering prior names. */
+export function assignedNames(text: string) {
+  const result = new Set<string>();
+  for (const line of text.split(/\r?\n/)) {
+    const name = /^\s*([\p{L}][\p{L}\p{N}_]*)\s*[=＝]/u.exec(line)?.[1];
+    if (name) result.add(name);
+  }
+  return result;
+}
+
 // Only split assignments and collect variable names. The same upstream
 // expression parser and synthesis limits apply to the editor and the tools.
 export function expressionDraft({
@@ -79,5 +89,13 @@ export function expressionDraft({
     outputs.push({ name, expression });
   }
   if (!outputs.length) throw new Error("请先填写一个输出表达式。");
-  return { inputs: [...inputs], outputs, twoInputOnly, nandOnly };
+  // A name defined here is a local net, even in a forward reference.
+  // Let the host diagnose cycles and ordering instead of inventing a pin.
+  const local = new Set(outputs.map((o) => o.name));
+  return {
+    inputs: [...inputs].filter((name) => !local.has(name)),
+    outputs,
+    twoInputOnly,
+    nandOnly,
+  };
 }

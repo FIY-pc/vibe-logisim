@@ -155,7 +155,7 @@ export function LogicPreviewPanel({
           </Button>
         ) : view === "inputs" ? null : (
           <span className="logic-note">
-            {original ? "原有接线" : "框选新增元件"} · 引脚显示为静态示意
+            {original ? "原有接线" : "框选新增元件"} · 引脚数字不表示仿真结果
           </span>
         )}
       </div>
@@ -199,6 +199,15 @@ export function LogicPreviewPanel({
             <CheckCircle2 size={16} aria-hidden />
             {functions.map((f) => f.name).join("、")} 与规格一致 · 已验证{" "}
             {check.rows.toLocaleString()} 组引脚输入
+          </div>
+        )}
+        {!!preview.sharedOutputs.length && (
+          <div>
+            共用输出 {preview.sharedOutputs.join("、")} ·
+            修改信号源会影响后续逻辑
+            {view === "values" && (
+              <div className="logic-note">改用真值表生成会取消这些引用。</div>
+            )}
           </div>
         )}
         {!!check.preserved.length && (
