@@ -93,7 +93,6 @@ function LogicDialog({
     if (!frame.clock.automatic) return "请先开启自动传播";
     return "";
   });
-  const keys = useSettings((s) => s.labels);
   const { id, revision, path } = target;
   const base = { id, revision, circuit: target.circuit };
   const active =
@@ -249,13 +248,26 @@ function LogicDialog({
           ids: [...result.selection.components, ...result.selection.wires],
         });
         editor.requestFit();
-        if (!warning)
+        if (!warning) {
+          const { bindings, labels } = stores.settings.getState();
+          const names = review.result.functions.map((f) => f.name);
+          const joined = names.join("、");
+          const generated =
+            joined.length > 28 ? `${names.length} 个输出` : joined;
+          const undo = bindings.undo
+            ? `${labels.undo} 撤销本次生成`
+            : "可一次撤销本次生成";
+          const tryInputs =
+            bindings.poke && review.result.check.inputPins.length
+              ? ` · 按 ${labels.poke} 后点输入引脚试算`
+              : "";
           stores.notices
             .getState()
             .setNotice(
-              `已生成 ${review.result.functions.map((f) => f.name).join("、")} · ${keys.undo} 撤销本次生成`,
+              `已生成 ${generated} · ${undo}${tryInputs}`,
               latest.scope,
             );
+        }
       }
       const complete =
         sheet?.blank || sheet?.outputs.length === review.draft.outputs.length;
