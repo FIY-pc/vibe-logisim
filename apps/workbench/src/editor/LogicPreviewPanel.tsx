@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { SegmentedControl } from "@radix-ui/themes";
-import { CheckCircle2, Maximize, ZoomIn, ZoomOut } from "lucide-react";
+import { CheckCircle2, Focus, Maximize, ZoomIn, ZoomOut } from "lucide-react";
 import { Button, IconButton } from "../design/ui";
 import type { LogicPreview } from "../generated/LogicPreview";
 import type { LogicDraft } from "../generated/LogicDraft";
@@ -16,10 +16,46 @@ export function LogicPicture({
 }) {
   const [zoom, setZoom] = useState(1);
   const [ratio, setRatio] = useState(1);
+  const frame = useRef<HTMLDivElement>(null);
+  const paper = useRef<HTMLDivElement>(null);
+  function focusAdded() {
+    const box = frame.current,
+      page = paper.current;
+    if (!box || !page || !areas.length) return;
+    const x = Math.min(...areas.map((r) => r.x));
+    const y = Math.min(...areas.map((r) => r.y));
+    const right = Math.max(...areas.map((r) => r.x + r.width));
+    const bottom = Math.max(...areas.map((r) => r.y + r.height));
+    const size = page.getBoundingClientRect();
+    const level =
+      zoom *
+      Math.min(
+        (box.clientWidth - 32) / (size.width * (right - x)),
+        (box.clientHeight - 52) / (size.height * (bottom - y)),
+      );
+    setZoom(Math.max(1, Math.min(5, level)));
+    requestAnimationFrame(() => {
+      if (!page.isConnected) return;
+      const current = page.getBoundingClientRect(),
+        view = box.getBoundingClientRect();
+      box.scrollBy(
+        current.left -
+          view.left +
+          current.width * ((x + right) / 2) -
+          box.clientWidth / 2,
+        current.top -
+          view.top +
+          current.height * ((y + bottom) / 2) -
+          box.clientHeight / 2 -
+          14,
+      );
+    });
+  }
   return (
-    <div className="logic-picture">
+    <div className="logic-picture" ref={frame}>
       <div
         className="logic-paper"
+        ref={paper}
         style={{ width: `min(${100 * zoom}cqw, ${100 * ratio * zoom}cqh)` }}
       >
         <img
@@ -43,11 +79,20 @@ export function LogicPicture({
         ))}
       </div>
       <div className="logic-zoom">
+        {!!areas.length && (
+          <IconButton
+            aria-label="定位新增元件"
+            {...tip("定位新增元件")}
+            onClick={focusAdded}
+          >
+            <Focus />
+          </IconButton>
+        )}
         <IconButton
           aria-label="缩小预览"
           {...tip("缩小")}
           disabled={zoom <= 1}
-          onClick={() => setZoom(zoom / 1.5)}
+          onClick={() => setZoom(Math.max(1, zoom / 1.5))}
         >
           <ZoomOut />
         </IconButton>
@@ -61,8 +106,8 @@ export function LogicPicture({
         <IconButton
           aria-label="放大预览"
           {...tip("放大")}
-          disabled={zoom >= 4}
-          onClick={() => setZoom(zoom * 1.5)}
+          disabled={zoom >= 5}
+          onClick={() => setZoom(Math.min(5, zoom * 1.5))}
         >
           <ZoomIn />
         </IconButton>
