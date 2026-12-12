@@ -1,3 +1,4 @@
+import { paletteKey } from "../editor/palette";
 import { useRef, type ReactNode, type RefObject } from "react";
 import { Group, Panel, Separator, useGroupRef } from "react-resizable-panels";
 import { Search } from "lucide-react";
@@ -413,6 +414,27 @@ export function WorkspaceRail({
     </aside>
   );
 }
+// The native palette supplies just the input icon. Show the terminal on
+// the connection side of each preset, as it first appears on the canvas.
+function PinIcon({ output }: { output: boolean }) {
+  return (
+    <svg aria-hidden="true" width="22" height="22" viewBox="0 0 22 22">
+      <path
+        d={output ? "M5 11 8 5H12a6 6 0 0 1 0 12H8Z" : "M4 5H14L17 11 14 17H4Z"}
+        stroke="var(--text)"
+        fill="var(--green-9)"
+      />
+      <circle cx={output ? 5 : 17} cy="11" r="1.7" fill="var(--text)" />
+      <path
+        d={output ? "M10 10l2-2v6" : "M8 10l2-2v6"}
+        fill="none"
+        stroke="white"
+        strokeWidth="1.5"
+      />
+    </svg>
+  );
+}
+
 export function ComponentPalette({
   catalog,
   search,
@@ -430,6 +452,7 @@ export function ComponentPalette({
   place: CatalogTool | null;
   onSelect: (t: CatalogTool) => void;
 }) {
+  const active = paletteKey(place);
   return (
     <>
       <div className="palette-search">
@@ -447,7 +470,7 @@ export function ComponentPalette({
         {catalog.map((group) => {
           // Parts match by their label, native name or the runtime's name.
           const tools = group.tools.filter((t) =>
-            [t.name, t.label, t.nativeLabel]
+            [t.name, t.label, t.nativeLabel, t.pinRole && `${t.pinRole} pin`]
               .join(" ")
               .toLowerCase()
               .includes(search.toLowerCase()),
@@ -457,18 +480,19 @@ export function ComponentPalette({
               <summary>{group.label}</summary>
               {tools.map((t) => (
                 <button
-                  key={t.name}
+                  key={paletteKey(t)}
                   disabled={Boolean(t.disabled)}
                   {...(t.disabled ? tip(t.disabled) : fullText(t.label))}
                   aria-label={t.label}
-                  className={
-                    place?.name === t.name && place.library === t.library
-                      ? "selected"
-                      : ""
-                  }
+                  aria-pressed={active === paletteKey(t)}
+                  className={active === paletteKey(t) ? "selected" : ""}
                   onClick={() => onSelect(t)}
                 >
-                  {t.icon && <img src={t.icon} alt="" />}
+                  {t.pinRole ? (
+                    <PinIcon output={t.pinRole === "output"} />
+                  ) : (
+                    t.icon && <img src={t.icon} alt="" />
+                  )}
                   <span>{t.label}</span>
                 </button>
               ))}

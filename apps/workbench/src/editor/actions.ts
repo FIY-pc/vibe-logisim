@@ -1,6 +1,6 @@
 import type { EditResult } from "../generated/EditResult";
 import { keepSymbols } from "./symbols";
-import { componentLabels, libraryLabels } from "./componentLabels";
+import { catalogGroup } from "./palette";
 import { command } from "../shared/transport";
 import { HostError } from "../shared/host-error";
 import type { CatalogTool, Document, Edit, XmlNode } from "../shared/types";
@@ -217,28 +217,13 @@ export function createEditorActions(stores: Stores) {
         load(doc.revision)
           .then((root) => {
             if (live)
-              editor.getState().setCatalog(
-                root.children
-                  .filter((n) => n.tag === "group")
-                  // Built-in libraries and parts read in the app's language,
-                  // as the inspector names them; others keep their own names.
-                  .map((g) => ({
-                    id: g.attributes.id,
-                    label:
-                      (g.attributes.id && libraryLabels[g.attributes.name]) ||
-                      g.attributes.label,
-                    tools: g.children.map((t) => ({
-                      ...t.attributes,
-                      label:
-                        (g.attributes.id &&
-                          libraryLabels[g.attributes.name] &&
-                          componentLabels[t.attributes.name]) ||
-                        t.attributes.label,
-                      nativeLabel: t.attributes.label,
-                      library: g.attributes.id,
-                    })) as unknown as CatalogTool[],
-                  })),
-              );
+              editor
+                .getState()
+                .setCatalog(
+                  root.children
+                    .filter((n) => n.tag === "group")
+                    .map(catalogGroup),
+                );
           })
           .catch((e) => {
             if (live) onError(e);

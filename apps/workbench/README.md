@@ -19,6 +19,8 @@ The window. React 19 + Zustand, one `Workbench` per mount (`app/createWorkbench.
 
 Any rule about documents, saving, history, simulation lifetime or AI scope. If the window has to check something to stay correct, that check belongs in the host; the window only displays the host's answer.
 
+The Wiring palette offers input and output presets for the same native `Pin`. Search by role or by `Pin`. Inputs initially face east and outputs face west. Placement preferences are separate for each role in a document. Select a placed pin to change its role in the inspector.
+
 ## How data flows
 
 - Read: a component calls `useWorkbench()` → store state. Stores are filled from host results (`status`, `read`…) by the action modules; run state only from `simulation` events. The canvas's own reads (`symbols`, and `connections` while connections are shown) stay in its hooks; what `connections` answered is copied to `editor.store` (`canvasObservation`) for the inspector.
