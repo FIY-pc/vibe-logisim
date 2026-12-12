@@ -260,6 +260,12 @@ try {
   }
   await mkdir(path.join(stage, "third-party/logisim"), { recursive: true });
   await cp(source, path.join(stage, "third-party/logisim/source.tar.gz"));
+  for (const component of ["logisim-rs", "zerocopy"]) {
+    await cp(
+      path.join(root, "config/licenses", component + ".txt"),
+      path.join(stage, "third-party", component, "LICENSE"),
+    );
+  }
   await copyFrontendNotices(path.join(stage, "third-party/frontend"));
   await cp(path.join(root, "LICENSE"), path.join(stage, "LICENSE"));
   await cp(
