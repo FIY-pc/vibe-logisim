@@ -20,6 +20,8 @@ import type {
   EditNotes,
   ToolContext,
 } from "./context.mts";
+import type { LogicRead } from "../generated/LogicRead.ts";
+import type { LogicPreview } from "../generated/LogicPreview.ts";
 import type { Edit } from "../generated/Edit.ts";
 import type { EditResult } from "../protocol/host.mts";
 
@@ -61,6 +63,78 @@ const notes = (result: EditResult & EditNotes) => ({
     ? { referenceWarning: result.referenceWarning }
     : {}),
 });
+
+export async function synthesizeLogic(
+  context: ToolContext,
+  args: Record<string, any>,
+) {
+  const { action, inputs, outputs, twoInputOnly, previewId } = args;
+  const draft =
+    inputs !== undefined || outputs !== undefined || twoInputOnly !== undefined;
+  const valid =
+    (action === "read" && !draft && previewId === undefined) ||
+    (action === "preview" &&
+      Array.isArray(inputs) &&
+      Array.isArray(outputs) &&
+      previewId === undefined) ||
+    (action === "apply" &&
+      !draft &&
+      typeof previewId === "string" &&
+      previewId.trim());
+  if (!valid)
+    throw new CircuitToolError(
+      "INVALID_ARGUMENT",
+      "read 只需指定电路，preview 需要 inputs 和 outputs，apply 只接受已预览的 previewId。",
+    );
+  const { document, circuit } = await context.target(args);
+  const base = { id: document.id, revision: document.revision, circuit };
+  const identity = context.identity(document, circuit);
+  if (action === "read") {
+    const info = await context.host.call<LogicRead>({
+      op: "logicRead",
+      ...base,
+    });
+    return { ...identity, ...info };
+  }
+  if (action === "preview") {
+    const preview = await context.host.call<LogicPreview>({
+      op: "logicPreview",
+      ...base,
+      draft: { inputs, outputs, twoInputOnly: twoInputOnly ?? false },
+    });
+    return {
+      ...identity,
+      previewId: preview.previewId,
+      autoSave: preview.autoSave,
+      inputs,
+      functions: preview.functions,
+      check: preview.check,
+      added: {
+        components: preview.components,
+        gates: preview.gates,
+        tunnels: preview.tunnels,
+        wires: preview.wires,
+      },
+      modelContentItems: [
+        {
+          type: "inputImage",
+          mimeType: "image/png",
+          imageData: preview.image.split(",")[1],
+        },
+      ],
+    };
+  }
+  const applied = await context.send(document, [
+    (revision) => ({
+      op: "logicApply",
+      id: document.id,
+      revision,
+      circuit,
+      preview_id: previewId,
+    }),
+  ]);
+  return outcome(context, applied, { dirty: applied.change.dirty });
+}
 
 async function placements(
   context: ToolContext,

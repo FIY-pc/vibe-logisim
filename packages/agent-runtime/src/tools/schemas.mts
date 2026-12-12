@@ -13,6 +13,7 @@ export type ToolName =
   | "inspect_circuit"
   | "render_circuit"
   | "describe_component"
+  | "synthesize_logic"
   | "place_component"
   | "set_attributes"
   | "connect"
@@ -178,6 +179,47 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
       library: PART.properties.library,
       attributes: map(str()),
     }),
+  },
+  synthesize_logic: {
+    name: "synthesize_logic",
+    label: "生成组合逻辑",
+    description:
+      "Read, preview or apply combinational logic on a blank definition or isolated output pins. Read lists usable one-bit inputs, driven tunnel signals, available outputs and protected connections. Preview takes ordered inputs and outputs, checks every external input combination against the specification and previous outputs, and returns a drawing, checks and a single-use previewId. Apply takes that previewId on the same definition and revision, as one undoable edit. Preview checks the supplied logic, so also test the intended behavior independently.",
+    parameters: object(
+      {
+        path: PATH,
+        circuit: CIRCUIT,
+        action: { type: "string", enum: ["read", "preview", "apply"] },
+        inputs: array(
+          str(),
+          10,
+          "Preview only. Input or signal names, first most significant. Use [] for constants.",
+        ),
+        outputs: array(
+          object(
+            {
+              name: str(
+                "An available output, or a new name on a blank definition.",
+              ),
+              expression: str(
+                "Use input names, 0, 1, !, &, ^, | and parentheses.",
+              ),
+              column: str(
+                "One character per binary row in ascending order: 0, 1 or x (unconstrained).",
+              ),
+            },
+            ["name"],
+          ),
+          8,
+          "Preview only. Supply exactly one expression or column per output.",
+        ),
+        twoInputOnly: bool,
+        previewId: str(
+          "Apply only. Use the previewId from the reviewed candidate.",
+        ),
+      },
+      ["action"],
+    ),
   },
   place_component: {
     name: "place_component",

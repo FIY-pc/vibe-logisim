@@ -20,6 +20,7 @@ import {
   moveComponents,
   placeComponent,
   setAttributes,
+  synthesizeLogic,
 } from "./edit.mts";
 import {
   describeComponent,
@@ -43,6 +44,7 @@ export const HANDLERS: Record<ToolName, ToolHandler> = {
   inspect_circuit: inspectCircuit,
   render_circuit: renderCircuit,
   describe_component: describeComponent,
+  synthesize_logic: synthesizeLogic,
   place_component: placeComponent,
   set_attributes: setAttributes,
   connect,
