@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { act } from "react";
 import { createRoot } from "./themed-root";
+import { useClipboardMenu } from "../../../apps/workbench/src/shared/useClipboardMenu";
 import { Files } from "../../../apps/workbench/src/workspace/Files";
 import { clickMenuItem, openMenu } from "./workbench";
 
@@ -101,17 +102,29 @@ export async function verifyFileClipboard() {
     }
     throw new Error("Unexpected clipboard request: " + request.op);
   };
+  const canvasActions: string[] = [];
+  function SecondOwner() {
+    useClipboardMenu(
+      () => document.activeElement?.id === "clipboard-surface",
+      (action) => canvasActions.push(action),
+      (error) => errors.push(error),
+    );
+    return <div id="clipboard-surface" tabIndex={0} />;
+  }
   const render = (currentFolder = folder) => {
     loadedFolder = currentFolder;
     return root.render(
-      <Files
-        folder={currentFolder}
-        onFolder={() => {}}
-        onOpen={() => {}}
-        onPreview={() => {}}
-        onError={(error) => errors.push(error)}
-        onRename={async () => {}}
-      />,
+      <>
+        {g.__desktop && <SecondOwner />}
+        <Files
+          folder={currentFolder}
+          onFolder={() => {}}
+          onOpen={() => {}}
+          onPreview={() => {}}
+          onError={(error) => errors.push(error)}
+          onRename={async () => {}}
+        />
+      </>,
     );
   };
   const flush = () =>
@@ -338,6 +351,13 @@ export async function verifyFileClipboard() {
     await act(async () => nativeAction!({ payload: "cut" }));
     await flush();
     assert(row("note.txt").closest(".file-cut"));
+    const surface = node.querySelector<HTMLElement>("#clipboard-surface")!;
+    await act(async () => surface.focus());
+    assert.equal(menuFocus.at(-1), true, "Switch between menu owners directly");
+    await act(async () => nativeAction!({ payload: "copy" }));
+    await act(async () => nativeAction!({ payload: "paste" }));
+    assert.deepEqual(canvasActions, ["copy", "paste"]);
+    assert(row("note.txt").closest(".file-cut"));
     const editor = document.createElement("textarea");
     node.append(editor);
     await act(async () => editor.focus());
@@ -348,6 +368,7 @@ export async function verifyFileClipboard() {
     );
     await act(async () => nativeAction!({ payload: "paste" }));
     assert(entries.some((e) => e.path === "note.txt"));
+    assert.deepEqual(canvasActions, ["copy", "paste"]);
     editor.remove();
     await focus("target");
     await act(async () => nativeAction!({ payload: "paste" }));

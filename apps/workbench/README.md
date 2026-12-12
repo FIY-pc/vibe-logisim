@@ -26,6 +26,12 @@ Any rule about documents, saving, history, simulation lifetime or AI scope. If t
 - Push: `router.ts` → `simulation` events into `simulation.store` (each subscription, a reloaded page's too, starts with the run's whole state); `resync` → re-read the workspace; `change` → `documents.applyChange` (the AI's edits, undos and redos, a document reloaded from disk, any document another request changed; the window's own change comes in its reply); `source` → `documents.setSourceStatus`; `workspace` → `documents.setWorkspace` (the host opened, closed or activated a document outside a command of this window: it adds and removes those documents and reads only the newly listed one); `warning` → notice. The window polls nothing. `agent` events go to `Chat.tsx`, which owns the sequence gap check: it loads the conversation with `history` when it binds, switches conversation or misses events, replays newer buffered events after it, and otherwise reads the state alone with `status`; the sidecar relays no document changes.
 - Shortcuts: `shared/shortcuts.ts` table (1 选择, 2 布线, 3 操作输入, 4 平移, A 元件库, Ctrl+K 时钟, Ctrl+T 一步, Ctrl+Z 撤销, Ctrl+S 保存, Ctrl+, 快捷键) → `app/keyboard.ts` → actions.
 
+### Copying a selection
+
+With the select tool and canvas focused, use Ctrl+C then Ctrl+V, Ctrl+D or the duplicate button. On macOS use Command. The preview follows the pointer on the grid. Hold Shift to align with the original row or column, click to place, or cancel with Escape or right-click. Each placement is one undo step. Only selected wire segments travel with the components.
+
+The preview lists shared Tunnel signals. Named Wiring pins receive a free suffix such as `_2` if their labels are taken. The copy stays in this circuit view and can be pasted repeatedly without replacing the system clipboard. The canvas and file tree share the macOS Edit menu bridge in `shared/useClipboardMenu.ts`. Text fields keep their native commands.
+
 ## Dependencies
 
 React 19, Zustand 5, Vite, `@tauri-apps/api` + dialog/opener plugins, `lucide-react` (icons), `react-markdown` + `remark-gfm` (chat), `react-virtuoso` (MIT virtual conversation list), `@assistant-ui/react` (composer and attachment lifecycle), `pdfjs-dist` (file preview), `packages/agent-runtime/src/conversations/reference-types.ts` (type only).

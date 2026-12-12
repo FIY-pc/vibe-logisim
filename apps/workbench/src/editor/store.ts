@@ -58,7 +58,8 @@ export interface EditorState {
   zoom: number;
   /** Zoom steps requested from the toolbar. */
   zoomRequest: { token: number; factor: number };
-  /** Deletions requested from the toolbar; the canvas commits them with its mask. */
+  /** Canvas commands requested outside the canvas. */
+  duplicateRequest: number;
   deleteRequest: { token: number; ids: string[] };
   /** The canvas's connection focus, by view scope. */
   canvasObservation: { scope: string; focus: ConnectionFocus | null };
@@ -100,6 +101,7 @@ export interface EditorState {
   requestFit(): void;
   setZoom(zoom: Update<number>): void;
   requestZoom(factor: number): void;
+  requestDuplicate(): void;
   requestDelete(ids: string[]): void;
   setCanvasObservation(
     observation: Update<EditorState["canvasObservation"]>,
@@ -127,6 +129,7 @@ export function createEditorStore() {
     fitToken: 0,
     zoom: 1,
     zoomRequest: { token: 0, factor: 1 },
+    duplicateRequest: 0,
     deleteRequest: { token: 0, ids: [] },
     canvasObservation: { scope: "", focus: null },
     source: null,
@@ -161,6 +164,8 @@ export function createEditorStore() {
       set((state) => ({
         zoomRequest: { token: state.zoomRequest.token + 1, factor },
       })),
+    requestDuplicate: () =>
+      set((state) => ({ duplicateRequest: state.duplicateRequest + 1 })),
     requestDelete: (ids) =>
       set((state) => ({
         deleteRequest: { token: state.deleteRequest.token + 1, ids },

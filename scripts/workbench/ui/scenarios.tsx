@@ -29,6 +29,7 @@ import { act, useEffect, useRef, useState } from "react";
 import { createRoot } from "./themed-root";
 import { Chat } from "../../../apps/workbench/src/conversation/Chat";
 import { App } from "../../../apps/workbench/src/App";
+import { pastedWires } from "../../../apps/workbench/src/editor/geometry";
 import { Canvas } from "../../../apps/workbench/src/editor/Canvas";
 import { recordWidthErrors } from "../../../apps/workbench/src/editor/symbols";
 import { ProviderSettings } from "../../../apps/workbench/src/conversation/ProviderSettings";
@@ -687,12 +688,13 @@ const cd = {
   ...doc("A"),
   circuits: [{ ...circuit("main"), components: [component] }],
 };
-const canvas = (d: any) => (
+const canvas = (d: any, ids: string[] = [], duplicateRequest = 0) => (
   <Canvas
     doc={d}
     circuit={d.circuits[0]}
     tool="select"
-    selection={[]}
+    selection={ids}
+    duplicateRequest={duplicateRequest}
     setSelection={() => {}}
     place={null}
     placement={noPlacement}
@@ -822,6 +824,207 @@ assert.equal(edits.length, 0);
 console.log(
   "PASS: rotation preview and placed facing match; Space temporarily pans without placement",
 );
+
+// The canvas clipboard freezes the selection, including the wire coordinates.
+// Reusing an id after another edit must not redirect the copy.
+{
+  edits = [];
+  const line = (
+    id: string,
+    x: number,
+    y: number,
+    right: number,
+    bottom: number,
+  ) => ({ id, from: { x, y }, to: { x: right, y: bottom } });
+  const board = {
+    ...doc("group"),
+    libraries: [{ id: "0", descriptor: "#Wiring" }],
+    circuits: [
+      {
+        name: "main",
+        components: [
+          {
+            ...component,
+            name: "Tunnel",
+            attributes: { label: "Clock", width: "8" },
+          },
+          {
+            ...component,
+            id: "c1",
+            name: "Buffer",
+            library: "1",
+            location: { x: 200, y: 100 },
+            attributes: { width: "8" },
+          },
+        ],
+        wires: [
+          line("w0", 100, 100, 130, 100),
+          line("w1", 130, 100, 180, 100),
+          line("w2", 200, 100, 240, 100),
+        ],
+      },
+    ],
+  };
+  const ids = ["c0", "c1", "w0", "w1"];
+  const box = { x: -10, y: -10, width: 20, height: 20 };
+  (globalThis as any).__command = async (request: any) =>
+    request.op === "symbols"
+      ? {
+          symbols: request.symbols.map(() => ({
+            bounds: box,
+            ink: box,
+            ops: [],
+            ports: [],
+          })),
+          widthErrors: [],
+        }
+      : originalHost(request);
+  await render(canvas(board, ids));
+  const surface = document.querySelector<HTMLElement>(".canvas")!;
+  const press = (key: string, ctrlKey = false) =>
+    act(async () => {
+      const event = new KeyboardEvent("keydown", {
+        key,
+        ctrlKey,
+        bubbles: true,
+        cancelable: true,
+      });
+      surface.dispatchEvent(event);
+      assert(event.defaultPrevented);
+    });
+  await act(async () => surface.focus());
+  await press("c", true);
+  await press("v", true);
+  await pointer("pointermove", 350);
+  assert.match(surface.textContent!, /沿用信号 Clock/);
+  assert(surface.querySelector(".copy-outline"));
+  await press("Escape");
+  assert(!surface.querySelector(".copy-outline"));
+  await render(canvas(board, ids, 1));
+  assert(surface.querySelector(".copy-outline"));
+  const sheet = {
+    ...board.circuits[0],
+    wires: [line("w0", 210, 100, 240, 100)],
+  };
+  await render(canvas({ ...board, revision: "r2", circuits: [sheet] }, [], 1));
+  assert(!surface.querySelector(".copy-outline"));
+  assert.equal(edits.length, 0);
+  await press("v", true);
+  await pointer("pointerdown", 350);
+  assert.deepEqual(edits, [
+    {
+      kind: "batch",
+      edits: [
+        {
+          kind: "place",
+          name: "Tunnel",
+          library: "0",
+          location: { x: 300, y: 100 },
+          attributes: { label: "Clock", width: "8" },
+        },
+        {
+          kind: "place",
+          name: "Buffer",
+          library: "1",
+          location: { x: 400, y: 100 },
+          attributes: { width: "8" },
+        },
+        {
+          kind: "wire",
+          points: [
+            { x: 300, y: 100 },
+            { x: 330, y: 100 },
+          ],
+        },
+        {
+          kind: "wire",
+          points: [
+            { x: 330, y: 100 },
+            { x: 380, y: 100 },
+          ],
+        },
+      ],
+    },
+  ]);
+  // Wire repair split an old vertical wire at the pasted endpoint.
+  const repaired = {
+    ...sheet,
+    wires: [
+      line("w0", 300, 0, 300, 100),
+      line("w1", 300, 100, 300, 200),
+      line("w2", 300, 100, 330, 100),
+      line("w3", 330, 100, 380, 100),
+    ],
+  };
+  assert.deepEqual(
+    pastedWires(repaired, edits[0].edits, ["w0", "w1", "w2", "w3"]),
+    ["w2", "w3"],
+  );
+  await act(async () =>
+    surface.dispatchEvent(new Event("paste", { bubbles: true })),
+  );
+  assert(surface.querySelector(".copy-outline"));
+  const field = document.createElement("input");
+  document.body.append(field);
+  await act(async () => field.focus());
+  assert(!surface.querySelector(".copy-outline"));
+  assert(
+    field.dispatchEvent(
+      new Event("paste", { bubbles: true, cancelable: true }),
+    ),
+  );
+  field.remove();
+  edits = [];
+  const pin = (id: string, label: string, output: boolean) => ({
+    ...component,
+    id,
+    attributes: { label, output: String(output) },
+  });
+  const pins = [
+    pin("in", "Data", false),
+    pin("out", "Result", true),
+    { ...pin("sub", "Result", true), library: null },
+    { ...pin("other", "Data", true), library: "custom" },
+    board.circuits[0].components[0],
+  ];
+  const copyPins = {
+    ...board,
+    revision: "r3",
+    circuits: [
+      {
+        ...sheet,
+        components: [...pins, pin("taken", "Data_2", true)],
+      },
+    ],
+  };
+  await render(
+    canvas(
+      copyPins,
+      pins.map((c) => c.id),
+      1,
+    ),
+  );
+  await act(async () => surface.focus());
+  await press("c", true);
+  await press("v", true);
+  assert.match(surface.textContent!, /新引脚 Data_3、Result_2/);
+  assert.match(surface.textContent!, /沿用信号 Clock/);
+  await pointer("pointerdown", 350);
+  assert.deepEqual(
+    edits[0].edits.map((e: any) => e.attributes.label),
+    ["Data_3", "Result_2", "Result", "Data", "Clock"],
+  );
+  assert.deepEqual(
+    pins.map((c) => c.attributes.label),
+    ["Data", "Result", "Result", "Data", "Clock"],
+  );
+  edits = [];
+  await render(<div />);
+  (globalThis as any).__command = originalHost;
+  console.log(
+    "PASS: group copy, preview, cancel, late revision, atomic paste, split wires and input focus",
+  );
+}
 
 // Attribute changes are previews; clicks snapshot attributes and commit in order.
 templateHandler = (request) => {
@@ -1253,6 +1456,8 @@ console.log(
   );
 }
 assert.equal(loadBindings({ palette: "a" }).palette, "A");
+assert.equal(loadBindings({ grid: "Mod+D" }).grid, "Mod+D");
+assert.equal(loadBindings({ grid: "Mod+D" }).duplicate, null);
 assert.match(bindingProblem("grid", "Mod+S", defaultBindings)!, /保存/);
 assert.match(bindingProblem("grid", "Mod+Shift+S", defaultBindings)!, /另存为/);
 assert.equal(

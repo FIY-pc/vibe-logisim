@@ -4,7 +4,7 @@
  * selection, marks and fitting all read these, so they never wait for an
  * observation of the circuit.
  */
-import type { Bounds, Circuit, Component, Point } from "../shared/types";
+import type { Bounds, Circuit, Component, Edit, Point } from "../shared/types";
 import type { Scene } from "./paint";
 
 export interface View {
@@ -33,6 +33,25 @@ const within = (b: Bounds, p: Point, margin: number) =>
   p.x <= b.x + b.width + margin &&
   p.y >= b.y - margin &&
   p.y <= b.y + b.height + margin;
+
+/** A pasted endpoint may split an existing wire. The edit reports every new
+ * segment, but only segments of the pasted wires belong to the new selection. */
+export function pastedWires(circuit: Circuit, edits: Edit[], added: string[]) {
+  if (!added.length) return [];
+  const candidates = new Set(added);
+  const pasted = edits.flatMap((e) =>
+    e.kind === "wire"
+      ? [wireBounds({ from: e.points[0], to: e.points[1] })]
+      : [],
+  );
+  return circuit.wires
+    .filter(
+      (w) =>
+        candidates.has(w.id) &&
+        pasted.some((b) => within(b, w.from, 0) && within(b, w.to, 0)),
+    )
+    .map((w) => w.id);
+}
 
 /** The object under `p`: the topmost component, else a wire. */
 export function hitTest(scene: Scene, circuit: Circuit, p: Point) {

@@ -27,6 +27,7 @@ export function EditorToolbarRegion() {
     requestFit,
     requestZoom,
     requestDelete,
+    requestDuplicate,
     setShowGrid,
   } = stores.editor.getState();
   const editing = actions.editor;
@@ -42,6 +43,10 @@ export function EditorToolbarRegion() {
       onTool={setTool}
       onCancelPlace={() => setPlace(null)}
       onHistory={(op) => editing.history(view, op)}
+      onDuplicate={() => {
+        setTool("select");
+        requestDuplicate();
+      }}
       onDelete={() => requestDelete(selection)}
       onFit={requestFit}
       zoom={zoom}

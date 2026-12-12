@@ -1,4 +1,5 @@
 import type { EditResult } from "../generated/EditResult";
+import { pastedWires } from "./geometry";
 import { keepSymbols } from "./symbols";
 import { componentLabels, libraryLabels } from "./componentLabels";
 import { command } from "../shared/transport";
@@ -31,28 +32,36 @@ export function createEditorActions(stores: Stores) {
     );
     documents.getState().applyChange(result.change);
     const next = documents.getState().docs.find((item) => item.id === doc.id);
-    // A field commit keeps its object selected and moved objects stay selected
+    // Field commits keep their object selected. Moves and pastes select objects
     // under their new ids, as in Logisim. Late responses and selections the
     // user changed meanwhile are left alone.
-    const kept =
-      change.kind === "attributes"
-        ? originSelection.ids.includes(change.id) &&
-          next?.circuits
-            .find((item) => item.name === circuit.name)
-            ?.components.some((item) => item.id === change.id)
-          ? [change.id]
-          : []
-        : change.kind === "move"
-          ? [...result.selection.components, ...result.selection.wires]
-          : [];
     if (
-      kept.length &&
-      editor.getState().selected === originSelection &&
-      documents.getState().active === doc.id &&
-      navigation.current === originNavigation &&
-      next?.revision === result.revision &&
-      originSelection.scope === scope
-    ) {
+      editor.getState().selected !== originSelection ||
+      documents.getState().active !== doc.id ||
+      navigation.current !== originNavigation ||
+      next?.revision !== result.revision ||
+      (change.kind !== "batch" && originSelection.scope !== scope)
+    )
+      return;
+    const sheet = next.circuits.find((item) => item.name === circuit.name);
+    if (!sheet) return;
+    const kept: string[] = [];
+    if (
+      change.kind === "attributes" &&
+      originSelection.ids.includes(change.id) &&
+      sheet.components.some((item) => item.id === change.id)
+    )
+      kept.push(change.id);
+    if (change.kind === "move" || change.kind === "batch") {
+      const { components, wires } = result.selection;
+      kept.push(
+        ...components,
+        ...(change.kind === "batch"
+          ? pastedWires(sheet, change.edits, wires)
+          : wires),
+      );
+    }
+    if (kept.length) {
       editor.getState().setSelected({
         scope: `${doc.id}:${result.revision}:${circuit.name}`,
         ids: kept,

@@ -1,5 +1,5 @@
-//! WebKit's native Cut action only reaches editable content. Use file actions
-//! while the explorer owns focus, and keep native editing everywhere else.
+//! Route Edit commands to the focused explorer or circuit canvas. Keep native
+//! text editing everywhere else, including fields nested inside those views.
 #[cfg(target_os = "macos")]
 use tauri::{
     Emitter, Manager,
