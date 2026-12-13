@@ -30,4 +30,6 @@ npm run desktop
 
 `npm run test:interactions` 在 Chromium 中加载实际组件和工作台样式，按可见格子的中心及边缘坐标点击，检查键盘焦点、移格、改值、撤销和空表达式行高。默认使用本机 Chrome，也可用 `BROWSER_PATH` 指定 Chromium 可执行文件，或先执行 `npx playwright install chromium` 再设 `BROWSER_CHANNEL=chromium`。检查使用内存中的样例数据，无需启动宿主。
 
+`npm run test:editor-browser` 在同一浏览器环境中构建并打开工作台，连接真实 Rust 宿主和 Java 运行时，检查元件搜索、切换工具、弹窗与画布的连续操作。先完成 `npm run setup`，检查会使用临时状态和本机空闲端口，不调用模型。
+
 开发状态、外部运行时和分发资源不进入 Git。详细配置、持久化边界、分发命令和验证范围见 [工作台开发参考](native-workbench.md)，模块划分见 [架构](architecture.md)，每个模块目录下的 README 写明它的接口、不变量和待办。

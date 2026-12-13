@@ -4,7 +4,7 @@ import { useWorkbench } from "../app/provider";
 
 /** Filters the active document, without navigating on every keystroke. */
 export function CircuitSearch() {
-  const { stores } = useWorkbench();
+  const { stores, actions } = useWorkbench();
   const filter = useEditor((state) => state.circuitSearch);
   const shortcuts = useSettings((state) => state.labels);
   const { setCircuitSearch, circuitSearchInput } = stores.editor.getState();
@@ -22,10 +22,7 @@ export function CircuitSearch() {
           if (e.key === "Escape") {
             e.preventDefault();
             if (filter) setCircuitSearch("");
-            else {
-              stores.shell.getState().closeDrawers();
-              e.currentTarget.blur();
-            }
+            else actions.editor.focusCanvas();
             return;
           }
           if (!["ArrowUp", "ArrowDown", "Enter"].includes(e.key)) return;

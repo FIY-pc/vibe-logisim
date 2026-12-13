@@ -25,7 +25,6 @@ export function EditorToolbarRegion() {
   if (!doc) return null;
   const {
     setTool,
-    setPlace,
     requestFit,
     requestZoom,
     requestDelete,
@@ -46,8 +45,7 @@ export function EditorToolbarRegion() {
       canUndo={doc.canUndo}
       canRedo={doc.canRedo}
       hasSelection={Boolean(selection.length)}
-      onTool={setTool}
-      onCancelPlace={() => setPlace(null)}
+      onTool={editing.chooseTool}
       onHistory={(op) => editing.history(view, op)}
       onDuplicate={() => {
         setTool("select");

@@ -54,6 +54,7 @@ export function CanvasRegion({ placement }: { placement: PlacementState }) {
     <Canvas
       key={`${doc.id}:${circuit.name}`}
       commands={(insert) => <CanvasCommands insert={insert} />}
+      canvasRef={stores.editor.getState().canvas}
       partDrag={stores.editor.getState().partDrag}
       onStartPart={(part) => editing.startPlacing(view, part)}
       accelerateCanvas={accelerateCanvas}

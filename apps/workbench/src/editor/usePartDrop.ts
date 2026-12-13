@@ -21,7 +21,7 @@ export type PartDrag = RefObject<
 export function usePartButton(target?: PartDrag) {
   const origin = useRef<Pointer | null>(null);
   const dragged = useRef(false);
-  return (part: CatalogTool, choose: (button: HTMLButtonElement) => void) => ({
+  return (part: CatalogTool, choose: () => void) => ({
     onPointerDown(e: PointerEvent<HTMLButtonElement>) {
       if (e.button !== 0 || e.isPrimary === false) return;
       dragged.current = false;
@@ -43,7 +43,7 @@ export function usePartButton(target?: PartDrag) {
     },
     onClick(e: MouseEvent<HTMLButtonElement>) {
       // Some webviews still send the source a click after capture changes.
-      if (!e.detail || !dragged.current) choose(e.currentTarget);
+      if (!e.detail || !dragged.current) choose();
     },
   });
 }
@@ -92,7 +92,6 @@ export function usePartDrop({
   const begin = (tool: CatalogTool) => {
     const part = { ...tool, quick: true };
     start?.(part);
-    canvas.current?.focus({ preventScroll: true });
     return part;
   };
   useImperativeHandle(source, () => (tool, event) => {

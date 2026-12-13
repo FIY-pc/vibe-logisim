@@ -64,8 +64,7 @@ export function handleShortcuts(stores: Stores, actions: Actions): () => void {
     if (shortcut) {
       e.preventDefault();
       if (["select", "wire", "poke", "pan"].includes(shortcut)) {
-        editor.getState().setTool(shortcut as Tool);
-        editor.getState().setPlace(null);
+        editing.chooseTool(shortcut as Tool);
       } else if (shortcut === "palette") {
         if (doc) editing.browseParts();
       } else if (shortcut === "rotate") {

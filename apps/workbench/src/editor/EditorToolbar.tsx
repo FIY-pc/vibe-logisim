@@ -37,7 +37,6 @@ interface Props {
   onPart: (part: CatalogTool) => void;
   onBrowse: () => void;
   onTool: (tool: Tool) => void;
-  onCancelPlace: () => void;
   onHistory: (op: "undo" | "redo") => void;
   onDuplicate: () => void;
   onDelete: () => void;
@@ -45,13 +44,6 @@ interface Props {
   onZoom: (factor: number) => void;
   onToggleGrid: () => void;
 }
-// Let Space pan immediately after choosing a tool, without reactivating
-// the focused button or placing the part on pointer down.
-const focusCanvas = (button: HTMLElement) =>
-  button
-    .closest(".workspace")
-    ?.querySelector<HTMLElement>(".canvas")
-    ?.focus({ preventScroll: true });
 const actionButton = (
   label: string,
   hint: string,
@@ -85,7 +77,6 @@ export function EditorToolbar({
   onPart,
   onBrowse,
   onTool,
-  onCancelPlace,
   onHistory,
   onDuplicate,
   onDelete,
@@ -122,11 +113,7 @@ export function EditorToolbar({
             {...tip(detail ? `${label}\n${detail}` : label, shortcuts[id])}
             aria-label={label}
             aria-pressed={tool === id && !place}
-            onClick={(event) => {
-              onTool(id);
-              onCancelPlace();
-              focusCanvas(event.currentTarget);
-            }}
+            onClick={() => onTool(id)}
           >
             <Icon size={16} aria-hidden="true" />
             <span>{id === "poke" ? "交互" : label}</span>
@@ -145,10 +132,7 @@ export function EditorToolbar({
             aria-pressed={paletteKey(place) === paletteKey(part)}
             {...tip(part.disabled || `放置${part.label}`)}
             disabled={!!part.disabled}
-            {...partButton(part, (button) => {
-              onPart({ ...part, quick: true });
-              focusCanvas(button);
-            })}
+            {...partButton(part, () => onPart({ ...part, quick: true }))}
           >
             {part.pinRole ? (
               <PinIcon output={part.pinRole === "output"} />

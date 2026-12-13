@@ -45,6 +45,7 @@ export function ComponentPalette({
   shortcut,
   place,
   dragTarget,
+  onExit,
   onSelect,
 }: {
   catalog: CatalogGroup[];
@@ -63,6 +64,7 @@ export function ComponentPalette({
   shortcut: string;
   place: CatalogTool | null;
   dragTarget?: PartDrag;
+  onExit?: () => void;
   onSelect: (t: CatalogTool) => void;
 }) {
   // The catalog briefly disappears when the document learns a new library
@@ -116,16 +118,9 @@ export function ComponentPalette({
       "details[open] button:not(:disabled)",
     ) ?? []),
   ];
-  const focusCanvas = () =>
-    list.current
-      ?.closest(".workspace")
-      ?.querySelector<HTMLElement>(".canvas")
-      ?.focus({ preventScroll: true });
   const choose = (tool: CatalogTool) => {
     deferred.current = null;
     onSelect(tool);
-    // Leave text entry so R, Escape and the other tool keys work immediately.
-    focusCanvas();
   };
   useEffect(() => {
     if (!deferred.current) return;
@@ -160,7 +155,7 @@ export function ComponentPalette({
             if (e.key === "Escape") {
               e.preventDefault();
               if (search) onSearch("");
-              else focusCanvas();
+              else onExit?.();
             } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
               e.preventDefault();
               buttons()

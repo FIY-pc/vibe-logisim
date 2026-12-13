@@ -92,6 +92,8 @@ export interface EditorState extends CircuitPath {
   navigation: Counter;
   /** Bumped by every source read and by Escape: only the latest read opens. */
   sourceRequest: Counter;
+  /** Receives the next gesture after explicitly choosing a tool or part. */
+  canvas: RefObject<HTMLDivElement | null>;
   /** The component palette's search input. */
   searchInput: RefObject<HTMLInputElement | null>;
   /** The circuit list's search input. */
@@ -164,6 +166,7 @@ export function createEditorStore() {
     interfaceTarget: null,
     navigation: createCounter(),
     sourceRequest: createCounter(),
+    canvas: createRef<HTMLDivElement>(),
     searchInput: createRef<HTMLInputElement>(),
     circuitSearchInput: createRef<HTMLInputElement>(),
     placement: { current: null },

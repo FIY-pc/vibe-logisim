@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import type { SymbolKey } from "../generated/SymbolKey";
 import type {
@@ -60,6 +61,7 @@ import { type PastePreview, useCanvasClipboard } from "./useCanvasClipboard";
 
 interface Props {
   commands?: (insert: () => void) => ReactNode;
+  canvasRef?: RefObject<HTMLDivElement | null>;
   partDrag?: PartDrag;
   onStartPart?: (tool: CatalogTool) => void;
   accelerateCanvas?: boolean;
@@ -133,6 +135,7 @@ const route = (a: Point, b: Point): Point[] =>
 
 export function Canvas({
   commands,
+  canvasRef,
   partDrag,
   onStartPart,
   accelerateCanvas = true,
@@ -168,7 +171,8 @@ export function Canvas({
   onSignalOpen,
   onOpenMemory,
 }: Props) {
-  const container = useRef<HTMLDivElement>(null);
+  const local = useRef<HTMLDivElement>(null);
+  const container = canvasRef ?? local;
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [view, setView] = useState<View>({ x: -40, y: -40, scale: 1 });
   const lastZoom = useRef(zoomRequest?.token);

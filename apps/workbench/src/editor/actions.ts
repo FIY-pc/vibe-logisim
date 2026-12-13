@@ -4,9 +4,16 @@ import { pastedWires } from "./geometry";
 import { keepSymbols } from "./symbols";
 import { selectedOutputs } from "./logicEntry";
 import { catalogGroup } from "./palette";
+import { modalSelector, returnFocusTo } from "../shared/Dialog";
 import { command } from "../shared/transport";
 import { HostError } from "../shared/host-error";
-import type { CatalogTool, Document, Edit, XmlNode } from "../shared/types";
+import type {
+  CatalogTool,
+  Document,
+  Edit,
+  Tool,
+  XmlNode,
+} from "../shared/types";
 import type { SourceDraft, LogicTarget } from "./store";
 import type { Stores } from "../app/createWorkbench";
 import { reaction } from "../app/reaction";
@@ -192,11 +199,27 @@ export function createEditorActions(stores: Stores) {
     field?.focus();
     field?.select();
   };
+  // Choosing a tool commits the next gesture to this view. In particular,
+  // Space must pan instead of activating the button that launched the tool.
+  const focusCanvas = () => {
+    shell.getState().closeDrawers();
+    const canvas = editor.getState().canvas.current;
+    if (!canvas) return;
+    const dialog =
+      canvas.ownerDocument.activeElement?.closest<HTMLElement>(modalSelector);
+    if (dialog) returnFocusTo(dialog, canvas);
+    else canvas.focus({ preventScroll: true });
+  };
+  const chooseTool = (tool: Tool) => {
+    editor.getState().setTool(tool);
+    editor.getState().setPlace(null);
+    focusCanvas();
+  };
   const startPlacing = (view: View, tool: CatalogTool) => {
     editor.getState().setPlace(tool);
     select(view, []);
     editor.getState().setTool("select");
-    shell.getState().closeDrawers();
+    focusCanvas();
   };
 
   /** Opens the XML source dialog. Only the latest read opens, and only in the
@@ -344,6 +367,8 @@ export function createEditorActions(stores: Stores) {
     placeDrawing,
     history,
     select,
+    chooseTool,
+    focusCanvas,
     startPlacing,
     browseParts: () => browse(true),
     browseCircuits: () => browse(false),

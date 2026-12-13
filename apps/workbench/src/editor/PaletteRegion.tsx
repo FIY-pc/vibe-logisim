@@ -162,6 +162,7 @@ export function PaletteRegion({
       shortcut={insert ? "" : shortcuts.palette}
       place={place}
       dragTarget={insert ? undefined : stores.editor.getState().partDrag}
+      onExit={insert ? undefined : actions.editor.focusCanvas}
       onSelect={insert ?? ((t) => actions.editor.startPlacing(view, t))}
     />
   );
