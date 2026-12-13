@@ -16,6 +16,7 @@ import java.util.*;
  */
 public final class CircuitNetlist {
     private final Circuit circuit;
+    private final DocumentIds ids;
     private final DocumentIds.Sheet sheet;
     private final Map<WireThread, Integer> threads = new IdentityHashMap<>();
     private final Map<Location, List<Integer>> points = new HashMap<>();
@@ -23,6 +24,7 @@ public final class CircuitNetlist {
 
     private CircuitNetlist(Circuit circuit, DocumentIds ids) {
         this.circuit = circuit;
+        this.ids = ids;
         sheet = ids.sheet(circuit);
     }
 
@@ -32,13 +34,23 @@ public final class CircuitNetlist {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("runtimeVersion", String.valueOf(com.cburch.logisim.Main.VERSION));
         result.put("runtimeJarSha256", digest);
-        result.put("components", new CircuitNetlist(circuit, ids).components());
+        Map<String, Object> circuits = new LinkedHashMap<>();
+        Queue<Circuit> pending = new ArrayDeque<>();
+        pending.add(circuit);
+        while (!pending.isEmpty()) {
+            Circuit current = pending.remove();
+            if (circuits.containsKey(current.getName())) continue;
+            if (circuits.size() >= 1024 || file.getCircuit(current.getName()) != current)
+                throw new IllegalArgumentException("子电路不在当前工程或数量过多");
+            circuits.put(current.getName(), new CircuitNetlist(current, ids).components(pending));
+        }
+        result.put("circuits", circuits);
         StringBuilder out = new StringBuilder();
         ExactRuntimeObserver.Json.writeCompact(result, out);
         return out.toString().getBytes(StandardCharsets.UTF_8);
     }
 
-    private List<Object> components() {
+    private List<Object> components(Queue<Circuit> pending) {
         circuit.wires.ensureComputed();
         Set<WidthIncompatibilityData> errors = circuit.getWidthIncompatibilityData();
         if (errors != null && !errors.isEmpty()) throw new IllegalArgumentException("电路有位宽冲突");
@@ -48,6 +60,13 @@ public final class CircuitNetlist {
             item.put("id", sheet.id(part));
             item.put("factory", part.getFactory().getClass().getName());
             item.put("name", part.getFactory().getName());
+            DocumentIds.Sheet child = null;
+            if (part.getFactory() instanceof SubcircuitFactory) {
+                Circuit target = ((SubcircuitFactory) part.getFactory()).getSubcircuit();
+                pending.add(target);
+                child = ids.sheet(target);
+                item.put("child", target.getName());
+            }
             Map<String, String> attrs = new LinkedHashMap<>();
             AttributeSet attributes = part.getAttributeSet();
             for (Attribute<?> attr : attributes.getAttributes())
@@ -58,7 +77,16 @@ public final class CircuitNetlist {
                 EndData end = part.getEnd(i);
                 Map<String, Object> port = new LinkedHashMap<>();
                 NativePortSemantics.putDirection(port, part, i);
-                port.put("bits", bits(end.getLocation(), end.getWidth().getWidth()));
+                if (child != null) {
+                    String pin = child.id(ExactRuntimeObserver.pinOfEnd(part, i));
+                    if (pin == null) throw new IllegalArgumentException("无法确认子电路引脚");
+                    port.put("pin", pin);
+                }
+                Location at = end.getLocation();
+                int width = end.getWidth().getWidth();
+                if (width == 0 && part.getFactory() instanceof com.cburch.logisim.std.wiring.Probe)
+                    width = circuit.getWidth(at).getWidth();
+                port.put("bits", bits(at, width));
                 ends.add(port);
             }
             item.put("ends", ends);

@@ -11,7 +11,7 @@ const pin = (pos: string, name: string, out = false, bits = 1) =>
 const wire = (from: string, to: string) =>
   `<wire from="(${from})" to="(${to})"/>`;
 const project = (src: string, parts: string) =>
-  `<project source="${src}" version="1.0"><lib name="0" desc="#Wiring"/><lib name="1" desc="#Gates"/><main name="main"/><options/><mappings/><toolbar/><circuit name="main">${parts}</circuit></project>`;
+  `<project source="${src}" version="1.0"><lib name="0" desc="#Wiring"/><lib name="1" desc="#Gates"/><lib name="2" desc="#Plexers"/><lib name="3" desc="#Arithmetic"/><main name="main"/><options/><mappings/><toolbar/><circuit name="main">${parts}</circuit></project>`;
 const scope = ({ id, revision }: DocumentView) => ({
   id,
   revision,
@@ -92,6 +92,84 @@ export async function verifyEvaluation(
       assert.equal(await readFile(doc.path!, "utf8"), xml);
       await close(doc);
     }
+    // Co-located pins also exercise bare end connections. Compare signed
+    // and unsigned order across the high bit; GT and LT both drive a port.
+    for (const mode of ["unsigned", "twosComplement"]) {
+      const doc = await open(
+        `relation-${mode}-${version}.circ`,
+        project(
+          version,
+          [
+            `<comp lib="3" name="Comparator" loc="(200,100)"><a name="mode" val="${mode}"/></comp>`,
+            pin("160,90", "A", false, 8),
+            pin("160,110", "B", false, 8),
+            pin("200,90", "gt", true),
+            pin("200,100", "eq", true),
+            pin("200,110", "lt", true),
+          ].join(""),
+        ),
+      );
+      if (version.startsWith("2.16")) {
+        const { focus } = await command({ op: "observe", ...scope(doc) });
+        const cmp = focus.components.find(
+          (c: any) => c.factoryName === "Comparator",
+        );
+        assert.deepEqual(
+          cmp.ends.slice(2).map((end: any) => end.semanticRole),
+          ["greater", "equal", "less"],
+        );
+      }
+      const order = (n: number) =>
+        mode === "unsigned" || n < 128 ? n : n - 256;
+      const values = [0, 1, 127, 128, 255];
+      await compare(
+        doc,
+        values.flatMap((A) =>
+          values.map((B) => ({
+            inputs: { A, B },
+            expected: {
+              gt: Number(order(A) > order(B)),
+              eq: Number(A === B),
+              lt: Number(order(A) < order(B)),
+            },
+          })),
+        ),
+      );
+      await close(doc);
+    }
+
+    const arithmetic = await open(
+      `carry-${version}.circ`,
+      project(
+        version,
+        [
+          '<comp lib="3" name="Adder" loc="(200,100)"/>',
+          pin("160,90", "A", false, 8),
+          pin("160,110", "B", false, 8),
+          pin("200,100", "sum", true, 8),
+          pin("180,120", "carry", true),
+          '<comp lib="2" name="Multiplexer" loc="(400,200)"><a name="enable" val="false"/><a name="width" val="8"/></comp>',
+          pin("370,190", "D0", false, 8),
+          pin("370,210", "D1", false, 8),
+          pin("380,220", "S"),
+          pin("400,200", "Y", true, 8),
+        ].join(""),
+      ),
+    );
+    await compare(
+      arithmetic,
+      [0, 1, 127, 128, 255].flatMap((A) =>
+        [0, 1].map((S) => ({
+          inputs: { A, B: 128, D0: A, D1: 255 - A, S },
+          expected: {
+            sum: (A + 128) & 255,
+            carry: (A + 128) >> 8,
+            Y: S ? 255 - A : A,
+          },
+        })),
+      ),
+    );
+    await close(arithmetic);
     const not = await open(
       `bus-${version}.circ`,
       project(

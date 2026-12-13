@@ -1,0 +1,114 @@
+//! Every instance gets a private bit namespace. Cross a boundary through
+//! directed pin buffers, never by merging parent and child electrical nets.
+//! Port order comes from the loaded appearance, including rotations.
+use super::{
+    Result,
+    model::{End, Netlist},
+};
+use logisim_core::{Component, Gate, Kind, Point};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) struct Element<'a> {
+    pub name: &'a str,
+    pub component: Component,
+    pub ends: Vec<End>,
+}
+
+#[derive(Default)]
+struct Expansion<'a> {
+    stack: BTreeSet<&'a str>,
+    instances: usize,
+    parts: usize,
+    bits: usize,
+    next_net: u32,
+    elements: Vec<Element<'a>>,
+}
+
+impl Netlist {
+    pub fn expand(&self, root: &str) -> Result<Vec<Element<'_>>> {
+        let mut expansion = Expansion::default();
+        expansion.instantiate(self, root, BTreeMap::new())?;
+        Ok(expansion.elements)
+    }
+}
+
+impl<'a> Expansion<'a> {
+    fn instantiate(
+        &mut self,
+        netlist: &'a Netlist,
+        name: &str,
+        mut parent: BTreeMap<String, End>,
+    ) -> Result<()> {
+        let (name, parts) = netlist.circuits.get_key_value(name).ok_or("找不到子电路")?;
+        let root = self.stack.is_empty();
+        if !self.stack.insert(name) {
+            return Err("子电路递归引用".into());
+        }
+        self.instances += 1;
+        self.parts += parts.len();
+        if self.stack.len() > 32 || self.instances > 1024 || self.parts > 8192 {
+            return Err("电路层级或元件数超出加速范围".into());
+        }
+        let mut nets = BTreeMap::new();
+        for part in parts {
+            let position = Point::new((self.elements.len() as i32 + 1) * 1024, 0);
+            let component = if part.child.is_none() {
+                let Some(component) = part.component(position)? else {
+                    continue;
+                };
+                Some(component)
+            } else {
+                None
+            };
+            self.bits += part.ends.iter().map(|end| end.bits.len()).sum::<usize>();
+            if self.bits > 65_536 {
+                return Err("电路位数超出加速范围".into());
+            }
+            let mut ends = part.ends.clone();
+            for net in ends.iter_mut().flat_map(|e| &mut e.bits) {
+                *net = *nets.entry(*net).or_insert_with(|| {
+                    self.next_net += 1;
+                    self.next_net
+                });
+            }
+            if let Some(child) = &part.child {
+                let mut binding = BTreeMap::new();
+                for mut end in ends {
+                    let pin = end.pin.take().ok_or("缺少子电路引脚")?;
+                    if binding.insert(pin, end).is_some() {
+                        return Err("子电路引脚重复".into());
+                    }
+                }
+                self.instantiate(netlist, child, binding)?;
+                continue;
+            }
+            let mut component = component.ok_or("缺少元件信息")?;
+            if component.kind == Kind::Pin && !root {
+                let outer = parent.remove(&part.id).ok_or("未能匹配子电路引脚")?;
+                if ends.len() != 1 || ends[0].bits.len() != outer.bits.len() {
+                    return Err("子电路引脚位宽不一致".into());
+                }
+                if component.output {
+                    ends.insert(0, outer);
+                } else {
+                    ends.push(outer);
+                }
+                let mut link = Component::new(Kind::Gate(Gate::Buffer), position);
+                link.bits = component.bits;
+                component = link;
+            } else {
+                part.order(&component, &mut ends)?;
+            }
+            self.elements.push(Element {
+                name: &part.name,
+                component,
+                ends,
+            });
+        }
+        if !parent.is_empty() {
+            return Err("子电路引脚数量不一致".into());
+        }
+        self.stack.remove(name.as_str());
+        Ok(())
+    }
+}

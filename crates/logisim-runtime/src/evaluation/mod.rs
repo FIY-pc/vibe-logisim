@@ -1,5 +1,6 @@
 //! Opt-in, isolated checks. Only immutable code is reused. No stimulus,
 //! output or synthetic component belongs to the editor or the live run.
+mod hierarchy;
 mod model;
 mod projection;
 
@@ -75,10 +76,8 @@ impl Native {
         {
             return Ok(cached.evaluation.clone());
         }
-        let ids = revision
-            .circuit(circuit)
-            .map_err(|e| e.to_string())?
-            .ok_or("找不到电路")?;
+        let ids = revision.circuits().map_err(|e| e.to_string())?;
+        let root = circuit.to_owned();
         let bytes = self
             .request(
                 revision,
@@ -86,25 +85,31 @@ impl Native {
             )
             .await?;
         let evaluation = tokio::task::spawn_blocking(move || -> Result<_> {
-            let sheet: model::Sheet =
+            let netlist: model::Netlist =
                 serde_json::from_slice(&bytes).map_err(|_| "原版未能完整提供连接信息")?;
-            if sheet.runtime_jar_sha256 != hash {
+            if netlist.runtime_jar_sha256 != hash {
                 return Err("运行时已改变".into());
             }
-            let mut expected: BTreeSet<_> = ids.components.iter().collect();
-            if expected.len() != sheet.components.len()
-                || sheet
-                    .components
-                    .iter()
-                    .any(|part| !expected.remove(&part.id))
-            {
-                return Err("载入后的元件与工程不一致".into());
+            let mut verified = BTreeSet::new();
+            for sheet in ids {
+                if let Some(parts) = netlist.circuits.get(&sheet.name) {
+                    let mut expected: BTreeSet<_> = sheet.components.into_iter().collect();
+                    if !verified.insert(sheet.name)
+                        || expected.len() != parts.len()
+                        || parts.iter().any(|part| !expected.remove(&part.id))
+                    {
+                        return Err("载入后的元件与工程不一致".into());
+                    }
+                }
             }
-            let plan = projection::compile(&sheet.components)?;
+            if verified.len() != netlist.circuits.len() {
+                return Err("载入后的电路与工程不一致".into());
+            }
+            let plan = projection::compile(&netlist.expand(&root)?)?;
             Ok(Arc::new(Evaluation {
                 plan,
                 runtime: Runtime {
-                    runtime_version: sheet.runtime_version,
+                    runtime_version: netlist.runtime_version,
                     runtime_jar_sha256: hash,
                 },
             }))

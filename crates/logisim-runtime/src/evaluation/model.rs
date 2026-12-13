@@ -2,29 +2,31 @@
 //! after loading the document. The XML may omit defaults and the repaired
 //! wires need not match the document's segments one-to-one.
 use super::Result;
-use logisim_core::{Component, Gate, Kind, Point};
+use logisim_core::{Arithmetic, BitSearch, Component, Extension, Gate, Kind, Plexer, Point, Shift};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Sheet {
+pub(super) struct Netlist {
     pub runtime_version: String,
     pub runtime_jar_sha256: String,
-    pub components: Vec<Part>,
+    pub circuits: BTreeMap<String, Vec<Part>>,
 }
 
 #[derive(Deserialize)]
 pub(super) struct Part {
     pub id: String,
+    pub child: Option<String>,
     pub factory: String,
     pub name: String,
     pub attrs: BTreeMap<String, String>,
     pub ends: Vec<End>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct End {
+    pub pin: Option<String>,
     pub direction: String,
     pub bits: Vec<u32>,
 }
@@ -34,14 +36,37 @@ impl Part {
         self.attrs.get(name).map(String::as_str)
     }
 
+    fn width(&self, name: &str) -> Result<u8> {
+        self.attr(name)
+            .and_then(|value| value.parse().ok())
+            .filter(|width| (1..=32).contains(width))
+            .ok_or_else(|| format!("{} 的位宽超出加速范围", self.name))
+    }
+
     /// Use class identity, not a user-chosen name such as "Pin".
     pub fn component(&self, position: Point) -> Result<Option<Component>> {
         let kind = match self.factory.strip_prefix("com.cburch.logisim.") {
             Some("std.wiring.Pin") => Kind::Pin,
-            Some("std.wiring.Tunnel" | "circuit.Splitter" | "std.base.Text") => return Ok(None),
+            Some(
+                "std.wiring.Tunnel" | "std.wiring.Probe" | "circuit.Splitter" | "std.base.Text",
+            ) => return Ok(None),
             Some("std.wiring.Constant") => Kind::Constant,
             Some("std.wiring.Power") => Kind::Power,
             Some("std.wiring.Ground") => Kind::Ground,
+            Some("std.plexers.Multiplexer") => Kind::Plexer(Plexer::Multiplexer),
+            Some("std.plexers.Demultiplexer") => Kind::Plexer(Plexer::Demultiplexer),
+            Some("std.plexers.Decoder") => Kind::Plexer(Plexer::Decoder),
+            Some("std.plexers.BitSelector") => Kind::Plexer(Plexer::BitSelector),
+            Some("std.wiring.BitExtender") => Kind::BitExtender,
+            Some("std.arith.BitAdder") => Kind::Arithmetic(Arithmetic::BitAdder),
+            Some("std.arith.BitFinder") => Kind::Arithmetic(Arithmetic::BitFinder),
+            Some("std.arith.Multiplier") => Kind::Arithmetic(Arithmetic::Multiplier),
+            Some("std.arith.Divider") => Kind::Arithmetic(Arithmetic::Divider),
+            Some("std.arith.Shifter") => Kind::Arithmetic(Arithmetic::Shifter),
+            Some("std.arith.Comparator") => Kind::Arithmetic(Arithmetic::Comparator),
+            Some("std.arith.Adder") => Kind::Arithmetic(Arithmetic::Adder),
+            Some("std.arith.Subtractor") => Kind::Arithmetic(Arithmetic::Subtractor),
+            Some("std.arith.Negator") => Kind::Arithmetic(Arithmetic::Negator),
             Some("std.gates.NotGate") => Kind::Gate(Gate::Not),
             Some("std.gates.Buffer") => Kind::Gate(Gate::Buffer),
             Some("std.gates.AndGate") => Kind::Gate(Gate::And),
@@ -70,6 +95,73 @@ impl Part {
                     None => raw.parse(),
                 }
                 .map_err(|_| "无法识别常量值")?;
+            }
+            Kind::BitExtender => {
+                c.input_bits = self.width("in_width")?;
+                c.extension = match self.attr("type") {
+                    Some("zero") => Extension::Zero,
+                    Some("one") => Extension::One,
+                    Some("sign") => Extension::Sign,
+                    Some("input") => Extension::Input,
+                    _ => return Err("无法确定位扩展方式".into()),
+                };
+            }
+            Kind::Arithmetic(Arithmetic::Shifter) => {
+                c.arithmetic.shift = match self.attr("shift") {
+                    Some("ll") => Shift::LogicalLeft,
+                    Some("lr") => Shift::LogicalRight,
+                    Some("ar") => Shift::ArithmeticRight,
+                    Some("rl") => Shift::RotateLeft,
+                    Some("rr") => Shift::RotateRight,
+                    _ => return Err("无法确定移位方式".into()),
+                };
+                // For other widths an encoded shift may exceed the word.
+                if c.bits == 1 || !c.bits.is_power_of_two() {
+                    return Err("此移位器位宽需要原版仿真".into());
+                }
+            }
+            Kind::Arithmetic(Arithmetic::BitAdder) => {
+                c.bits = self.width("width")?;
+                c.arithmetic.bit_inputs = self.width("inputs")?;
+            }
+            Kind::Arithmetic(Arithmetic::BitFinder) => {
+                c.bits = self.width("width")?;
+                c.arithmetic.search = match self.attr("type") {
+                    Some("low1") => BitSearch::LowestOne,
+                    Some("high1") => BitSearch::HighestOne,
+                    Some("low0") => BitSearch::LowestZero,
+                    Some("high0") => BitSearch::HighestZero,
+                    _ => return Err("无法确定位搜索方式".into()),
+                };
+            }
+            Kind::Plexer(Plexer::BitSelector) => {
+                c.bits = self.width("width")?;
+                c.plexing.group_bits = self.width("group")?;
+            }
+            Kind::Arithmetic(Arithmetic::Comparator) => {
+                c.arithmetic.signed = match self.attr("mode") {
+                    Some("unsigned") => false,
+                    Some("twosComplement") => true,
+                    _ => return Err("无法确定比较模式".into()),
+                };
+            }
+            Kind::Plexer(_) => {
+                c.plexing.select_bits = self
+                    .attr("select")
+                    .and_then(|v| v.parse().ok())
+                    .filter(|v| (1..=5).contains(v))
+                    .ok_or("选择位数超出加速范围")?;
+                c.plexing.enable = match self.attr("enable") {
+                    Some("false") => false,
+                    Some("true") => true,
+                    _ => return Err("无法确定使能模式".into()),
+                };
+                c.plexing.disabled_zero = self.attr("disabled") == Some("0");
+                if (c.plexing.enable && !c.plexing.disabled_zero)
+                    || self.attr("tristate") == Some("true")
+                {
+                    return Err("三态选择器需要原版仿真".into());
+                }
             }
             Kind::Gate(gate) => {
                 if self.attr("out") != Some("01") {
@@ -100,5 +192,39 @@ impl Part {
             _ => (),
         }
         Ok(Some(c))
+    }
+
+    /// The native runtime indexes ports by factory, logisim-core by role.
+    /// Direction, width and the compiled sources are checked again later.
+    pub fn order(&self, c: &Component, ends: &mut [End]) -> Result<()> {
+        match c.kind {
+            Kind::Arithmetic(Arithmetic::Comparator) if ends.len() == 5 => {
+                // A, B, greater, equal, less -> equal, A, B, greater, less
+                ends[..4].rotate_right(1);
+            }
+            Kind::Arithmetic(
+                Arithmetic::Adder
+                | Arithmetic::Subtractor
+                | Arithmetic::Multiplier
+                | Arithmetic::Divider,
+            ) if ends.len() == 5 => ends[..3].rotate_right(1),
+            Kind::Arithmetic(Arithmetic::Negator) if ends.len() == 2 => ends.swap(0, 1),
+            Kind::Arithmetic(Arithmetic::Shifter) if ends.len() == 3 => ends.rotate_right(1),
+            Kind::Arithmetic(Arithmetic::BitFinder) if ends.len() == 3 => ends.rotate_left(1),
+            Kind::Arithmetic(Arithmetic::BitAdder) | Kind::Plexer(Plexer::BitSelector) => (),
+            Kind::Plexer(kind) => {
+                let count = 1 << c.plexing.select_bits;
+                let control = 1 + usize::from(c.plexing.enable);
+                let data = usize::from(kind != Plexer::Decoder);
+                if ends.len() != count + control + data {
+                    return Err("选择器端口数量不同".into());
+                }
+                ends.rotate_left(count);
+                ends[..control + data].rotate_right(data);
+            }
+            Kind::Arithmetic(_) => return Err("算术元件端口数量不同".into()),
+            _ => (),
+        }
+        Ok(())
     }
 }

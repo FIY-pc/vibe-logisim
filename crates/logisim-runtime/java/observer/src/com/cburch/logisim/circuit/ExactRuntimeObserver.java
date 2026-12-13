@@ -657,7 +657,7 @@ public final class ExactRuntimeObserver {
     }
 
     /** The definition's Pin behind end {@code index} of an instance (the order computePorts used). */
-    private static Component pinOfEnd(Component instance, int index) {
+    static Component pinOfEnd(Component instance, int index) {
         SubcircuitFactory factory = (SubcircuitFactory) instance.getFactory();
         Circuit target = factory.getSubcircuit();
         Instance[] pins = null;
@@ -829,7 +829,7 @@ public final class ExactRuntimeObserver {
         }
         if ("Constant".equals(factoryName)) return index == 0 ? "output" : null;
         if ("Comparator".equals(factoryName)) {
-            String[] roles = { "inputA", "inputB", "less", "equal", "greater" };
+            String[] roles = { "inputA", "inputB", "greater", "equal", "less" };
             return index < roles.length ? roles[index] : null;
         }
         return null;

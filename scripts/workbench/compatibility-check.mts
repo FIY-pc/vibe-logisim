@@ -218,7 +218,16 @@ try {
     }));
     const verifyRows = (vectors: typeof rows) =>
       command({ op: "simulate", ...scope(repeated), vectors });
-    assert.equal((await verifyRows(rows)).passed, rows.length);
+    const full = await verifyRows(rows);
+    assert.equal(full.passed, rows.length);
+    const fast = await command({
+      op: "simulate",
+      ...scope(repeated),
+      engine: "auto",
+      vectors: rows,
+    });
+    assert.equal(fast.engine, "rust", fast.fallbackReason);
+    assert.deepEqual(fast.rows, full.rows);
     await assert.rejects(
       verifyRows([
         ...rows.slice(0, 3),
@@ -469,6 +478,15 @@ try {
   );
   await render(external);
   await evaluate(external, true);
+  const fallback = await command({
+    op: "simulate",
+    ...scope(external),
+    engine: "auto",
+    vectors: [{ inputs: { input: 0 }, expected: { output: 1 } }],
+  });
+  assert.equal(fallback.engine, "compatibility");
+  assert.equal(fallback.passed, 1);
+  assert.match(fallback.fallbackReason, /外部库/);
   await start(external);
   await halt();
   const direct = await open(

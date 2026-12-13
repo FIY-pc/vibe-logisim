@@ -3,20 +3,40 @@
 //! runtime a single split at a crossing may already have been *merged*.
 //! Keep each component apart and use private tunnel labels for the actual
 //! bit nets. Check the resulting driver of every input bit before execution.
-use super::{Plan, Result, model::Part};
-use logisim_core::{Circuit, Component, Kind, Point};
+use super::{Plan, Result, hierarchy::Element};
+use logisim_core::{Arithmetic, Circuit, Component, Kind, Point};
 use logisim_sim::combinational::{BoundaryReason, CompiledCircuit, Port, Source};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
-struct Wiring {
+struct Wiring<'a> {
     circuit: Circuit,
-    labels: BTreeMap<Vec<u32>, String>,
+    labels: BTreeMap<&'a [u32], String>,
+    split: BTreeSet<&'a [u32]>,
     next_x: i32,
 }
-impl Wiring {
+impl<'a> Wiring<'a> {
+    fn new(parts: &'a [Element<'_>]) -> Self {
+        // Whole buses only need one common label. Insert splitters where
+        // a bit also occurs at a different offset or in a different bus.
+        let mut wiring = Self::default();
+        let mut owners = BTreeMap::new();
+        for end in parts.iter().flat_map(|p| &p.ends) {
+            let bus = end.bits.as_slice();
+            for (offset, &bit) in bus.iter().enumerate() {
+                if let Some((other, index)) = owners.insert(bit, (bus, offset))
+                    && (index != offset || bus != other)
+                {
+                    wiring.split.insert(bus);
+                    wiring.split.insert(other);
+                }
+            }
+        }
+        wiring
+    }
+
     fn position(&mut self) -> Point {
-        self.next_x += 1024;
+        self.next_x -= 1024;
         Point::new(self.next_x, 0)
     }
 
@@ -27,7 +47,7 @@ impl Wiring {
         self.circuit.add_component(tunnel);
     }
 
-    fn attach(&mut self, point: Point, bits: &[u32]) {
+    fn attach(&mut self, point: Point, bits: &'a [u32]) {
         if let [net] = bits {
             self.tunnel(point, 1, format!("n{net}"));
             return;
@@ -39,39 +59,36 @@ impl Wiring {
             // One canonical splitter per distinct ordered bus. A reversed,
             // repeated or sliced bit can be shared across several buses.
             let label = format!("b{}", self.labels.len());
-            let mut splitter = Component::new(Kind::Splitter, self.position());
-            splitter.bits = width;
-            splitter.splitter.fanout = width;
-            splitter.splitter.distribute(width, false);
-            let ports = splitter.ports();
-            self.circuit.add_component(splitter);
-            self.tunnel(ports[0], width, label.clone());
-            for (&net, &port) in bits.iter().zip(&ports[1..]) {
-                self.tunnel(port, 1, format!("n{net}"));
+            if self.split.contains(bits) {
+                let mut splitter = Component::new(Kind::Splitter, self.position());
+                splitter.bits = width;
+                splitter.splitter.fanout = width;
+                splitter.splitter.distribute(width, false);
+                let ports = splitter.ports();
+                self.circuit.add_component(splitter);
+                self.tunnel(ports[0], width, label.clone());
+                for (&net, &port) in bits.iter().zip(&ports[1..]) {
+                    self.tunnel(port, 1, format!("n{net}"));
+                }
             }
-            self.labels.insert(bits.to_vec(), label.clone());
+            self.labels.insert(bits, label.clone());
             label
         };
         self.tunnel(point, width, label);
     }
 }
 
-pub(super) fn compile(parts: &[Part]) -> Result<Plan> {
-    let mut wiring = Wiring::default();
+pub(super) fn compile(parts: &[Element<'_>]) -> Result<Plan> {
+    let mut wiring = Wiring::new(parts);
     let mut inputs = BTreeMap::new();
     let mut outputs = BTreeMap::new();
     let mut names = BTreeSet::new();
     let mut drives = BTreeMap::new();
     let mut reads = BTreeMap::<Port, &[u32]>::new();
     let mut logic = BTreeSet::new();
-    let mut budget = 65_536usize;
-    if parts.len() > 8192 {
-        return Err("电路超出加速范围".into());
-    }
+    let mut optional = BTreeSet::new();
     for part in parts {
-        let Some(component) = part.component(wiring.position())? else {
-            continue;
-        };
+        let component = &part.component;
         let points = component.ports();
         if points.len() != part.ends.len() {
             return Err("元件端口数量不同".into());
@@ -90,9 +107,6 @@ pub(super) fn compile(parts: &[Part]) -> Result<Plan> {
             logic.insert(id);
         }
         for (i, (&point, end)) in points.iter().zip(&part.ends).enumerate() {
-            budget = budget
-                .checked_sub(end.bits.len())
-                .ok_or("电路位数超出加速范围")?;
             let driver = component.drives_port(i);
             if end.direction != if driver { "output" } else { "input" }
                 || component.port_width(i).map(usize::from) != Some(end.bits.len())
@@ -112,6 +126,19 @@ pub(super) fn compile(parts: &[Part]) -> Result<Plan> {
                     }
                 }
             } else if component.kind != Kind::Pin {
+                if i == 3
+                    && matches!(
+                        component.kind,
+                        Kind::Arithmetic(
+                            Arithmetic::Adder
+                                | Arithmetic::Subtractor
+                                | Arithmetic::Multiplier
+                                | Arithmetic::Divider
+                        )
+                    )
+                {
+                    optional.insert(port);
+                }
                 reads.insert(port, &end.bits);
             }
             wiring.attach(point, &end.bits);
@@ -135,6 +162,14 @@ pub(super) fn compile(parts: &[Part]) -> Result<Plan> {
             let bits = reads.remove(&input.port).ok_or("计算图中出现额外端口")?;
             if bits.len() != input.bits.len() {
                 return Err("计算图位宽不同".into());
+            }
+            // A completely floating carry/borrow or high operand is
+            // treated as zero by both runtimes. Never fill a partial bus.
+            if optional.contains(&input.port)
+                && bits.iter().all(|bit| !drives.contains_key(bit))
+                && input.bits.iter().all(|bit| bit.sources.is_empty())
+            {
+                continue;
             }
             for (net, bit) in bits.iter().zip(&input.bits) {
                 let source = drives.get(net).ok_or("逻辑输入悬空")?;
