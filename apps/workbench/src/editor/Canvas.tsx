@@ -396,6 +396,7 @@ export function Canvas({
     pointerId: number;
     copy: PastePreview | null;
   } | null>(null);
+  const awaitingDefaults = useRef<Point | null>(null);
   const wireGesture = useRef<{
     x: number;
     y: number;
@@ -416,6 +417,7 @@ export function Canvas({
     setTerminalHover(null);
   };
   const cancelGesture = () => {
+    awaitingDefaults.current = null;
     dropPress.current = null;
     releaseHeld();
     wireGesture.current = null;
@@ -439,6 +441,7 @@ export function Canvas({
   }, []);
   useEffect(() => {
     if (doc.revision !== ownRevision.current) {
+      awaitingDefaults.current = null;
       dropPress.current = null;
       setWire([]);
       wireGesture.current = null;
@@ -803,6 +806,15 @@ export function Canvas({
     if (deleteRequest.ids.length) commitDelete(deleteRequest.ids);
   }, [deleteRequest]);
   useEffect(cancelGesture, [tool, place?.name, place?.library, place?.pinRole]);
+  // A one-shot click normally leaves the tool immediately. When the press
+  // also submitted a default, keep the inspector until the native reply.
+  // Escape, focus loss, tool and document changes cancel this intent above.
+  useEffect(() => {
+    const drop = awaitingDefaults.current;
+    if (!drop || placement.loading) return;
+    awaitingDefaults.current = null;
+    if (placement.template) enqueue(drop);
+  }, [placement.loading, placement.template]);
   const panTo = (event: PointerEvent) => {
     if (drag?.mode !== "pan") return;
     // The same circuit point stays under the pointer. Recomputing it with
@@ -1199,7 +1211,11 @@ export function Canvas({
           const p = point(e);
           setCursor(p);
           if (press.copy) clipboard.drop(p, e.shiftKey);
-          else if (place) enqueue(p);
+          else if (place && !placement.error) {
+            if (!placement.repeat && placement.validatingDefaults)
+              awaitingDefaults.current ??= p;
+            else enqueue(p);
+          }
           return;
         }
         const gesture = wireGesture.current;

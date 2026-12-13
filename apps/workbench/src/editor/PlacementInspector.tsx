@@ -40,6 +40,7 @@ export function PlacementInspector({
     <PropertyField
       key={`${field.attributes.name}:${field.attributes.value}`}
       field={field}
+      previewOnBlur
       disabled={placement.loading}
       error={lastField === field.attributes.name ? placement.error : undefined}
       onCommit={(value) => {

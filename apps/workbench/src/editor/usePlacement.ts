@@ -16,6 +16,8 @@ export interface PlacementState {
   readTemplate?: (revision: string) => Promise<PlacementTemplate>;
   attributes: Record<string, string>;
   loading: boolean;
+  /** An edited default is waiting for native validation, distinct from a cold tool. */
+  validatingDefaults?: boolean;
   error: string;
   repeat: boolean;
   setRepeat: (repeat: boolean) => void;
@@ -200,6 +202,7 @@ export function usePlacement(
     readTemplate:
       lookup && (async (revision) => (await lookup(revision)).template),
     attributes,
+    validatingDefaults: editing && !template,
     loading: Boolean(
       tool &&
       !template &&

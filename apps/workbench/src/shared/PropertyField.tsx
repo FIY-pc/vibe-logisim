@@ -14,6 +14,8 @@ interface Props {
   title?: string;
   onCommit: (value: string) => Promise<void> | void;
   onCancel?: () => void;
+  /** Only in a tool preview. Existing components require explicit submission. */
+  previewOnBlur?: boolean;
 }
 
 function editTarget(field: HTMLElement) {
@@ -38,6 +40,7 @@ export function PropertyField({
   title,
   onCommit,
   onCancel,
+  previewOnBlur,
 }: Props) {
   const name = field.attributes.name;
   const label = propertyLabels[name] || field.attributes.label || name;
@@ -46,13 +49,18 @@ export function PropertyField({
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
+  const cancelling = useRef(false);
+  const previewTarget = useRef<EventTarget | null>(null);
   const live = useRef(true);
   const form = useRef<HTMLFormElement>(null);
   const errorId = useId();
+  // A different tool option can produce a new accepted template with the
+  // same native value. Don't keep showing a rejected draft beside that preview.
+  const acceptedField = previewOnBlur ? field : null;
   useEffect(() => {
     setValue(committed);
     setError("");
-  }, [committed]);
+  }, [committed, acceptedField]);
   useLayoutEffect(() => {
     live.current = true;
     const node = form.current;
@@ -65,6 +73,16 @@ export function PropertyField({
         finishEditing(active);
     };
   }, []);
+  useLayoutEffect(() => {
+    const node = form.current;
+    const active = node?.ownerDocument.activeElement;
+    if (
+      externalError &&
+      active === previewTarget.current &&
+      active?.matches(".canvas")
+    )
+      node?.querySelector<HTMLElement>("input,textarea")?.focus();
+  }, [externalError]);
   const readOnly = field.attributes.editable !== "true";
   const options = field.children.filter((n) => n.tag === "option");
   const multiline = name === "contents" || committed.includes("\n");
@@ -102,6 +120,18 @@ export function PropertyField({
       if (externalError && next === committed) onCancel?.();
     },
     value,
+    onBlur(event: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>) {
+      if (
+        previewOnBlur &&
+        // A heading has no relatedTarget. Leaving the window is not an edit.
+        event.currentTarget.ownerDocument.hasFocus() &&
+        live.current &&
+        !cancelling.current
+      ) {
+        previewTarget.current = event.relatedTarget;
+        void submit(event.currentTarget.value);
+      }
+    },
     "data-tip": readOnly
       ? "此属性暂不支持在这里编辑"
       : title ||
@@ -123,7 +153,9 @@ export function PropertyField({
         setValue(committed);
         setError("");
         onCancel?.();
+        cancelling.current = true;
         finishEditing(e.currentTarget);
+        cancelling.current = false;
       }
     },
   };

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { cancelDefaults, newPartDefaults } from "./placement.mts";
 import type { EditorControls } from "./controls.mts";
 
 export async function verifyProperties(controls: EditorControls) {
@@ -69,6 +70,8 @@ export async function verifyProperties(controls: EditorControls) {
     "Closed select typeahead changes the width once and leaves Select active",
   );
   await narrowConfirmation(controls);
+  await newPartDefaults(controls);
+  await cancelDefaults(controls);
   await rejectedValues(controls);
   await switchDuringCommit(controls);
 }
@@ -145,6 +148,30 @@ async function rejectedValues({
   }
   const before = await read();
   await chooseConstant();
+  const repeat = page.getByRole("checkbox", { name: "连续放置" });
+  if (await repeat.isChecked()) await repeat.click();
+  await value.click();
+  await key("Control+a");
+  await page.keyboard.type("bad!");
+  await page.mouse.click(910, 515);
+  await error.waitFor();
+  assert.equal(await value.inputValue(), "bad!");
+  assert(
+    await value.evaluate((el) => document.activeElement === el),
+    "A failed click should return to the rejected default",
+  );
+  assert.equal((await read()).revision, before.revision);
+  const facing = rail.getByRole("combobox", { name: "方向" });
+  await facing.click();
+  await page.getByRole("option", { name: "向西" }).click();
+  await error.waitFor({ state: "hidden" });
+  await facing.and(page.locator(":enabled")).waitFor();
+  assert.equal(
+    await value.inputValue(),
+    "0x1",
+    "A newly accepted template clears the stale rejected value",
+  );
+  assert.equal((await read()).revision, before.revision);
   await value.fill("0x0");
   await key("Enter");
   await rail
@@ -169,10 +196,12 @@ async function rejectedValues({
   const constant = placed.components.find((part) => part.name === "Constant")!;
   assert(constant);
   assert.equal(constant.attributes.value, "0x0");
+  assert.equal(constant.attributes.facing, "west");
   await key("Escape");
   await key("1");
   const [x, y] = await pointOnCanvas(constant.location);
-  await page.mouse.click(x - 9, y);
+  // The west-facing constant has its body to the right of its terminal.
+  await page.mouse.click(x + 9, y);
   await value.click();
   await key("Control+a");
   await page.keyboard.type("bad!");
@@ -273,7 +302,7 @@ async function switchDuringCommit({
       try {
         await key("Enter");
         await pending;
-        await page.mouse.click(cx - 9, cy);
+        await page.mouse.click(cx + 9, cy);
         await value.fill("0x1");
         failRefresh = true;
       } finally {
