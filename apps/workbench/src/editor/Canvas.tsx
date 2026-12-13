@@ -389,6 +389,13 @@ export function Canvas({
       },
     );
   const held = useRef<{ pointerId: number; release: () => void } | null>(null);
+  // A chosen part or a clipboard copy is still a preview while pressed.
+  // Only an in-bounds release may enqueue the edit. A tool switch or a
+  // foreign revision cancels the press, just as it does for wires.
+  const dropPress = useRef<{
+    pointerId: number;
+    copy: PastePreview | null;
+  } | null>(null);
   const wireGesture = useRef<{
     x: number;
     y: number;
@@ -409,6 +416,7 @@ export function Canvas({
     setTerminalHover(null);
   };
   const cancelGesture = () => {
+    dropPress.current = null;
     releaseHeld();
     wireGesture.current = null;
     setWire([]);
@@ -431,6 +439,7 @@ export function Canvas({
   }, []);
   useEffect(() => {
     if (doc.revision !== ownRevision.current) {
+      dropPress.current = null;
       setWire([]);
       wireGesture.current = null;
     }
@@ -828,8 +837,17 @@ export function Canvas({
     point,
     enqueue,
   });
+  const pressPreview = (event: PointerEvent<HTMLDivElement>) => {
+    event.currentTarget.setPointerCapture(event.pointerId);
+    dropPress.current = { pointerId: event.pointerId, copy: preview };
+  };
   const lostPointer = (event: PointerEvent<HTMLDivElement>) => {
     parts.lost(event);
+    if (dropPress.current && dropPress.current.pointerId === event.pointerId) {
+      if (dropPress.current.copy) clipboard.cancel();
+      dropPress.current = null;
+      setCursor(null);
+    }
     // Normal release also drops capture. A clicked bend is still pending,
     // but its pointer gesture has already ended.
     if (
@@ -1004,6 +1022,7 @@ export function Canvas({
         }
         if (preview && ["Escape", "Delete", "Backspace"].includes(e.key)) {
           e.preventDefault();
+          dropPress.current = null;
           clipboard.cancel();
           return;
         }
@@ -1025,20 +1044,23 @@ export function Canvas({
         if (
           e.isPrimary === false ||
           wireGesture.current ||
+          dropPress.current ||
           drag ||
           held.current
         )
           return;
+        // WebKit can extend an invisible text range from the SVG into a
+        // splitter. It then turns the next drag into HTML drag without pointerup.
+        e.preventDefault();
         e.currentTarget.focus();
         const p = point(e, tool !== "poke");
         setCursor(p);
         if (preview && e.button === 0 && !spaceHeld.current) {
-          clipboard.drop(p, e.shiftKey);
+          pressPreview(e);
           return;
         }
         const target = hit(p);
         if (e.button === 0 && (e.ctrlKey || e.metaKey) && !spaceHeld.current) {
-          e.preventDefault();
           if (wire.length) {
             onError("请先按 Esc 结束连线，再追踪信号");
             return;
@@ -1065,7 +1087,7 @@ export function Canvas({
         }
         setSignal(null);
         if (place) {
-          enqueue(p);
+          pressPreview(e);
           return;
         }
         const fromTerminal =
@@ -1134,6 +1156,10 @@ export function Canvas({
           (drag && drag.pointerId !== e.pointerId)
         )
           return;
+        if (dropPress.current) {
+          if (dropPress.current.pointerId !== e.pointerId) return;
+          if (!overCanvas(e.currentTarget, e)) return setCursor(null);
+        }
         if (drag?.mode === "pan") return panTo(e);
         if (preview) clipboard.setLock(e.shiftKey);
         const p = point(e);
@@ -1160,6 +1186,22 @@ export function Canvas({
       }}
       onPointerUp={(e) => {
         if (parts.release(e)) return;
+        const press = dropPress.current;
+        if (press) {
+          if (press.pointerId !== e.pointerId) return;
+          dropPress.current = null;
+          if (press.copy !== preview) return;
+          if (!overCanvas(e.currentTarget, e)) {
+            if (press.copy) clipboard.cancel();
+            setCursor(null);
+            return;
+          }
+          const p = point(e);
+          setCursor(p);
+          if (press.copy) clipboard.drop(p, e.shiftKey);
+          else if (place) enqueue(p);
+          return;
+        }
         const gesture = wireGesture.current;
         if (
           (gesture && gesture.pointerId !== e.pointerId) ||

@@ -88,10 +88,93 @@ export async function verifyEditor(
   );
   await button("适合窗口").click();
   await dragParts(controls);
+  await releasePreviews(controls);
   await pointerGestures(controls);
   await drawers(controls);
   await verifyProperties(controls);
   await compareAndReturn(controls);
+}
+
+async function releasePreviews(controls: EditorControls) {
+  const { page, key, read, button, commit, pointOnCanvas } = controls;
+  const { mouse } = page;
+  const start = async () => {
+    await mouse.move(602, 350);
+    await mouse.down();
+    await mouse.move(775, 412);
+  };
+  const before = await read();
+  await button("放置输入引脚").click();
+  await start();
+  await key("Escape");
+  await mouse.up();
+  assert.equal((await read()).revision, before.revision);
+  await button("放置输入引脚").click();
+  await start();
+  await mouse.move(193, 510);
+  await mouse.up();
+  assert.equal(
+    (await read()).circuits[0].components.length,
+    0,
+    "A tool chosen before the press must not place on the way out",
+  );
+  assert(
+    await page.evaluate(() => getSelection()?.isCollapsed),
+    "Dragging out must not leave a native selection that steals the next press",
+  );
+  // Immediately retry the same drag, without clicking elsewhere in between.
+  await start();
+  const placed = await commit(() => mouse.up());
+  const pin = placed.components[0];
+  const [x, y] = await pointOnCanvas(pin.location);
+  assert(Math.hypot(x - 775, y - 412) < 8, "Place at release, not at press");
+  await key("Escape");
+  await key("1");
+  await mouse.click(x - 10, y);
+  await key("Control+c");
+  const preview = page.locator(".canvas .copy-outline");
+  const copy = async () => {
+    await key("Control+v");
+    await mouse.move(630, 284);
+    await preview.waitFor();
+    await mouse.down();
+    await mouse.move(884, 380);
+  };
+  const revision = await controls.revision();
+  await copy();
+  await key("Escape");
+  await mouse.up();
+  await preview.waitFor({ state: "hidden" });
+  assert.equal(
+    await controls.revision(),
+    revision,
+    "Escape cancels a held copy",
+  );
+  await copy();
+  await mouse.move(196, 484);
+  await mouse.up();
+  await preview.waitFor({ state: "hidden" });
+  assert.equal(await controls.revision(), revision);
+  await copy();
+  const outline = await preview.boundingBox();
+  assert(outline);
+  const pasted = await commit(() => mouse.up());
+  assert.equal(pasted.components.length, 2);
+  const clone = pasted.components.find((part) => part.id !== pin.id)!;
+  const [cx, cy] = await pointOnCanvas(clone.location);
+  assert(
+    cx >= outline.x &&
+      cx <= outline.x + outline.width &&
+      cy >= outline.y &&
+      cy <= outline.y + outline.height,
+    "Commit where the copy outline was visible",
+  );
+  await commit(() => key("Control+z"), "undo");
+  const cleared = await commit(() => key("Control+z"), "undo");
+  assert.equal(cleared.components.length, 0);
+  console.log(
+    "A selected part and a clipboard preview commit at release. Escape and release outside make no edit",
+  );
 }
 
 async function pointerGestures(controls: EditorControls) {

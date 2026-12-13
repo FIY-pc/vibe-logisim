@@ -1158,7 +1158,9 @@ assert.equal(
   "south",
 );
 edits = [];
-await pointer("pointerdown", 200);
+await pointer("pointerdown", 160);
+assert.equal(edits.length, 0);
+await pointer("pointerup", 200);
 assert.equal(edits[0].attributes.facing, "south");
 edits = [];
 await act(async () =>
@@ -1265,6 +1267,7 @@ console.log(
   assert.equal(edits.length, 0);
   await press("v", true);
   await pointer("pointerdown", 350);
+  await pointer("pointerup", 350);
   assert.deepEqual(edits, [
     {
       kind: "batch",
@@ -1364,6 +1367,7 @@ console.log(
   assert.match(surface.textContent!, /新引脚 Data_3、Result_2/);
   assert.match(surface.textContent!, /沿用信号 Clock/);
   await pointer("pointerdown", 350);
+  await pointer("pointerup", 350);
   assert.deepEqual(
     edits[0].edits.map((e: any) => e.attributes.label),
     ["Data_3", "Result_2", "Result", "Data", "Clock"],
@@ -1489,8 +1493,10 @@ assert.equal(
 );
 assert.equal(queuedCalls.length, 0);
 await pointer("pointerdown", 200);
+await pointer("pointerup", 200);
 await setPlacementLabel("Beta");
 await pointer("pointerdown", 260);
+await pointer("pointerup", 260);
 assert.equal(queuedCalls.length, 1);
 assert.equal(queuedCalls[0].edit.attributes.label, "Alpha");
 assert.equal(
@@ -1527,8 +1533,10 @@ assert.equal(
   "unsaved",
 );
 await pointer("pointerdown", 320);
+await pointer("pointerup", 320);
 assert.equal(queuedCalls[2].edit.attributes.label, "Beta");
 await pointer("pointerdown", 380);
+await pointer("pointerup", 380);
 assert.equal(queuedCalls.length, 3);
 await act(async () => {
   queuedGates[2].resolve(new Error("revision changed"));
@@ -1539,6 +1547,7 @@ assert.equal(document.querySelectorAll("[data-placement-state]").length, 0);
 assert.match(String(errors.pop()), /后续 1 个元件未放置/);
 await act(async () => queueState.setRepeat(false));
 await pointer("pointerdown", 440);
+await pointer("pointerup", 440);
 assert.equal(singleCancel, 1);
 await act(async () => {
   queuedGates[3].resolve({ ...queueDoc, revision: "q4" });
@@ -1546,7 +1555,9 @@ await act(async () => {
 });
 await act(async () => queueState.setRepeat(true));
 await pointer("pointerdown", 500);
+await pointer("pointerup", 500);
 await pointer("pointerdown", 560);
+await pointer("pointerup", 560);
 assert.equal(queuedCalls.length, 5);
 await render(<div />);
 await act(async () => {
