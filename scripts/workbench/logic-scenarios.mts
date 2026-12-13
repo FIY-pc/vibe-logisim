@@ -251,6 +251,7 @@ export async function verifyLogic(post: (request: any) => Promise<any>) {
       ["7408", "A & B", "0001"],
       ["7432", "A | B", "0111"],
       ["7486", "A ^ B", "0110"],
+      ["747266", "!(A ^ B)", "1001"],
       ["7404", "!A", "10"],
     ]) {
       const inverter = model === "7404";

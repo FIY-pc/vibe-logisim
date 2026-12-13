@@ -62,6 +62,90 @@ export async function verifyEvaluation(
   const close = (doc: DocumentView) =>
     command({ op: "close", id: doc.id, revision: doc.revision, discard: true });
   for (const version of ["2.15.0.2.exe", "2.16.2.2.jar"]) {
+    // Independent gates share a package, not their data nets. The first
+    // NAND drives both inputs of the next one, returning A & B.
+    const chip = (name: string, wiring: string, powered = false) =>
+      project(
+        version,
+        `<comp lib="7" name="${name}" loc="(220,160)">${powered ? '<a name="VccGndPorts" val="true"/>' : ""}</comp>` +
+          wiring,
+      ).replace("<main ", '<lib name="7" desc="#TTL"/><main ');
+    const data = pin("230,190", "A") + pin("250,190", "B");
+    const chain = await open(
+      "nand-chain.circ",
+      chip(
+        "7400",
+        data +
+          wire("270,190", "270,240") +
+          wire("270,240", "290,240") +
+          wire("290,190", "290,240") +
+          wire("290,240", "310,240") +
+          wire("310,190", "310,240") +
+          pin("330,190", "Y", true),
+      ),
+    );
+    await compare(
+      chain,
+      Array.from({ length: 4 }, (_, i) => ({
+        inputs: { A: i & 1, B: i >> 1 },
+        expected: { Y: Number(i === 3) },
+      })),
+    );
+    await close(chain);
+
+    // All four supply combinations, with explicit x rather than zero
+    // when the package is off. No undriven spare input may become a pin.
+    const powered = data + pin("230,130", "VCC") + pin("350,190", "GND");
+    const supply = await open(
+      "powered.circ",
+      chip("7400", powered + pin("270,190", "Y", true), true),
+    );
+    const powerVectors = Array.from({ length: 16 }, (_, i) => ({
+      inputs: { A: i & 1, B: (i >> 1) & 1, VCC: (i >> 2) & 1, GND: i >> 3 },
+    }));
+    const samples = await compare(supply, powerVectors);
+    assert.deepEqual(
+      samples.map((r: any) => r.outputs.Y),
+      Array.from({ length: 16 }, (_, i) =>
+        i < 4 || i >= 8
+          ? { bits: "x", value: null }
+          : { bits: i === 7 ? "0" : "1", value: Number(i !== 7) },
+      ),
+    );
+    await close(supply);
+    const load = await open(
+      "tristate-load.circ",
+      chip(
+        "7400",
+        powered +
+          wire("270,190", "270,260") +
+          wire("270,260", "370,260") +
+          '<comp lib="1" name="NOT Gate" loc="(400,260)"/>' +
+          pin("400,260", "Y", true),
+        true,
+      ),
+    );
+    await compare(load, powerVectors, "compatibility");
+    await close(load);
+    // An unused gate can be omitted only while it has no connected pins.
+    const partial = await open(
+      "ttl-floating.circ",
+      chip("7400", pin("230,190", "A") + pin("270,190", "Y", true)),
+    );
+    await compare(
+      partial,
+      [{ inputs: { A: 0 } }, { inputs: { A: 1 } }],
+      "compatibility",
+    );
+    await close(partial);
+    // 7402 has different output positions across the bundled runtimes.
+    const shifted = await open(
+      "nor-pins.circ",
+      chip("7402", data + pin("270,190", "Y", true)),
+    );
+    await compare(shifted, [{ inputs: { A: 1, B: 1 } }], "compatibility");
+    await close(shifted);
+
     // Acyclic does not imply that the original propagation completes.
     // With 998 inverters even the correct final bit can accompany a failed row.
     for (const count of [32, 998]) {

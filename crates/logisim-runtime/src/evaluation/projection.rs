@@ -8,7 +8,7 @@ use super::{
     hierarchy::{Element, Expanded},
     timing::Timing,
 };
-use logisim_core::{Arithmetic, Circuit, Component, Kind, Point};
+use logisim_core::{Arithmetic, Bit, Circuit, Component, Kind, Point};
 use logisim_sim::combinational::{BoundaryReason, CompiledCircuit, Port, Source};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -152,6 +152,34 @@ pub(super) fn compile(expanded: Expanded<'_>) -> Result<Plan> {
         }
     }
 
+    let mut disabled = BTreeMap::new();
+    for (part, &id) in parts.iter().zip(&ids) {
+        if part.component.kind.is_controlled() {
+            // Direction, width and port count have been checked above.
+            let control = drives.get(&part.ends[2].bits[0]).ok_or("三态使能端悬空")?;
+            let off = if part.component.bus.negate_control {
+                Bit::One
+            } else {
+                Bit::Zero
+            };
+            disabled.insert(id, (*control, off));
+        }
+    }
+    // Disabled outputs may be observed directly, but their effect on a
+    // downstream gate, a child, or a state input must stay with the runtime.
+    if !disabled.is_empty()
+        && parts
+            .iter()
+            .filter(|p| p.component.kind != Kind::Pin)
+            .flat_map(|p| &p.ends)
+            .filter(|e| e.direction == "input")
+            .flat_map(|e| &e.bits)
+            .filter_map(|net| drives.get(net))
+            .any(|source| disabled.contains_key(&source.port.0))
+    {
+        return Err("三态输出接入其他逻辑，需要原版仿真".into());
+    }
+
     let compiled = CompiledCircuit::new(&wiring.circuit);
     let analysis = compiled.analysis();
     if analysis.boundaries.iter().any(|b| {
@@ -209,6 +237,7 @@ pub(super) fn compile(expanded: Expanded<'_>) -> Result<Plan> {
         timing,
         ports: expanded.ports,
         drives,
+        disabled,
         inputs,
         outputs,
     })

@@ -10,22 +10,17 @@ pub(super) type Packages = BTreeMap<String, usize>;
 /// The two runtimes agree on these 12 logic terminals. Optional GND and
 /// VCC occupy the last two indices. Never infer pinout from a number alone.
 pub(super) fn package(ends: &[End], name: &str, class: Option<&str>) -> Option<usize> {
-    let (size, outputs): (usize, &[u32]) = match name {
-        "7400" | "7408" | "7432" | "7486" => (3, &[2, 5, 6, 9]),
-        "7404" => (2, &[1, 3, 5, 6, 8, 10]),
-        _ => return None,
-    };
-    (class?.strip_prefix("com.cburch.logisim.std.ttl.Ttl")? == name
-        && matches!(ends.len(), 12 | 14)
-        && ends.iter().enumerate().all(|(i, e)| {
-            let direction = if outputs.contains(&e.index) {
-                "output"
-            } else {
-                "input"
-            };
-            e.index as usize == i && e.direction.as_deref() == Some(direction) && e.width == Some(1)
-        }))
-    .then_some(size)
+    vibe_logisim_runtime::evaluation::ttl_gate_span(
+        name,
+        class?,
+        ends.iter().map(|e| {
+            (
+                e.index as usize,
+                e.direction.as_deref().unwrap_or_default(),
+                e.width.unwrap_or(0) as usize,
+            )
+        }),
+    )
 }
 
 /// Native bit nets already join wires, splitters and tunnels. Model a part

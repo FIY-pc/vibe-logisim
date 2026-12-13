@@ -5,8 +5,10 @@ mod model;
 mod projection;
 mod timing;
 mod trace;
+mod ttl;
 
 pub use trace::{InputEvent, TraceWatch};
+pub use ttl::ttl_gate_span;
 
 use crate::{Native, Result, xml};
 use logisim_core::{Bit, Circuit, Id, Value};
@@ -22,6 +24,8 @@ struct Plan {
     timing: timing::Timing,
     ports: BTreeMap<String, Vec<Vec<u32>>>,
     drives: BTreeMap<u32, Source>,
+    /// For a terminal three-state driver, the enable source and inactive level.
+    disabled: BTreeMap<Id, (Source, Bit)>,
     inputs: BTreeMap<String, (Id, u8)>,
     outputs: BTreeMap<String, Vec<Option<Source>>>,
 }
@@ -190,16 +194,26 @@ impl Evaluation {
             evaluator
                 .evaluate_cached(|port| inputs.get(&port).copied())
                 .map_err(|_| "不能确定所有驱动值")?;
+            let read = |source: &Source| {
+                evaluator
+                    .value(source.port)
+                    .or_else(|| inputs.get(&source.port).copied())
+                    .map(|value| value.bit(source.bit))
+            };
             let mut outputs = BTreeMap::new();
             for (name, sources) in &plan.outputs {
                 let mut bits = [Bit::Unknown; 32];
                 for (bit, source) in bits.iter_mut().zip(sources) {
                     if let Some(source) = source {
-                        let value = evaluator
-                            .value(source.port)
-                            .or_else(|| inputs.get(&source.port).copied())
-                            .ok_or("缺少输出驱动值")?;
-                        *bit = value.bit(source.bit);
+                        *bit = read(source).ok_or("缺少输出驱动值")?;
+                        // Only the proven inactive control may release an
+                        // output. An undefined data bit is not proof of this.
+                        if *bit == Bit::Unknown
+                            && let Some((control, off)) = plan.disabled.get(&source.port.0)
+                            && read(control) == Some(*off)
+                        {
+                            continue;
+                        }
                         if matches!(bit, Bit::Error | Bit::Unknown) {
                             return Err("驱动值未定义或冲突".into());
                         }

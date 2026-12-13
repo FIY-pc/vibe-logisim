@@ -33,10 +33,19 @@ struct Expansion<'a> {
     result: Expanded<'a>,
 }
 
+impl Expanded<'_> {
+    pub(super) fn position(&self) -> Point {
+        Point::new((self.elements.len() as i32 + 1) * 1024, 0)
+    }
+}
+
 impl Netlist {
     pub fn expand(&self, root: &str) -> Result<Expanded<'_>> {
         let mut expansion = Expansion::default();
         expansion.instantiate(self, root, BTreeMap::new())?;
+        if expansion.result.elements.len() > 8192 {
+            return Err("展开后的元件数超出加速范围".into());
+        }
         Ok(expansion.result)
     }
 }
@@ -58,9 +67,20 @@ impl<'a> Expansion<'a> {
         if self.stack.len() > 32 || self.instances > 1024 || self.parts > 8192 {
             return Err("电路层级或元件数超出加速范围".into());
         }
+        // A package's spare terminals are private only when they share no
+        // bit with another terminal (including probes and other gates).
+        let mut shared = BTreeSet::new();
+        const TTL: &str = "com.cburch.logisim.std.ttl.";
+        if parts.iter().any(|part| part.factory.starts_with(TTL)) {
+            let mut seen = BTreeSet::new();
+            for &bit in parts.iter().flat_map(|p| &p.ends).flat_map(|end| &end.bits) {
+                if !seen.insert(bit) {
+                    shared.insert(bit);
+                }
+            }
+        }
         let mut nets = BTreeMap::new();
         for part in parts {
-            let position = Point::new((self.result.elements.len() as i32 + 1) * 1024, 0);
             self.bits += part.ends.iter().map(|end| end.bits.len()).sum::<usize>();
             if self.bits > 65_536 {
                 return Err("电路位数超出加速范围".into());
@@ -89,6 +109,12 @@ impl<'a> Expansion<'a> {
                 self.instantiate(netlist, child, binding)?;
                 continue;
             }
+            if part.factory.starts_with(TTL) {
+                self.result
+                    .package(part, &ends, &shared, &mut self.next_net)?;
+                continue;
+            }
+            let position = self.result.position();
             let Some(mut component) = part.component(position)? else {
                 continue;
             };

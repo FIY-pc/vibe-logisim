@@ -222,7 +222,12 @@ pub(super) fn check_propagation(
             Kind::Arithmetic(Arithmetic::Shifter) => 3 * width,
             Kind::Arithmetic(Arithmetic::BitAdder) => 12,
             Kind::Arithmetic(_) => width + 4,
-            Kind::Constant | Kind::Power | Kind::Ground | Kind::Gate(_) | Kind::BitExtender => 1,
+            Kind::Constant
+            | Kind::Power
+            | Kind::Ground
+            | Kind::Gate(_)
+            | Kind::BitExtender
+            | Kind::ControlledBuffer => 1,
             _ => return Err("无法核对传播延迟".into()),
         };
         let (mut latest, mut count) = (0, 1usize);
