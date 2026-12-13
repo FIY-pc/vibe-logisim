@@ -343,6 +343,15 @@
 .logic-table tr + tr td {
   border-top: 1px solid var(--border);
 }
+/* A long heading must not push the bit at the centre of its cell off screen. */
+.logic-table .logic-signal-name {
+  display: block;
+  margin-inline: auto;
+  min-width: 0;
+  max-width: min(24ch, 30vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .logic-table .logic-output {
   background: var(--accent-soft);
 }

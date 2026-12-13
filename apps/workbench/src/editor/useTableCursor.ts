@@ -1,35 +1,45 @@
-import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+} from "react";
 import type { LogicDraft } from "../generated/LogicDraft";
 
 const pageSize = 16;
 
 /** Keep a single tab stop for the editable cells. Arrows and page keys
- * follow the selected column across page changes. The page buttons keep
- * focus themselves, so a repeated press there remains predictable. */
+ * follow the selected column across page changes. */
 export function useTableCursor({ inputs, outputs }: LogicDraft) {
   const rows = 2 ** Math.min(inputs.length, 10);
   const count = outputs.length;
   const [cursor, setCursor] = useState({ row: 0, column: 0 });
   const active = useRef<HTMLButtonElement>(null);
-  const pending = useRef(false);
+  const frame = useRef<HTMLDivElement>(null);
+  const pending = useRef<"cell" | HTMLButtonElement | null>(null);
   const row = Math.min(rows - 1, cursor.row);
   const column = Math.max(0, Math.min(count - 1, cursor.column));
   const first = row - (row % pageSize);
   const last = Math.min(first + pageSize, rows);
 
   function go(r: number, c: number) {
-    pending.current = true;
+    pending.current = "cell";
     setCursor({
       row: Math.max(0, Math.min(rows - 1, r)),
       column: Math.max(0, Math.min(count - 1, c)),
     });
   }
   useLayoutEffect(() => {
-    if (!pending.current) return;
-    pending.current = false;
-    active.current?.focus({ preventScroll: true });
-    active.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    const target = pending.current;
+    pending.current = null;
+    if (!target) return;
+    // Allow another keyboard activation on a repeatable action. Pointer
+    // clicks and controls that became disabled return to the shown cell.
+    if (target !== "cell" && target.isConnected && !target.disabled) return;
+    const element = active.current ?? frame.current;
+    element?.focus({ preventScroll: true });
+    element?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [cursor]);
 
   function navigate(event: KeyboardEvent, r: number, c: number) {
@@ -75,8 +85,11 @@ export function useTableCursor({ inputs, outputs }: LogicDraft) {
     go,
     restore: () => go(row, column),
     navigate,
-    page(delta: number) {
-      setCursor({ row: first + delta * pageSize, column });
+    frame,
+    afterAction(event: MouseEvent<HTMLButtonElement>, pages = 0) {
+      if (pages && frame.current) frame.current.scrollTop = 0;
+      go(pages ? first + pages * pageSize : row, column);
+      if (event.detail === 0) pending.current = event.currentTarget;
     },
     cell(r: number, c: number) {
       const current = row === r && c === column;

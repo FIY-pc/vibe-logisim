@@ -124,6 +124,38 @@ export async function verifyLogic(
   await key("Control+Home");
   assert.equal(await focus(), "S 在 00000 时为 0");
   await visibleCell(page);
+  await button("下一页真值").click();
+  assert.equal(
+    await focus(),
+    "S 在 10000 时为 0",
+    "The visible page cursor must receive the next arrow key",
+  );
+  await key("ArrowRight");
+  await key("x");
+  assert.equal(await focus(), "C 在 10000 时为 x");
+  await button("将 x 全填 0").click();
+  assert.equal(await focus(), "C 在 10000 时为 0");
+  await button("撤销表格修改").click();
+  assert.equal(await focus(), "C 在 10000 时为 x");
+  await button("重做表格修改").click();
+  assert.equal(await focus(), "C 在 10000 时为 0");
+  await button("上一页真值").focus();
+  await key("Enter");
+  assert.equal(await focus(), "C 在 00000 时为 0");
+  await inputs.fill("A B C D E F G H I J");
+  const name = "Very" + "Long".repeat(48);
+  await outputs.fill("S " + name);
+  await key("Control+Enter");
+  await key("Control+End");
+  await key("1");
+  assert.equal(await focus(), name + " 在 1111111111 时为 1");
+  await visibleCell(page);
+  const previous = button("上一页真值");
+  await previous.focus();
+  await key("Enter");
+  assert.equal(await focus(), "上一页真值");
+  await key("Enter");
+  assert.equal(await focus(), "上一页真值");
   await key("Escape");
   await page.getByRole("dialog").waitFor({ state: "hidden" });
   assert.equal((await read()).revision, start.revision);

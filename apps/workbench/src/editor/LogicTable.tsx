@@ -1,7 +1,6 @@
 import { isComposing } from "../shared/shortcuts";
-import { useRef } from "react";
 import type { useTableCursor } from "./useTableCursor";
-import { tip } from "../shared/Tooltips";
+import { fullText, tip } from "../shared/Tooltips";
 import { Button, IconButton } from "../design/ui";
 import { ChevronLeft, ChevronRight, Undo2, Redo2 } from "lucide-react";
 import type { LogicDraft } from "../generated/LogicDraft";
@@ -33,11 +32,6 @@ export function LogicTable({
 }) {
   const { inputs, outputs } = draft;
   const { rows, first, last } = cursor;
-  const frame = useRef<HTMLDivElement>(null);
-  function page(delta: number) {
-    cursor.page(delta);
-    if (frame.current) frame.current.scrollTop = 0;
-  }
   const { total, free, specified } = coverage(draft);
   if (inputs.length > 10 || outputs.length > 8)
     return <p role="alert">支持至多 10 个输入和 8 个输出。</p>;
@@ -59,14 +53,20 @@ export function LogicTable({
             <IconButton
               aria-label="撤销表格修改"
               disabled={!undo}
-              onClick={undo}
+              onClick={(event) => {
+                undo?.();
+                cursor.afterAction(event);
+              }}
             >
               <Undo2 />
             </IconButton>
             <IconButton
               aria-label="重做表格修改"
               disabled={!redo}
-              onClick={redo}
+              onClick={(event) => {
+                redo?.();
+                cursor.afterAction(event);
+              }}
             >
               <Redo2 />
             </IconButton>
@@ -74,14 +74,15 @@ export function LogicTable({
               <Button
                 variant="soft"
                 disabled={!free}
-                onClick={() =>
+                onClick={(event) => {
                   onChange(
                     outputs.map((out) => [
                       out.name,
                       out.column!.replace(/x/gi, "0"),
                     ]),
-                  )
-                }
+                  );
+                  cursor.afterAction(event);
+                }}
               >
                 将 x 全填 0
               </Button>
@@ -96,7 +97,7 @@ export function LogicTable({
               <IconButton
                 aria-label="上一页真值"
                 disabled={first === 0}
-                onClick={() => page(-1)}
+                onClick={(event) => cursor.afterAction(event, -1)}
               >
                 <ChevronLeft />
               </IconButton>
@@ -106,7 +107,7 @@ export function LogicTable({
               <IconButton
                 aria-label="下一页真值"
                 disabled={last === rows}
-                onClick={() => page(1)}
+                onClick={(event) => cursor.afterAction(event, 1)}
               >
                 <ChevronRight />
               </IconButton>
@@ -125,7 +126,7 @@ export function LogicTable({
         )}
       </div>
       <div
-        ref={frame}
+        ref={cursor.frame}
         className="logic-table-scroll"
         tabIndex={onChange ? undefined : 0}
         role="region"
@@ -147,10 +148,12 @@ export function LogicTable({
                       {...tip("定位到 " + label + " 第一行，可粘贴整列")}
                       onClick={() => cursor.go(0, i - inputs.length)}
                     >
-                      {label}
+                      <span className="logic-signal-name">{label}</span>
                     </Button>
                   ) : (
-                    label
+                    <span className="logic-signal-name" {...fullText(label)}>
+                      {label}
+                    </span>
                   )}
                 </th>
               ))}
