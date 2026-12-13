@@ -6,12 +6,12 @@ use std::{io, time::Duration};
 use tauri::ipc::Channel;
 use tokio::{
     io::AsyncReadExt,
-    time::{sleep, timeout},
+    time::{sleep_until, timeout},
 };
 use uuid::Uuid;
 use vibe_workbench_host::{
     Host,
-    external::{Applied, Call, Review, Status, Ticket, View},
+    external::{Applied, Call, INVITATION_EXPIRED, Review, Status, Ticket, View},
 };
 
 pub fn adapter_mode() {
@@ -54,10 +54,14 @@ async fn session(
     listener: Listener,
     channel: Channel<Status>,
 ) {
-    let Ticket { id, mut updates } = ticket;
+    let Ticket {
+        id,
+        mut updates,
+        deadline,
+    } = ticket;
     let service = serve(&host, id, invitation, listener);
     tokio::pin!(service);
-    let expires = sleep(Duration::from_secs(300));
+    let expires = sleep_until(deadline);
     tokio::pin!(expires);
     let mut approved = false;
     let reason = loop {
@@ -70,7 +74,7 @@ async fn session(
                 approved = matches!(status, Status::Connected { .. });
                 if channel.send(status).is_err() { break "工作台已关闭"; }
             }
-            _ = &mut expires, if !approved => break "连接请求已过期，请重新连接。",
+            _ = &mut expires, if !approved => break INVITATION_EXPIRED,
             _ = &mut service => break "客户端已断开",
         }
     };

@@ -7,11 +7,12 @@ use rmcp::{
     model::{CallToolResult, ContentBlock, InitializeRequestParams, InitializeResult},
     service::RequestContext,
     tool, tool_handler, tool_router,
-    transport::async_rw::AsyncRwTransport,
+    transport::{IntoTransport, async_rw::AsyncRwTransport},
 };
-use std::{io, time::Duration};
+use std::{io, sync::Arc, time::Duration};
 use tokio::{
-    sync::{Mutex, OnceCell},
+    io::AsyncReadExt,
+    sync::{Notify, OnceCell, mpsc, oneshot},
     time::timeout,
 };
 use uuid::Uuid;
@@ -19,7 +20,44 @@ use vibe_workbench_host::external::{Call, Connections, Inspect, Propose, Signals
 
 struct Adapter {
     invitation: Uuid,
-    pipe: OnceCell<Mutex<Option<Client>>>,
+    pipe: OnceCell<mpsc::Sender<Job>>,
+    lost: Arc<Notify>,
+}
+
+struct Job {
+    call: Call,
+    reply: oneshot::Sender<Reply>,
+}
+
+// Only this task reads the desktop stream. Observe EOF even while the
+// client is idle, including during approval and between MCP requests.
+async fn drive(mut pipe: Client, mut jobs: mpsc::Receiver<Job>) {
+    loop {
+        let Some(Job { call, mut reply }) = (tokio::select! {
+            biased;
+            _ = pipe.read_u8() => break,
+            job = jobs.recv() => job,
+        }) else {
+            break;
+        };
+        // A queued cancellation is harmless. Once bytes could have been
+        // written, close the pipe to avoid shifting replies between calls.
+        if reply.is_closed() {
+            continue;
+        }
+        let result = tokio::select! {
+            biased;
+            _ = reply.closed() => break,
+            result = async {
+                ipc::send(&mut pipe, &call).await?;
+                ipc::receive::<Reply>(&mut pipe, 128 * 1024).await
+            } => result,
+        };
+        let Ok(value) = result else { break };
+        if reply.send(value).is_err() {
+            break;
+        }
+    }
 }
 
 async fn pair(invitation: Uuid, client: &str) -> io::Result<Client> {
@@ -128,11 +166,17 @@ impl Adapter {
 impl Adapter {
     // Clients using per-request metadata omit initialize. Pair on their
     // first tool call. A lost or cancelled stream is never reconnected.
-    async fn connect(&self, client: &str) -> io::Result<&Mutex<Option<Client>>> {
+    async fn connect(&self, client: &str) -> io::Result<&mpsc::Sender<Job>> {
         self.pipe
             .get_or_try_init(|| async {
                 let pipe = timeout(Duration::from_secs(4), pair(self.invitation, client)).await??;
-                Ok(Mutex::new(Some(pipe)))
+                let (sender, jobs) = mpsc::channel(8);
+                let lost = self.lost.clone();
+                tokio::spawn(async move {
+                    drive(pipe, jobs).await;
+                    lost.notify_one();
+                });
+                Ok(sender)
             })
             .await
     }
@@ -156,25 +200,42 @@ impl Adapter {
         let Ok(pipe) = self.connect(&client).await else {
             return error(LOST);
         };
-        let mut slot = pipe.lock().await;
-        // Dropping a cancelled request also drops this stream. A later call
-        // must never consume a previous reply.
-        let Some(mut pipe) = slot.take() else {
-            return error(LOST);
-        };
-        let response = async {
-            ipc::send(&mut pipe, &call).await?;
-            ipc::receive::<Reply>(&mut pipe, 128 * 1024).await
+        let (reply, response) = oneshot::channel();
+        match pipe.try_send(Job { call, reply }) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                return error("请求过多，请等待当前请求完成后重试。");
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => return error(LOST),
         }
-        .await;
-        let Ok(result) = response else {
+        let Ok(result) = response.await else {
             return error(LOST);
         };
-        *slot = Some(pipe);
         match result {
             Ok(value) => CallToolResult::structured(value),
             Err(message) => error(&message),
         }
+    }
+}
+
+async fn serve<T, E, A>(invitation: Uuid, transport: T) -> Result<(), ()>
+where
+    T: IntoTransport<RoleServer, E, A>,
+    E: std::error::Error + Send + Sync + 'static,
+{
+    let lost = Arc::new(Notify::new());
+    let server = Adapter {
+        invitation,
+        pipe: OnceCell::new(),
+        lost: lost.clone(),
+    };
+    tokio::select! {
+        _ = lost.notified() => Ok(()),
+        result = async {
+            let service = server.serve(transport).await.map_err(|_| ())?;
+            service.waiting().await.map_err(|_| ())?;
+            Ok(())
+        } => result,
     }
 }
 
@@ -192,15 +253,9 @@ pub(super) fn run() -> Result<(), ()> {
         .build()
         .map_err(|_| ())?;
     let result = runtime.block_on(async {
-        let server = Adapter {
-            invitation,
-            pipe: OnceCell::new(),
-        };
         let (reader, writer) = rmcp::transport::stdio();
         let stdio = AsyncRwTransport::new_server(reader, writer).with_max_line_length(128 * 1024);
-        let service = server.serve(stdio).await.map_err(|_| ())?;
-        service.waiting().await.map_err(|_| ())?;
-        Ok(())
+        serve(invitation, stdio).await
     });
     // A terminal may leave its stdin open after a failed initialization.
     runtime.shutdown_background();
@@ -232,19 +287,7 @@ mod tests {
         let listener = ipc::Listener::bind(invitation).unwrap();
         let (client, server) = tokio::io::duplex(65536);
         let mut client = BufReader::new(client);
-        let service = tokio::spawn(async move {
-            let adapter = Adapter {
-                invitation,
-                pipe: OnceCell::new(),
-            };
-            adapter
-                .serve(server)
-                .await
-                .unwrap()
-                .waiting()
-                .await
-                .unwrap();
-        });
+        let service = tokio::spawn(serve(invitation, server));
         let who = json!({"name":"reader","version":"1"});
         let mut args = json!({"name":"inspect_circuit","arguments":{}});
         if inline {
@@ -318,8 +361,11 @@ mod tests {
             request(&mut client, cancel(5)).await;
             assert!(desktop.read_u8().await.is_err());
         }
+        // A disconnected window (or cancelled active exchange) must
+        // terminate the adapter without waiting for the client's stdin.
+        drop(desktop);
+        service.await.unwrap().unwrap();
         drop(client);
-        service.await.unwrap();
     }
 
     #[tokio::test]
@@ -330,7 +376,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn per_request_metadata_pairs_on_first_call() {
+    async fn inline_client_pairs_on_first_call_and_stops_on_idle_disconnect() {
         timeout(Duration::from_secs(5), scenario(true))
             .await
             .unwrap();

@@ -17,7 +17,10 @@ use std::{
     path::PathBuf,
     sync::{Mutex, MutexGuard},
 };
-use tokio::sync::watch;
+use tokio::{
+    sync::watch,
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 pub use vectors::{Vector, Vectors};
 use vibe_circuit_document::{Document, RevisionIdentity, Workspace};
@@ -25,6 +28,7 @@ use vibe_logisim_runtime::revision_dependencies;
 
 type Result<T> = std::result::Result<T, &'static str>;
 type Dependencies = BTreeMap<PathBuf, String>;
+pub const INVITATION_EXPIRED: &str = "连接请求已过期，请重新连接。";
 const CLOSED: &str = "连接已关闭，请从工作台重新连接。";
 const CHANGED: &str = "文件、工程或依赖已改变，连接已关闭。";
 const STALE: &str = "电路或视图已改变，请重新调用 inspect_circuit。";
@@ -75,6 +79,7 @@ pub enum Status {
 pub struct Ticket {
     pub id: Uuid,
     pub updates: watch::Receiver<Status>,
+    pub deadline: Instant,
 }
 
 struct Session {
@@ -85,6 +90,7 @@ struct Session {
     snapshot: Uuid,
     source: RevisionIdentity,
     status: watch::Sender<Status>,
+    deadline: Instant,
     auto_save: bool,
     suggestions: Suggestions,
 }
@@ -237,7 +243,9 @@ impl Host {
             .map_err(|_| CHANGED)??;
         let id = Uuid::new_v4();
         let (status, updates) = watch::channel(Status::Waiting);
+        let deadline = Instant::now() + Duration::from_secs(300);
         let session = Session {
+            deadline,
             id,
             document,
             dependencies,
@@ -251,7 +259,11 @@ impl Host {
         if let Some(previous) = self.external.lock().replace(session) {
             previous.close(CLOSED);
         }
-        Ok(Ticket { id, updates })
+        Ok(Ticket {
+            id,
+            updates,
+            deadline,
+        })
     }
 
     /// A name from the client is just a display hint. Only a window action
@@ -272,6 +284,10 @@ impl Host {
         } else {
             name
         };
+        if Instant::now() >= session.deadline {
+            slot.take().unwrap().close(INVITATION_EXPIRED);
+            return Err(INVITATION_EXPIRED);
+        }
         session.status.send_replace(Status::Pending { client });
         Ok(())
     }
@@ -296,6 +312,12 @@ impl Host {
         };
         if view.sequence >= session.view.sequence {
             session.update_view(view);
+        }
+        // Validation may wait for disk or for an edit. Enforce the same
+        // deadline here even if the UI timer has not fired yet.
+        if Instant::now() >= session.deadline {
+            slot.take().unwrap().close(INVITATION_EXPIRED);
+            return Err(INVITATION_EXPIRED);
         }
         session.status.send_replace(Status::Connected {
             client,

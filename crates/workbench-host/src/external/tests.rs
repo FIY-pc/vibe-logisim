@@ -788,3 +788,39 @@ async fn a_human_edit_and_acceptance_of_the_same_revision_cannot_both_commit() {
     assert_eq!(fs::read_to_string(&path).unwrap(), PAIR);
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn unapproved_invitation_expires_even_if_the_desktop_timer_is_late() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host(dir.path(), "state");
+    host.dispatch(DocumentRequest::New {
+        name: "draft".into(),
+    })
+    .await
+    .unwrap();
+    for paired in [false, true] {
+        let ticket = host.external_open(view(&host, 0).await).await.unwrap();
+        if paired {
+            host.external_request(ticket.id, "reader").unwrap();
+        }
+        {
+            let mut slot = host.external.lock();
+            let session = slot.as_mut().unwrap();
+            assert_eq!(ticket.deadline, session.deadline);
+            session.deadline = Instant::now();
+        }
+        let result = if paired {
+            host.external_approve(ticket.id, view(&host, 1).await).await
+        } else {
+            host.external_request(ticket.id, "reader")
+        };
+        assert_eq!(result, Err(INVITATION_EXPIRED));
+        assert!(matches!(
+            *ticket.updates.borrow(),
+            Status::Closed {
+                reason: INVITATION_EXPIRED
+            }
+        ));
+        assert_eq!(host.external_call(ticket.id, inspect()).await, Err(CLOSED));
+    }
+}
