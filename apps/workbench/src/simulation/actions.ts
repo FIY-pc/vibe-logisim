@@ -554,15 +554,25 @@ export function createSimulationActions(stores: Stores) {
   const onEvent = (event: SimulationEvent) => {
     const current = state();
     if (event.kind === "run") {
-      const mine = starting !== null;
-      starting = null;
       const { run } = current;
       if (
         run &&
         run.documentId === event.run.documentId &&
         run.startedAt === event.run.startedAt
-      )
+      ) {
+        // Save As follows the same running source. Keep its live inputs,
+        // pending commands, trace, and the current instance on screen.
+        if (
+          run.documentName !== event.run.documentName ||
+          run.documentPath !== event.run.documentPath
+        ) {
+          if (adopting === run) adopting = event.run;
+          patch({ run: event.run });
+        }
         return;
+      }
+      const mine = starting !== null;
+      starting = null;
       adopting = mine ? null : event.run;
       patch({
         run: event.run,

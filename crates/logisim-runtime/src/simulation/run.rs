@@ -224,6 +224,7 @@ impl Latest {
 }
 
 struct State {
+    info: RunInfo,
     waiting: VecDeque<Waiter>,
     last_ack_at: Instant,
     last_frame_at: Instant,
@@ -233,7 +234,6 @@ struct State {
 }
 
 pub(crate) struct Run {
-    pub info: RunInfo,
     circuits: Vec<Circuit>,
     deadlines: Deadlines,
     state: Mutex<State>,
@@ -261,10 +261,10 @@ impl Run {
         let (exit, exited) = watch::channel(false);
         let now = Instant::now();
         let run = Arc::new(Self {
-            info,
             circuits,
             deadlines,
             state: Mutex::new(State {
+                info,
                 waiting: VecDeque::new(),
                 last_ack_at: now,
                 last_frame_at: now,
@@ -292,6 +292,29 @@ impl Run {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    pub(crate) fn info(&self) -> RunInfo {
+        self.lock().info.clone()
+    }
+
+    /// A save or move can change the document's location without
+    /// changing any of the running circuitry. Publish just the new
+    /// identity, leaving the frame, inputs and trace in place.
+    pub(crate) fn relocate(&self, doc: &vibe_circuit_document::Document) {
+        let mut state = self.lock();
+        if self.ended.get().is_some()
+            || (state.info.document_name == doc.name() && state.info.document_path == doc.path)
+        {
+            return;
+        }
+        doc.name().clone_into(&mut state.info.document_name);
+        state.info.document_path.clone_from(&doc.path);
+        if state.announced {
+            let _ = self.events.send(Arc::new(SimulationEvent::Run {
+                run: state.info.clone(),
+            }));
+        }
+    }
+
     pub(crate) fn ended(&self) -> Option<&Ended> {
         self.ended.get()
     }
@@ -309,10 +332,11 @@ impl Run {
         detail: Option<String>,
     ) -> bool {
         let detail = detail.or_else(|| cause.as_ref().and_then(|c| c.detail().map(str::to_owned)));
+        let info = self.info();
         let ended = Ended {
             info: EndedInfo {
-                document_id: self.info.document_id.clone(),
-                root_circuit: self.info.root_circuit.clone(),
+                document_id: info.document_id,
+                root_circuit: info.root_circuit,
                 reason_code: reason,
                 message: reason.message().map(str::to_owned),
                 at: now_ms(),
@@ -425,7 +449,7 @@ impl Run {
         let clock = state.latest.clock.as_ref()?;
         Some([
             Arc::new(SimulationEvent::Run {
-                run: self.info.clone(),
+                run: state.info.clone(),
             }),
             Arc::new(SimulationEvent::Frame(Box::new(state.latest.whole(clock)))),
         ])

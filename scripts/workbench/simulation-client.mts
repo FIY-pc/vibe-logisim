@@ -69,6 +69,7 @@ export function simulationClient(command: Transport, stream: Stream) {
       if (event.kind === "run") {
         if (!sameRun(mirror.run, event.run))
           Object.assign(mirror, clear(), { run: event.run, ended: null });
+        else mirror.run = event.run;
       } else if (event.kind === "ended")
         Object.assign(mirror, clear(), { run: null, ended: event.ended });
       else if (mirror.run) {

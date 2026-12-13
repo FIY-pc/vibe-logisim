@@ -626,7 +626,13 @@ impl Document {
     /// This revision, for the native side: bytes, ids and the difference to a
     /// later revision without either file being written.
     pub fn snapshot(&self) -> crate::Revision {
-        crate::Revision::new(&self.id, &self.name, self.path.as_deref(), &self.source)
+        crate::Revision::new(
+            self.instance,
+            &self.id,
+            &self.name,
+            self.path.as_deref(),
+            &self.source,
+        )
     }
     /// The content digest: the revision name the window and the AI use.
     pub fn revision(&self) -> String {

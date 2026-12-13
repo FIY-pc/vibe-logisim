@@ -25,7 +25,9 @@ use tokio::{
     process::{Child, ChildStdin, ChildStdout},
     sync::broadcast,
 };
-use vibe_circuit_document::{Document, DocumentView, Revision, RevisionIdentity, digest};
+use vibe_circuit_document::{
+    Document, DocumentView, Revision, RevisionIdentity, Workspace, digest,
+};
 use xmltree::Element;
 
 /// The deepest subcircuit path an instance may have.
@@ -80,13 +82,14 @@ async fn fingerprint(revision: &Revision) -> Option<Dependencies> {
 struct Current {
     // Only a stable source and library set can identify the values seen
     // by another request. A failed fingerprint never interrupts the run.
-    source: Option<(RevisionIdentity, Dependencies)>,
+    source: Option<(RevisionIdentity, Option<Dependencies>)>,
     run: Option<Arc<Run>>,
     last_ended: Option<EndedInfo>,
 }
 
 struct Shared {
     launcher: Launcher,
+    workspace: Option<Arc<tokio::sync::Mutex<Workspace>>>,
     spawner: Spawner,
     deadlines: Deadlines,
     /// Held by starts only: one process starts at a time.
@@ -196,7 +199,7 @@ fn view_line(run: &Run, instance_path: &[String]) -> Result<String, SimError> {
     }
     let circuits = run.circuits();
     let definition = |name: &str| circuits.iter().find(|circuit| circuit.name == name);
-    let mut circuit = definition(&run.info.root_circuit).ok_or(Code::UnknownCircuit)?;
+    let mut circuit = definition(&run.info().root_circuit).ok_or(Code::UnknownCircuit)?;
     let mut instances = Vec::with_capacity(instance_path.len());
     for id in instance_path {
         let instance = circuit
@@ -220,12 +223,32 @@ pub struct SimulationRegistry(Arc<Shared>);
 
 impl SimulationRegistry {
     pub fn new(launcher: Launcher) -> Self {
-        Self::with(launcher, Spawner::Java, Deadlines::default())
+        Self::with(launcher, Spawner::Java, Deadlines::default(), None)
     }
 
-    fn with(launcher: Launcher, spawner: Spawner, deadlines: Deadlines) -> Self {
+    /// Validate the opening instance again before announcing a first
+    /// frame. No workspace lock is held during runtime startup.
+    pub fn for_workspace(
+        launcher: Launcher,
+        workspace: Arc<tokio::sync::Mutex<Workspace>>,
+    ) -> Self {
+        Self::with(
+            launcher,
+            Spawner::Java,
+            Deadlines::default(),
+            Some(workspace),
+        )
+    }
+
+    fn with(
+        launcher: Launcher,
+        spawner: Spawner,
+        deadlines: Deadlines,
+        workspace: Option<Arc<tokio::sync::Mutex<Workspace>>>,
+    ) -> Self {
         Self(Arc::new(Shared {
             launcher,
+            workspace,
             spawner,
             deadlines,
             starts: tokio::sync::Mutex::new(()),
@@ -236,13 +259,32 @@ impl SimulationRegistry {
     }
 
     /// The run, unless it ended.
+    async fn source_guard(
+        &self,
+        revision: &Revision,
+        path: &Option<PathBuf>,
+    ) -> Result<Option<tokio::sync::MutexGuard<'_, Workspace>>, SimError> {
+        let Some(workspace) = &self.0.workspace else {
+            return Ok(None);
+        };
+        let guard = workspace.lock().await;
+        let matches = guard
+            .get(revision.document())
+            .is_ok_and(|doc| &doc.path == path && revision.is_current(doc));
+        if !matches {
+            return Err(SimError::new(Code::SessionEnded)
+                .with_message("启动仿真时文件已改变，请在当前电路重新启动。"));
+        }
+        Ok(Some(guard))
+    }
+
     fn current(&self) -> Option<Arc<Run>> {
         let current = self.0.lock().run.clone();
         current.filter(|run| run.ended().is_none())
     }
 
     pub fn run(&self) -> Option<RunInfo> {
-        self.current().map(|run| run.info.clone())
+        self.current().map(|run| run.info())
     }
 
     /// Starts a run of `circuit` of the document, its clock at `frequency`
@@ -257,8 +299,7 @@ impl SimulationRegistry {
         Ok(self
             .start_run(document, circuit, frequency, false)
             .await?
-            .info
-            .clone())
+            .info())
     }
 
     /// Apply an entire binary assignment to the root of this revision.
@@ -301,7 +342,7 @@ impl SimulationRegistry {
         let run = self.start_run(document, circuit, frequency, true).await?;
         // A concurrent replacement can end this handle but cannot redirect it.
         let sequence = run.send(line).await?;
-        Ok((run.info.started_at, sequence))
+        Ok((run.info().started_at, sequence))
     }
 
     async fn start_run(
@@ -337,7 +378,7 @@ impl SimulationRegistry {
         let current = self.0.lock().run.clone();
         if let Some(current) = current {
             if reuse {
-                let info = &current.info;
+                let info = current.info();
                 if info.document_id != view.id
                     || info.revision != view.revision
                     || info.document_path != view.path
@@ -349,6 +390,7 @@ impl SimulationRegistry {
                 // Do not send a replay to a stale JVM, or stop the
                 // simulation the user may still want to inspect.
                 let dependencies = fingerprint(&revision).await;
+                let _source = self.source_guard(&revision, &view.path).await?;
                 let active = self.0.lock();
                 if !active
                     .run
@@ -356,8 +398,8 @@ impl SimulationRegistry {
                     .is_some_and(|run| Arc::ptr_eq(run, &current))
                     || !active.source.as_ref().is_some_and(|(source, loaded)| {
                         revision.has_identity(source)
-                            && loaded.complete()
-                            && Some(loaded) == dependencies.as_ref()
+                            && loaded.as_ref().is_some_and(|deps| deps.complete())
+                            && loaded == &dependencies
                     })
                 {
                     return Err(SimError::new(Code::InputNotOperable).with_message(
@@ -366,6 +408,7 @@ impl SimulationRegistry {
                 }
                 return Ok(current);
             }
+            let _source = self.source_guard(&revision, &view.path).await?;
             current.end(EndReason::Replaced, None, None);
         }
         let before = fingerprint(&revision).await;
@@ -373,7 +416,7 @@ impl SimulationRegistry {
         let info = RunInfo {
             document_id: view.id,
             document_name: view.name,
-            document_path: view.path,
+            document_path: view.path.clone(),
             revision: view.revision,
             root_circuit: circuit.into(),
             runtime: kind,
@@ -400,13 +443,12 @@ impl SimulationRegistry {
             return Err(Code::StartTimeout.into());
         }
         let after = fingerprint(&revision).await;
-        let source = before
-            .filter(|deps| Some(deps) == after.as_ref())
-            .map(|deps| (revision.identity(), deps));
+        let loaded = before.filter(|deps| Some(deps) == after.as_ref());
         {
+            let _source = self.source_guard(&revision, &view.path).await?;
             let mut current = self.0.lock();
             if run.announce() {
-                current.source = source;
+                current.source = Some((revision.identity(), loaded));
                 current.run = Some(run.clone());
                 return Ok(run);
             }
@@ -492,17 +534,39 @@ impl SimulationRegistry {
             .is_some_and(|run| run.end(reason, None, None))
     }
 
-    /// Ends the run when its document closed (`revision_of` gives None for its
-    /// id) or moved to another revision. Call after every revision change and
-    /// after a start, since a start can finish after the document changed.
+    /// For detached documents with revision-only tracking. A desktop
+    /// workspace uses `reconcile_workspace` to also follow file identity.
     pub fn reconcile(&self, revision_of: impl FnOnce(&str) -> Option<String>) -> bool {
         let Some(run) = self.current() else {
             return false;
         };
-        let reason = match revision_of(&run.info.document_id) {
+        let info = run.info();
+        let reason = match revision_of(&info.document_id) {
             None => EndReason::DocumentClosed,
-            Some(revision) if revision != run.info.revision => EndReason::RevisionChanged,
+            Some(revision) if revision != info.revision => EndReason::RevisionChanged,
             Some(_) => return false,
+        };
+        run.end(reason, None, None)
+    }
+
+    /// Only the same open source can retain a running circuit across
+    /// Save As. Reopening or undoing back to the same bytes is distinct.
+    pub fn reconcile_workspace(&self, workspace: &Workspace) -> bool {
+        let (run, reason) = {
+            let current = self.0.lock();
+            let (Some(run), Some((source, _))) = (&current.run, &current.source) else {
+                return false;
+            };
+            let info = run.info();
+            let reason = match workspace.get(&info.document_id).ok() {
+                None => EndReason::DocumentClosed,
+                Some(doc) if !source.matches(doc) => EndReason::RevisionChanged,
+                Some(doc) => {
+                    run.relocate(doc);
+                    return false;
+                }
+            };
+            (run.clone(), reason)
         };
         run.end(reason, None, None)
     }
@@ -511,7 +575,7 @@ impl SimulationRegistry {
     pub fn frame(&self) -> Option<(RunInfo, Frame, TraceDelta)> {
         let run = self.current()?;
         let (frame, trace) = run.record()?;
-        Some((run.info.clone(), frame, trace))
+        Some((run.info(), frame, trace))
     }
 
     /// Read only a page of signals, never the waveform or memory. A run
@@ -524,22 +588,23 @@ impl SimulationRegistry {
         offset: usize,
         limit: usize,
     ) -> Option<(RunInfo, Frame, usize)> {
-        let run = {
+        let (run, info) = {
             let current = self.0.lock();
             let (source, deps) = current.source.as_ref()?;
             let run = current.run.as_ref()?;
+            let info = run.info();
             if !source.matches(doc)
-                || deps != dependencies
-                || run.info.document_id != doc.id
-                || run.info.document_path != doc.path
-                || run.info.revision != doc.revision()
+                || deps.as_ref() != Some(dependencies)
+                || info.document_id != doc.id
+                || info.document_path != doc.path
+                || info.revision != doc.revision()
             {
                 return None;
             }
-            run.clone()
+            (run.clone(), info)
         };
         let (frame, total) = run.signal_page(ids, offset, limit)?;
-        Some((run.info.clone(), frame, total))
+        Some((info, frame, total))
     }
 
     /// The run's events: its whole state first, then every frame and its end.
@@ -772,7 +837,7 @@ mod tests {
             )
             .unwrap();
             Self {
-                registry: SimulationRegistry::with(launcher, spawner, deadlines),
+                registry: SimulationRegistry::with(launcher, spawner, deadlines, None),
                 spawned,
                 document,
                 _dir: dir,
@@ -838,6 +903,83 @@ mod tests {
 
     async fn refused(start: JoinHandle<Result<RunInfo, SimError>>) -> SimError {
         timeout(WAIT, start).await.unwrap().unwrap().unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn late_first_frame_cannot_attach_to_a_reopened_or_round_tripped_file() {
+        for close in [true, false] {
+            let mut h = Harness::new(Deadlines::default());
+            let path = h.document.path.clone().unwrap();
+            std::fs::write(&path, CIRCUIT).unwrap();
+            let mut documents = Workspace::default();
+            let opened = documents.open(&path).unwrap();
+            h.document = documents.get(&opened.id).unwrap().clone();
+            let workspace = Arc::new(tokio::sync::Mutex::new(documents));
+            Arc::get_mut(&mut h.registry.0).unwrap().workspace = Some(workspace.clone());
+            let events = h.registry.subscribe();
+            let pending = h.start("main", None);
+            let mut spawned = h.spawned().await;
+            {
+                let mut w = workspace.try_lock().unwrap();
+                if close {
+                    w.close(&opened.id, false).unwrap();
+                    w.open(&path).unwrap();
+                } else {
+                    w.save(
+                        &opened.id,
+                        &opened.revision,
+                        Some(&path.with_file_name("copy.circ")),
+                    )
+                    .unwrap();
+                    let old = std::fs::read(&path).unwrap();
+                    w.save_checked(
+                        &opened.id,
+                        &opened.revision,
+                        Some(&path),
+                        Some(&digest(&old)),
+                    )
+                    .unwrap();
+                }
+                let doc = w.get(&opened.id).unwrap();
+                assert_eq!(doc.path, opened.path);
+                assert_eq!(doc.revision(), opened.revision);
+                assert_ne!(doc.instance(), h.document.instance());
+                assert_eq!(h.document.revision_identity().matches(doc), !close);
+            }
+            assert!(spawned.fake.line(&frame_line(true, 1)).await);
+            assert_eq!(refused(pending).await.code, Code::SessionEnded);
+            timeout(WAIT, &mut spawned.fake.killed)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(h.registry.run().is_none());
+            assert!(events.events.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn relocation_updates_subscribers_without_restarting_or_losing_a_frame() {
+        let mut h = Harness::new(Deadlines::default());
+        let _process = h.started("main").await;
+        let mut events = h.registry.subscribe();
+        let original = started(&next(&mut events).await).clone();
+        let first = frame(&next(&mut events).await).clone();
+        let path = h.document.path.clone().unwrap();
+        let copy = path.with_file_name("copy.circ");
+        h.document.save(&original.revision, Some(&copy)).unwrap();
+        let mut workspace = Workspace::default();
+        workspace.insert(h.document.clone()).unwrap();
+        assert!(!h.registry.reconcile_workspace(&workspace));
+        let moved = started(&next(&mut events).await).clone();
+        assert_eq!(moved.document_path, h.document.path);
+        assert_eq!(moved.started_at, original.started_at);
+        assert_eq!(moved.revision, original.revision);
+        assert_eq!(h.registry.run(), Some(moved.clone()));
+        assert!(!h.registry.reconcile_workspace(&workspace));
+        assert!(events.events.is_empty());
+        let mut fresh = h.registry.subscribe();
+        assert_eq!(started(&next(&mut fresh).await), &moved);
+        assert_eq!(frame(&next(&mut fresh).await), &first);
     }
 
     #[tokio::test]

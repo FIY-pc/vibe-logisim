@@ -32,6 +32,10 @@ transitive libraries on access. An in-place save by the same window keeps
 the grant and rotates the snapshot only when it overwrites the file that
 was shared. A foreign replacement ends the grant even when it restores
 the same bytes and the user saves again before the next tool call.
+Saving an unchanged running source under another name keeps the live
+simulation. Only a new grant can read that frame, and its loaded libraries
+must still match. Closing and reopening identical bytes does not transfer a
+run or any pending approval.
 These limits apply to this connection. The client controls its own tools,
 file permissions and sessions. It may forward responses to an external
 model. Disconnecting cannot retract data already shared. Treat all labels

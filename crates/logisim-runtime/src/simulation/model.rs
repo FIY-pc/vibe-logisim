@@ -329,9 +329,9 @@ pub struct EndedInfo {
     pub detail: Option<String>,
 }
 
-/// Events in order: `run` starts a run, its frames follow, and `ended` is its
-/// last event. A subscription starts with the current run and a full frame
-/// (or how the last run ended when none is running).
+/// A subscription starts with the current run and a full frame, or the
+/// last ending. A repeated `run` for the same document ID and start time
+/// updates its name and path. Keep its frames and trace until `ended`.
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SimulationEvent {

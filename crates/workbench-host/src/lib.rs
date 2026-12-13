@@ -166,11 +166,12 @@ impl Host {
             RuntimeFacts::new(root.clone(), runtime.clone()),
             state.clone(),
         );
+        let workspace = Arc::new(Mutex::new(workspace));
         Ok(Self {
             _lease: Arc::new(lease),
             external: Arc::default(),
             simulation_start: Arc::default(),
-            simulation: SimulationRegistry::new(launcher.clone()),
+            simulation: SimulationRegistry::for_workspace(launcher.clone(), workspace.clone()),
             feedback: Arc::new(Mutex::new(feedback::Feedback::new(&state))),
             failures: Arc::new(Mutex::new(diagnostics::FailureLog::default())),
             interface_previews: Arc::new(Mutex::new(interfaces::Previews::default())),
@@ -179,7 +180,7 @@ impl Host {
             history: Arc::new(DocumentHistory::new(state.join("document-history"))),
             digests: Arc::default(),
             stamps: Arc::default(),
-            workspace: Arc::new(Mutex::new(workspace)),
+            workspace,
             native: Arc::new(Mutex::new(Native::with_launcher(launcher))),
             state,
             root,
@@ -544,8 +545,7 @@ impl Host {
         }
         // The active run may change while we wait for the workspace.
         let workspace = self.workspace.lock().await;
-        self.simulation
-            .reconcile(|id| workspace.get(id).ok().map(|doc| doc.revision()));
+        self.simulation.reconcile_workspace(&workspace);
     }
     async fn revision(&self, id: &str) -> Option<String> {
         Some(self.workspace.lock().await.get(id).ok()?.revision())

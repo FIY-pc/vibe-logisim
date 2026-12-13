@@ -425,3 +425,83 @@ async fn stalled_source_checks_respect_disconnect_and_keep_their_worker_limit() 
     assert_eq!(host.external_call(id, inspect()).await, Err(CLOSED));
     assert_eq!(host.external_call(fresh, inspect()).await.unwrap(), before);
 }
+
+#[tokio::test]
+#[ignore = "starts JVMs"]
+async fn save_as_retires_the_grant_but_keeps_the_same_running_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("original.circ");
+    let copy = dir.path().join("copy.circ");
+    fs::write(&file, PAIR).unwrap();
+    let host = desktop(dir.path());
+    open(&host, &file).await;
+    let v = view(&host, 0).await;
+    let first = connect(&host).await.id;
+    host.dispatch(crate::SimulationRequest::SimulationStart {
+        document_id: v.id.clone(),
+        revision: v.revision.clone(),
+        circuit: "main".into(),
+        frequency: None,
+    })
+    .await
+    .unwrap();
+    let (run, frame, trace) = host.simulation.frame().unwrap();
+    assert_eq!(run.document_path, v.path);
+    let before = host.external_call(first, inspect()).await.unwrap();
+    let sample = |id, snapshot: &Value| {
+        host.external_call(
+            id,
+            serde_json::from_value(json!({
+                "tool":"Signals", "args":{"snapshot":snapshot}
+            }))
+            .unwrap(),
+        )
+    };
+    let signals = sample(first, &before["snapshot"]).await.unwrap();
+    assert_eq!(signals["available"], true);
+    host.dispatch(DocumentRequest::Save {
+        id: v.id.clone(),
+        revision: v.revision.clone(),
+        path: Some(copy.clone()),
+        target_revision: None,
+    })
+    .await
+    .unwrap();
+    assert_eq!(host.external_call(first, inspect()).await, Err(CLOSED));
+    let (renamed, after, buffer) = host.simulation.frame().unwrap();
+    assert_eq!(renamed.document_path, Some(copy.canonicalize().unwrap()));
+    assert_eq!(renamed.document_name, "copy.circ");
+    assert_eq!(renamed.started_at, run.started_at);
+    assert_eq!(frame, after);
+    assert_eq!(trace, buffer);
+    let second = connect(&host).await.id;
+    let current = host.external_call(second, inspect()).await.unwrap();
+    assert_ne!(current["snapshot"], before["snapshot"]);
+    assert_eq!(sample(second, &before["snapshot"]).await, Err(STALE));
+    let new_signals = sample(second, &current["snapshot"]).await.unwrap();
+    assert_eq!(new_signals["available"], true);
+    assert_eq!(new_signals["startedAt"], signals["startedAt"]);
+    assert_eq!(new_signals["components"], signals["components"]);
+    host.dispatch(DocumentRequest::Close {
+        id: v.id.clone(),
+        revision: v.revision.clone(),
+        discard: false,
+    })
+    .await
+    .unwrap();
+    open(&host, &copy).await;
+    assert!(host.simulation.frame().is_none());
+    let reopened = view(&host, 1).await;
+    assert_eq!(reopened.id, v.id);
+    assert_eq!(reopened.revision, v.revision);
+    assert_eq!(host.external_call(second, inspect()).await, Err(CLOSED));
+    let third = connect(&host).await.id;
+    let doc = host.external_call(third, inspect()).await.unwrap();
+    assert_eq!(
+        sample(third, &doc["snapshot"]).await.unwrap()["available"],
+        false
+    );
+    assert_eq!(fs::read_to_string(file).unwrap(), PAIR);
+    assert_eq!(fs::read_to_string(copy).unwrap(), PAIR);
+    host.shutdown().await;
+}

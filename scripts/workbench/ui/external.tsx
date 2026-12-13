@@ -374,12 +374,36 @@ export async function verifyExternal() {
       "before.png",
     );
     const simulation = workbench.stores.simulation;
-    await act(async () =>
-      simulation.setState({ run: { documentId: doc.id } as any }),
-    );
+    const metadata = {
+      documentId: doc.id,
+      documentName: doc.name,
+      documentPath: doc.path,
+      rootCircuit: doc.main,
+      revision: doc.revision,
+      runtime: "current" as const,
+      startedAt: 17,
+    };
+    const liveFrame = {
+      circuit: doc.main,
+      instancePath: [],
+      commandSequence: 3,
+    } as any;
+    await act(async () => {
+      simulation.setState({ run: metadata, frame: liveFrame });
+      workbench.actions.simulation.onEvent({
+        kind: "run",
+        run: {
+          ...metadata,
+          documentName: "copy.circ",
+          documentPath: "copy.circ",
+        },
+      });
+    });
+    assert.equal(simulation.getState().run?.documentName, "copy.circ");
+    assert.equal(simulation.getState().frame, liveFrame);
     await click("应用到草稿");
     assert(!calls.some((c) => c.name === "external_apply"));
-    await act(async () => simulation.setState({ run: null }));
+    await act(async () => simulation.setState({ run: null, frame: null }));
     await offer(null);
     await click("应用到草稿");
     assert(!calls.some((c) => c.name === "external_apply"));
