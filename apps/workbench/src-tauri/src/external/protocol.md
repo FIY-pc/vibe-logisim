@@ -89,6 +89,45 @@ first, then the other samples in input order. `omitted` counts results beyond
 the reply budget. Unchecked rows have no expectations. Oscillation counts as
 failure. Undefined outputs have a null numeric value and retain their bit text.
 
+### Checking a sequence
+
+Use `check_timing` to follow a circuit from a fresh state. Read actual port
+indices with `trace_connections`. A watch identifies a component and one
+of its ports. No wire ID or program, memory, reset or live-run commands
+are accepted. Provide all initial input values by pin label. Input pins
+must have unique names and widths of 1–32 bits.
+
+```json
+{
+  "snapshot": "<from inspect_circuit>",
+  "sequence": {
+    "ticks": 4,
+    "inputs": {"Enable": 1},
+    "events": [{"input": "Enable", "tick": 2, "value": 0}],
+    "watches": [
+      {"component": "c100_100", "port": 0},
+      {"component": "c200_100", "port": 0,
+       "expected": [{"tick": 1, "value": 1}, {"tick": 3, "value": 1}]}
+    ]
+  }
+}
+```
+
+The isolated simulator settles initial inputs before tick 0. At each later
+step it advances clocks once and settles. Events for the step (including
+step 0) then propagate one by one in list order before the sample. To set
+an input before an edge on step 3, change it on step 2. The number of edges
+depends on the clock settings. Watch the clock port alongside the data.
+
+Request 1–128 steps, 1–12 distinct ports and at most 512 port samples
+including step 0. Provide up to 64 events (one per input per step) and
+64 expectations (one per port per step). Samples key signals by
+`component:port`. `checks` lists the expectations in time order. Undefined
+values and oscillating samples fail assertions. A trace ending early has
+status `incomplete`, with any remaining assertions marked `unreached`.
+A completed trace with no assertions is `unchecked`. A pass covers only the
+specified values. The same 64 KiB reply budget applies.
+
 ## Optional edit suggestions
 
 Read access starts with suggestions disabled. The user can enable them in the

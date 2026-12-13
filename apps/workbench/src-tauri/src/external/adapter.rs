@@ -19,7 +19,9 @@ use tokio::{
     time::timeout,
 };
 use uuid::Uuid;
-use vibe_workbench_host::external::{Call, Connections, Inspect, Propose, Signals, Vectors};
+use vibe_workbench_host::external::{
+    Call, Connections, Inspect, Propose, Signals, Timing, Vectors,
+};
 
 struct Adapter {
     invitation: Uuid,
@@ -164,6 +166,19 @@ impl Adapter {
         context: RequestContext<RoleServer>,
     ) -> CallToolResult {
         self.request(context, Call::Vectors(query)).await
+    }
+
+    /// Check port values over ticks from a fresh isolated state. Supply every named input pin.
+    /// Tick 0 precedes any clock advance. Each later tick advances clocks before that tick's
+    /// ordered input events and sample. Discover component IDs and port indices with
+    /// trace_connections. A tick is not necessarily a rising edge. Live simulation is untouched.
+    #[tool(annotations(read_only_hint = true, open_world_hint = false))]
+    async fn check_timing(
+        &self,
+        Parameters(query): Parameters<Timing>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        self.request(context, Call::Timing(query)).await
     }
 
     /// Offer one preview on the visible page after the desktop user enables suggestions.

@@ -34,19 +34,27 @@ const LABEL: &str = "校验需要每个引脚都有唯一的非空标签，标�
 const VALUE: &str = "请逐行提供全部输入引脚，预期只写输出引脚，数值须在引脚位宽内。";
 const FAILED: &str = "原生校验未完成，请在工作台检查引脚、电路和运行环境。";
 
-fn validate(circuit: &Circuit, rows: &[Vector]) -> Result<()> {
-    if !(1..=64).contains(&rows.len()) {
-        return Err(RANGE);
-    }
+/// Pin labels visible to Logisim's input driver. A subcircuit named
+/// "Pin" in a referenced file is not a built-in pin.
+pub(super) fn pin_widths<'a>(
+    circuit: &'a Circuit,
+    libraries: &[(String, String)],
+    include_outputs: bool,
+) -> Result<BTreeMap<&'a str, (bool, u32)>> {
     let mut pins = BTreeMap::new();
-    let mut inputs = 0;
-    for c in circuit
-        .components
-        .iter()
-        .filter(|c| c.name == "Pin" && c.library.is_some())
-    {
-        let label = c.attributes.get("label").ok_or(LABEL)?;
+    for c in circuit.components.iter().filter(|c| {
+        c.name == "Pin"
+            && c.library.as_ref().is_some_and(|id| {
+                libraries
+                    .iter()
+                    .any(|(key, desc)| key == id && matches!(desc.as_str(), "#Wiring" | "#Base"))
+            })
+    }) {
         let output = c.attributes.get("output").is_some_and(|s| s == "true");
+        if !include_outputs && output {
+            continue;
+        }
+        let label = c.attributes.get("label").ok_or(LABEL)?.as_str();
         let width = c
             .attributes
             .get("width")
@@ -61,9 +69,20 @@ fn validate(circuit: &Circuit, rows: &[Vector]) -> Result<()> {
         {
             return Err(LABEL);
         }
-        inputs += usize::from(!output);
+        if pins.len() > 128 {
+            return Err(RANGE);
+        }
     }
-    if pins.len() > 128 || pins.len() * rows.len() > 2048 {
+    Ok(pins)
+}
+
+fn validate(circuit: &Circuit, libraries: &[(String, String)], rows: &[Vector]) -> Result<()> {
+    if !(1..=64).contains(&rows.len()) {
+        return Err(RANGE);
+    }
+    let pins = pin_widths(circuit, libraries, true)?;
+    let inputs = pins.values().filter(|(output, _)| !output).count();
+    if pins.len() * rows.len() > 2048 {
         return Err(RANGE);
     }
     if inputs == pins.len() {
@@ -75,7 +94,7 @@ fn validate(circuit: &Circuit, rows: &[Vector]) -> Result<()> {
         }
         for (values, expected) in [(&row.inputs, false), (&row.expected, true)] {
             for (label, value) in values {
-                let &(output, width) = pins.get(label).ok_or(VALUE)?;
+                let &(output, width) = pins.get(label.as_str()).ok_or(VALUE)?;
                 if output != expected || u64::from(*value) >= (1u64 << width) {
                     return Err(VALUE);
                 }
@@ -101,7 +120,7 @@ pub(super) async fn check(
     circuit: &Circuit,
     rows: Vec<Vector>,
 ) -> Result<Value> {
-    validate(circuit, &rows)?;
+    validate(circuit, &doc.snapshot().libraries(), &rows)?;
     let vectors = rows
         .into_iter()
         .map(|row| TestVector {
@@ -155,6 +174,7 @@ mod tests {
 
     #[test]
     fn direction_width_and_work_are_checked_before_starting_a_process() {
+        let libraries = [("0".into(), "#Wiring".into())];
         let mut circuit = Circuit {
             name: "main".into(),
             components: vec![pin("x", false, 32), pin("y", true, 2)],
@@ -164,18 +184,27 @@ mod tests {
             inputs: BTreeMap::from([(a.into(), u32::MAX)]),
             expected: BTreeMap::from([(b.into(), y)]),
         };
-        assert!(validate(&circuit, &[row("x", "y", 3)]).is_ok());
-        assert_eq!(validate(&circuit, &[row("x", "y", 4)]), Err(VALUE));
-        assert_eq!(validate(&circuit, &[row("x", "x", 0)]), Err(VALUE));
-        assert_eq!(validate(&circuit, &[row("z", "y", 0)]), Err(VALUE));
+        assert!(validate(&circuit, &libraries, &[row("x", "y", 3)]).is_ok());
+        assert_eq!(
+            validate(&circuit, &libraries, &[row("x", "y", 4)]),
+            Err(VALUE)
+        );
+        assert_eq!(
+            validate(&circuit, &libraries, &[row("x", "x", 0)]),
+            Err(VALUE)
+        );
+        assert_eq!(
+            validate(&circuit, &libraries, &[row("z", "y", 0)]),
+            Err(VALUE)
+        );
         let rows: Vec<_> = (0..65).map(|_| row("x", "y", 0)).collect();
-        assert_eq!(validate(&circuit, &rows), Err(RANGE));
+        assert_eq!(validate(&circuit, &libraries, &rows), Err(RANGE));
         circuit.components.push(pin("y", true, 1));
-        assert_eq!(validate(&circuit, &rows[..1]), Err(LABEL));
+        assert_eq!(validate(&circuit, &libraries, &rows[..1]), Err(LABEL));
         circuit.components.pop();
         circuit
             .components
             .extend((0..32).map(|n| pin(&n.to_string(), true, 1)));
-        assert_eq!(validate(&circuit, &rows[..64]), Err(RANGE));
+        assert_eq!(validate(&circuit, &libraries, &rows[..64]), Err(RANGE));
     }
 }

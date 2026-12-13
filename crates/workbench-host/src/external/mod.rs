@@ -6,6 +6,7 @@ mod proposals;
 mod read;
 pub use proposals::{Applied, Propose, Review};
 use proposals::{Progress, Suggestions};
+mod timing;
 mod vectors;
 use crate::{Host, documents::interfaces::source_ready};
 pub use connections::Connections;
@@ -16,6 +17,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
 };
+pub use timing::Timing;
 use tokio::{
     sync::watch,
     time::{Duration, Instant},
@@ -40,6 +42,7 @@ pub enum Call {
     Signals(Signals),
     Connections(Connections),
     Vectors(Vectors),
+    Timing(Timing),
     Propose(Propose),
 }
 
@@ -477,7 +480,10 @@ impl Host {
 
     pub async fn external_call(&self, id: Uuid, call: Call) -> Result<Value> {
         let context = self.external_context(id, true).await?;
-        if matches!(&call, Call::Connections(_) | Call::Vectors(_)) {
+        if matches!(
+            &call,
+            Call::Connections(_) | Call::Vectors(_) | Call::Timing(_)
+        ) {
             self.external_validate(id, &context).await?;
         }
         let result = match call {
@@ -485,6 +491,7 @@ impl Host {
             Call::Signals(query) => context.signals(&self.simulation, query),
             Call::Connections(query) => context.connections(self, query).await,
             Call::Vectors(query) => context.vectors(self, query).await,
+            Call::Timing(query) => context.timing(self, query).await,
             Call::Propose(query) => return self.external_propose(id, &context, query).await,
         };
         if matches!(&result, Err(reason) if *reason == CHANGED) {
