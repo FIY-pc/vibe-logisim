@@ -749,15 +749,49 @@ export async function verifyClassroomUI() {
         </StrictMode>,
       ),
     );
-    await click("课堂管理");
-    // The teacher returns to the last opened lesson; go back to the chapters.
-    await wait(
-      () =>
-        Boolean(document.body.textContent?.includes("组合逻辑基础")) ||
-        Boolean(document.body.textContent?.includes("章节目录")),
-    );
-    if (document.body.textContent?.includes("章节目录"))
+    // The chapter list can finish before the saved lesson. Hold the
+    // latter open so a transient “missing lesson” state is observable.
+    const originalFetch = globalThis.fetch;
+    let releaseLesson!: () => void;
+    const held = new Promise<void>((resolve) => {
+      releaseLesson = resolve;
+    });
+    let gotChapters = false,
+      requestedLesson = false;
+    try {
+      globalThis.fetch = async (url, init) => {
+        const response = await originalFetch(url, init);
+        if (String(url).endsWith("/curriculum") && response.ok) {
+          const data = await response.json();
+          if (!init?.signal?.aborted) gotChapters = true;
+          return Response.json(data);
+        }
+        if (String(url).endsWith("/attempts") && response.ok) {
+          requestedLesson = true;
+          await held;
+        }
+        return response;
+      };
+      await click("课堂管理");
+      await wait(() => gotChapters && requestedLesson);
+      assert.match(
+        document.querySelector(".assessment-root")?.textContent ?? "",
+        /正在读取关卡/,
+      );
+      assert(
+        !document.querySelector(".assessment-chapter"),
+        "do not replace the requested lesson with the directory while loading",
+      );
       await click("章节目录");
+      await wait(() => !!document.querySelector(".assessment-chapter"));
+    } finally {
+      globalThis.fetch = originalFetch;
+      await act(async () => releaseLesson());
+    }
+    assert(document.querySelector(".assessment-chapter"));
+    await clickContaining("异或门关卡");
+    await wait(() => !!document.querySelector(".assessment-state"));
+    await click("章节目录");
     await wait(() =>
       Boolean(document.body.textContent?.includes("组合逻辑基础")),
     );
