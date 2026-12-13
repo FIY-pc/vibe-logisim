@@ -1,4 +1,4 @@
-use crate::{Host, Result, api::document::fitted_viewport, value};
+use crate::{HistoryTarget, Host, Result, api::document::fitted_viewport, value};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf};
@@ -16,8 +16,13 @@ pub struct HistoryList {
 }
 /// One history entry with the source before and after it.
 #[derive(Serialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
 pub struct HistoryReview {
     entry: HistoryEntry,
+    original_circuits: Vec<String>,
+    revised_circuits: Vec<String>,
+    // Changes to circuit definitions, excluding project-wide metadata.
+    changed_circuits: Vec<String>,
     mode: String,
     original: String,
     xml: String,
@@ -74,10 +79,10 @@ impl Action {
         self.title = title;
         self
     }
-    pub(crate) fn restore(id: &str, entry: &str) -> Self {
+    pub(crate) fn restore(id: &str, entry: &HistoryTarget) -> Self {
         Self {
-            restored: Some(entry.to_string()),
-            ..Self::document("restore", "恢复历史版本", id)
+            restored: Some(entry.entry().to_string()),
+            ..Self::document("restore", entry.title(), id)
         }
     }
 }
@@ -238,8 +243,15 @@ impl Host {
         mode: &str,
     ) -> Result<Value> {
         let (entry, before, after) = self.history_pair(id, revision, entry, mode).await?;
+        // Use the same XML parser as edits. Names can be escaped and an
+        // edit made inside a nested circuit need not touch the main page.
+        let original = before.document(id)?;
+        let revised = after.document(id)?;
         value(HistoryReview {
             entry,
+            original_circuits: original.summary().circuits,
+            revised_circuits: revised.summary().circuits,
+            changed_circuits: revised.changed_circuits_since(&original),
             mode: mode.into(),
             original: before.xml(),
             xml: after.xml(),
@@ -286,19 +298,42 @@ impl Host {
         &self,
         id: &str,
         revision: &str,
-        entry: &str,
+        entry: &HistoryTarget,
     ) -> Result<Value> {
-        let (_, _, snapshot) = self
+        let (_, before, after) = self
             .history_store()
-            .resolve(id, entry, false)
+            .resolve(id, entry.entry(), entry.before())
             .map_err(|e| e.to_string())?;
+        let snapshot = if entry.before() {
+            before.ok_or("没有这条记录的修改前版本")?
+        } else {
+            after
+        };
         let historical = snapshot.document(id).map_err(|e| e.to_string())?;
         if snapshot.dependencies.is_some() {
             self.historical_native(id, &snapshot)?;
         }
+        // The host holds the history gate across this check and auto-save.
+        // Save As and opening a folder can change the destination of a
+        // restore without changing the document revision.
+        let folder = self.folder.lock().await;
         let mut workspace = self.workspace.lock().await;
         let current = workspace.get_mut(id).map_err(|e| e.to_string())?;
         current.check(revision).map_err(|e| e.to_string())?;
+        if let HistoryTarget::Reviewed {
+            path, automatic, ..
+        } = entry
+        {
+            let writes_file = folder.as_ref().is_some_and(|f| {
+                current
+                    .path
+                    .as_ref()
+                    .is_some_and(|p| p.starts_with(&f.path))
+            });
+            if *path != current.path || *automatic != writes_file {
+                return Err("文件位置或自动保存范围已改变，请重新打开历史版本".into());
+            }
+        }
         if !matches!(
             current.source_status(),
             SourceStatus::Untitled | SourceStatus::Unchanged { .. }
@@ -318,7 +353,7 @@ impl Host {
                 &main,
                 Edit::Replace {
                     xml,
-                    title: Some("恢复历史版本".into()),
+                    title: Some(entry.title().into()),
                 },
             )
             .map_err(|e| e.to_string())?;

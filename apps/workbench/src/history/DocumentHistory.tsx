@@ -5,6 +5,8 @@ import type { HistoryList } from "../generated/HistoryList";
 import { subscribeEvents } from "../shared/events";
 import { command } from "../shared/transport";
 import type { Document } from "../shared/types";
+import { useDocuments, useFiles } from "../app/hooks";
+import { within } from "../workspace/paths";
 import { HistoryReview } from "./HistoryReview";
 
 /** The active document's history; an entry opens its review. */
@@ -19,6 +21,10 @@ export function DocumentHistory({
   visible: boolean;
   onDocument: (doc: Document, expectedBaseRevision?: string) => void;
 }) {
+  const opening = useDocuments((state) => doc && state.opening(doc.id));
+  const automatic = useFiles(
+    ({ folder }) => !!(doc?.path && folder && within(folder.path, doc.path)),
+  );
   const [connection, setConnection] = useState(0);
   const [history, setHistory] = useState<{
       documentId: string;
@@ -37,7 +43,7 @@ export function DocumentHistory({
       }),
     [],
   );
-  useEffect(() => setSelected(null), [doc?.id]);
+  useEffect(() => setSelected(null), [doc?.id, opening]);
   useEffect(() => {
     if (!doc || !visible) return;
     let live = true;
@@ -56,8 +62,26 @@ export function DocumentHistory({
     return () => {
       live = false;
     };
-  }, [doc?.id, doc?.revision, doc?.dirty, visible, connection]);
-  const data = history?.documentId === doc?.id ? history?.data : null;
+  }, [
+    doc?.id,
+    doc?.revision,
+    doc?.path,
+    doc?.dirty,
+    opening,
+    visible,
+    connection,
+  ]);
+  const data =
+    history?.documentId === doc?.id &&
+    history?.data?.currentRevision === doc?.revision
+      ? history?.data
+      : null;
+  const saved = data?.entries.find(
+    (entry) => entry.revision === data.savedRevision,
+  );
+  const current = data?.entries.find(
+    (entry) => entry.revision === data.currentRevision,
+  );
   return (
     <section
       className="document-history"
@@ -66,6 +90,7 @@ export function DocumentHistory({
     >
       <nav>
         <span>修改历史</span>
+        {doc && <strong data-tip={doc.path || doc.name}>{doc.name}</strong>}
         <button
           data-tip="刷新"
           aria-label="刷新修改历史"
@@ -84,19 +109,19 @@ export function DocumentHistory({
               {error}
             </p>
           )}
-          {data?.entries.map((entry, index) => (
+          {data?.entries.map((entry) => (
             <button
               className="history-entry"
               key={entry.id}
               onClick={() => setSelected({ documentId: doc.id, entry })}
             >
               <span className="history-entry-title">
-                {entry.title}
-                {index === 0 && entry.revision === data.currentRevision && (
-                  <small>当前</small>
+                {entry.kind === "open" ? "打开文件" : entry.title}
+                {entry === current && <small className="current">当前</small>}
+                {entry === saved && (
+                  <small data-tip="与最近一次保存的文件内容相同">已保存</small>
                 )}
-                {entry.saved && <small>已保存</small>}
-                {entry.baseline && <small>打开时</small>}
+                {entry.kind === "open" && <small>打开时</small>}
               </span>
               <time dateTime={new Date(entry.createdAt).toISOString()}>
                 {new Date(entry.createdAt).toLocaleString()}
@@ -108,9 +133,10 @@ export function DocumentHistory({
           )}
         </div>
       )}
-      {visible && doc && selected?.documentId === doc.id && (
+      {doc && selected?.documentId === doc.id && (
         <HistoryReview
           key={selected.entry.id}
+          automatic={automatic}
           entry={selected.entry}
           doc={doc}
           circuit={circuit}

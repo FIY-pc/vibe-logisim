@@ -816,6 +816,7 @@
   width: min(440px, calc(100vw - 32px));
 }
 .decision-dialog p {
+  white-space: pre-line;
   font-size: var(--font-size-2);
   line-height: 1.65;
   overflow-wrap: anywhere;

@@ -92,6 +92,39 @@ pub struct TraceProgramInput {
     pub words: Vec<u32>,
 }
 
+/// A plain entry id restores its recorded result. The desktop uses the
+/// reviewed form to bind the selected side and file write scope. Its object
+/// shape prevents an older host from silently restoring the other side.
+#[derive(Debug, Deserialize, Serialize, ts_rs::TS)]
+#[serde(untagged)]
+pub enum HistoryTarget {
+    Recorded(String),
+    Reviewed {
+        id: String,
+        before: bool,
+        path: Option<PathBuf>,
+        automatic: bool,
+    },
+}
+
+impl HistoryTarget {
+    pub(crate) fn entry(&self) -> &str {
+        match self {
+            Self::Recorded(id) | Self::Reviewed { id, .. } => id,
+        }
+    }
+    pub(crate) fn before(&self) -> bool {
+        matches!(self, Self::Reviewed { before: true, .. })
+    }
+    pub(crate) fn title(&self) -> &'static str {
+        if self.before() {
+            "恢复到修改前"
+        } else {
+            "恢复历史版本"
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize, ts_rs::TS)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum DocumentRequest {
@@ -411,10 +444,12 @@ pub enum DocumentRequest {
         circuit: String,
         candidate: bool,
     },
+    /// Replace the entire document with one immutable side of a history
+    /// entry. Uses the current path, keeping relative library references.
     HistoryRestore {
         id: String,
         revision: String,
-        entry: String,
+        entry: HistoryTarget,
     },
 }
 

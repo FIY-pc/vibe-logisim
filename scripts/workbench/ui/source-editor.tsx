@@ -363,7 +363,12 @@ export async function verifySourceEditor() {
     };
     const reads: { request: any; gate: ReturnType<typeof deferred> }[] = [];
     const previews: { request: any; gate: ReturnType<typeof deferred> }[] = [];
+    const restores: any[] = [];
     (globalThis as any).__command = (request: any) => {
+      if (request.op === "historyRestore") {
+        restores.push(request);
+        return Promise.resolve(doc);
+      }
       const item = { request, gate: deferred() };
       (request.op === "historyReview" ? reads : previews).push(item);
       return item.gate.promise;
@@ -378,11 +383,14 @@ export async function verifySourceEditor() {
       />
     );
     await render(history());
-    await pickOption("对照方式", "与当前工程比较");
+    await pickOption("对照方式", "与当前文件比较");
     await act(async () => {
       reads[1].gate.resolve({
         entry,
         mode: "current",
+        originalCircuits: ["main", "child"],
+        revisedCircuits: ["main", "child"],
+        changedCircuits: ["child"],
         original: crlf,
         xml: '<project>\n<circuit name="main"/>\n</project>',
       });
@@ -410,6 +418,22 @@ export async function verifySourceEditor() {
       crlf,
       "late history mode response is discarded",
     );
+    assert.equal(
+      previews[0].request.candidate,
+      false,
+      "A comparison opens on the historical side",
+    );
+    assert.equal(
+      previews[0].request.circuit,
+      "child",
+      "Open the page which actually changed",
+    );
+    await click("当前文件", document);
+    assert(
+      ![...document.querySelectorAll("button")].some((b) =>
+        b.textContent?.includes("恢复历史版本"),
+      ),
+    );
     await click("历史版本", document);
     await act(async () => {
       previews.at(-1)!.gate.resolve({ image: "data:image/svg+xml,before" });
@@ -423,13 +447,58 @@ export async function verifySourceEditor() {
       document.querySelector(".history-review-image img")!.getAttribute("src"),
       "data:image/svg+xml,before",
     );
+    await click("恢复历史版本…");
+    assert.match(
+      document.querySelector('[role="alertdialog"]')!.textContent!,
+      /手动保存/,
+    );
+    await click("取消");
+    assert(!document.querySelector('[role="alertdialog"]'));
     await render(history({ ...doc, revision: "r-later" }));
     assert(
       [...document.querySelectorAll("button")].find(
-        (b) => b.textContent === "恢复到这个版本",
+        (b) => b.textContent === "恢复历史版本…",
       )!.disabled,
     );
     assert.equal(editor().state.sliceDoc(), crlf);
+    assert.equal(restores.length, 0);
+    await render(history());
+    await pickOption("对照方式", "这次修改");
+    await act(async () =>
+      reads.at(-1)!.gate.resolve({
+        entry,
+        mode: "change",
+        originalCircuits: ["main"],
+        revisedCircuits: ["main"],
+        changedCircuits: ["main"],
+        original: crlf,
+        xml: crlf + "\n",
+      }),
+    );
+    await settle();
+    await click("修改前");
+    assert.equal(previews.at(-1)!.request.candidate, false);
+    assert(
+      [...document.querySelectorAll("button")].find(
+        (b) => b.textContent === "恢复修改前…",
+      )!.disabled,
+      "wait for the requested side",
+    );
+    await act(async () =>
+      previews.at(-1)!.gate.resolve({ image: "data:image/svg+xml,before" }),
+    );
+    await settle();
+    await click("恢复修改前…");
+    assert.equal(restores.length, 0);
+    await click("恢复到工作区");
+    assert.deepEqual(restores, [
+      {
+        op: "historyRestore",
+        id: doc.id,
+        revision: doc.revision,
+        entry: { id: entry.id, before: true, path: doc.path, automatic: false },
+      },
+    ]);
     console.log(
       "PASS: XML drafts preserve line endings/undo/apply boundaries; immutable merge handles distant/minified edits and stale reads",
     );

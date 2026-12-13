@@ -741,10 +741,15 @@ impl Document {
             width_errors: None,
         })
     }
+    /// Circuit definitions added, modified or removed, in the same order
+    /// used by edits. Does not expand every component into a view.
+    pub fn changed_circuits_since(&self, before: &Document) -> Vec<String> {
+        changed_circuits(&before.source.tree, &self.source.tree)
+    }
     /// The view change from `before`, an earlier state of this document, to
     /// this one: its fields now and the circuits whose content differs.
     pub fn change_since(&self, before: &Document) -> Result<DocumentChange> {
-        let changed = changed_circuits(&before.source.tree, &self.source.tree);
+        let changed = self.changed_circuits_since(before);
         self.view_change(&before.revision(), &changed)
     }
     /// Whether a view of this document shows the same as one of `before`:

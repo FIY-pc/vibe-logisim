@@ -9,7 +9,8 @@ mod state_paths_tests;
 use api::Effect;
 pub use api::{
     AgentRequest, AppRequest, DocumentRequest, EditResult, ErrorCode, Event, Events, FolderRequest,
-    HostError, MovePreview, Request, Selection, SimulationRequest, TraceProgramInput, Warning,
+    HistoryTarget, HostError, MovePreview, Request, Selection, SimulationRequest,
+    TraceProgramInput, Warning,
 };
 use app::{diagnostics, feedback};
 pub use documents::{
