@@ -121,6 +121,38 @@ export async function verifyReferencesUI() {
     )!;
     await act(async () => remove.click());
     assert.deepEqual(api.references, []);
+    const snapshot = {
+      ...second,
+      textSelection: true,
+      path: "notes",
+      text: "Selected text only",
+    };
+    localStorage.setItem(
+      "references-selection:references",
+      JSON.stringify([second, { ...snapshot, id: "partial" }]),
+    );
+    const transport = (globalThis as any).__command;
+    (globalThis as any).__command = (request: any) =>
+      request.method === "readReferences" ? [snapshot] : transport(request);
+    await act(async () =>
+      root.render(<Fixture draftKey="references-selection" />),
+    );
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="notes · 选文"]')!
+        .click(),
+    );
+    assert.equal(
+      document.querySelector(".reference-preview pre")?.textContent,
+      "Selected text only",
+    );
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>('[aria-label="关闭引用"]')!
+        .click(),
+    );
+    (globalThis as any).__command = transport;
+    await act(async () => root.render(<Fixture draftKey="references-A" />));
     const selections = [
       {
         ...first,

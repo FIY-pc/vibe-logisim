@@ -89,12 +89,14 @@ try {
       label: "notes",
       path: "notes.txt",
       text: "a".repeat(24001),
+      textSelection: true,
       folderId: "folder",
       pathVersion: 7,
     },
     host,
   );
   assert.equal(excerpt.truncated, true);
+  assert.equal(excerpt.textSelection, true);
   assert.equal(excerpt.folderId, "folder");
   assert.equal(excerpt.pathVersion, 7);
   assert.equal(

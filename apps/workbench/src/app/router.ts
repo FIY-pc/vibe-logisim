@@ -50,20 +50,30 @@ export function routeEvents(
 }
 
 /** Closing the last circuit must never open chat on behalf of the user. */
-export function resetReview({ documents, shell, files }: Stores) {
+export function resetReview({ documents, shell, files, conversation }: Stores) {
   const activeId = () => {
     const { docs, active } = documents.getState();
     return docs.find((d) => d.id === active)?.id;
   };
   return reaction(
     [documents, files],
-    () => [activeId(), files.getState().folder?.id],
-    ([id, folder]) => {
+    () =>
+      [
+        activeId(),
+        files.getState().folder?.id,
+        ...documents.getState().docs.map((doc) => doc.id),
+      ] as const,
+    ([id, folder, ...ids]) => {
+      if (conversation.getState().quotations.length)
+        conversation.getState().pruneQuotations(folder, ids);
       if (id) return;
-      const { right, setRight, setSide, drawer, narrow } = shell.getState();
-      if ((!folder || right !== "chat") && (!narrow || drawer === "review"))
-        setSide("review", false);
-      setRight("chat");
+      const { right, visible, drawer } = shell.getState();
+      if (!folder || right !== "chat")
+        shell.setState({
+          right: "chat",
+          visible: { ...visible, review: false },
+          drawer: drawer === "review" ? null : drawer,
+        });
     },
   );
 }

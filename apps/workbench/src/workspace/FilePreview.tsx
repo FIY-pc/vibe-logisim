@@ -335,6 +335,7 @@ function TextReader({ file, onQuote, onError, canQuote }: Props) {
           onClick={() =>
             onQuote({
               ...baseReference(file),
+              ...(selection ? { textSelection: true } : {}),
               text: selection || file.text || "",
             })
           }

@@ -313,7 +313,7 @@ export function createWorkspaceActions(stores: Stores) {
           editor.getState().setCircuitName("main");
           files.getState().setFolder(null);
           files.getState().setNewFilePrompt(false);
-          stores.conversation.getState().setQuotation(null);
+          stores.conversation.getState().pruneQuotations(undefined, []);
           stores.conversation.getState().setReferenceDrop(false);
         });
       const dirty = targets.filter((d) => d.dirty);

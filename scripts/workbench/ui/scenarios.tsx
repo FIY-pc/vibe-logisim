@@ -220,12 +220,12 @@ const input = async (value: string) => {
   });
 };
 const errors: any[] = [];
-const chat = (d: any, visible = true, opened = true) => (
+const chat = (d: any, visible = true, opened = true, folderOnly = false) => (
   <Workbench>
     <Chat
       visible={visible}
-      doc={d}
-      circuit={d.main}
+      doc={folderOnly ? null : d}
+      circuit={folderOnly ? null : d.main}
       folder={
         opened ? { id: d.id, path: `/fixture/${d.id}`, name: d.id } : null
       }
@@ -336,6 +336,31 @@ assert.equal(
   document.querySelector<HTMLTextAreaElement>("textarea")!.value,
   "B own draft",
 );
+const folderBinds = () =>
+  calls.filter(
+    (request) => request.method === "bind" && !request.args.documentId,
+  ).length;
+const beforeFolder = folderBinds();
+await render(chat(doc("B"), true, true, true));
+assert.equal(folderBinds(), beforeFolder + 1);
+await input("folder-only draft");
+await render(chat(doc("B"), false, false, true));
+await render(chat(doc("B"), false, true, true));
+assert.equal(
+  folderBinds(),
+  beforeFolder + 1,
+  "Reopening a project does not wake a hidden chat",
+);
+await render(chat(doc("B"), true, true, true));
+assert.equal(
+  folderBinds(),
+  beforeFolder + 2,
+  "The same project is bound again on its next visit",
+);
+assert.equal(
+  document.querySelector<HTMLTextAreaElement>("textarea")!.value,
+  "folder-only draft",
+);
 await act(async () => root.unmount());
 root = createRoot(document.getElementById("root")!);
 subscribers.clear();
@@ -368,6 +393,12 @@ assert.equal(
   "Manual work and changes never bind chat",
 );
 assert.equal(document.querySelector('[aria-label="消息"]'), null);
+const binding = defer();
+const initialTransport = (globalThis as any).__command;
+(globalThis as any).__command = async (request: any) => {
+  if (request.method === "bind") await binding.promise;
+  return initialTransport(request);
+};
 await act(async () =>
   document.body.dispatchEvent(
     new KeyboardEvent("keydown", {
@@ -379,6 +410,10 @@ await act(async () =>
   ),
 );
 await settle();
+await act(async () => emit({ topic: "resync", data: null }));
+await act(async () => binding.resolve());
+await settle();
+(globalThis as any).__command = initialTransport;
 const firstOpen = agentCalls().slice(beforeManual);
 assert.equal(firstOpen.filter((call) => call.method === "bind").length, 1);
 assert.equal(

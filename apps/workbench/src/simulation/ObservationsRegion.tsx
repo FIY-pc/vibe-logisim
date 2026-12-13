@@ -15,7 +15,8 @@ export function ObservationsRegion() {
       onClose={() => setObservations(null)}
       onQuote={(references) => {
         if (!doc || doc.id !== observations.documentId) return;
-        stores.conversation.getState().setQuotation({
+        stores.conversation.getState().queueQuotation({
+          folderId: stores.files.getState().folder?.id,
           id: crypto.randomUUID(),
           documentId: doc.id,
           references,

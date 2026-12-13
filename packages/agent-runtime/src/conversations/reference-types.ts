@@ -14,6 +14,8 @@ export type ReferenceInput =
       pathVersion?: number;
       page?: number;
       region?: ReferenceRegion;
+      /** A user-selected text range, distinct from the entire file. */
+      textSelection?: boolean;
       text?: string;
       image?: string;
     }
@@ -29,6 +31,7 @@ export interface ReferenceSummary {
   pathVersion?: number;
   page?: number;
   region?: ReferenceRegion;
+  textSelection?: boolean;
   truncated?: boolean;
   hasImage: boolean;
 }

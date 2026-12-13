@@ -80,6 +80,7 @@ export async function verifyFilePreview() {
       folderId: file.folderId,
       revision: file.revision,
       pathVersion: file.pathVersion,
+      textSelection: true,
       text: "Selected passage",
     });
     await select(passage, outside.firstChild!);

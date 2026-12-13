@@ -81,7 +81,16 @@ function referenceLocation(
     ];
     parts.push(`选区 ${regions.indexOf(key(ref)) + 1}`);
   }
-  if (ref.truncated) parts.push("摘录");
+  if (ref.textSelection) {
+    const ranges = references.filter(
+      (item) =>
+        item.textSelection &&
+        item.path === ref.path &&
+        item.folderId === ref.folderId,
+    );
+    parts.push(ranges.length > 1 ? `选文 ${ranges.indexOf(ref) + 1}` : "选文");
+  }
+  if (ref.truncated) parts.push("已截短");
   return parts.join(" · ");
 }
 const runtime = <T,>(method: string, args: unknown) =>
@@ -361,6 +370,10 @@ export function useChatReferences({
         ids: [id],
       });
       if (liveKey.current !== capturedKey) return;
+      if (ref?.textSelection || ref?.truncated) {
+        setPreview(ref);
+        return;
+      }
       const folder = workbench.stores.files.getState().folder;
       if (
         ref?.kind === "material" &&
@@ -564,7 +577,9 @@ function ReferencePreview({
 }) {
   return (
     <DialogFrame
-      title={`${reference.label}${reference.page ? ` · 第 ${reference.page} 页` : ""}`}
+      title={[reference.label, referenceLocation(reference, [reference])]
+        .filter(Boolean)
+        .join(" · ")}
       className="reference-preview"
       maxWidth="850px"
       maxHeight="88dvh"

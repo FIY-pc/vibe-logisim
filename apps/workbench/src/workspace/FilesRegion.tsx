@@ -19,7 +19,8 @@ export function FilesRegion() {
       doc = live.current;
     if (!folder || !paths.length) return;
     if (!doc) throw new Error("打开电路后可以引用文件");
-    stores.conversation.getState().setQuotation({
+    stores.conversation.getState().queueQuotation({
+      folderId: folder.id,
       id: crypto.randomUUID(),
       documentId: doc.id,
       files: { folderId: folder.id, paths },

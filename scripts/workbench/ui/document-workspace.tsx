@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot } from "./themed-root";
 import { createWorkbench } from "../../../apps/workbench/src/app/createWorkbench";
 import { WorkbenchProvider } from "../../../apps/workbench/src/app/provider";
+import { resetReview } from "../../../apps/workbench/src/app/router";
 import { handleShortcuts } from "../../../apps/workbench/src/app/keyboard";
 import { DocumentWorkspace } from "../../../apps/workbench/src/workspace/DocumentWorkspace";
 
@@ -42,6 +43,7 @@ export async function verifyDocumentWorkspace() {
     historyCalls++;
     return history(...args);
   };
+  const stopReview = resetReview(stores);
   const stop = handleShortcuts(stores, actions);
   const click = async (label: string) => {
     const button = node.querySelector<HTMLButtonElement>(
@@ -108,10 +110,28 @@ export async function verifyDocumentWorkspace() {
       quote.click();
     });
     assert.equal(
-      stores.conversation.getState().quotation?.documentId,
+      stores.conversation.getState().quotations[0]?.documentId,
       otherDoc.id,
       "a retained reader sends its quotation to the newly active document",
     );
+    await act(async () => {
+      [...node.querySelectorAll<HTMLButtonElement>("button")]
+        .find((button) => button.textContent?.trim() === "引用文件")!
+        .click();
+    });
+    const conversation = stores.conversation.getState();
+    assert.equal(
+      conversation.quotations.length,
+      2,
+      "Two quotations survive a pending bind",
+    );
+    conversation.takeQuotation(conversation.quotations[0].id);
+    assert.equal(
+      stores.conversation.getState().quotations[0],
+      conversation.quotations[1],
+    );
+    conversation.pruneQuotations("another-folder", [otherDoc.id]);
+    assert.equal(stores.conversation.getState().quotations.length, 0);
     await act(async () => {
       stores.documents.getState().setActive(doc.id);
       stores.documents.getState().setDocs([doc]);
@@ -171,10 +191,26 @@ export async function verifyDocumentWorkspace() {
       null,
       "one circuit does not duplicate its file heading",
     );
+    await act(async () => {
+      stores.shell.setState({
+        visible: { rail: true, review: true },
+        narrow: true,
+        right: "changes",
+        drawer: "review",
+      });
+      stores.documents.getState().setDocs([]);
+    });
+    assert.equal(stores.shell.getState().drawer, null);
+    assert.equal(
+      stores.shell.getState().visible.review,
+      false,
+      "Closing the last circuit on a narrow screen does not reveal chat after widening",
+    );
     console.log(
       "PASS: peer document tabs retain the current subcircuit and reader; explicit split and close respect document state",
     );
   } finally {
+    stopReview();
     stop();
     await act(async () => root.unmount());
     node.remove();

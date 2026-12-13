@@ -207,28 +207,20 @@ export function Chat({
   // Projects share a conversation; standalone circuits retain their own scope.
   const scope = folder ? folder.id : doc ? "document:" + doc.id : "global";
   const workspaceKey = state?.workspaceKey || scope;
-  const [boundTo, setBoundTo] = useState<{
-    scope: string;
-    documentId?: string;
-    documentPath?: string | null;
-  } | null>(null);
+  const destination = useMemo(
+    () => ({ scope, documentId: doc?.id, documentPath: doc?.path }),
+    [scope, doc?.id, doc?.path],
+  );
+  const [boundTo, setBoundTo] = useState<typeof destination | null>(null);
   const [connection, setConnection] = useState(0);
-  const bound = useRef<{
-    scope: string;
-    documentId?: string;
-    documentPath?: string | null;
-  } | null>(null);
-  const target = useRef({
-    scope,
-    documentId: doc?.id,
-    documentPath: doc?.path,
-  });
-  target.current = { scope, documentId: doc?.id, documentPath: doc?.path };
+  const bound = useRef<typeof destination | null>(null);
+  const target = useRef(destination);
+  target.current = destination;
   // The folder binding keeps the draft; sending and staging references also
   // wait for the current document to be bound.
   const scopeReady =
     Boolean(folder || doc) && Boolean(state) && boundTo?.scope === scope;
-  const ready = scopeReady && boundTo?.documentId === doc?.id;
+  const ready = scopeReady && boundTo === destination;
   const busy = Boolean(state?.busy);
   useEffect(() => {
     if (!busy) setStopping(false);
@@ -433,36 +425,39 @@ export function Chat({
       }),
     [],
   );
-  // Binds the current document whenever it or the folder changes. A running
-  // turn keeps its folder's conversation: another folder binds after it ends.
+  // A folder id is stable across close/reopen. A binding belongs to this
+  // visit, and an answer from a previous visit cannot re-enable the editor.
   useEffect(() => {
-    if ((!visible && !busy) || (!folder && !doc)) return;
-    const wanted = target.current;
-    if (
-      bound.current?.scope === wanted.scope &&
-      bound.current.documentId === wanted.documentId &&
-      bound.current.documentPath === wanted.documentPath
-    )
+    if (!folder && !doc) {
+      bound.current = null;
+      setBoundTo(null);
+      setConversations([]);
       return;
-    if (busy && boundTo && boundTo.scope !== wanted.scope) return;
+    }
+    if ((!visible && !busy) || bound.current === destination) return;
+    if (busy && boundTo && boundTo.scope !== destination.scope) return;
+    const current = () => target.current === destination;
     void enqueue(async () => {
-      if (
-        target.current.scope !== wanted.scope ||
-        target.current.documentId !== wanted.documentId
-      )
-        return;
-      setBoundTo((old) => (old?.scope === wanted.scope ? old : null));
-      await runtime("bind", { documentId: wanted.documentId });
-      bound.current = wanted;
+      // A fresh subscription can deliver a resync while the first bind
+      // awaits the host. Recheck inside the serialized command queue.
+      if (!current() || bound.current === destination) return;
+      bound.current = null;
+      setBoundTo((old) => (old?.scope === destination.scope ? old : null));
+      await runtime("bind", { documentId: destination.documentId });
+      if (!current()) return;
       await refresh(true);
-      setBoundTo(wanted);
+      if (!current()) return;
+      bound.current = destination;
+      setBoundTo(destination);
+      setRuntimeError("");
       await loadConversations();
     }).catch(async (error) => {
+      if (!current()) return;
       // Another folder's turn is still running; the binding follows its end.
       const next = await refresh().catch(() => null);
-      if (!next?.busy) setRuntimeError(errorText(error));
+      if (current() && !next?.busy) setRuntimeError(errorText(error));
     });
-  }, [doc?.id, doc?.path, folder?.id, busy, connection, visible]);
+  }, [destination, busy, connection, visible]);
   const reconnect = () =>
     runtime("reconnect")
       .then(() => {
@@ -630,7 +625,7 @@ export function Chat({
     if (requests.startRequest !== startRequest) return;
     const matches =
       startRequest.document === doc?.id && startRequest.folder === folder?.id;
-    if (matches && visible && !ready && !runtimeError && !busy) return;
+    if (matches && visible && !busy && (!ready || runtimeError)) return;
     requests.setStartRequest(null);
     if (matches && visible && !runtimeError) switchConversation("new");
   }, [startRequest, visible, ready, runtimeError, busy, doc?.id, folder?.id]);
