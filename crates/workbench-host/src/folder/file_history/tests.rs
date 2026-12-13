@@ -160,3 +160,61 @@ fn old_history_can_still_restore_a_reviewed_content_edit() {
     history.restore(&folder, &legacy).unwrap();
     assert_eq!(fs::read(&path).unwrap(), b"original");
 }
+
+#[test]
+fn a_replaced_project_directory_cannot_inherit_or_apply_an_open_history() {
+    let (temp, folder) = sample();
+    let shared = folder.path.join("shared.circ");
+    fs::write(&shared, b"approved").unwrap();
+    let mut history = History::open(temp.path(), &folder).unwrap();
+    fs::write(&shared, b"undone").unwrap();
+    let change = history.checkpoint(&folder, "Undo", None).unwrap().unwrap();
+    let moved = temp.path().join("original");
+    fs::rename(&folder.path, &moved).unwrap();
+    fs::create_dir(&folder.path).unwrap();
+    fs::write(&shared, b"undone").unwrap();
+    let restore = history.restore(&folder, &change);
+    assert_eq!(fs::read(&shared).unwrap(), b"undone");
+    assert!(restore.is_err());
+    assert!(history.snapshot(&folder).is_err());
+    assert!(History::open(temp.path(), &folder).is_err());
+
+    // Explicitly opening the new folder gets its own, initially empty log.
+    let new = Folder::open(&folder.path).unwrap();
+    let new_history = History::open(temp.path(), &new).unwrap();
+    assert!(new_history.index.entries.is_empty());
+    assert!(new_history.change(&change.id).is_err());
+    assert!(history.restore(&new, &change).is_err());
+    fs::rename(&folder.path, temp.path().join("other")).unwrap();
+    fs::rename(moved, &folder.path).unwrap();
+    let old = Folder::open(&folder.path).unwrap();
+    let old_history = History::open(temp.path(), &old).unwrap();
+    let original = old_history.change(&change.id).unwrap();
+    old_history.restore(&old, &original).unwrap();
+    assert_eq!(fs::read(&shared).unwrap(), b"approved");
+    assert_eq!(
+        fs::read(temp.path().join("other/shared.circ")).unwrap(),
+        b"undone"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_place_of_the_project_root_cannot_redirect_an_undo() {
+    let (temp, folder) = sample();
+    let shared = folder.path.join("shared.circ");
+    fs::write(&shared, b"approved").unwrap();
+    let mut history = History::open(temp.path(), &folder).unwrap();
+    fs::write(&shared, b"undone").unwrap();
+    let change = history.checkpoint(&folder, "Undo", None).unwrap().unwrap();
+    let copy = temp.path().join("other");
+    fs::create_dir(&copy).unwrap();
+    fs::write(copy.join("shared.circ"), b"undone").unwrap();
+    fs::rename(&folder.path, temp.path().join("moved")).unwrap();
+    std::os::unix::fs::symlink(&copy, &folder.path).unwrap();
+    let restore = history.restore(&folder, &change);
+    assert_eq!(fs::read(copy.join("shared.circ")).unwrap(), b"undone");
+    assert!(restore.is_err());
+    assert!(history.snapshot(&folder).is_err());
+    assert!(restore_path(&folder, "shared.circ").is_err());
+}

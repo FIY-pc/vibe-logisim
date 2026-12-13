@@ -53,6 +53,8 @@ pub(crate) struct Change {
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Index {
+    #[serde(default)]
+    root: Option<String>,
     head: Manifest,
     entries: Vec<Change>,
 }
@@ -65,13 +67,31 @@ fn ignored(name: &str) -> bool {
     [".git", "node_modules", "target", ".workbench-state", ".ssh"].contains(&name)
         || name.starts_with(".vibe-file-")
 }
+// A Windows junction can redirect a directory without being a symlink.
+// Keep ordinary cloud files eligible when their canonical path is unchanged.
+fn redirected(path: &Path, metadata: &fs::Metadata) -> bool {
+    if metadata.is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return !path.canonicalize().is_ok_and(|actual| actual == path);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+    false
+}
 pub(crate) fn version(path: &Path) -> Result<Option<Version>> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
-    if metadata.is_symlink() {
+    if redirected(path, &metadata) {
         return Err("符号链接不能用于覆盖或历史恢复".into());
     }
     if metadata.is_dir() {
@@ -123,7 +143,7 @@ fn scan(
             continue;
         }
         let metadata = fs::symlink_metadata(entry.path()).map_err(|e| e.to_string())?;
-        if metadata.is_symlink() || (!metadata.is_dir() && !metadata.is_file()) {
+        if redirected(&entry.path(), &metadata) || (!metadata.is_dir() && !metadata.is_file()) {
             continue;
         }
         if result.len() >= 20_000 {
@@ -295,6 +315,7 @@ pub(crate) fn replace_checked(
 /// Resolve without accepting a symlink at any level, including internal aliases.
 /// The caller checks that any missing parents will be restored by this change.
 fn restore_path(folder: &Folder, relative: &str) -> Result<PathBuf> {
+    folder.verified_identity()?;
     let mut path = folder.path.clone();
     for component in Path::new(relative).components() {
         let std::path::Component::Normal(name) = component else {
@@ -302,7 +323,7 @@ fn restore_path(folder: &Folder, relative: &str) -> Result<PathBuf> {
         };
         path.push(name);
         match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.is_symlink() => {
+            Ok(metadata) if redirected(&path, &metadata) => {
                 return Err("历史路径现为符号链接，未恢复文件".into());
             }
             Ok(_) => {}
@@ -314,25 +335,43 @@ fn restore_path(folder: &Folder, relative: &str) -> Result<PathBuf> {
 }
 impl History {
     pub fn open(state: &Path, folder: &Folder) -> Result<Self> {
-        let directory = state
-            .join("file-history")
-            .join(digest(folder.id.as_bytes()));
-        fs::create_dir_all(directory.join("blobs")).map_err(|e| e.to_string())?;
-        let index_path = directory.join("index.json");
-        let index = if index_path.exists() {
-            serde_json::from_slice(&fs::read(index_path).map_err(|e| e.to_string())?)
-                .map_err(|e| format!("文件历史无法读取：{e}"))?
-        } else {
-            Index::default()
-        };
-        let mut history = Self { directory, index };
-        if !history.directory.join("index.json").exists() {
-            history.index.head = history.snapshot(folder)?;
-            history.save()?;
+        let root = folder.verified_identity()?;
+        let base = state.join("file-history");
+        // Keep existing journals at the original location. A new project
+        // placed at the same path starts separately. Moving the first one
+        // back restores access to its log without modifying the other one.
+        let original = digest(folder.id.as_bytes());
+        let alternate = digest(format!("{}:{root}", folder.id).as_bytes());
+        for key in [original, alternate] {
+            let directory = base.join(key);
+            let index_path = directory.join("index.json");
+            let existing = index_path.try_exists()?;
+            let index: Index = if existing {
+                serde_json::from_slice(&fs::read(&index_path)?)
+                    .map_err(|e| format!("文件历史无法读取：{e}"))?
+            } else {
+                Index::default()
+            };
+            if index.root.as_deref().is_some_and(|prior| prior != root) {
+                continue;
+            }
+            fs::create_dir_all(directory.join("blobs"))?;
+            let mut history = Self { directory, index };
+            if history.index.root.is_none() {
+                history.index.root = Some(root.to_owned());
+                if !existing {
+                    history.index.head = history.snapshot(folder)?;
+                }
+                history.save()?;
+            }
+            return Ok(history);
         }
-        Ok(history)
+        Err("文件历史属于另一个工程文件夹".into())
     }
     pub fn snapshot(&self, folder: &Folder) -> Result<Manifest> {
+        if self.index.root.as_deref() != Some(folder.verified_identity()?) {
+            return Err("文件历史属于另一个工程文件夹".into());
+        }
         let mut result = BTreeMap::new();
         scan(
             &folder.path,
@@ -346,6 +385,7 @@ impl History {
             .parent()
             .and_then(Path::parent)
             .ok_or("无效历史目录")?;
+        folder.verified_identity()?;
         let bindings = super::file_references::References::open(state, folder)?.bindings(folder);
         for (path, version) in &mut result {
             version.binding = bindings.get(path).cloned();

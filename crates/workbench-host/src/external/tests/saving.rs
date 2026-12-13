@@ -213,3 +213,81 @@ async fn a_project_confirmation_discloses_and_preserves_another_pages_draft() {
     assert_eq!(Document::open(&file).unwrap().revision(), draft.revision);
     host.shutdown().await;
 }
+
+#[tokio::test]
+#[ignore = "starts JVMs"]
+async fn undo_after_source_replacement_keeps_the_draft_without_writing_the_new_file() {
+    for replace_tree in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        let previous = root.path().join("previous");
+        fs::create_dir(&project).unwrap();
+        let file = project.join("shared.circ");
+        fs::write(&file, PAIR).unwrap();
+        let host = desktop(root.path());
+        host.dispatch(FolderRequest::FolderOpen {
+            path: project.clone(),
+        })
+        .await
+        .unwrap();
+        open(&host, &file).await;
+        let id = connect(&host).await.id;
+        host.external_allow_proposals(id, true).unwrap();
+        let token = offer(&host, id).await;
+        let source = view(&host, 2).await;
+        let receipt = host
+            .external_apply(id, token, source.clone())
+            .await
+            .unwrap();
+        assert!(receipt.saved);
+        let saved = fs::read(&file).unwrap();
+        assert_ne!(saved, PAIR.as_bytes());
+        let current = view(&host, 3).await;
+        if replace_tree {
+            fs::rename(&project, &previous).unwrap();
+            fs::create_dir(&project).unwrap();
+        } else {
+            fs::create_dir(&previous).unwrap();
+            fs::rename(&file, previous.join("shared.circ")).unwrap();
+        }
+        fs::write(&file, &saved).unwrap();
+        let result = host
+            .dispatch(DocumentRequest::Undo {
+                id: current.id,
+                revision: current.revision,
+            })
+            .await
+            .unwrap();
+        assert_eq!(fs::read(&file).unwrap(), saved);
+        assert_eq!(fs::read(previous.join("shared.circ")).unwrap(), saved);
+        assert_eq!(view(&host, 4).await.revision, source.revision);
+        assert!(host.workspace.lock().await.get(&source.id).unwrap().dirty());
+        assert!(
+            result["saveError"].is_string(),
+            "undo must report the blocked write"
+        );
+        assert_eq!(host.external_call(id, inspect()).await.err(), Some(CLOSED));
+        assert!(
+            host.dispatch(DocumentRequest::Save {
+                id: source.id.clone(),
+                revision: source.revision.clone(),
+                path: None,
+                target_revision: None,
+            })
+            .await
+            .is_err()
+        );
+        let copy = root.path().join("recovered.circ");
+        host.dispatch(DocumentRequest::Save {
+            id: source.id,
+            revision: source.revision,
+            path: Some(copy.clone()),
+            target_revision: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(fs::read(&copy).unwrap(), PAIR.as_bytes());
+        assert_eq!(fs::read(&file).unwrap(), saved);
+        host.shutdown().await;
+    }
+}

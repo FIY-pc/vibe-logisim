@@ -1,16 +1,20 @@
-use crate::{Error, Result};
+use crate::{Error, FileStamp, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Folder {
     pub id: String,
     pub path: PathBuf,
     pub name: String,
+    // The UI's stable path ID does not prove this is still the directory
+    // the user opened. Reacquire the on-disk identity on each open.
+    #[serde(skip)]
+    opened_identity: Option<String>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,9 +40,29 @@ impl Folder {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned(),
+            opened_identity: FileStamp::entry(&path)
+                .ok()
+                .map(|stamp| stamp.identity_key()),
             path,
         })
     }
+
+    /// Verify the original directory before sharing its files or applying
+    /// an operation prepared from its history. Normal edits change mtimes.
+    pub fn verified_identity(&self) -> Result<&str> {
+        let identity = self.opened_identity.as_deref().ok_or_else(|| {
+            Error::InvalidCommand("无法确认工程文件夹身份，请重新打开文件夹".into())
+        })?;
+        if self.path.canonicalize()? != self.path
+            || FileStamp::entry(&self.path)?.identity_key() != identity
+        {
+            return Err(Error::InvalidCommand(
+                "工程文件夹已被移动或替换，请重新打开文件夹".into(),
+            ));
+        }
+        Ok(identity)
+    }
+
     pub fn resolve(&self, relative: &str, existing: bool) -> Result<PathBuf> {
         let rel = Path::new(relative);
         if rel.is_absolute()

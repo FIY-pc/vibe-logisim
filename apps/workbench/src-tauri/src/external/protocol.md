@@ -211,6 +211,10 @@ are saved automatically on apply and undo. The pending reply includes
 desktop warns that approval also saves earlier edits on any page in this
 file. Undo removes the suggestion and writes the earlier edits back.
 A failed write leaves the change in the draft with a desktop warning.
+Replacing the open project directory invalidates access even when the
+same source remains reachable through a link. Automatic writes, including
+Undo after a saved suggestion, check the project directory and the last
+file written by the window. Save the draft elsewhere if either changed.
 
 Use document Undo to reverse the approved suggestion. A grouped file restore
 is a separate desktop action. It cannot remove a file from an old addition
