@@ -12,6 +12,7 @@ import java.io.*;
 import java.nio.file.*;
 import java.security.MessageDigest;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 import java.awt.event.MouseEvent;
 import javax.xml.parsers.*;
 import javax.xml.transform.*;
@@ -31,6 +32,11 @@ public final class CircuitSession {
     private boolean running, automatic = true, pending;
     private double frequency = 2, actualFrequency;
     private long version, commandSequence, nextTick, rateStart = System.nanoTime();
+    // Compared with version under the session lock. Only the first tick
+    // since a sample needs to wake the frame thread.
+    private long rendered = -1;
+    // The command thread sets this before it acquires the circuit lock.
+    private volatile boolean commandWaiting;
     private int rateTicks;
     private String failure, failureCode;
     // Buttons pressed through this session, in the state that holds them. They are
@@ -325,57 +331,72 @@ public final class CircuitSession {
         print(protocol, xml(result));
     }
 
+    private void driveClock() throws InterruptedException {
+        while (!running || !automatic) wait();
+        long now = System.nanoTime();
+        long interval = (long)(1e9 / frequency);
+        // A pause or input should only have to wait for the current tick.
+        boolean idle = version == rendered;
+        for (int count = 0; running && now >= nextTick && count < 32 && !commandWaiting; count++) {
+            tick();
+            nextTick += interval;
+        }
+        if (idle && version != rendered) notifyAll();
+        if (now - nextTick > 100_000_000L) nextTick = now + interval;
+        if (now - rateStart >= 1_000_000_000L) {
+            actualFrequency = rateTicks * 1e9 / (now - rateStart); rateTicks = 0; rateStart = now;
+        }
+        // A command can wake this wait to change frequency or stop the run.
+        // Keep the previous minimum yield between catch-up batches.
+        if (running) TimeUnit.NANOSECONDS.timedWait(this, Math.max(1_000_000L, nextTick - System.nanoTime()));
+    }
+
     private void startWorkers(PrintStream protocol) {
         Thread clock = new Thread(() -> {
             while (true) {
-                try {
-                    synchronized (this) {
-                        long now = System.nanoTime();
-                        if (running && automatic) {
-                            long interval = (long)(1e9 / frequency);
-                            // Bounded catch-up; a slow circuit must still accept pause/input.
-                            int count = 0;
-                            while (running && now >= nextTick && count++ < 32) { tick(); nextTick += interval; }
-                            if (now - nextTick > 100_000_000L) nextTick = now + interval;
-                            if (now - rateStart >= 1_000_000_000L) {
-                                actualFrequency = rateTicks * 1e9 / (now - rateStart); rateTicks = 0; rateStart = now;
-                            }
-                        }
+                synchronized (this) {
+                    try {
+                        driveClock();
+                    } catch (Throwable error) {
+                        running = false; failure = error.toString(); failureCode = "CLOCK_FAILURE";
+                        version++; notifyAll();
                     }
-                    Thread.sleep(1);
-                } catch (Throwable error) {
-                    synchronized (this) { running = false; failure = error.toString(); failureCode = "CLOCK_FAILURE"; version++; }
                 }
             }
         }, "studio-clock");
         clock.setDaemon(true); clock.start();
         Thread frames = new Thread(() -> {
-            long rendered = -1;
+            long lastCommand = -1, nextAutomaticFrame = 0;
             CircuitPaint paint = new CircuitPaint();
             try {
                 DocumentBuilder builder = DocumentBuilderFactory.newInstance().newDocumentBuilder();
                 while (true) {
-                    Document result = null; CircuitPaint.Recorded recorded = null;
-                    long started = 0, captured = 0;
+                    Document result;
+                    CircuitPaint.Recorded recorded;
+                    long started, captured;
                     synchronized (this) {
-                        if (version != rendered) {
-                            // The time the frame holds the circuit, not the wait for the clock to let go.
-                            started = System.nanoTime();
-                            result = builder.newDocument(); result.appendChild(result.createElement("frame"));
-                            recorded = sample(result); rendered = version; captured = System.nanoTime();
+                        while (version == rendered) wait();
+                        // Coalesce automatic ticks. Never make the next manual
+                        // step, pause or view change wait for this deadline.
+                        while (lastCommand == commandSequence && running && automatic) {
+                            long remaining = nextAutomaticFrame - System.nanoTime();
+                            if (remaining <= 0) break;
+                            TimeUnit.NANOSECONDS.timedWait(this, remaining);
                         }
+                        started = System.nanoTime();
+                        result = builder.newDocument(); result.appendChild(result.createElement("frame"));
+                        recorded = sample(result); rendered = version; lastCommand = commandSequence;
+                        captured = System.nanoTime();
                     }
-                    if (result != null) {
-                        // What changed, its JSON and the XML do not hold the live circuit lock.
-                        Element picture = result.createElement("paint");
-                        picture.setTextContent(paint.delta(recorded, result.getDocumentElement().getAttribute("full").equals("true")));
-                        result.getDocumentElement().appendChild(picture);
-                        String xml = xml(result), root = "<frame";
-                        // The timing covers the serialization, so it joins the root tag afterwards.
-                        print(protocol, root + " captureMs=\"" + (captured - started) / 1e6 + "\" encodeMs=\""
-                            + (System.nanoTime() - captured) / 1e6 + "\"" + xml.substring(root.length()));
-                    }
-                    Thread.sleep(16);
+                    // What changed, its JSON and the XML do not hold the live circuit lock.
+                    Element picture = result.createElement("paint");
+                    picture.setTextContent(paint.delta(recorded, result.getDocumentElement().getAttribute("full").equals("true")));
+                    result.getDocumentElement().appendChild(picture);
+                    String xml = xml(result), root = "<frame";
+                    // The timing covers the serialization, so it joins the root tag afterwards.
+                    print(protocol, root + " captureMs=\"" + (captured - started) / 1e6 + "\" encodeMs=\""
+                        + (System.nanoTime() - captured) / 1e6 + "\"" + xml.substring(root.length()));
+                    nextAutomaticFrame = System.nanoTime() + 16_000_000L;
                 }
             } catch (Throwable error) {
                 error.printStackTrace(System.err);
@@ -543,9 +564,12 @@ public final class CircuitSession {
             try {
                 Element request = parser.parse(new ByteArrayInputStream(line.getBytes("UTF-8"))).getDocumentElement();
                 // One ack per line, in the order the lines came: the host pairs them by order.
+                session.commandWaiting = true;
                 synchronized (session) {
+                    session.commandWaiting = false;
                     session.commandSequence++;
                     session.command(request);
+                    session.notifyAll();
                     session.metadata(ack);
                 }
             } catch (Throwable error) {

@@ -118,8 +118,12 @@ export async function verifySimulation(
     8,
     "Isolated trace advanced the user clock",
   );
+  // Switching away from a long interval must wake a running clock.
+  await send({ kind: "configure", frequency: 0.25 });
+  const playing = await client.act({ kind: "play" });
+  assert.equal(playing.frame!.clock.running, true);
+  assert.equal(playing.frame!.clock.frequency, 0.25);
   await send({ kind: "configure", frequency: 4096 });
-  await send({ kind: "play" });
   await client.until(
     (m) => (m.frame?.clock.ticks ?? 0) > 512,
     "512 ticks at 4096 Hz",
@@ -136,6 +140,12 @@ export async function verifySimulation(
     "Evicted steps must be visible, not silently treated as complete history",
   );
   assert.deepEqual(client.mirror().trace?.samples, bounded.trace!.samples);
+  const pausedAt = client.mirror().frame!.clock.ticks;
+  for (let step = 1; step <= 5; step++) {
+    const { frame } = await client.act({ kind: "tick" });
+    assert.equal(frame!.clock.running, false);
+    assert.equal(frame!.clock.ticks, pausedAt + step);
+  }
   await send({ kind: "reset" });
   const reset = await capture("Reset");
   assert.notEqual(reset.trace!.id, bounded.trace!.id);
