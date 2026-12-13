@@ -50,6 +50,17 @@ export function Select({
         data-tip={title}
         variant={variant === "plain" ? "ghost" : "surface"}
         placeholder={placeholder}
+        onKeyDown={(event) => {
+          // Radix uses printable keys for typeahead even with the list closed.
+          // Keep modified shortcuts such as Undo available to the editor.
+          if (
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            event.key.length === 1
+          )
+            event.stopPropagation();
+        }}
       />
       <Radix.Content
         container={container}

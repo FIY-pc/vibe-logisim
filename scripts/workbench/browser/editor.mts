@@ -1,16 +1,51 @@
 import assert from "node:assert/strict";
 import type { Page } from "playwright";
 import type { DocumentView } from "../../../apps/workbench/src/generated/DocumentView.ts";
+import { verifyProperties } from "./properties.mts";
+
+export type EditorControls = ReturnType<typeof editorControls>;
+function editorControls(page: Page, read: () => Promise<DocumentView>) {
+  const key = (name: string) => page.keyboard.press(name);
+  const button = (name: string) =>
+    page.getByRole("button", { name, exact: true });
+  const revision = async () => (await read()).revision;
+  const commit = async (
+    action: () => Promise<void>,
+    op: "edit" | "undo" | "redo" = "edit",
+  ) => {
+    const before = await revision();
+    const changed = page.waitForResponse(
+      (res) =>
+        res.url().endsWith("/api/command") &&
+        res.request().postDataJSON().op === op,
+    );
+    await action();
+    const result = await changed;
+    assert(result.ok(), await result.text());
+    await page.locator('.editor-toolbar [aria-label="撤销"]:enabled').waitFor();
+    const doc = await read();
+    assert.notEqual(doc.revision, before);
+    return doc.circuits[0];
+  };
+  const surface = page.locator(".canvas > svg");
+  const pointOnCanvas = async (location: { x: number; y: number }) =>
+    await surface.evaluate((svg, point) => {
+      const p = new DOMPoint(point.x, point.y).matrixTransform(
+        (svg as SVGGraphicsElement).getScreenCTM()!,
+      );
+      return [p.x, p.y];
+    }, location);
+  return { page, read, key, button, revision, commit, pointOnCanvas };
+}
 
 export async function verifyEditor(
   page: Page,
   read: () => Promise<DocumentView>,
 ) {
+  const controls = editorControls(page, read);
   const canvas = page.locator(".canvas");
   const view = () => canvas.locator(":scope > svg").getAttribute("viewBox");
-  const key = (name: string) => page.keyboard.press(name);
-  const button = (name: string) =>
-    page.getByRole("button", { name, exact: true });
+  const { key, button } = controls;
   await button("放置输入引脚").waitFor();
   const original = await read();
   await key("a");
@@ -66,38 +101,22 @@ export async function verifyEditor(
     "Search, tool switches and dialog placement → Space pans without drawing",
   );
   await button("适合窗口").click();
-  await pointerGestures(page, read);
-  await drawers(page, read);
+  await pointerGestures(controls);
+  await drawers(controls);
+  await verifyProperties(controls);
 }
 
-async function pointerGestures(page: Page, read: () => Promise<DocumentView>) {
+async function pointerGestures(controls: EditorControls) {
+  const { page, read } = controls;
   const { mouse, keyboard } = page;
   const surface = page.locator(".canvas > svg");
-  const key = (name: string) => keyboard.press(name);
-  const button = (name: string) =>
-    page.getByRole("button", { name, exact: true });
+  const { key, button, revision, commit, pointOnCanvas } = controls;
   const edits: string[] = [];
   page.on("request", (req) => {
     if (!req.url().endsWith("/api/command")) return;
     const body = req.postDataJSON();
     if (body.op === "edit") edits.push(body.edit.kind);
   });
-  const revision = async () => (await read()).revision;
-  const commit = async (action: () => Promise<void>) => {
-    const before = await revision();
-    const changed = page.waitForResponse(
-      (res) =>
-        res.url().endsWith("/api/command") &&
-        res.request().postDataJSON().op === "edit",
-    );
-    await action();
-    const result = await changed;
-    assert(result.ok(), await result.text());
-    await page.locator('.editor-toolbar [aria-label="撤销"]:enabled').waitFor();
-    const doc = await read();
-    assert.notEqual(doc.revision, before);
-    return doc.circuits[0];
-  };
   if ((await button("网格").getAttribute("aria-pressed")) === "false")
     await button("网格").click();
   await button("放置输入引脚").click();
@@ -122,12 +141,7 @@ async function pointerGestures(page: Page, read: () => Promise<DocumentView>) {
   });
   assert.equal(placed.components.length, 1);
   const pin = placed.components[0];
-  const screen = await surface.evaluate((svg, point) => {
-    const p = new DOMPoint(point.x, point.y).matrixTransform(
-      (svg as SVGGraphicsElement).getScreenCTM()!,
-    );
-    return [p.x, p.y];
-  }, pin.location);
+  const screen = await pointOnCanvas(pin.location);
   assert.deepEqual(ghost, screen);
   // Read the entry's screen point from the host geometry after placement.
   const [x, y] = screen;
@@ -202,9 +216,10 @@ async function pointerGestures(page: Page, read: () => Promise<DocumentView>) {
   );
 }
 
-async function drawers(page: Page, read: () => Promise<DocumentView>) {
+async function drawers(controls: EditorControls) {
+  const { page, read } = controls;
   const doc = await read();
-  const key = (key: string) => page.keyboard.press(key);
+  const { key, pointOnCanvas } = controls;
   const rail = page.locator("#workspace-projects");
   const shade = page.locator(".workspace-shade");
   const canvas = page.locator(".canvas");
@@ -214,12 +229,7 @@ async function drawers(page: Page, read: () => Promise<DocumentView>) {
   await page.setViewportSize({ width: 900, height: 640 });
   await rail.waitFor({ state: "hidden" });
   await key("1");
-  const [x, y] = await canvas.locator(":scope > svg").evaluate((svg, point) => {
-    const p = new DOMPoint(point.x, point.y).matrixTransform(
-      (svg as SVGGraphicsElement).getScreenCTM()!,
-    );
-    return [p.x, p.y];
-  }, doc.circuits[0].components[0].location);
+  const [x, y] = await pointOnCanvas(doc.circuits[0].components[0].location);
   await page.mouse.click(x - 12, y);
   await canvas.locator(".selection-outline").waitFor();
   await key("Control+b");
