@@ -28,4 +28,6 @@ npm run desktop
 
 `npm run check` 检查 TypeScript，`npm run test:core` 检查文档边界，`npm run test:native` 使用临时电路和真实 Java 运行时检查跨进程行为。`npm run test:ui` 验证 React 的交互状态与异步边界，`npm run test:compatibility` 检查外部库、自定义外观与合成大电路。代理网络、资料引用和内置运行时指令检查使用 `npm run test:runtime`。这些命令不调用远端模型。
 
+`npm run test:interactions` 在 Chromium 中加载实际组件和工作台样式，按可见格子的中心及边缘坐标点击，检查键盘焦点、移格、改值、撤销和空表达式行高。默认使用本机 Chrome，也可用 `BROWSER_PATH` 指定 Chromium 可执行文件，或先执行 `npx playwright install chromium` 再设 `BROWSER_CHANNEL=chromium`。检查使用内存中的样例数据，无需启动宿主。
+
 开发状态、外部运行时和分发资源不进入 Git。详细配置、持久化边界、分发命令和验证范围见 [工作台开发参考](native-workbench.md)，模块划分见 [架构](architecture.md)，每个模块目录下的 README 写明它的接口、不变量和待办。

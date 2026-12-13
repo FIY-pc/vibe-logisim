@@ -39,6 +39,7 @@
     "test:ui": "node scripts/workbench/presentation-check.mts && node scripts/workbench/presentation-history-check.mts && node scripts/workbench/presentation-history-check.mts --cjs && node scripts/workbench/presentation-navigation-check.mts && node scripts/workbench/verify-ui.mts",
     "test:interfaces": "cargo build -p vibe-workbench-host --bin vibe-workbench-host && node scripts/workbench/interface-check.mts",
     "test:history": "cargo build -p vibe-workbench-host --bin vibe-workbench-host && node scripts/workbench/history-check.mts",
+    "test:interactions": "node scripts/workbench/verify-interactions.mts",
     "test:conversation-browser": "node scripts/workbench/verify-conversation-browser.mts",
     "test:conversation-export": "node scripts/workbench/verify-conversation-export.mts",
     "postinstall": "patch-package --error-on-fail"
