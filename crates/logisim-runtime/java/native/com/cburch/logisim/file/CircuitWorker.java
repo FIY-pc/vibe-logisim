@@ -3,6 +3,7 @@ package com.cburch.logisim.file;
 import com.cburch.logisim.circuit.Circuit;
 import com.cburch.logisim.circuit.CircuitConnections;
 import com.cburch.logisim.circuit.CircuitMoves;
+import com.cburch.logisim.circuit.CircuitNetlist;
 import com.cburch.logisim.circuit.ExactRuntimeObserver;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -111,6 +112,10 @@ public final class CircuitWorker {
                         if(response==null)response=loaded.remember(circuit,ExactRuntimeObserver.observeLoaded(loaded.file,
                             loaded.project(),loaded.ids,loaded.document,loaded.revision,circuit,runtime,args[1],
                             loaded.stdout,loaded.messages).getBytes(StandardCharsets.UTF_8));
+                        WorkerTiming.mark(kind);
+                    } else if(kind.equals("netlist")) {
+                        if(!loaded.messages.isEmpty())throw new IllegalArgumentException("加载工程时有兼容性提示");
+                        response=CircuitNetlist.read(loaded.file,loaded.ids,operation.getAttribute("circuit"),args[1]);
                         WorkerTiming.mark(kind);
                     } else if(kind.equals("connections")) {
                         String circuit=operation.getAttribute("circuit");

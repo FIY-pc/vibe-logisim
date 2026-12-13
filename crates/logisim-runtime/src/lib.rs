@@ -1,4 +1,5 @@
 //! The Logisim process boundary. No Python or desktop APIs are required.
+pub mod evaluation;
 mod process;
 mod runtime;
 pub mod simulation;
@@ -364,6 +365,7 @@ pub struct MoveResult {
 }
 
 pub struct Native {
+    evaluation: Option<evaluation::Cached>,
     launcher: Launcher,
     worker: Option<Worker>,
     observed_version: Option<String>,
@@ -501,6 +503,7 @@ impl Native {
         Self {
             launcher,
             worker: None,
+            evaluation: None,
             observed_version: None,
             files: LibraryCache::default(),
         }

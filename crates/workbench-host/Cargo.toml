@@ -7,7 +7,7 @@ license.workspace = true
 [dependencies]
 vibe-circuit-document = { path = "../circuit-document" }
 vibe-logisim-runtime = { path = "../logisim-runtime" }
-logisim-core = { git = "https://github.com/Zebraine/logisim-rs", rev = "1d9f3dc0e10e1ba2882b0d4768d73b8a2134da2f" }
+logisim-core.workspace = true
 base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true

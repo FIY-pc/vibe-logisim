@@ -23,6 +23,7 @@ import { applyDocumentChange } from "../../apps/workbench/src/shared/document-ch
 import { fileTools } from "../../packages/agent-runtime/src/tools/files.mts";
 import { eventStream } from "./event-stream.mts";
 import { sameRun, simulationClient } from "./simulation-client.mts";
+import { verifyEvaluation } from "./evaluation-scenarios.mts";
 
 const root = path.resolve(import.meta.dirname, "../..");
 const state = await mkdtemp(path.join(tmpdir(), "vibe-compatibility-"));
@@ -183,6 +184,7 @@ try {
   );
   await evaluate(local, true);
   await render(local);
+  await verifyEvaluation(command, open, client);
   // Files saved by 2.15 builds run on the bundled 2.15 runtime, which accepts
   // level-triggered flip-flops that ITA 2.16 rejects.
   const legacy = await open(

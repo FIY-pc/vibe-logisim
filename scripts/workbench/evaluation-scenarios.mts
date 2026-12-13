@@ -1,0 +1,170 @@
+/** Compare opt-in calculations with both independent expectations and the
+ * unchanged verifier. Use real revisions and a paused interactive run. */
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import type { DocumentView } from "../../apps/workbench/src/generated/DocumentView.ts";
+import type { Transport, simulationClient } from "./simulation-client.mts";
+
+type Open = (name: string, xml: string) => Promise<DocumentView>;
+const pin = (pos: string, name: string, out = false, bits = 1) =>
+  `<comp lib="0" name="Pin" loc="(${pos})"><a name="label" val="${name}"/><a name="width" val="${bits}"/>${out ? '<a name="output" val="true"/><a name="facing" val="west"/>' : ""}</comp>`;
+const wire = (from: string, to: string) =>
+  `<wire from="(${from})" to="(${to})"/>`;
+const project = (src: string, parts: string) =>
+  `<project source="${src}" version="1.0"><lib name="0" desc="#Wiring"/><lib name="1" desc="#Gates"/><main name="main"/><options/><mappings/><toolbar/><circuit name="main">${parts}</circuit></project>`;
+const scope = ({ id, revision }: DocumentView) => ({
+  id,
+  revision,
+  circuit: "main",
+});
+
+export async function verifyEvaluation(
+  command: Transport,
+  open: Open,
+  client: ReturnType<typeof simulationClient>,
+) {
+  const compare = async (
+    doc: DocumentView,
+    vectors: {
+      inputs: Record<string, number>;
+      expected?: Record<string, number>;
+    }[],
+    expectedEngine = "rust",
+  ) => {
+    const check = { op: "simulate", ...scope(doc), vectors };
+    const result = await command({ ...check, engine: "auto" });
+    assert.equal(
+      result.engine,
+      expectedEngine,
+      result.fallbackReason ?? doc.name,
+    );
+    assert.equal(Boolean(result.fallbackReason), expectedEngine !== "rust");
+    assert.equal(result.isolated, true);
+    assert.equal(result.revision, doc.revision);
+    assert.equal(result.failed, 0, doc.name);
+    const original = await command({ ...check, engine: "compatibility" });
+    assert.equal(original.engine, "compatibility");
+    assert.equal(original.fallbackReason, undefined);
+    assert.deepEqual(result.rows, original.rows);
+    assert.deepEqual(result.runtime, original.runtime);
+    const backwards = await command({
+      ...check,
+      engine: "auto",
+      vectors: vectors.toReversed(),
+    });
+    assert.deepEqual(
+      backwards.rows.map((r: any) => r.outputs).reverse(),
+      original.rows.map((r: any) => r.outputs),
+    );
+    return result.rows;
+  };
+  const close = (doc: DocumentView) =>
+    command({ op: "close", id: doc.id, revision: doc.revision, discard: true });
+  for (const version of ["2.15.0.2.exe", "2.16.2.2.jar"]) {
+    for (const both of [false, true]) {
+      const xml = project(
+        version,
+        [
+          pin("100,200", "A"),
+          pin("200,100", "B"),
+          pin("300,200", "X", true),
+          pin("200,300", "Y", true),
+          pin("400,300", "Z", true),
+          wire("100,200", "200,200"),
+          wire("200,200", "300,200"),
+          both
+            ? wire("200,100", "200,200") + wire("200,200", "200,300")
+            : wire("200,100", "200,300"),
+        ].join(""),
+      );
+      const doc = await open(`cross-${version}-${both}.circ`, xml);
+      const rows = await compare(
+        doc,
+        [0, 1, 2, 3].map((i) => ({
+          inputs: { A: i & 1, B: i >> 1 },
+          expected: both ? undefined : { X: i & 1, Y: i >> 1 },
+        })),
+        both ? "compatibility" : "rust",
+      );
+      assert.deepEqual(rows[1].outputs.Z, { bits: "x", value: null });
+      if (both) assert.deepEqual(rows[1].outputs.X, { bits: "E", value: null });
+      assert.deepEqual(await command({ op: "read", id: doc.id }), doc);
+      assert.equal(await readFile(doc.path!, "utf8"), xml);
+      await close(doc);
+    }
+    const not = await open(
+      `bus-${version}.circ`,
+      project(
+        version,
+        [
+          pin("100,100", "I", false, 8),
+          wire("100,100", "180,100"),
+          '<comp lib="1" name="NOT Gate" loc="(200,100)"><a name="size" val="20"/><a name="width" val="8"/></comp>',
+          wire("200,100", "300,100"),
+          pin("300,100", "O", true, 8),
+        ].join(""),
+      ),
+    );
+    const input = not.circuits[0].components.find(
+      (c) => c.attributes.label === "I",
+    )!;
+    const output = not.circuits[0].components.find(
+      (c) => c.attributes.label === "O",
+    )!;
+    const run = await client.start(not, "main");
+    await client.act({
+      kind: "input",
+      componentId: input.id,
+      bits: "01010101",
+    });
+    const frame = structuredClone(client.mirror().frame);
+    const vectors = [0, 1, 16, 255, 128, 0].map((I) => ({
+      inputs: { I },
+      expected: { O: 255 - I },
+    }));
+    const rows = await compare(not, vectors);
+    assert.equal(rows[1].outputs.O.bits, "1111 1110");
+    const original = await command({ op: "simulate", ...scope(not), vectors });
+    assert.equal(original.engine, undefined);
+    assert.deepEqual(original.rows, rows);
+    assert.equal(client.mirror().run?.startedAt, run.startedAt);
+    assert.deepEqual(client.mirror().frame, frame);
+    assert.equal(client.bits(output.id), "10101010");
+    await client.stop();
+    await client.ended();
+    const invalid = (inputs: Record<string, number>) =>
+      command({
+        op: "simulate",
+        ...scope(not),
+        vectors: [...vectors, { inputs }],
+        engine: "auto",
+      });
+    await assert.rejects(invalid({ I: 256 }), /8-bit/);
+    await assert.rejects(invalid({}), /Missing input/);
+    await assert.rejects(invalid({ I: 0, J: 0 }), /Invalid input/);
+    await command({
+      op: "edit",
+      ...scope(not),
+      edit: { kind: "attributes", id: output.id, values: { label: "Q" } },
+    });
+    const changed = await command({ op: "read", id: not.id });
+    assert.notEqual(changed.revision, not.revision);
+    await assert.rejects(
+      command({ op: "simulate", ...scope(not), vectors, engine: "auto" }),
+    );
+    await compare(changed, [{ inputs: { I: 0 }, expected: { Q: 255 } }]);
+    assert.equal(changed.dirty, true);
+    await close(changed);
+  }
+  const floating = await open(
+    "floating.circ",
+    project(
+      "2.16.2.2.jar",
+      '<comp lib="1" name="NOT Gate" loc="(200,100)"/>' +
+        wire("200,100", "300,100") +
+        pin("300,100", "O", true),
+    ),
+  );
+  await compare(floating, [{ inputs: {} }], "compatibility");
+  await close(floating);
+}

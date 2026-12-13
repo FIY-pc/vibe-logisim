@@ -10,6 +10,8 @@ license = "GPL-3.0-only"
 rust-version = "1.99"
 
 [workspace.dependencies]
+logisim-core = { git = "https://github.com/Zebraine/logisim-rs", rev = "1d9f3dc0e10e1ba2882b0d4768d73b8a2134da2f" }
+logisim-sim = { git = "https://github.com/Zebraine/logisim-rs", rev = "1d9f3dc0e10e1ba2882b0d4768d73b8a2134da2f" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 thiserror = "2"
