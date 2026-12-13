@@ -19,7 +19,7 @@ use std::{
 };
 pub use timing::Timing;
 use tokio::{
-    sync::watch,
+    sync::{Semaphore, watch},
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -142,13 +142,65 @@ impl Session {
 }
 
 /// Acquired last, after folder and workspace. No I/O or await under this lock.
-#[derive(Default)]
 pub(crate) struct Access {
     session: Mutex<Option<Session>>,
     opening: Arc<tokio::sync::Mutex<()>>,
+    checks: Arc<Semaphore>,
+}
+
+const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+const CHECK_SLOW: &str = "核对超时。请检查源文件和组件库是否可访问，再重试。";
+const CHECK_BUSY: &str = "上一次文件核对尚未结束，请稍后重试。";
+
+impl Default for Access {
+    fn default() -> Self {
+        Self {
+            session: Mutex::default(),
+            opening: Arc::default(),
+            // The serialized tool stream and the user reviewing a
+            // suggestion can both need a check at the same time.
+            checks: Arc::new(Semaphore::new(2)),
+        }
+    }
 }
 
 impl Access {
+    /// A filesystem read cannot always be interrupted. Retain its slot
+    /// inside the worker even after the requesting connection is gone.
+    async fn check(
+        &self,
+        id: Uuid,
+        limit: Duration,
+        scan: impl FnOnce() -> bool + Send + 'static,
+    ) -> Result<bool> {
+        let mut status = peer(&mut self.lock(), id)?.status.subscribe();
+        let permit = self
+            .checks
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| CHECK_BUSY)?;
+        let worker = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            scan()
+        });
+        tokio::select! {
+            biased;
+            _ = status.wait_for(|s| matches!(s, Status::Closed { .. })) => Err(CLOSED),
+            result = tokio::time::timeout(limit, worker) => {
+                result.map_err(|_| CHECK_SLOW)?.map_err(|_| CHANGED)
+            }
+        }
+    }
+
+    async fn sources_match(&self, id: Uuid, context: &Context) -> Result<bool> {
+        let doc = context.doc.clone();
+        let expected = context.dependencies.clone();
+        self.check(id, CHECK_TIMEOUT, move || {
+            dependencies(&doc).as_ref() == Ok(&expected)
+        })
+        .await
+    }
+
     fn lock(&self) -> MutexGuard<'_, Option<Session>> {
         self.session.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -250,9 +302,9 @@ impl Context {
 
 impl Host {
     pub async fn external_open(&self, view: View) -> Result<Ticket> {
-        tokio::time::timeout(Duration::from_secs(10), self.open_with(view, dependencies))
+        tokio::time::timeout(CHECK_TIMEOUT, self.open_with(view, dependencies))
             .await
-            .map_err(|_| "核对超时。请检查源文件和组件库是否可访问，再重试。")?
+            .map_err(|_| CHECK_SLOW)?
     }
 
     async fn open_with(
@@ -267,7 +319,7 @@ impl Host {
             .opening
             .clone()
             .try_lock_owned()
-            .map_err(|_| "上一次文件核对尚未结束，请稍后重试。")?;
+            .map_err(|_| CHECK_BUSY)?;
         let (doc, auto_save) = {
             let _gate = self.history_gate.lock().await;
             let folder = self.folder.lock().await;
@@ -455,10 +507,7 @@ impl Host {
         context: &Context,
         action: impl FnOnce(&mut Session) -> Result<T>,
     ) -> Result<T> {
-        let doc = context.doc.clone();
-        let checked = tokio::task::spawn_blocking(move || dependencies(&doc))
-            .await
-            .map_err(|_| CHANGED)?;
+        let matches = self.external.sources_match(id, context).await?;
         let _gate = self.history_gate.lock().await;
         let workspace = self.workspace.lock().await;
         self.external.reconcile(&workspace);
@@ -471,7 +520,7 @@ impl Host {
         {
             return Err(STALE);
         }
-        if checked.as_ref() != Ok(&context.dependencies) {
+        if !matches {
             slot.take().unwrap().close(CHANGED);
             return Err(CHANGED);
         }

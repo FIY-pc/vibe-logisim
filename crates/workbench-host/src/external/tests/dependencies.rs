@@ -375,3 +375,53 @@ async fn missing_libraries_are_explained_before_sharing_and_plugin_metadata_is_p
         Some(LIBRARY_UNAVAILABLE)
     );
 }
+
+#[tokio::test]
+async fn stalled_source_checks_respect_disconnect_and_keep_their_worker_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host(dir.path(), "state");
+    let path = dir.path().join("file.circ");
+    fs::write(&path, PAIR).unwrap();
+    open(&host, &path).await;
+    let id = connect(&host).await.id;
+    let stall = |id, limit| {
+        let (entered, wait) = tokio::sync::oneshot::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let access = host.external.clone();
+        let task = tokio::spawn(async move {
+            access
+                .check(id, limit, move || {
+                    let _ = entered.send(());
+                    blocked.recv_timeout(Duration::from_secs(5)).is_ok()
+                })
+                .await
+        });
+        (task, wait, release)
+    };
+    let (old, entered, release_old) = stall(id, CHECK_TIMEOUT);
+    entered.await.unwrap();
+    host.external_disconnect(id, CLOSED);
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), old)
+            .await
+            .unwrap()
+            .unwrap(),
+        Err(CLOSED)
+    );
+    let fresh = connect(&host).await.id;
+    let before = host.external_call(fresh, inspect()).await.unwrap();
+    let (slow, entered, release_slow) = stall(fresh, Duration::from_millis(50));
+    entered.await.unwrap();
+    assert_eq!(slow.await.unwrap(), Err(CHECK_SLOW));
+    assert_eq!(host.external_call(fresh, inspect()).await, Err(CHECK_BUSY));
+    assert_eq!(host.external.checks.available_permits(), 0);
+    release_old.send(()).unwrap();
+    release_slow.send(()).unwrap();
+    let all = tokio::time::timeout(Duration::from_secs(2), host.external.checks.acquire_many(2))
+        .await
+        .unwrap()
+        .unwrap();
+    drop(all);
+    assert_eq!(host.external_call(id, inspect()).await, Err(CLOSED));
+    assert_eq!(host.external_call(fresh, inspect()).await.unwrap(), before);
+}

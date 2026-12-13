@@ -18,6 +18,9 @@ invitation ends the paired adapter process even when the client is idle.
 The adapter serializes requests and accepts up to eight waiting calls.
 Cancelling a queued request discards it. Cancelling an active exchange
 closes the stream to prevent a later request from receiving its reply.
+Each source and library check waits up to ten seconds. A timed-out check
+cannot approve a connection or apply a change. Check that the files are
+reachable before retrying. Disconnect remains available while checking.
 
 ## Shared data
 

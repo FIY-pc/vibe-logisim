@@ -55,12 +55,14 @@ export async function verifyExternal() {
   const calls: any[] = [];
   const channels: any[] = [];
   let holdOpen: Promise<typeof invitation> | undefined;
+  let holdApproval: Promise<void> | undefined;
   g.__nativeInvoke = async (name: string, args: any) => {
     calls.push({ name, ...args });
     if (name === "external_open") {
       channels.push(args.channel);
       return holdOpen || invitation;
     }
+    if (name === "external_approve") return holdApproval;
     if (name === "external_review")
       return {
         id: args.token,
@@ -285,7 +287,38 @@ export async function verifyExternal() {
       doc.path,
     );
     assert(!calls.some((c) => c.name === "external_approve"));
+    // A previous window check can still be waiting for storage after
+    // the user disconnects. A new invitation must remain usable.
+    let rejectOld!: (reason: Error) => void;
+    holdApproval = new Promise((_, reject) => {
+      rejectOld = reject;
+    });
     await click("允许只读访问");
+    await click("拒绝并关闭");
+    await click("生成本次连接命令");
+    assert.equal(
+      node.querySelector(".external-trigger")?.textContent,
+      "等待连接",
+    );
+    await notify("pending");
+    let finishApproval!: () => void;
+    holdApproval = new Promise((resolve) => {
+      finishApproval = resolve;
+    });
+    await click("允许只读访问");
+    await act(async () => rejectOld(new Error("old disk failure")));
+    const approving = [
+      ...document.querySelectorAll<HTMLButtonElement>(".external-panel button"),
+    ].find((b) => b.textContent === "允许只读访问");
+    assert(approving?.disabled);
+    assert(
+      !document
+        .querySelector(".external-panel")
+        ?.textContent?.includes("old disk failure"),
+    );
+    await act(async () => finishApproval());
+    assert(!approving.disabled);
+    holdApproval = undefined;
     assert.equal(calls.at(-1).id, "window");
     assert.equal(calls.at(-1).name, "external_approve");
     await notify("connected");

@@ -2,7 +2,7 @@
 //! discard or commit it. No command accepts a patch from the webview.
 mod change;
 mod picture;
-use super::{CHANGED, Context, Result, STALE, View, dependencies, peer};
+use super::{CHANGED, Context, Result, STALE, View, peer};
 use crate::{
     Effect, Event, Host, Reply,
     api::{Meta, document::edit_result},
@@ -283,7 +283,7 @@ impl Host {
             p.review.pictures.width_after.clone(),
         )]));
         let reply = Reply::Value(json!(edit_result(&outcome, change, false)));
-        if dependencies(doc).as_ref() != Ok(&ctx.dependencies) {
+        if !self.external.sources_match(id, ctx).await? {
             self.external_disconnect(id, CHANGED);
             return Err(CHANGED.into());
         }

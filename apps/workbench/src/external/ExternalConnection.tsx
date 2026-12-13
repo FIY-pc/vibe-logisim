@@ -116,14 +116,15 @@ function Connection() {
   ]);
 
   async function perform(action: () => Promise<void>) {
+    const token = generation.current;
     setError("");
     setBusy(true);
     try {
       await action();
     } catch (reason) {
-      setError(String(reason));
+      if (generation.current === token) setError(String(reason));
     } finally {
-      setBusy(false);
+      if (generation.current === token) setBusy(false);
     }
   }
 
@@ -144,6 +145,8 @@ function Connection() {
         generation.current++;
         current.current = null;
         setInvitation(undefined);
+        setBusy(false);
+        setError("");
       }
     };
     try {
@@ -168,11 +171,13 @@ function Connection() {
   async function loadReview() {
     if (!invitation || !doc || status.phase !== "connected" || !status.preview)
       return;
+    const token = generation.current;
     const data = await invoke<Review>("external_review", {
       id: invitation.id,
       token: status.preview,
     });
-    if (current.current !== invitation.id) return;
+    if (generation.current !== token || current.current !== invitation.id)
+      return;
     setReview({
       id: invitation.id,
       file: doc.name,
@@ -306,9 +311,10 @@ function Connection() {
                 color="gray"
                 variant="outline"
                 onClick={() =>
-                  void close(invitation.id).catch((reason) =>
-                    setError(String(reason)),
-                  )
+                  void close(invitation.id).catch((reason) => {
+                    if (current.current === invitation.id)
+                      setError(String(reason));
+                  })
                 }
               >
                 {connected && <Unplug size={15} aria-hidden="true" />}
