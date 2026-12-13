@@ -15,6 +15,7 @@ import { field, type Update } from "../shared/setter";
 export interface MemoryTarget {
   documentId: string;
   circuit: string;
+  root: string;
   instance: string[];
   name: string;
   id: string;
@@ -99,26 +100,42 @@ export interface SimulationState {
   setObservations(target: Update<ObservationsTarget | null>): void;
 }
 
+export const initialRun = () => ({
+  run: null,
+  navigating: false,
+  frame: null,
+  components: {},
+  paint: null,
+  trace: null,
+  page: null,
+  ended: null,
+  error: "",
+  pending: [],
+  pressed: null,
+});
+
 export function createSimulationStore() {
   return createStore<SimulationState>()((set) => ({
-    run: null,
-    navigating: false,
-    frame: null,
-    components: {},
-    paint: null,
-    trace: null,
-    page: null,
-    ended: null,
-    error: "",
-    pending: [],
-    pressed: null,
+    ...initialRun(),
     frequency: 2,
     memory: null,
     lastCapture: null,
     observations: null,
     setMemory: field(set, "memory"),
     setLastCapture: field(set, "lastCapture"),
-    setObservations: field(set, "observations"),
+    setObservations: (update) =>
+      set((state) => {
+        const observations =
+          typeof update === "function" ? update(state.observations) : update;
+        return {
+          observations,
+          lastCapture:
+            observations &&
+            observations.documentId === state.lastCapture?.documentId
+              ? null
+              : state.lastCapture,
+        };
+      }),
   }));
 }
 

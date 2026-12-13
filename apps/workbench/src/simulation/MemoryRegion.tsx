@@ -24,6 +24,7 @@ export function MemoryRegion() {
     memory &&
     memory.documentId === doc.id &&
     memory.circuit === circuit.name &&
+    memory.root === view.root &&
     samePath(memory.instance, view.instance)
       ? circuit.components.find(
           (item) =>
@@ -42,6 +43,7 @@ export function MemoryRegion() {
       key={JSON.stringify([
         doc.id,
         circuit.name,
+        view.root,
         view.instance,
         component.id,
         component.name,

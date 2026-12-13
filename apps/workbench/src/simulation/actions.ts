@@ -14,6 +14,7 @@ import { sourceStatusOf } from "../workspace/documents";
 import {
   live,
   ofView,
+  initialRun,
   samePath,
   type LivePaint,
   type MemoryTarget,
@@ -33,6 +34,7 @@ const sameRun = (one: RunInfo | null, two: RunInfo) =>
   !!one && one.startedAt === two.startedAt && keyOf(one) === keyOf(two);
 const sameView = (one: View, two: View) =>
   one.scope === two.scope &&
+  one.doc?.path === two.doc?.path &&
   one.root === two.root &&
   samePath(one.instance, two.instance);
 
@@ -188,7 +190,11 @@ export function createSimulationActions(stores: Stores) {
       stillHere(view) && sameRun(live(state(), view)?.run ?? null, owner);
     return send(change, false, valid);
   };
-  let starting: { scope: string; done: Promise<RunInfo | null> } | null = null;
+  let starting: {
+    documentId: string;
+    scope: string;
+    done: Promise<RunInfo | null>;
+  } | null = null;
 
   // A start can answer before its run event or its first picture. Never
   // address a child until the host has actually reached its instance.
@@ -235,6 +241,7 @@ export function createSimulationActions(stores: Stores) {
     if (ofView(state(), view)) return Promise.resolve(state().run);
     if (!canRun(view) || (state().run && state().run !== replace))
       return Promise.resolve(null);
+    const opened = documents.getState().opening(doc.id);
     const done = request<RunInfo>(
       {
         op: "simulationStart",
@@ -244,12 +251,15 @@ export function createSimulationActions(stores: Stores) {
         frequency: state().frequency,
       },
       false,
-      () => stillHere(view) && (!state().run || state().run === replace),
+      () =>
+        opened === documents.getState().opening(doc.id) &&
+        stillHere(view) &&
+        (!state().run || state().run === replace),
     ).then((owner) => {
       if (!owner && starting?.done === done) starting = null;
       return owner;
     });
-    starting = { scope, done };
+    starting = { documentId: doc.id, scope, done };
     return done;
   };
   /** Ends only the run the action was made against. */
@@ -439,16 +449,39 @@ export function createSimulationActions(stores: Stores) {
     const { doc, circuit, instance } = view;
     if (!doc || !circuit || instance.length || !canRun(view))
       throw new Error("暂时无法仿真，请检查电路状态。");
-    const result = await request<AssignmentReceipt>({
-      op: "simulationInputs",
-      documentId: doc.id,
-      revision: doc.revision,
-      circuit: circuit.name,
-      pins,
-      frequency: state().frequency,
-    });
-    if (!result) throw new Error(state().error || "没有收到输入回执。");
-    return observeAssignment(simulation, view, pins, result);
+    const opening = documents.getState().opening(doc.id);
+    const navigation = editor.getState().navigation.current;
+    const current = () =>
+      opening &&
+      opening === documents.getState().opening(doc.id) &&
+      navigation === editor.getState().navigation.current &&
+      stillHere(view);
+    const assertCurrent = () => {
+      if (!current()) throw new Error("当前文件或电路已变化，请重新核对。");
+    };
+    const owner = state().run;
+    const result = await request<AssignmentReceipt>(
+      {
+        op: "simulationInputs",
+        documentId: doc.id,
+        revision: doc.revision,
+        circuit: circuit.name,
+        pins,
+        frequency: state().frequency,
+      },
+      false,
+      () =>
+        !!current() &&
+        canRun(view) &&
+        state().run === owner &&
+        (!owner || (owner.documentPath === doc.path && !!live(state(), view))),
+    );
+    assertCurrent();
+    if (!result)
+      throw new Error(state().error || "当前仿真已变化，请重新核对。");
+    const components = await observeAssignment(simulation, view, pins, result);
+    assertCurrent();
+    return components;
   };
 
   /** The watched ports of the shown run, as `componentId:port`. */
@@ -620,6 +653,7 @@ export function createSimulationActions(stores: Stores) {
     const target: MemoryTarget = {
       documentId: doc.id,
       circuit: circuit.name,
+      root: view.root ?? circuit.name,
       instance: view.instance,
       name: component.name,
       id: component.id,
@@ -628,6 +662,7 @@ export function createSimulationActions(stores: Stores) {
       open &&
       open.documentId === target.documentId &&
       open.circuit === target.circuit &&
+      open.root === target.root &&
       samePath(open.instance, target.instance) &&
       open.name === target.name &&
       open.id === target.id
@@ -667,7 +702,8 @@ export function createSimulationActions(stores: Stores) {
   /** Keeps the run's newest frame and the picture on the canvas as an
    * observation, and offers it. */
   const capture = async (view: View): Promise<ObservationRecord | null> => {
-    if (!live(state(), view)) return null;
+    if (!live(state(), view) || !view.doc) return null;
+    const opening = documents.getState().opening(view.doc.id);
     try {
       const record = await shell.getState().busy(() =>
         command<ObservationRecord>({
@@ -676,7 +712,8 @@ export function createSimulationActions(stores: Stores) {
           imageData: shownPicture(),
         }),
       );
-      patch({ lastCapture: record });
+      if (opening === documents.getState().opening(view.doc.id))
+        patch({ lastCapture: record });
       return record;
     } catch (error) {
       onError(error);
@@ -717,36 +754,24 @@ export function createSimulationActions(stores: Stores) {
       const { run } = current;
       if (sameRun(run, event.run)) return;
       adopting = mine ? null : event.run;
-      patch({
-        run: event.run,
-        navigating: false,
-        frame: null,
-        components: {},
-        paint: null,
-        trace: null,
-        page: null,
-        ended: null,
-        error: "",
-        pending: [],
-        pressed: null,
-      });
+      patch({ ...initialRun(), run: event.run });
       return;
     }
     if (event.kind === "ended") {
+      // A new subscription also receives the last ending when the host is
+      // idle. It can refer to a file closed and reopened with the same id.
+      const { run } = current;
+      const { ended } = event;
+      if (
+        !run ||
+        run.documentId !== ended.documentId ||
+        run.rootCircuit !== ended.rootCircuit ||
+        ended.at < run.startedAt
+      )
+        return;
       holding = null;
       adopting = null;
-      patch({
-        run: null,
-        navigating: false,
-        frame: null,
-        components: {},
-        paint: null,
-        trace: null,
-        page: null,
-        ended: event.ended,
-        pending: [],
-        pressed: null,
-      });
+      patch({ ...initialRun(), ended });
       return;
     }
     if (!current.run) return;
@@ -848,6 +873,31 @@ export function createSimulationActions(stores: Stores) {
    * instance, and a button held while the window loses focus is released.
    * Returns the stop. */
   const start = (): (() => void) => {
+    // Observe removal synchronously. A close followed immediately by a
+    // reopen can disappear entirely from a batched reaction.
+    const forgetClosed = documents.subscribe(({ docs, active }, previous) => {
+      if (active !== previous.active && state().observations)
+        patch({ observations: null });
+      if (docs === previous.docs) return;
+      const closed = (id: string) =>
+        previous.docs.some((d) => d.id === id) &&
+        !docs.some((d) => d.id === id);
+      const { run, ended, lastCapture, observations, memory } = state();
+      if (starting && closed(starting.documentId)) starting = null;
+      if (
+        (run && closed(run.documentId)) ||
+        (ended && closed(ended.documentId))
+      ) {
+        adopting = null;
+        holding = null;
+        patch(initialRun());
+      }
+      if (lastCapture && closed(lastCapture.documentId))
+        patch({ lastCapture: null });
+      if (observations && closed(observations.documentId))
+        patch({ observations: null });
+      if (memory && closed(memory.documentId)) closeMemory();
+    });
     const following = reaction(
       [simulation, documents, editor],
       () => {
@@ -873,16 +923,22 @@ export function createSimulationActions(stores: Stores) {
       [simulation, documents, editor],
       () => {
         const view = currentView(stores);
-        return [state().memory, view.scope, view.instance.join("/")] as const;
+        return [
+          state().memory,
+          view.scope,
+          view.root,
+          view.instance.join("/"),
+        ] as const;
       },
       ([memory]) => {
         if (!memory) return;
-        const { doc, circuit, instance } = currentView(stores);
+        const { doc, circuit, instance, root } = currentView(stores);
         if (
           !doc ||
           !circuit ||
           memory.documentId !== doc.id ||
           memory.circuit !== circuit.name ||
+          memory.root !== root ||
           !samePath(memory.instance, instance) ||
           !circuit.components.some(
             (c) =>
@@ -899,6 +955,7 @@ export function createSimulationActions(stores: Stores) {
     document.addEventListener("pointerup", letGo);
     document.addEventListener("visibilitychange", letGo);
     return () => {
+      forgetClosed();
       following();
       moving = null;
       watchMemory();

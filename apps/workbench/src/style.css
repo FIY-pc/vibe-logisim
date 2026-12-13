@@ -1121,6 +1121,21 @@
   width: calc(100% - var(--waveform-label));
   margin: 6px 0 0 var(--waveform-label);
 }
+.observation-document {
+  display: inline-block;
+  margin-inline-start: var(--space-1);
+  max-width: min(45vw, 52ch);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: var(--font-size-2);
+  font-weight: 400;
+}
+.observation-viewer {
+  overflow-wrap: anywhere;
+}
 .observations-body {
   display: flex;
   flex: 1;

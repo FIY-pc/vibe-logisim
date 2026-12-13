@@ -27,6 +27,8 @@ type DocumentResult = Document & {
 export interface DocumentsState {
   /** The open documents. Written synchronously, so continuations read the latest list. */
   docs: Document[];
+  /** Identity for this opening only. File-backed document ids can be reused. */
+  opening(id: string): symbol | undefined;
   /** The active document's id. */
   active: string | null;
   /** The last failed automatic save per document, kept while it stays dirty. */
@@ -89,6 +91,7 @@ export function createDocumentsStore({
   // This is window state, not a file edit. Closing a document forgets it,
   // even if reopening the same file gives it the same id.
   const locations = new Map<string, CircuitPath>();
+  const openings = new Map<string, symbol>();
   const recover = (doc: Document, saved: CircuitPath) => {
     const path = restorePath(doc, saved);
     if (path !== saved && saved.ancestors.length)
@@ -99,14 +102,36 @@ export function createDocumentsStore({
   };
   return createStore<DocumentsState>()((set, get) => ({
     docs: [],
+    opening(id) {
+      if (!get().docs.some((doc) => doc.id === id)) return;
+      if (!openings.has(id)) openings.set(id, Symbol());
+      return openings.get(id);
+    },
     active: null,
     saveFailures: {},
     sourceStatuses: {},
     setDocs: (value) => {
       epoch++;
       const next = typeof value === "function" ? value(get().docs) : value;
+      const byId = new Map(next.map((doc) => [doc.id, doc]));
+      for (const previous of get().docs) {
+        const doc = byId.get(previous.id);
+        if (!doc) {
+          locations.delete(previous.id);
+          openings.delete(previous.id);
+        }
+        if (
+          !doc ||
+          previous.revision !== doc.revision ||
+          previous.path !== doc.path
+        )
+          reads.delete(previous.id);
+      }
       set((state) => ({
         docs: next,
+        sourceStatuses: Object.fromEntries(
+          Object.entries(state.sourceStatuses).filter(([id]) => byId.has(id)),
+        ),
         saveFailures: Object.fromEntries(
           next.flatMap((doc) => {
             const failure = (doc as DocumentResult).saveError;
@@ -118,8 +143,6 @@ export function createDocumentsStore({
           }),
         ),
       }));
-      for (const id of locations.keys())
-        if (!next.some((d) => d.id === id)) locations.delete(id);
       const doc = next.find((d) => d.id === get().active);
       if (doc) {
         const { circuitName, ancestors } = editor.getState();
@@ -236,7 +259,11 @@ export function createDocumentsStore({
             previous.map((item) => (item.id === view.id ? view : item)),
           );
         })
-        .catch(notices.getState().onError);
+        .catch((error) => {
+          if (reads.get(id) !== read) return;
+          reads.delete(id);
+          notices.getState().onError(error);
+        });
     },
     update: (document) => {
       get().setDocs((old) =>
@@ -267,13 +294,6 @@ export function createDocumentsStore({
         ? active
         : (next[0]?.id ?? null);
       if (shown !== get().active) get().setActive(shown);
-      set((state) => ({
-        sourceStatuses: Object.fromEntries(
-          Object.entries(state.sourceStatuses).filter(([id]) =>
-            next.some((doc) => doc.id === id),
-          ),
-        ),
-      }));
     },
     setSourceStatus: (id, status) =>
       set((state) => ({
@@ -282,16 +302,20 @@ export function createDocumentsStore({
     recheck: async () => {
       const doc = get().docs.find((item) => item.id === get().active);
       if (!doc) return;
+      const opening = get().opening(doc.id);
+      const publish = (status: SourceStatus) => {
+        if (
+          opening === get().opening(doc.id) &&
+          get().docs.find((item) => item.id === doc.id)?.path === doc.path
+        )
+          get().setSourceStatus(doc.id, status);
+      };
       try {
-        get().setSourceStatus(
-          doc.id,
+        publish(
           await command<SourceStatus>({ op: "sourceStatus", id: doc.id }),
         );
       } catch (error) {
-        get().setSourceStatus(doc.id, {
-          state: "unreadable",
-          message: String(error),
-        });
+        publish({ state: "unreadable", message: String(error) });
       }
     },
   }));

@@ -260,6 +260,61 @@ export async function verifyInstanceNavigation(doc: Document) {
     documents.getState().update(a);
     assert.equal(shown().circuit?.name, "root");
     assert.deepEqual(shown().instance, []);
+    // A reusable file id cannot revive a previous run, an outstanding
+    // assignment or an older document read after a close/reopen.
+    const ended = {
+      kind: "ended" as const,
+      ended: {
+        documentId: b.id,
+        rootCircuit: "root",
+        reasonCode: "revision-changed" as const,
+        at: 11,
+      },
+    };
+    active(b.id);
+    sim.onEvent(ended);
+    assert(simulationStatus(simulation.getState(), shown()).stale);
+    active(a.id);
+    active(b.id);
+    assert(simulationStatus(simulation.getState(), shown()).stale);
+    const readGate = block();
+    const sent: string[] = [];
+    (globalThis as any).__command = async (request: any) => {
+      sent.push(request.op);
+      if (request.op === "read") {
+        await readGate.waiting;
+        return { ...b, revision: "old" };
+      }
+      return null;
+    };
+    documents.getState().reread(b.id);
+    const assignment = sim.setInputs(shown(), { [pin.id]: true });
+    const opening = documents.getState().opening(b.id);
+    documents.getState().setDocs([a]);
+    documents.getState().update(b);
+    assert.notEqual(documents.getState().opening(b.id), opening);
+    await assert.rejects(assignment, /文件或电路已变化/);
+    readGate.done();
+    await flush();
+    assert.deepEqual(sent, ["read"]);
+    assert.equal(shown().doc?.revision, b.revision);
+    assert.equal(simulation.getState().ended, null);
+    sim.onEvent(ended);
+    assert.equal(simulation.getState().ended, null);
+    sim.onEvent({ kind: "run", run: owner(b, 15) });
+    sim.onEvent(ended);
+    assert.equal(simulation.getState().run?.startedAt, 15);
+    frame("root", [], 0);
+    const switched = sim.setInputs(shown(), { [pin.id]: false });
+    active(a.id);
+    active(b.id);
+    await assert.rejects(switched, /文件或电路已变化/);
+    assert.deepEqual(sent, ["read"]);
+    documents.getState().setDocs([a]);
+    documents.getState().update(b);
+    sim.onEvent({ ...ended, ended: { ...ended.ended, at: 20 } });
+    assert.equal(simulation.getState().run, null);
+    assert.equal(simulation.getState().ended, null);
   } finally {
     gate.done();
     end();

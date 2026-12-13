@@ -7,14 +7,17 @@ export function ObservationsRegion() {
   const { stores } = useWorkbench();
   const { doc } = useView();
   const observations = useSimulation((state) => state.observations);
-  if (!observations) return null;
+  if (!observations || !doc || doc.id !== observations.documentId) return null;
   const { setObservations } = stores.simulation.getState();
   return (
     <Observations
+      key={doc.id}
+      documentName={doc.name}
       {...observations}
       onClose={() => setObservations(null)}
       onQuote={(references) => {
-        if (!doc || doc.id !== observations.documentId) return;
+        if (stores.documents.getState().active !== observations.documentId)
+          return;
         stores.conversation.getState().queueQuotation({
           folderId: stores.files.getState().folder?.id,
           id: crypto.randomUUID(),

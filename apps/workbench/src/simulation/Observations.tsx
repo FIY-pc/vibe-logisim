@@ -20,11 +20,13 @@ import { fullText } from "../shared/Tooltips";
  */
 export function Observations({
   documentId,
+  documentName,
   onClose,
   initial,
   onQuote,
 }: {
   documentId: string;
+  documentName: string;
   onClose: () => void;
   initial?: string;
   onQuote: (references: ReferenceInput[]) => void;
@@ -75,13 +77,20 @@ export function Observations({
     .filter((record): record is ObservationRecord => !!record);
   return (
     <DialogFrame
-      title="留存观察"
+      title={
+        <>
+          留存观察{" "}
+          <span className="observation-document" {...fullText(documentName)}>
+            {documentName}
+          </span>
+        </>
+      }
       className="observations-dialog"
       maxWidth="1100px"
       onClose={onClose}
       closeLabel="关闭留存观察"
       height="min(780px, 88dvh)"
-      aria-label="留存观察"
+      aria-label={`留存观察 · ${documentName}`}
     >
       <DialogBody scroll={false}>
         {error && (
@@ -132,7 +141,9 @@ export function Observations({
                       onSelect={() =>
                         setDecision({
                           title: `删除 ${record.title}？`,
-                          message: "这条观察记录删除后无法恢复。",
+                          message: record.damaged
+                            ? "这条记录已损坏，无法确认所属文件。删除后无法恢复。"
+                            : `这条观察属于「${documentName}」。删除后无法恢复。`,
                           actions: [
                             {
                               label: "删除",
@@ -173,6 +184,9 @@ export function Observations({
               <article key={record.id}>
                 <Heading as="h3">{record.title}</Heading>
                 <p className="muted">
+                  {record.documentName !== documentName && (
+                    <>{record.documentName} · </>
+                  )}
                   {record.rootCircuit}
                   {record.instancePath.length
                     ? ` › ${record.circuit} (${record.instancePath.join(" / ")})`
