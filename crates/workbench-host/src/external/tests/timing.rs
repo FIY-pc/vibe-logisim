@@ -184,3 +184,58 @@ async fn an_unhelpful_proposal_discloses_new_failures_without_editing() {
     assert_eq!(fs::read_to_string(file).unwrap(), PAIR);
     host.shutdown().await;
 }
+
+#[tokio::test]
+#[ignore = "starts JVMs"]
+async fn a_later_event_must_not_mask_an_oscillation_during_the_same_tick() {
+    // Y = NAND(A, B, Y). Turning A on before turning B off briefly
+    // enables the feedback loop. The reverse order is stable throughout.
+    const FEEDBACK: &str = r##"<project source="VERSION" version="1.0">
+<lib desc="#Wiring" name="0"/><lib desc="#Gates" name="1"/>
+<main name="main"/><circuit name="main">
+<comp lib="0" name="Pin" loc="(100,80)"><a name="label" val="A"/></comp>
+<comp lib="0" name="Pin" loc="(100,100)"><a name="label" val="B"/></comp>
+<comp lib="1" name="NAND Gate" loc="(200,100)"><a name="size" val="50"/><a name="inputs" val="3"/></comp>
+<wire from="(100,80)" to="(140,80)"/>
+<wire from="(100,100)" to="(140,100)"/>
+<wire from="(200,100)" to="(220,100)"/>
+<wire from="(220,100)" to="(220,150)"/>
+<wire from="(120,150)" to="(220,150)"/>
+<wire from="(120,120)" to="(120,150)"/>
+<wire from="(120,120)" to="(140,120)"/>
+</circuit></project>"##;
+    for version in ["2.16.1.4", "2.15.0.2.exe"] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("feedback.circ");
+        let source = FEEDBACK.replace("VERSION", version);
+        fs::write(&file, &source).unwrap();
+        let host = desktop(dir.path());
+        open(&host, &file).await;
+        let id = connect(&host).await.id;
+        let doc = host.external_call(id, inspect()).await.unwrap();
+        let mut sequence = json!({
+            "inputs":{"A":0,"B":1}, "ticks":2,
+            "events":[{"input":"A","tick":1,"value":1},{"input":"B","tick":1,"value":0}],
+            "watches":[{"component":"c200_100","port":0,"expected":[
+                {"tick":0,"value":1},{"tick":1,"value":1},{"tick":2,"value":1}
+            ]}]
+        });
+        let run = |seq| host.external_call(id, ask(&doc["snapshot"], seq));
+        let mut enabled = sequence.clone();
+        enabled["events"].as_array_mut().unwrap().pop();
+        let oscillating = run(enabled).await.unwrap();
+        assert_eq!(oscillating["oscillating"], true, "{version} {oscillating}");
+        let unstable = run(sequence.clone()).await.unwrap();
+        sequence["events"].as_array_mut().unwrap().reverse();
+        let stable = run(sequence).await.unwrap();
+        assert_eq!(stable["passed"], 3, "{version} {stable}");
+        assert_eq!(unstable["status"], "incomplete", "{version} {unstable}");
+        assert_eq!(unstable["oscillating"], true);
+        assert_eq!(unstable["throughTick"], 1);
+        assert_eq!(unstable["passed"], 1);
+        assert_eq!(unstable["failed"], 1);
+        assert_eq!(unstable["unreached"], 1);
+        assert_eq!(fs::read_to_string(file).unwrap(), source);
+        host.shutdown().await;
+    }
+}

@@ -123,7 +123,9 @@ Request 1–128 steps, 1–12 distinct ports and at most 512 port samples
 including step 0. Provide up to 64 events (one per input per step) and
 64 expectations (one per port per step). Samples key signals by
 `component:port`. `checks` lists the expectations in time order. Undefined
-values and oscillating samples fail assertions. A trace ending early has
+values and oscillating samples fail assertions. The first oscillation stops
+the trace immediately, even between two events on the same step. The sample
+at that step shows the unstable state. A trace ending early has
 status `incomplete`, with any remaining assertions marked `unreached`.
 A completed trace with no assertions is `unchecked`. A pass covers only the
 specified values. The same 64 KiB reply budget applies.

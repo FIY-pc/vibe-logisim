@@ -200,6 +200,7 @@ public final class CircuitWorkbench {
             Component button = selected(circuit, (Element) resets.item(0));
             if (!button.getFactory().getName().equals("Button")) throw new IllegalArgumentException("Reset target must be a Button");
             for (Value value : new Value[] {Value.TRUE, Value.FALSE}) {
+                if (state.getPropagator().isOscillating()) break;
                 state.getInstanceState(button).setData(new InstanceDataSingleton(value));
                 state.markComponentAsDirty(button);
                 state.getPropagator().propagate();
@@ -230,13 +231,18 @@ public final class CircuitWorkbench {
             buttonEventsByTick.computeIfAbsent(tick, ignored -> new ArrayList<>())
                 .add(new TraceEvent(button, value));
         }
-            for (int tick = 0; tick <= ticks; tick++) {
+        for (int tick = 0; tick <= ticks; tick++) {
+            // Each propagation can clear the previous oscillation flag.
+            // Stop at the first unstable state, even between two inputs
+            // on one tick, so no later event can turn it into a pass.
             for (TraceEvent event : inputEventsByTick.getOrDefault(tick, Collections.emptyList())) {
+                if (state.getPropagator().isOscillating()) break;
                 Pin.FACTORY.setValue(state.getInstanceState(event.component), event.value);
                 state.markComponentAsDirty(event.component);
                 state.getPropagator().propagate();
             }
             for (TraceEvent event : buttonEventsByTick.getOrDefault(tick, Collections.emptyList())) {
+                if (state.getPropagator().isOscillating()) break;
                 state.getInstanceState(event.component).setData(new InstanceDataSingleton(event.value));
                 state.markComponentAsDirty(event.component);
                 state.getPropagator().propagate();
@@ -251,7 +257,7 @@ public final class CircuitWorkbench {
                 state.getPropagator().tick();
                 state.getPropagator().propagate();
             }
-            }
+        }
         } finally {
             project.getSimulator().shutDown();
         }
