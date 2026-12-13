@@ -1,7 +1,7 @@
 import { persistLayout } from "../shell/store";
 import type { Workbench } from "./createWorkbench";
 import { handleShortcuts } from "./keyboard";
-import { guardUnload, routeEvents, showChatWithoutDocument } from "./router";
+import { guardUnload, routeEvents, resetReview } from "./router";
 
 /** Starts everything that outlives a single render. App calls this from an
  * effect, after child effects have run, so the host sees the same request
@@ -10,7 +10,7 @@ import { guardUnload, routeEvents, showChatWithoutDocument } from "./router";
 export function startWorkbench({ stores, actions }: Workbench): () => void {
   const stops = [
     persistLayout(stores.shell),
-    showChatWithoutDocument(stores),
+    resetReview(stores),
     actions.workspace.watchSource(),
   ];
   void actions.workspace.refreshRecentProjects();

@@ -83,7 +83,8 @@ export function Curriculum({
     [error, setError] = useState(""),
     [notice, setNotice] = useState(""),
     [busy, setBusy] = useState(false),
-    [loading, setLoading] = useState(true);
+    [loadingChapters, setLoadingChapters] = useState(true),
+    [loadingLesson, setLoadingLesson] = useState(!!selected);
   const [studentFilter, setStudentFilter] = useState<{
     id: string;
     name: string;
@@ -148,13 +149,14 @@ export function Curriculum({
     alive.current = true;
     const abort = new AbortController();
     controller.current = abort;
+    setLoadingChapters(true);
     void refresh()
       .catch((e) => {
         if (current && alive.current)
           setError(e instanceof Error ? e.message : String(e));
       })
       .finally(() => {
-        if (current && alive.current) setLoading(false);
+        if (current && alive.current) setLoadingChapters(false);
       });
     return () => {
       current = false;
@@ -163,17 +165,17 @@ export function Curriculum({
     };
   }, [session, classroom.id]);
   useEffect(() => {
+    const generation = ++lessonRequest.current;
+    setLoadingLesson(!!selected);
     if (!selected) {
       setLesson(null);
       setAttempts([]);
       setAttempt(null);
       return;
     }
-    const generation = ++lessonRequest.current;
     setLesson(null);
     setAttempts([]);
     setAttempt(null);
-    setLoading(true);
     void (async () => {
       const [data, h] = await Promise.all([
         api<{ lesson: Lesson }>(`/lessons/${selected}`),
@@ -200,7 +202,7 @@ export function Curriculum({
       })
       .finally(() => {
         if (alive.current && generation === lessonRequest.current)
-          setLoading(false);
+          setLoadingLesson(false);
       });
   }, [selected, classroom.id, studentFilter?.id]);
   useEffect(() => {
@@ -239,6 +241,10 @@ export function Curriculum({
     setProgress(null);
     setError("");
     setNotice("");
+    if (selected !== id) {
+      setLesson(null);
+      setLoadingLesson(!!id);
+    }
     setSelected(id);
     localStorage.setItem(storage + ":selected", id);
   };
@@ -429,7 +435,7 @@ export function Curriculum({
           {notice}
         </p>
       )}
-      {!available && !loading && (
+      {!available && !loadingChapters && (
         <p className="assessment-service-note">
           评测服务尚未配置，可以查看关卡，暂不能提交评测。
         </p>
@@ -820,6 +826,14 @@ export function Curriculum({
             </Button>
           )}
         </>
+      ) : selected ? (
+        <div className="assessment-heading">
+          <Button variant="soft" color="gray" onClick={() => choose("")}>
+            <ChevronLeft size={16} />
+            章节目录
+          </Button>
+          {loadingLesson && <span role="status">正在读取关卡…</span>}
+        </div>
       ) : (
         <>
           <div className="assessment-heading">
@@ -945,7 +959,7 @@ export function Curriculum({
               </div>
             </form>
           )}
-          {loading ? (
+          {loadingChapters ? (
             <p className="assessment-empty">正在读取章节…</p>
           ) : chapters.length ? (
             chapters.map((chapter, i) => (
@@ -1048,17 +1062,6 @@ export function Curriculum({
             </div>
           )}
         </>
-      )}
-      {selected && !lesson && !editing && !progress && (
-        <p className="assessment-empty">
-          {loading ? (
-            "正在读取关卡…"
-          ) : (
-            <Button variant="soft" color="gray" onClick={() => choose("")}>
-              返回章节目录
-            </Button>
-          )}
-        </p>
       )}
     </section>
   );

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { act, useLayoutEffect, StrictMode } from "react";
 import { createRoot } from "./themed-root";
-import { FileMenu } from "../../../apps/workbench/src/workspace/FileMenu";
+import { SettingsMenu } from "../../../apps/workbench/src/workspace/FileMenu";
 import { useFeedback } from "../../../apps/workbench/src/shell/Feedback";
 import { useWorkbench } from "../../../apps/workbench/src/app/provider";
 import { createClassroomServer } from "../../../packages/classroom/src/server.mts";
@@ -225,7 +225,7 @@ export async function verifyClassroomUI() {
       () => {},
       () => {},
     );
-    return <FileMenu feedback={feedback} />;
+    return <SettingsMenu feedback={feedback} />;
   }
   function Fixture() {
     const { stores } = useWorkbench();
@@ -252,7 +252,7 @@ export async function verifyClassroomUI() {
   };
   const click = async (label: string) => {
     if (label === "课堂管理") {
-      await openMenu("更多");
+      await openMenu("设置与帮助");
       await clickMenuItem("课堂管理…");
       return;
     }
@@ -322,7 +322,7 @@ export async function verifyClassroomUI() {
     await act(async () => activate(b));
   };
   const assertSharing = async () => {
-    await openMenu("更多");
+    await openMenu("设置与帮助");
     assert.match(menuItem("课堂管理…").textContent!, /自动同步/);
     await act(async () =>
       document.activeElement?.dispatchEvent(
@@ -402,7 +402,7 @@ export async function verifyClassroomUI() {
     await click("关闭课堂管理");
     // Radix hands focus back to the opener on a later tick of the unmount.
     await wait(
-      () => document.activeElement?.getAttribute("aria-label") === "更多",
+      () => document.activeElement?.getAttribute("aria-label") === "设置与帮助",
     );
     await assertSharing();
     await act(async () => {
@@ -749,15 +749,49 @@ export async function verifyClassroomUI() {
         </StrictMode>,
       ),
     );
-    await click("课堂管理");
-    // The teacher returns to the last opened lesson; go back to the chapters.
-    await wait(
-      () =>
-        Boolean(document.body.textContent?.includes("组合逻辑基础")) ||
-        Boolean(document.body.textContent?.includes("章节目录")),
-    );
-    if (document.body.textContent?.includes("章节目录"))
+    // The chapter list can finish before the saved lesson. Hold the
+    // latter open so a transient “missing lesson” state is observable.
+    const originalFetch = globalThis.fetch;
+    let releaseLesson!: () => void;
+    const held = new Promise<void>((resolve) => {
+      releaseLesson = resolve;
+    });
+    let gotChapters = false,
+      requestedLesson = false;
+    try {
+      globalThis.fetch = async (url, init) => {
+        const response = await originalFetch(url, init);
+        if (String(url).endsWith("/curriculum") && response.ok) {
+          const data = await response.json();
+          if (!init?.signal?.aborted) gotChapters = true;
+          return Response.json(data);
+        }
+        if (String(url).endsWith("/attempts") && response.ok) {
+          requestedLesson = true;
+          await held;
+        }
+        return response;
+      };
+      await click("课堂管理");
+      await wait(() => gotChapters && requestedLesson);
+      assert.match(
+        document.querySelector(".assessment-root")?.textContent ?? "",
+        /正在读取关卡/,
+      );
+      assert(
+        !document.querySelector(".assessment-chapter"),
+        "do not replace the requested lesson with the directory while loading",
+      );
       await click("章节目录");
+      await wait(() => !!document.querySelector(".assessment-chapter"));
+    } finally {
+      globalThis.fetch = originalFetch;
+      await act(async () => releaseLesson());
+    }
+    assert(document.querySelector(".assessment-chapter"));
+    await clickContaining("异或门关卡");
+    await wait(() => !!document.querySelector(".assessment-state"));
+    await click("章节目录");
     await wait(() =>
       Boolean(document.body.textContent?.includes("组合逻辑基础")),
     );

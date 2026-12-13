@@ -1,13 +1,16 @@
 import { Button } from "../design/ui";
 import { useEffect, useRef, useState } from "react";
-import type { XmlNode } from "../shared/types";
+import type { Document, XmlNode } from "../shared/types";
 import type { PlacementState } from "./usePlacement";
 import { isAppearanceProperty } from "./componentLabels";
+import { PartWarning } from "./PartWarning";
 import { PropertyField } from "../shared/PropertyField";
 
 export function PlacementInspector({
   placement,
+  doc,
 }: {
+  doc?: Document | null;
   placement: PlacementState;
 }) {
   const [fields, setFields] = useState<XmlNode[]>([]);
@@ -64,6 +67,7 @@ export function PlacementInspector({
         <span>新元件属性</span>
       </div>
       <div className="inspector-content">
+        <PartWarning doc={doc} part={placement.tool} />
         {placement.loading && (
           <p className="muted" role="status">
             正在读取属性…

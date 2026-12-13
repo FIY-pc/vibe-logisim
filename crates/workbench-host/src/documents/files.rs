@@ -1,6 +1,6 @@
 //! The open documents follow their files. Before every document and folder
 //! request the host looks at the file of each open document: a `stat`, and a
-//! read and digest only when its length or modification time moved. A
+//! read and digest only when its file stamp changed. A
 //! document without unsaved changes whose file changed is read again in place
 //! (the previous content stays in undo history) and the change is broadcast
 //! like any other; anything else (unsaved changes, a missing or unreadable
@@ -12,16 +12,15 @@ use serde::Serialize;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    time::SystemTime,
 };
-use vibe_circuit_document::{DocumentSummary, SourceStatus, Workspace, digest};
+use vibe_circuit_document::{DocumentSummary, FileStamp, SourceStatus, Workspace, digest};
 
 /// What the host last saw of an open document's file.
 #[derive(Clone)]
 pub(crate) struct Stamp {
     path: PathBuf,
-    /// The file's length and modification time when it was looked at.
-    seen: Option<(u64, SystemTime)>,
+    /// Identity and change times when the contents were last checked.
+    seen: Option<FileStamp>,
     /// The document's saved digest at that time.
     saved: Option<String>,
     /// The state last broadcast for the document.
@@ -45,17 +44,15 @@ pub struct WorkspaceChange {
     pub active: Option<String>,
 }
 
-fn seen(path: &Path) -> Option<(u64, SystemTime)> {
-    let metadata = std::fs::metadata(path).ok()?;
-    Some((metadata.len(), metadata.modified().ok()?))
+fn seen(path: &Path) -> Option<FileStamp> {
+    FileStamp::at(path).ok()
 }
 
 impl Host {
     /// Brings the open documents in line with their files (see the module).
-    /// With `close_missing` a document without unsaved changes whose file is
-    /// gone closes, as after a folder operation removed it; otherwise it stays
-    /// open and is reported `missing`.
-    pub(crate) async fn follow_files(&self, close_missing: bool) {
+    /// A missing source can be the user's only recoverable copy. Only
+    /// the operation that explicitly removed it may close its document.
+    pub(crate) async fn follow_files(&self) {
         let _follow = timing::span("follow");
         let open: Vec<(String, PathBuf, Option<String>, bool)> = {
             let workspace = self.workspace.lock().await;
@@ -74,7 +71,6 @@ impl Host {
         };
         self.stamps()
             .retain(|id, _| open.iter().any(|(open, ..)| open == id));
-        let mut closed = false;
         for (id, path, saved, dirty) in open {
             let now = seen(&path);
             let known = self.stamps().get(&id).cloned().filter(|stamp| {
@@ -113,13 +109,7 @@ impl Host {
                         SourceStatus::Modified { revision }
                     }
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    if close_missing && !dirty && self.close_clean(&id).await {
-                        closed = true;
-                        continue;
-                    }
-                    SourceStatus::Missing
-                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => SourceStatus::Missing,
                 Err(e) => SourceStatus::Unreadable {
                     message: e.to_string(),
                 },
@@ -134,9 +124,6 @@ impl Host {
                     problem,
                 },
             );
-        }
-        if closed {
-            self.emit_workspace(&*self.workspace.lock().await);
         }
     }
     /// Validates `.circ` bytes with both XML/document rules and the native
@@ -210,16 +197,6 @@ impl Host {
         self.emit(Event::Change(value(change)?));
         Ok(())
     }
-    /// Closes a document whose file is gone, unless it gained unsaved changes meanwhile.
-    async fn close_clean(&self, id: &str) -> bool {
-        let _gate = self.history_gate.lock().await;
-        let mut workspace = self.workspace.lock().await;
-        if !workspace.get(id).is_ok_and(|d| !d.dirty()) || workspace.close(id, false).is_err() {
-            return false;
-        }
-        self.persist(&mut workspace).await;
-        true
-    }
     /// Records the files the host itself just wrote or took (a save, a
     /// reload, a move, an opened file), so the next look does not read them
     /// again and does not take them for outside changes.
@@ -239,11 +216,21 @@ impl Host {
             let Some(revision) = saved.clone() else {
                 continue;
             };
+            // Another window can write after our save but before we
+            // finish recording history. Never stamp their file as ours.
+            let now = seen(path);
+            if now.is_none()
+                || (document.last_write() != now.as_ref()
+                    && !matches!(document.source_status(), SourceStatus::Unchanged { .. }))
+            {
+                self.stamps().remove(&document.id);
+                continue;
+            }
             self.record(
                 &document.id,
                 Stamp {
                     path: path.clone(),
-                    seen: seen(path),
+                    seen: now,
                     saved,
                     status: SourceStatus::Unchanged { revision },
                     problem: None,
@@ -272,7 +259,7 @@ impl Host {
     /// The AI's refusal for a document whose file changed but did not load:
     /// its tools must not go on with the content the file no longer has.
     pub(crate) async fn unloaded_file(&self, id: &str) -> Option<HostError> {
-        self.follow_files(false).await;
+        self.follow_files().await;
         let problem = self.stamps().get(id)?.problem.clone()?;
         let name = self.workspace.lock().await.get(id).ok()?.name().to_owned();
         Some(HostError::new(

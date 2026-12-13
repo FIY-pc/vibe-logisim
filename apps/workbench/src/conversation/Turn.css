@@ -193,4 +193,19 @@
 }
 .turn .turn-files {
   margin: var(--space-2) 0 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+}
+.turn .turn-files > span {
+  flex-basis: 155px;
+}
+.turn .turn-files .ui-button {
+  margin-left: auto;
+}
+.turn-history-warning {
+  padding: var(--space-2) var(--space-3);
+  margin: var(--space-2) 0;
+  font-size: var(--font-size-1);
+  background: var(--warning-soft);
+  overflow-wrap: anywhere;
 }

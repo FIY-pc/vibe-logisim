@@ -2,23 +2,27 @@ mod agent;
 mod api;
 mod app;
 mod documents;
+pub mod external;
 mod folder;
 mod simulation;
 #[cfg(test)]
 mod state_paths_tests;
 use api::Effect;
 pub use api::{
-    AgentRequest, AppRequest, DocumentRequest, EditResult, ErrorCode, Event, Events, FolderRequest,
-    HostError, MovePreview, Request, Selection, SimulationRequest, TraceProgramInput, Warning,
+    AgentRequest, AppRequest, DocumentRequest, EditResult, ErrorCode, Event, Events, FolderDiscard,
+    FolderRequest, HistoryTarget, HostError, MovePreview, Request, Selection, SimulationRequest,
+    TraceProgramInput, Warning,
 };
+pub use app::auto_save::AutoSaveMode;
 use app::{diagnostics, feedback};
-use documents::interfaces;
 pub use documents::{
     ButtonEvent, HistoryList, HistoryReview, InputEvent, InterfaceImpact, InterfacePreview,
     InterfaceRead, TestVector, TraceWatch,
 };
+use documents::{interfaces, logic};
 pub use folder::recent::RecentProject;
 pub use folder::{ImportAction, ImportChoice};
+pub use logic::{LogicComparison, LogicDraft, LogicPreview, LogicRead};
 use serde::Serialize;
 use serde_json::{Value, json};
 pub use simulation::{ObservationRecord, ObservationSummary};
@@ -44,6 +48,11 @@ pub fn timing_label(request: &Value) -> String {
 pub struct Host {
     /// Folder/session transitions are serialized outside history and document locks.
     lifecycle: Arc<Mutex<()>>,
+    external: Arc<external::Access>,
+    auto_save: Arc<std::sync::Mutex<AutoSaveMode>>,
+    // Covers the gap between selecting a revision and publishing the
+    // first simulation frame. It never holds up clock or input commands.
+    simulation_start: Arc<Mutex<()>>,
     history_gate: Arc<Mutex<()>>,
     pub workspace: Arc<Mutex<Workspace>>,
     pub native: Arc<Mutex<Native>>,
@@ -54,6 +63,7 @@ pub struct Host {
     feedback: Arc<Mutex<feedback::Feedback>>,
     failures: Arc<Mutex<diagnostics::FailureLog>>,
     interface_previews: Arc<Mutex<interfaces::Previews>>,
+    logic_previews: Arc<Mutex<logic::Previews>>,
     state: PathBuf,
     root: PathBuf,
     agent: Arc<Mutex<Option<Arc<agent::Agent>>>>,
@@ -62,8 +72,8 @@ pub struct Host {
     stopping: tokio::sync::watch::Sender<bool>,
     folder: Arc<Mutex<Option<vibe_circuit_document::Folder>>>,
     history: Arc<DocumentHistory>,
-    /// Digests of library files, by path, length and modification time.
-    digests: Arc<std::sync::Mutex<documents::history::Digests>>,
+    /// Library fingerprints for history and interface edits.
+    digests: Arc<std::sync::Mutex<vibe_logisim_runtime::LibraryCache>>,
     /// What the host last saw of each open document's file.
     stamps: Arc<std::sync::Mutex<documents::files::Stamps>>,
     // The OS releases this lease after a crash; no stale PID files to delete.
@@ -116,10 +126,14 @@ fn value<T: Serialize>(v: T) -> Result<Value> {
 }
 impl Host {
     pub async fn shutdown(&self) {
+        self.external.close();
         self.stopping.send_replace(true);
         if let Some(agent) = self.agent.lock().await.take() {
             agent.shutdown().await;
         }
+        // Wait for any approved edit that passed its final grant check
+        // to reach the journal before shutting down and flushing it.
+        drop(self.history_gate.lock().await);
         self.simulation.shutdown().await;
         self.native.lock().await.shutdown().await;
         // Edits reach the session journal before they return; wait for the
@@ -155,17 +169,22 @@ impl Host {
             RuntimeFacts::new(root.clone(), runtime.clone()),
             state.clone(),
         );
+        let workspace = Arc::new(Mutex::new(workspace));
         Ok(Self {
             _lease: Arc::new(lease),
-            simulation: SimulationRegistry::new(launcher.clone()),
+            external: Arc::default(),
+            auto_save: Arc::new(std::sync::Mutex::new(AutoSaveMode::load(&state))),
+            simulation_start: Arc::default(),
+            simulation: SimulationRegistry::for_workspace(launcher.clone(), workspace.clone()),
             feedback: Arc::new(Mutex::new(feedback::Feedback::new(&state))),
             failures: Arc::new(Mutex::new(diagnostics::FailureLog::default())),
             interface_previews: Arc::new(Mutex::new(interfaces::Previews::default())),
+            logic_previews: Arc::default(),
             folder: Arc::new(Mutex::new(folder)),
             history: Arc::new(DocumentHistory::new(state.join("document-history"))),
             digests: Arc::default(),
             stamps: Arc::default(),
-            workspace: Arc::new(Mutex::new(workspace)),
+            workspace,
             native: Arc::new(Mutex::new(Native::with_launcher(launcher))),
             state,
             root,
@@ -333,12 +352,12 @@ impl Host {
                 }
                 self.validate_circ_bytes(&path, bytes).await?;
             }
-            _ if files => self.follow_files(false).await,
+            _ if files => self.follow_files().await,
             _ => {}
         }
         let reply = self.apply_gated(request, meta).await;
         if folder_write {
-            self.follow_files(true).await;
+            self.follow_files().await;
         }
         reply
     }
@@ -348,14 +367,39 @@ impl Host {
         let writes = meta.effect != Effect::Read;
         let closing_workspace =
             matches!(&request, Request::Folder(FolderRequest::FolderClose { .. }));
+        // Opening a folder changes the scope of auto-save. Do not let it
+        // slip between checking a proposal's scope and writing its changes.
+        let _history_guard =
+            if writes || matches!(&request, Request::Folder(FolderRequest::FolderOpen { .. })) {
+                Some(self.history_gate.lock().await)
+            } else {
+                None
+            };
+        self.run_gated(meta, closing_workspace, None, async {
+            match request {
+                Request::Document(r) => self.document_request(r).await,
+                Request::Folder(r) => self.folder_request(r).await.map(Reply::Value),
+                Request::Simulation(r) => self.simulation_request(r).await.map(Reply::Value),
+                Request::Agent(r) => self.agent_request(r).await.map(Reply::Value),
+                Request::App(r) => self.app_request(r).await.map(Reply::Value),
+            }
+        })
+        .await
+    }
+
+    /// The caller holds history_gate for writes. Local window confirmations
+    /// use this same path without making them a general host request.
+    async fn run_gated(
+        &self,
+        meta: &api::Meta,
+        closing_workspace: bool,
+        source: Option<&vibe_circuit_document::FileStamp>,
+        operation: impl std::future::Future<Output = Result<Reply>>,
+    ) -> Result<Reply> {
+        let writes = meta.effect != Effect::Read;
         if writes && let Some(error) = &self.recovery_error {
             return Err(HostError::new(ErrorCode::RecoveryFailed, error.clone()));
         }
-        let _history_guard = if writes {
-            Some(self.history_gate.lock().await)
-        } else {
-            None
-        };
         let history_before = if let Some(action) = &meta.history {
             let _history = timing::span("history.before");
             self.history_before(action).await?
@@ -374,13 +418,7 @@ impl Host {
         } else {
             None
         };
-        let mut result = match request {
-            Request::Document(r) => self.document_request(r).await,
-            Request::Folder(r) => self.folder_request(r).await.map(Reply::Value),
-            Request::Simulation(r) => self.simulation_request(r).await.map(Reply::Value),
-            Request::Agent(r) => self.agent_request(r).await.map(Reply::Value),
-            Request::App(r) => self.app_request(r).await.map(Reply::Value),
-        };
+        let mut result = operation.await;
         // Only reads answer with text.
         let Ok(Reply::Value(document)) = &mut result else {
             return result;
@@ -397,7 +435,7 @@ impl Host {
         if meta.effect == Effect::AutoSave {
             let _save = timing::span("save");
             if let Some(view) = document.get_mut("change") {
-                self.auto_save_edit(view).await;
+                self.auto_save_edit(view, source).await;
                 let reported =
                     ["saveError", "referenceWarning"].map(|key| (key, view.get(key).cloned()));
                 for (key, value) in reported {
@@ -406,7 +444,7 @@ impl Host {
                     }
                 }
             } else {
-                self.auto_save_edit(document).await;
+                self.auto_save_edit(document, source).await;
             }
         }
         let title = document["title"].as_str().map(str::to_owned);
@@ -506,15 +544,10 @@ impl Host {
     /// Ends the run when its document closed or moved to another revision. Runs
     /// after every request, so no path can leave a run of a document that changed.
     async fn reconcile(&self) {
-        let Some(id) = self.simulation.run().map(|run| run.document_id) else {
+        if self.simulation.run().is_none() {
             return;
-        };
-        let revision = {
-            let workspace = self.workspace.lock().await;
-            workspace.get(&id).ok().map(|document| document.revision())
-        };
-        self.simulation
-            .reconcile(|candidate| (candidate == id).then(|| revision.clone()).flatten());
+        }
+        self.simulation.reconcile_workspace().await;
     }
     async fn revision(&self, id: &str) -> Option<String> {
         Some(self.workspace.lock().await.get(id).ok()?.revision())
@@ -523,6 +556,7 @@ impl Host {
     /// the applied change in place and is reported as a warning. After a
     /// failed restore nothing is written, so the old records stay intact.
     pub(crate) async fn persist(&self, workspace: &mut Workspace) {
+        self.external.reconcile(workspace);
         if self.recovery_error.is_some() {
             return;
         }

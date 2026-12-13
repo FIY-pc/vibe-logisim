@@ -37,8 +37,8 @@ export function SimulationDock() {
           onClick={() =>
             void (
               recording
-                ? actions.simulation.stopTrace()
-                : actions.simulation.startTrace()
+                ? actions.simulation.stopTrace(view)
+                : actions.simulation.startTrace(view)
             ).catch(() => {})
           }
         >

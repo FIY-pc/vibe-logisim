@@ -11,10 +11,12 @@ mod folder;
 mod simulation;
 pub use agent::AgentRequest;
 pub use app::AppRequest;
-pub use document::{DocumentRequest, EditResult, MovePreview, Selection, TraceProgramInput};
+pub use document::{
+    DocumentRequest, EditResult, HistoryTarget, MovePreview, Selection, TraceProgramInput,
+};
 pub use error::{ErrorCode, HostError};
 pub use events::{Event, Events, Warning};
-pub use folder::FolderRequest;
+pub use folder::{FolderDiscard, FolderRequest};
 pub use simulation::SimulationRequest;
 
 use crate::{app::diagnostics::Stage, documents::history::Action};
@@ -36,7 +38,7 @@ pub(crate) enum Effect {
     Read,
     /// Changes the workspace; persisted after success.
     Write,
-    /// Changes a document; also written back when its source is in the open folder.
+    /// Changes a document and writes its source according to the user's save policy.
     AutoSave,
 }
 
@@ -178,7 +180,7 @@ mod tests {
         let parsed = Request::from_value(serde_json::json!({"op":"simulationStop"})).unwrap();
         assert!(matches!(
             parsed,
-            Request::Simulation(SimulationRequest::SimulationStop)
+            Request::Simulation(SimulationRequest::SimulationStop { run_id: None })
         ));
         let parsed = Request::from_value(
             serde_json::json!({"op":"folderCheckpoint","folder_id":"f","title":"t"}),
@@ -219,6 +221,15 @@ mod tests {
         let symbols = Request::from_value(serde_json::json!({"op":"symbols","id":"a","revision":"r","circuit":"main","symbols":[]})).unwrap();
         assert_eq!(symbols.meta().effect, Effect::Read);
         assert!(!symbols.meta().agent);
+        for op in ["builtinCatalog", "builtinTemplate"] {
+            let request=Request::from_value(serde_json::json!({"op":op,"id":"a","revision":"r","circuit":"main","library":"TTL","name":"7400","attributes":{}})).unwrap();
+            assert_eq!(request.meta().effect, Effect::Read);
+            assert!(!request.meta().agent);
+        }
+        let placement=Request::from_value(serde_json::json!({"op":"edit","id":"a","revision":"r","circuit":"main","edit":{"kind":"placeBuiltin","library":"TTL","name":"7400","location":{"x":100,"y":100}}})).unwrap();
+        assert_eq!(placement.meta().effect, Effect::AutoSave);
+        assert!(!placement.meta().agent);
+        assert!(placement.meta().history.is_some());
         let create = Request::from_value(
             serde_json::json!({"op":"folderCreate","folder_id":"f","path":"a.circ"}),
         )

@@ -438,6 +438,25 @@ pub(crate) fn view_line(
         + "\n")
 }
 
+/// All root input pins in one assignment. No intermediate row is visible.
+pub(crate) fn input_vector(
+    pins: &std::collections::BTreeMap<String, bool>,
+) -> Result<String, SimError> {
+    if !(1..=10).contains(&pins.len()) {
+        return Err(Code::InputFormat.into());
+    }
+    let children = pins
+        .iter()
+        .map(|(id, high)| {
+            Ok(Element::new("pin")
+                .attr("componentId", id)?
+                .attr("bits", if *high { "1" } else { "0" })?
+                .empty())
+        })
+        .collect::<Result<Vec<_>, SimError>>()?;
+    Ok(Element::new("inputs").children(&children, "inputs") + "\n")
+}
+
 /// One command line.
 pub(crate) fn command_line(command: &Command) -> Result<String, SimError> {
     let op = match command {
@@ -589,7 +608,7 @@ pub(crate) mod tests {
         assert!(!trace.full && trace.signals.is_empty());
         assert_eq!(trace.samples[0].values, ["1", "0000 x01x"]);
         assert_eq!(frame.paint.wires, [([0, 0, 10, 0], 0x00d2_00ff)]);
-        assert_eq!(frame.paint.components[0].0, "a");
+        assert_eq!(frame.paint.components[0].0, ["a"]);
         assert_eq!(frame.timing.encode_ms, 2.5);
         let Line::Frame(frame) = parse(&frame_line(true, 1)).unwrap() else {
             panic!("not a frame")

@@ -13,6 +13,7 @@ type Phase = "start" | "connecting" | "error" | "configure" | "ready";
 /** A small invitation inside the editor's conversation pane. */
 export function ChatEmpty({
   phase,
+  error,
   documentName,
   standalone,
   onStart,
@@ -21,6 +22,7 @@ export function ChatEmpty({
   children,
 }: {
   phase: Phase;
+  error?: string;
   documentName?: string;
   standalone: boolean;
   onStart?: () => void;
@@ -52,8 +54,14 @@ export function ChatEmpty({
         </>
       ) : phase === "error" ? (
         <>
-          <h3>暂时无法连接 AI</h3>
-          <p>电路仍可正常编辑。重新连接后，继续这次对话。</p>
+          <h3 role="alert">暂时无法连接 AI</h3>
+          <p>你仍然可以编辑、仿真和保存电路。</p>
+          {error && (
+            <details>
+              <summary>查看原因</summary>
+              <p>{error}</p>
+            </details>
+          )}
           <Button onClick={onReconnect}>重新连接</Button>
         </>
       ) : phase === "start" ? (

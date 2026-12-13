@@ -268,7 +268,9 @@ export async function verifyRestoredInteractions() {
 
     function LayoutHarness() {
       const layout = useWorkspaceLayout();
-      const [tab, setTab] = useState<"files" | "components">("files");
+      const [tab, setTab] = useState<"files" | "components" | "circuits">(
+        "circuits",
+      );
       return (
         <>
           <button
@@ -285,13 +287,19 @@ export async function verifyRestoredInteractions() {
               <WorkspaceRail
                 layout={layout}
                 hasCircuit
-                title="项目"
+                hasInspector
+                pageCount={1}
                 resourceTab={tab}
                 onResourceTab={setTab}
                 files={<div>资料内容</div>}
                 palette={<div>元件内容</div>}
                 navigation={<div>当前图</div>}
-                inspector={<div>属性内容</div>}
+                inspector={
+                  <div>
+                    属性内容
+                    <input aria-label="编辑属性" />
+                  </div>
+                }
                 navigatorActions={null}
                 inspectorActions={null}
               />
@@ -336,6 +344,14 @@ export async function verifyRestoredInteractions() {
     assert.equal(separator.getAttribute("tabindex"), "0");
     // Resize geometry and the library's native keyboard listeners need a real
     // browser; jsdom checks the shell's business state and focusable controls.
+    const field = container.querySelector<HTMLInputElement>(
+      '[aria-label="编辑属性"]',
+    )!;
+    field.value = "未提交";
+    const toggle = container.querySelector<HTMLElement>(
+      ".rail-inspector .section-toggle",
+    )!;
+    toggle.focus();
     await click(".rail-inspector .section-toggle");
     assert(
       container.querySelector<HTMLElement>(
@@ -348,16 +364,33 @@ export async function verifyRestoredInteractions() {
         ".rail-inspector .rail-section-content",
       )!.hidden,
     );
-    const tabs = container.querySelectorAll<HTMLElement>('[role="tab"]');
-    await act(async () =>
-      tabs[0].dispatchEvent(
-        new KeyboardEvent("keydown", { key: "End", bubbles: true }),
-      ),
+    assert.equal(
+      container.querySelector<HTMLInputElement>('[aria-label="编辑属性"]')
+        ?.value,
+      "未提交",
     );
+    assert.equal(document.activeElement, toggle);
+    const tabs = container.querySelectorAll<HTMLElement>(
+      '.resource-tabs [role="tab"]',
+    );
+    await act(async () => {
+      tabs[0].focus();
+      tabs[0].dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+      );
+      // Radix moves roving focus in the next task.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
     assert.equal(tabs[1].getAttribute("aria-selected"), "true");
     assert(
-      !container.querySelector<HTMLElement>(".resource-pane:last-child")!
-        .hidden,
+      !container.querySelector<HTMLElement>(
+        '.resource-pane[data-state="active"]',
+      )!.hidden,
+    );
+    assert.equal(document.activeElement, tabs[1]);
+    assert.equal(
+      container.querySelector('[aria-label="分栏显示电路列表"]'),
+      null,
     );
     Object.defineProperty(window, "innerWidth", {
       configurable: true,

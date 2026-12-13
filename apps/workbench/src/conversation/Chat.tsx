@@ -1,3 +1,4 @@
+import { ReviewClose } from "../shell/ReviewClose";
 import {
   ActionRow,
   Button,
@@ -30,7 +31,7 @@ import type { JsonValue } from "../generated/serde_json/JsonValue";
 import { subscribeEvents } from "../shared/events";
 import { Menu, MenuItem } from "../shared/Menu";
 import type { Quotation } from "./references";
-import { eventBinding } from "../shared/shortcuts";
+import { useConversation } from "../app/hooks";
 import { command } from "../shared/transport";
 import type { Document } from "../shared/types";
 import { useChatReferences } from "./ChatReferences";
@@ -49,6 +50,7 @@ import {
   type ConversationListHandle,
 } from "./ConversationList";
 import type { ProjectFolder } from "../workspace/Files";
+import { FileHistoryDialog } from "../workspace/FileHistoryDialog";
 import {
   ModelPicker,
   type ModelListResult,
@@ -207,28 +209,20 @@ export function Chat({
   // Projects share a conversation; standalone circuits retain their own scope.
   const scope = folder ? folder.id : doc ? "document:" + doc.id : "global";
   const workspaceKey = state?.workspaceKey || scope;
-  const [boundTo, setBoundTo] = useState<{
-    scope: string;
-    documentId?: string;
-    documentPath?: string | null;
-  } | null>(null);
+  const destination = useMemo(
+    () => ({ scope, documentId: doc?.id, documentPath: doc?.path }),
+    [scope, doc?.id, doc?.path],
+  );
+  const [boundTo, setBoundTo] = useState<typeof destination | null>(null);
   const [connection, setConnection] = useState(0);
-  const bound = useRef<{
-    scope: string;
-    documentId?: string;
-    documentPath?: string | null;
-  } | null>(null);
-  const target = useRef({
-    scope,
-    documentId: doc?.id,
-    documentPath: doc?.path,
-  });
-  target.current = { scope, documentId: doc?.id, documentPath: doc?.path };
+  const bound = useRef<typeof destination | null>(null);
+  const target = useRef(destination);
+  target.current = destination;
   // The folder binding keeps the draft; sending and staging references also
   // wait for the current document to be bound.
   const scopeReady =
     Boolean(folder || doc) && Boolean(state) && boundTo?.scope === scope;
-  const ready = scopeReady && boundTo?.documentId === doc?.id;
+  const ready = scopeReady && boundTo === destination;
   const busy = Boolean(state?.busy);
   useEffect(() => {
     if (!busy) setStopping(false);
@@ -433,35 +427,39 @@ export function Chat({
       }),
     [],
   );
-  // Binds the current document whenever it or the folder changes. A running
-  // turn keeps its folder's conversation: another folder binds after it ends.
+  // A folder id is stable across close/reopen. A binding belongs to this
+  // visit, and an answer from a previous visit cannot re-enable the editor.
   useEffect(() => {
-    const wanted = target.current;
-    if (
-      bound.current?.scope === wanted.scope &&
-      bound.current.documentId === wanted.documentId &&
-      bound.current.documentPath === wanted.documentPath
-    )
+    if (!folder && !doc) {
+      bound.current = null;
+      setBoundTo(null);
+      setConversations([]);
       return;
-    if (busy && boundTo && boundTo.scope !== wanted.scope) return;
+    }
+    if ((!visible && !busy) || bound.current === destination) return;
+    if (busy && boundTo && boundTo.scope !== destination.scope) return;
+    const current = () => target.current === destination;
     void enqueue(async () => {
-      if (
-        target.current.scope !== wanted.scope ||
-        target.current.documentId !== wanted.documentId
-      )
-        return;
-      setBoundTo((old) => (old?.scope === wanted.scope ? old : null));
-      await runtime("bind", { documentId: wanted.documentId });
-      bound.current = wanted;
+      // A fresh subscription can deliver a resync while the first bind
+      // awaits the host. Recheck inside the serialized command queue.
+      if (!current() || bound.current === destination) return;
+      bound.current = null;
+      setBoundTo((old) => (old?.scope === destination.scope ? old : null));
+      await runtime("bind", { documentId: destination.documentId });
+      if (!current()) return;
       await refresh(true);
-      setBoundTo(wanted);
+      if (!current()) return;
+      bound.current = destination;
+      setBoundTo(destination);
+      setRuntimeError("");
       await loadConversations();
     }).catch(async (error) => {
+      if (!current()) return;
       // Another folder's turn is still running; the binding follows its end.
       const next = await refresh().catch(() => null);
-      if (!next?.busy) setRuntimeError(errorText(error));
+      if (current() && !next?.busy) setRuntimeError(errorText(error));
     });
-  }, [doc?.id, doc?.path, folder?.id, busy, connection]);
+  }, [destination, busy, connection, visible]);
   const reconnect = () =>
     runtime("reconnect")
       .then(() => {
@@ -469,7 +467,7 @@ export function Chat({
         bound.current = null;
         setConnection((value) => value + 1);
       })
-      .catch(onError);
+      .catch((error) => setRuntimeError(errorText(error)));
 
   const draftKey = scopeReady
     ? "vibe.draft:" + workspaceKey + ":" + (state?.conversationId || "")
@@ -610,38 +608,48 @@ export function Chat({
       await loadConversations();
     });
   };
-  const undoFiles = (change: TurnChange) =>
-    void act(async () => {
-      if (!folder) return;
-      await command({
-        op: "folderHistoryUndo",
-        folder_id: folder.id,
-        id: change.id,
-      });
-      // The conversation remembers it, so the card reads 已撤销 after a reload.
-      await runtime("markUndone", { changeId: change.id }).catch(onError);
-      await onFilesChanged();
-    });
-  // The shortcut listener stays registered for the component's lifetime and
-  // reaches the current state through this ref. A listener added again after
-  // every render would be dropped from a key press whenever an earlier window
-  // listener (the workbench shortcuts reveal this panel on the same key)
-  // renders this component before it runs.
-  const startConversation = useRef(switchConversation);
-  startConversation.current = switchConversation;
+  const [review, setReview] = useState<{
+    folderId: string;
+    conversation: string;
+    id: string;
+    undone?: boolean;
+    warning?: string;
+  } | null>(null);
   useEffect(() => {
-    const listener = (event: KeyboardEvent) => {
-      if (
-        eventBinding(event) !== "Mod+Shift+O" ||
-        document.querySelector('dialog[open],[aria-modal="true"]')
-      )
-        return;
-      event.preventDefault();
-      startConversation.current("new");
+    setReview(null);
+  }, [scope, state?.conversationId]);
+  // The folder history also serves manual work without a chat session.
+  // While this turn owns a checkpoint, browsing must not take another one.
+  useEffect(() => {
+    if (!folder || !(pending || busy)) return;
+    const store = workbench.stores.conversation;
+    store.setState({ writingFolder: folder.id });
+    return () => {
+      if (store.getState().writingFolder === folder.id)
+        store.setState({ writingFolder: null });
     };
-    window.addEventListener("keydown", listener);
-    return () => window.removeEventListener("keydown", listener);
-  }, []);
+  }, [folder?.id, pending, busy, workbench]);
+  const reviewFiles = (change: TurnChange, warning?: string) => {
+    if (!ready || busy || pending || !folder || !state?.conversationId) return;
+    setReview({
+      folderId: folder.id,
+      conversation: state.conversationId,
+      id: change.id,
+      undone: change.undone,
+      warning,
+    });
+  };
+  const startRequest = useConversation((state) => state.startRequest);
+  useEffect(() => {
+    if (!startRequest) return;
+    const requests = workbench.stores.conversation.getState();
+    if (requests.startRequest !== startRequest) return;
+    const matches =
+      startRequest.document === doc?.id && startRequest.folder === folder?.id;
+    if (matches && visible && !busy && (!ready || runtimeError)) return;
+    requests.setStartRequest(null);
+    if (matches && visible && !runtimeError) switchConversation("new");
+  }, [startRequest, visible, ready, runtimeError, busy, doc?.id, folder?.id]);
 
   const modelScope = JSON.stringify([
     scope,
@@ -748,6 +756,30 @@ export function Chat({
         data-reference-drop={ready ? "" : undefined}
         data-image-drop={ready ? "" : undefined}
       >
+        {review &&
+          folder?.id === review.folderId &&
+          state?.conversationId === review.conversation && (
+            <FileHistoryDialog
+              key={review.id}
+              folder={folder}
+              turn={review}
+              writing={locked}
+              onClose={() => setReview(null)}
+              onChanged={onFilesChanged}
+              run={(undo) =>
+                act(async () => {
+                  if (
+                    locked ||
+                    bound.current !== destination ||
+                    target.current !== destination
+                  )
+                    throw new Error("当前工作区已改变，请重新查看文件改动。");
+                  await undo();
+                  await runtime("markUndone", { changeId: review.id });
+                }, true)
+              }
+            />
+          )}
         {renameConversation && (
           <TextPrompt
             title="重命名对话"
@@ -827,31 +859,33 @@ export function Chat({
           >
             <Settings2 size={16} />
           </IconButton>
+          {visible && <ReviewClose />}
         </div>
-        {(runtimeError || state?.detail || state?.modelConfigurationError) && (
-          <div className="error-bar" role="alert">
-            {runtimeError ||
-              state?.modelConfigurationError?.message ||
-              state?.detail}
-            {!runtimeError && state?.modelConfigurationError ? (
-              <Button
-                variant="ghost"
-                color="gray"
-                onClick={() => setConfigure(true)}
-              >
-                {state.services.length ? "选择模型服务" : "添加模型服务"}
-              </Button>
-            ) : (
-              <Button
-                variant="ghost"
-                color="gray"
-                onClick={() => void reconnect()}
-              >
-                重新连接
-              </Button>
-            )}
-          </div>
-        )}
+        {(!runtimeError || turns.length > 0) &&
+          (runtimeError || state?.detail || state?.modelConfigurationError) && (
+            <div className="error-bar" role="alert">
+              {runtimeError ||
+                state?.modelConfigurationError?.message ||
+                state?.detail}
+              {!runtimeError && state?.modelConfigurationError ? (
+                <Button
+                  variant="ghost"
+                  color="gray"
+                  onClick={() => setConfigure(true)}
+                >
+                  {state.services.length ? "选择模型服务" : "添加模型服务"}
+                </Button>
+              ) : (
+                <Button
+                  variant="ghost"
+                  color="gray"
+                  onClick={() => void reconnect()}
+                >
+                  重新连接
+                </Button>
+              )}
+            </div>
+          )}
         {configure && (
           <ProviderSettings
             services={state?.services || []}
@@ -887,6 +921,7 @@ export function Chat({
                         ? "configure"
                         : "ready"
               }
+              error={runtimeError}
               documentName={doc?.name}
               standalone={!folder}
               onStart={onNewCircuit}
@@ -941,8 +976,8 @@ export function Chat({
                       ? state.transmission.message
                       : null
                   }
-                  locked={pending || busy}
-                  onUndo={undoFiles}
+                  locked={locked}
+                  onReview={reviewFiles}
                   onContinue={
                     index === turns.length - 1 &&
                     segment.turn &&

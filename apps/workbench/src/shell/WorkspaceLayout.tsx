@@ -1,12 +1,15 @@
-import { paletteKey } from "../editor/palette";
-import { useRef, type ReactNode, type RefObject } from "react";
-import { Group, Panel, Separator, useGroupRef } from "react-resizable-panels";
-import { Search } from "lucide-react";
-import type { CatalogGroup, CatalogTool } from "../shared/types";
-import { layoutLimits as limits, railSections as sections } from "./store";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
+import {
+  Group,
+  Panel,
+  Separator,
+  useGroupRef,
+  usePanelRef,
+} from "react-resizable-panels";
+import * as Tabs from "@radix-ui/react-tabs";
+import { layoutLimits as limits, type ResourceTab } from "./store";
 import { useShell } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
-import { fullText, tip } from "../shared/Tooltips";
 /** The workspace frame's layout, read from the shell store. */
 export function useWorkspaceLayout() {
   const {
@@ -176,10 +179,16 @@ export function WorkspacePanels({
     </div>
   );
 }
+
+/** Keep the file tree and palette mounted when switching resources. The
+ * optional split retains a circuit list alongside either of them. */
 export function WorkspaceRail({
   layout,
   hasCircuit,
-  title,
+  hasInspector,
+  reading = false,
+  onReturn,
+  pageCount,
   resourceTab,
   onResourceTab,
   files,
@@ -191,9 +200,12 @@ export function WorkspaceRail({
 }: {
   layout: WorkspaceLayout;
   hasCircuit: boolean;
-  title: string;
-  resourceTab: "files" | "components";
-  onResourceTab: (tab: "files" | "components") => void;
+  hasInspector: boolean;
+  reading?: boolean;
+  onReturn?: () => void;
+  pageCount: number;
+  resourceTab: ResourceTab;
+  onResourceTab: (tab: ResourceTab) => void;
   files: ReactNode;
   palette: ReactNode;
   navigation: ReactNode;
@@ -201,208 +213,187 @@ export function WorkspaceRail({
   navigatorActions: ReactNode;
   inspectorActions: ReactNode;
 }) {
-  const initial = useRef(layout.layout).current;
-  const weights = [
-    initial.fileShare,
-    initial.navigatorShare,
-    1 - initial.fileShare - initial.navigatorShare,
-  ];
-  const ids = ["files", "navigation", "inspector"];
-  const groupApi = useGroupRef();
-  const previousSections = useRef("");
-  const toggle = (i: number) =>
-    layout.setLayout((old) => {
-      const next = { ...old, [sections[i]]: !old[sections[i]] };
-      if (sections.every((key) => next[key]))
-        next[sections[(i + 1) % 3]] = false;
-      return next;
+  const { splitNavigation, inspectorHeight, navigationHeight } = layout.layout;
+  const inspectorCollapsed = reading || layout.layout.inspectorCollapsed;
+  const split = hasCircuit && splitNavigation && !reading;
+  const tab =
+    !hasCircuit || reading
+      ? "files"
+      : split && resourceTab === "circuits"
+        ? "components"
+        : resourceTab;
+  const details = hasCircuit && hasInspector;
+  const inspectorPanel = usePanelRef();
+  const wasCollapsed = useRef(inspectorCollapsed);
+  useLayoutEffect(() => {
+    const restore = wasCollapsed.current && !inspectorCollapsed;
+    wasCollapsed.current = inspectorCollapsed;
+    if (!restore || !details) return;
+    // Restore the previous height without remounting uncommitted fields.
+    const panel = inspectorPanel.current;
+    queueMicrotask(() => {
+      if (
+        panel &&
+        inspectorPanel.current === panel &&
+        panel.getSize().inPixels > 0
+      )
+        panel.resize(`${inspectorHeight * 100}%`);
     });
-  const panelProps = (i: number) => ({
-    id: ids[i],
-    defaultSize: `${weights[i] * 100}%`,
-    minSize: layout.layout[sections[i]] ? 44 : 90,
-    maxSize: layout.layout[sections[i]] ? 44 : undefined,
-    className: "rail-section-panel",
-  });
-  const splitter = (index: number) => (
-    <Separator
-      className="row-resizer"
-      disabled={
-        layout.layout[sections[index]] || layout.layout[sections[index + 1]]
-      }
-      aria-label={
-        index === 0 ? "调整资源与电路区域高度" : "调整电路与属性区域高度"
-      }
-    />
+  }, [details, inspectorCollapsed, inspectorHeight, inspectorPanel]);
+  const pages = (
+    <section className="rail-section rail-navigation">
+      <header>
+        <span>电路 · {pageCount}</span>
+        <div>{navigatorActions}</div>
+      </header>
+      <div className="rail-section-content">{navigation}</div>
+    </section>
   );
   return (
     <aside
       id="workspace-projects"
       className={`explorer workspace-rail${layout.narrow ? " workspace-drawer" : ""}`}
-      style={{
-        display: layout.showExplorer ? undefined : "none",
-      }}
+      style={{ display: layout.showExplorer ? undefined : "none" }}
       aria-label="项目栏"
     >
       <Group
-        id="workspace-sections"
-        groupRef={groupApi}
+        id="rail-areas"
         orientation="vertical"
-        onLayoutChanged={(sizes, { isUserInteraction, requestedLayout }) => {
-          const sectionState = `${hasCircuit}:${sections.map((key) => layout.layout[key]).join(":")}`;
-          if (!isUserInteraction && previousSections.current !== sectionState) {
-            previousSections.current = sectionState;
-            if (hasCircuit)
-              queueMicrotask(() => {
-                if (previousSections.current === sectionState)
-                  groupApi.current?.setLayout({
-                    files: layout.layout.fileShare * 100,
-                    navigation: layout.layout.navigatorShare * 100,
-                    inspector:
-                      (1 -
-                        layout.layout.fileShare -
-                        layout.layout.navigatorShare) *
-                      100,
-                  });
-              });
-            return;
-          }
-          previousSections.current = sectionState;
-          if (!isUserInteraction || !hasCircuit) return;
-          const requested = requestedLayout ?? sizes;
-          // Collapsed headers do not replace the expanded section's preferred share.
-          layout.setLayout((old) => {
-            const shares = [
-              old.fileShare,
-              old.navigatorShare,
-              1 - old.fileShare - old.navigatorShare,
-            ];
-            const open = ids.map((_, i) => i).filter((i) => !old[sections[i]]);
-            const weight = open.reduce((sum, i) => sum + shares[i], 0);
-            const total = open.reduce((sum, i) => sum + requested[ids[i]], 0);
-            for (const i of open)
-              shares[i] = (requested[ids[i]] / total) * weight;
-            return { ...old, fileShare: shares[0], navigatorShare: shares[1] };
-          });
+        className="rail-areas"
+        onLayoutChanged={({ inspector }, { isUserInteraction }) => {
+          if (
+            isUserInteraction &&
+            details &&
+            !inspectorCollapsed &&
+            inspector > 0 &&
+            inspector < 100
+          )
+            layout.setLayout((old) => ({
+              ...old,
+              inspectorHeight: inspector / 100,
+            }));
         }}
       >
         <Panel
-          {...(hasCircuit
-            ? panelProps(0)
-            : { id: "files", className: "rail-section-panel" })}
+          id="resources"
+          minSize={split ? 234 : 110}
+          className="rail-section-panel"
         >
-          <section className="rail-section rail-files">
-            <header>
-              <button
-                className="section-toggle"
-                aria-expanded={!hasCircuit || !layout.layout.filesCollapsed}
-                onClick={() => hasCircuit && toggle(0)}
-              >
-                {title}
-              </button>
-            </header>
-            <div
-              className="rail-section-content"
-              hidden={hasCircuit && layout.layout.filesCollapsed}
+          <Tabs.Root
+            className="rail-resources"
+            value={tab}
+            onValueChange={(id) => onResourceTab(id as ResourceTab)}
+          >
+            {hasCircuit && (
+              <div className="rail-heading">
+                <Tabs.List className="resource-tabs" aria-label="项目资源">
+                  {!split && <Tabs.Trigger value="circuits">电路</Tabs.Trigger>}
+                  <Tabs.Trigger value="components">元件</Tabs.Trigger>
+                  <Tabs.Trigger value="files">文件</Tabs.Trigger>
+                </Tabs.List>
+              </div>
+            )}
+            <Group
+              id="rail-browsers"
+              className="rail-browsers"
+              orientation="vertical"
+              onLayoutChanged={({ pages }, { isUserInteraction }) => {
+                if (isUserInteraction && split && pages > 0 && pages < 100)
+                  layout.setLayout((old) => ({
+                    ...old,
+                    navigationHeight: pages / 100,
+                  }));
+              }}
             >
-              {/* Always shown, so opening the first circuit does not shift the file list under the pointer. */}
-              <div
-                className="resource-tabs"
-                role="tablist"
-                aria-label="项目资源"
-              >
-                {(
-                  [
-                    ["files", "文件"],
-                    ["components", "元件"],
-                  ] as const
-                ).map(([id, label]) => (
-                  <button
-                    key={id}
-                    role="tab"
-                    aria-selected={resourceTab === id}
-                    onClick={() => onResourceTab(id)}
-                    onKeyDown={(e) => {
-                      if (
-                        !["ArrowLeft", "ArrowRight", "Home", "End"].includes(
-                          e.key,
-                        )
-                      )
-                        return;
-                      e.preventDefault();
-                      const next =
-                        e.key === "Home"
-                          ? "files"
-                          : e.key === "End"
-                            ? "components"
-                            : id === "files"
-                              ? "components"
-                              : "files";
-                      onResourceTab(next);
-                      e.currentTarget.parentElement
-                        ?.querySelectorAll<HTMLButtonElement>("button")
-                        [next === "files" ? 0 : 1]?.focus();
-                    }}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <div className="resource-pane" hidden={resourceTab !== "files"}>
-                {files}
-              </div>
-              <div
-                className="resource-pane"
-                hidden={resourceTab !== "components"}
-              >
-                {hasCircuit ? (
-                  palette
-                ) : (
-                  <div className="quiet-empty">打开电路后可以放置元件</div>
-                )}
-              </div>
-            </div>
-          </section>
-        </Panel>
-        {hasCircuit && (
-          <>
-            {splitter(0)}
-            <Panel {...panelProps(1)}>
-              <section className="rail-section rail-navigation">
-                <header>
-                  <button
-                    className="section-toggle"
-                    aria-expanded={!layout.layout.navigatorCollapsed}
-                    onClick={() => toggle(1)}
-                  >
-                    当前电路
-                  </button>
-                  <div>{navigatorActions}</div>
-                </header>
-                <div
-                  className="rail-section-content"
-                  hidden={layout.layout.navigatorCollapsed}
+              <Panel id="browser" minSize={90} className="rail-section-panel">
+                <Tabs.Content
+                  forceMount
+                  hidden={tab !== "files"}
+                  value="files"
+                  tabIndex={-1}
+                  className="rail-section rail-files resource-pane"
                 >
-                  {navigation}
-                </div>
-              </section>
-            </Panel>
-            {splitter(1)}
-            <Panel {...panelProps(2)}>
+                  {files}
+                </Tabs.Content>
+                <Tabs.Content
+                  forceMount
+                  hidden={tab !== "components"}
+                  value="components"
+                  tabIndex={-1}
+                  className="rail-section resource-pane"
+                >
+                  {hasCircuit && palette}
+                </Tabs.Content>
+                {!split && hasCircuit && (
+                  <Tabs.Content
+                    forceMount
+                    hidden={tab !== "circuits"}
+                    value="circuits"
+                    tabIndex={-1}
+                    className="rail-section resource-pane"
+                  >
+                    {pages}
+                  </Tabs.Content>
+                )}
+              </Panel>
+              {split && (
+                <>
+                  <Separator
+                    className="row-resizer"
+                    aria-label="调整资源与电路区域高度"
+                  />
+                  <Panel
+                    id="pages"
+                    className="rail-section-panel"
+                    minSize={95}
+                    defaultSize={`${navigationHeight * 100}%`}
+                  >
+                    {pages}
+                  </Panel>
+                </>
+              )}
+            </Group>
+          </Tabs.Root>
+        </Panel>
+        {details && (
+          <>
+            <Separator
+              className="row-resizer"
+              disabled={inspectorCollapsed}
+              aria-label="调整浏览区域与属性区域高度"
+            />
+            <Panel
+              id="inspector"
+              panelRef={inspectorPanel}
+              className="rail-section-panel"
+              minSize={inspectorCollapsed ? 44 : 112}
+              maxSize={inspectorCollapsed ? 44 : undefined}
+              defaultSize={
+                inspectorCollapsed ? 44 : `${inspectorHeight * 100}%`
+              }
+            >
               <section className="rail-section rail-inspector">
                 <header>
                   <button
                     className="section-toggle"
-                    aria-expanded={!layout.layout.inspectorCollapsed}
-                    onClick={() => toggle(2)}
+                    aria-expanded={!inspectorCollapsed}
+                    onClick={
+                      reading
+                        ? onReturn
+                        : () =>
+                            layout.setLayout((old) => ({
+                              ...old,
+                              inspectorCollapsed: !old.inspectorCollapsed,
+                            }))
+                    }
                   >
-                    属性与接口
+                    {reading ? "返回电路查看属性" : "属性与接口"}
                   </button>
-                  {inspectorActions}
+                  {!reading && inspectorActions}
                 </header>
                 <div
                   className="rail-section-content"
-                  hidden={layout.layout.inspectorCollapsed}
+                  hidden={inspectorCollapsed}
                 >
                   {inspector}
                 </div>
@@ -412,94 +403,5 @@ export function WorkspaceRail({
         )}
       </Group>
     </aside>
-  );
-}
-// The native palette supplies just the input icon. Show the terminal on
-// the connection side of each preset, as it first appears on the canvas.
-function PinIcon({ output }: { output: boolean }) {
-  return (
-    <svg aria-hidden="true" width="22" height="22" viewBox="0 0 22 22">
-      <path
-        d={output ? "M5 11 8 5H12a6 6 0 0 1 0 12H8Z" : "M4 5H14L17 11 14 17H4Z"}
-        stroke="var(--text)"
-        fill="var(--green-9)"
-      />
-      <circle cx={output ? 5 : 17} cy="11" r="1.7" fill="var(--text)" />
-      <path
-        d={output ? "M10 10l2-2v6" : "M8 10l2-2v6"}
-        fill="none"
-        stroke="white"
-        strokeWidth="1.5"
-      />
-    </svg>
-  );
-}
-
-export function ComponentPalette({
-  catalog,
-  search,
-  onSearch,
-  inputRef,
-  shortcut,
-  place,
-  onSelect,
-}: {
-  catalog: CatalogGroup[];
-  search: string;
-  onSearch: (s: string) => void;
-  inputRef: RefObject<HTMLInputElement | null>;
-  shortcut: string;
-  place: CatalogTool | null;
-  onSelect: (t: CatalogTool) => void;
-}) {
-  const active = paletteKey(place);
-  return (
-    <>
-      <div className="palette-search">
-        <Search size={15} />
-        <input
-          ref={inputRef}
-          value={search}
-          onChange={(e) => onSearch(e.target.value)}
-          placeholder="搜索元件"
-          aria-label="搜索元件"
-        />
-        <kbd>{shortcut}</kbd>
-      </div>
-      <div className="palette">
-        {catalog.map((group) => {
-          // Parts match by their label, native name or the runtime's name.
-          const tools = group.tools.filter((t) =>
-            [t.name, t.label, t.nativeLabel, t.pinRole && `${t.pinRole} pin`]
-              .join(" ")
-              .toLowerCase()
-              .includes(search.toLowerCase()),
-          );
-          return tools.length ? (
-            <details key={group.id} open>
-              <summary>{group.label}</summary>
-              {tools.map((t) => (
-                <button
-                  key={paletteKey(t)}
-                  disabled={Boolean(t.disabled)}
-                  {...(t.disabled ? tip(t.disabled) : fullText(t.label))}
-                  aria-label={t.label}
-                  aria-pressed={active === paletteKey(t)}
-                  className={active === paletteKey(t) ? "selected" : ""}
-                  onClick={() => onSelect(t)}
-                >
-                  {t.pinRole ? (
-                    <PinIcon output={t.pinRole === "output"} />
-                  ) : (
-                    t.icon && <img src={t.icon} alt="" />
-                  )}
-                  <span>{t.label}</span>
-                </button>
-              ))}
-            </details>
-          ) : null;
-        })}
-      </div>
-    </>
   );
 }

@@ -7,19 +7,8 @@ import { chooseFolder, openFolderPath } from "./useFolderPicker";
 import type { Stores } from "../app/createWorkbench";
 import type { View } from "../app/view";
 
-const comparable = (path: string) =>
-  path.replace(/^\\\\\?\\/, "").replaceAll("\\", "/");
-/** Windows paths compare without case; the host may add a verbatim prefix. */
-const samePath = (a: string, b: string) => {
-  const [x, y] = [comparable(a), comparable(b)];
-  return /^[a-z]:\//i.test(x) ? x.toLowerCase() === y.toLowerCase() : x === y;
-};
-/** Whether `file` lies in `folder`, compared like `samePath`. */
-const within = (folder: string, file: string) => {
-  let [f, p] = [comparable(folder).replace(/\/+$/, ""), comparable(file)];
-  if (/^[a-z]:\//i.test(f)) [f, p] = [f.toLowerCase(), p.toLowerCase()];
-  return p.startsWith(f + "/");
-};
+import { requiresCopy } from "./documents";
+import { within, samePath } from "./paths";
 
 /** Opening, saving, reloading and closing documents, and the project folder. */
 export function createWorkspaceActions(stores: Stores) {
@@ -54,15 +43,17 @@ export function createWorkspaceActions(stores: Stores) {
       files.setState({ recentLoading: false });
       onError(error);
     });
-  /** Shows a document the host opened or created, at its main circuit. */
+  /** New documents open at their main circuit. Open ones keep their path. */
   const showDocument = (d: Document) => {
     if (!files.getState().folder && !documents.getState().docs.length) {
-      shell.getState().setResourceTab("components");
-      shell.getState().revealFiles();
+      shell
+        .getState()
+        .setResourceTab(d.circuits.length > 1 ? "circuits" : "components");
+      if (!shell.getState().narrow) shell.getState().revealFiles();
     }
+    shell.getState().closeDrawers();
     files.getState().showCircuit();
     documents.getState().update(d);
-    editor.getState().setCircuitName(d.main);
   };
 
   /** A new circuit: a file in the project folder when one is open, named in
@@ -93,16 +84,35 @@ export function createWorkspaceActions(stores: Stores) {
     openDocument(absolutePath(folder.path, path));
   };
 
+  // Never delay the system picker (or its required user gesture) for a hint.
+  // Preserve the order of open and cancel even over separate HTTP requests.
+  let pickerHint: Promise<void> | undefined;
+  const prepareOpen = (active: boolean) => {
+    const send = () =>
+      command<void>({ op: "prepareOpen", active }).catch(() => {});
+    pickerHint = pickerHint?.then(send) ?? send();
+  };
+  const cancelOpen = () => prepareOpen(false);
+
   /** Asks for a circuit file: the system dialog in the desktop app, otherwise the upload input. */
   const openFile = () => {
     if (!desktop()) {
-      files.getState().uploadInput.current?.click();
+      const input = files.getState().uploadInput.current;
+      if (!input) return;
+      prepareOpen(true);
+      input.addEventListener("cancel", cancelOpen, { once: true });
+      input.click();
       return;
     }
+    prepareOpen(true);
     void busy(async () => {
       const path = await openPath();
       if (path) showDocument(await command<Document>({ op: "open", path }));
-    }).catch(onError);
+      else cancelOpen();
+    }).catch((error) => {
+      cancelOpen();
+      onError(error);
+    });
   };
 
   /** Opens a circuit file from the project folder; an open one is only shown. */
@@ -113,13 +123,11 @@ export function createWorkspaceActions(stores: Stores) {
       return void busy(() => command<Document>({ op: "open", path }))
         .then(showDocument)
         .catch(onError);
-    // Reopening would reset the view to the main circuit after a slow parse.
+    // Returning to an open document also dismisses the narrow file drawer.
+    shell.getState().closeDrawers();
     files.getState().showCircuit();
     if (open.id === active) return;
-    editor.getState().navigation.next();
     documents.getState().setActive(open.id);
-    editor.getState().setPlace(null);
-    editor.getState().setCircuitName(open.main);
     void command({ op: "activate", id: open.id }).catch(onError);
   };
 
@@ -133,14 +141,22 @@ export function createWorkspaceActions(stores: Stores) {
           xml: await file.text(),
         }),
       );
-    }).catch(onError);
+    }).catch((error) => {
+      cancelOpen();
+      onError(error);
+    });
+
+  const needsCopy = (target: Document) =>
+    requiresCopy(documents.getState(), target);
+  const needsDecision = (target: Document) => target.dirty || needsCopy(target);
 
   /** Saves to the document's file, or asks where (outside the desktop app: downloads a copy). */
   const saveDocument = async (
     target: Document,
     saveAs = false,
   ): Promise<Document | null> => {
-    let path = saveAs ? null : target.path;
+    const copy = needsCopy(target);
+    let path = saveAs || copy ? null : target.path;
     let target_revision: string | undefined;
     if (!path) {
       if (!desktop()) {
@@ -159,8 +175,13 @@ export function createWorkspaceActions(stores: Stores) {
         setTimeout(() => URL.revokeObjectURL(url), 1000);
         return null;
       }
-      path = await savePath(target.path || target.name);
+      const name = copy
+        ? target.name.replace(/\.circ$/i, "") + "-副本.circ"
+        : target.path || target.name;
+      path = await savePath(name);
       if (!path) return null;
+      if (copy && target.path && samePath(path, target.path))
+        throw new Error("原文件已变化，请为副本选择另一个文件名。");
       const destination = await command<{ revision: string | null }>({
         op: "saveTarget",
         path,
@@ -175,14 +196,28 @@ export function createWorkspaceActions(stores: Stores) {
       target_revision,
     });
     documents.getState().mergeDocument(saved, target.revision);
+    if (notices.getState().errorRevision?.id === target.id)
+      notices.getState().clearFileError("save");
     return saved;
   };
 
   const save = ({ doc }: View, saveAs = false) => {
-    if (doc)
-      void busy(() => saveDocument(doc, saveAs)).catch((e) => {
-        onError(e);
-      });
+    if (!doc) return;
+    const opening = documents.getState().opening(doc.id);
+    void busy(() => saveDocument(doc, saveAs)).catch((e) => {
+      const state = documents.getState();
+      if (opening !== state.opening(doc.id)) return;
+      notices
+        .getState()
+        .onError(
+          "未保存「" +
+            doc.name +
+            "」 · " +
+            (e instanceof Error ? e.message : String(e)),
+          doc,
+          "save",
+        );
+    });
   };
 
   const closeDocument = async (target: Document, discard = false) => {
@@ -202,7 +237,6 @@ export function createWorkspaceActions(stores: Stores) {
     if (documents.getState().active === target.id) {
       const next = documents.getState().docs[0];
       documents.getState().setActive(next?.id || null);
-      editor.getState().setCircuitName(next?.main || "main");
       if (next) await command({ op: "activate", id: next.id });
     }
     // A run of the closed document ends on the host, which sends `ended` to
@@ -211,17 +245,29 @@ export function createWorkspaceActions(stores: Stores) {
 
   /** Closes a document, first asking what to do with unsaved changes. */
   const requestClose = (target: Document) => {
-    if (!target.dirty) {
+    if (!needsDecision(target)) {
       void closeDocument(target).catch(onError);
       return;
     }
+    const copy = needsCopy(target);
     notices.getState().setDecision({
       title: `关闭 ${target.name}？`,
-      message: "这个文档还有未保存的修改。",
+      message: copy
+        ? "原文件已变化或无法读取。关闭后将丢弃工作区中的这份副本。"
+        : "这个文档还有未保存的修改。",
       actions: [
-        { label: "不保存", run: () => closeDocument(target, true) },
         {
-          label: desktop() || target.path ? "保存并关闭" : "下载副本",
+          label: copy ? "放弃副本" : "不保存",
+          run: () => closeDocument(target, true),
+        },
+        {
+          label: copy
+            ? desktop()
+              ? "另存并关闭"
+              : "下载副本"
+            : desktop() || target.path
+              ? "保存并关闭"
+              : "下载副本",
           primary: true,
           run: async () => {
             const saved = await busy(() => saveDocument(target));
@@ -275,10 +321,11 @@ export function createWorkspaceActions(stores: Stores) {
   const onFolder = (next: ProjectFolder) => {
     documents.getState().invalidate();
     files.getState().setFolder(next);
+    shell.getState().setResourceTab("files");
     void refreshRecentProjects();
     shell.getState().revealFiles();
     for (const doc of documents.getState().docs)
-      if (doc.path && !doc.dirty && !within(next.path, doc.path))
+      if (doc.path && !needsDecision(doc) && !within(next.path, doc.path))
         void closeDocument(doc).catch(onError);
   };
   const openFolderAt = (path: string) =>
@@ -293,13 +340,15 @@ export function createWorkspaceActions(stores: Stores) {
       await documents.getState().refreshWorkspace();
       if (files.getState().folder?.id !== folder.id) return;
       const targets = documents.getState().docs;
+      const dirty = targets.filter(needsDecision);
+      const copies = dirty.filter(needsCopy);
       const finish = async (save: boolean) =>
         busy(async () => {
           const expected = {
             ...Object.fromEntries(targets.map((d) => [d.id, d.revision])),
           };
           if (save) {
-            for (const target of targets.filter((d) => d.dirty)) {
+            for (const target of dirty) {
               const saved = await saveDocument(target);
               // Cancelled Save As, or a browser download: keep every tab open.
               if (!saved) return false;
@@ -310,7 +359,7 @@ export function createWorkspaceActions(stores: Stores) {
             op: "folderClose",
             folder_id: folder.id,
             documents: expected,
-            discard: !save,
+            discard: save ? false : dirty.map((target) => target.id),
           });
           documents.getState().invalidate();
           if (files.getState().folder?.id !== folder.id) return;
@@ -318,25 +367,34 @@ export function createWorkspaceActions(stores: Stores) {
           documents.getState().setActive(null);
           editor.getState().navigation.next();
           editor.getState().setPlace(null);
-          editor.getState().setCircuitName("main");
           files.getState().setFolder(null);
           files.getState().setNewFilePrompt(false);
-          stores.conversation.getState().setQuotation(null);
+          stores.conversation.getState().pruneQuotations(undefined, []);
           stores.conversation.getState().setReferenceDrop(false);
         });
-      const dirty = targets.filter((d) => d.dirty);
       if (!dirty.length) {
         await finish(true);
         return;
       }
       notices.getState().setDecision({
         title: "关闭工作区？",
-        message: `以下文档尚未保存：${dirty.map((d) => d.name).join("、")}。`,
+        message: [
+          "关闭全部 " + targets.length + " 份文档。",
+          ...dirty.map(
+            (d) =>
+              d.name +
+              " · " +
+              (copies.includes(d) ? "原文件已变化或无法读取" : "未保存"),
+          ),
+          copies.length ? "保留副本需要选择另存位置。" : "",
+        ]
+          .filter(Boolean)
+          .join("\n"),
         actions: [
           { label: "不保存并关闭", run: () => finish(false) },
           {
             label:
-              desktop() || dirty.every((d) => d.path)
+              desktop() || dirty.every((d) => d.path && !copies.includes(d))
                 ? "保存并关闭"
                 : "下载副本",
             primary: true,

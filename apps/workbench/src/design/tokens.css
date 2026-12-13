@@ -23,7 +23,7 @@
   --warning-soft: var(--amber-3);
   --success-soft: var(--green-3);
   --selection-fill: var(--indigo-a3);
-  --grid: var(--gray-6);
+  --grid: var(--gray-8);
   --layer-shadow: var(--shadow-4);
   --dialog-shadow: var(--shadow-6);
   /* Available space inside Themes' dialog scroll padding. */

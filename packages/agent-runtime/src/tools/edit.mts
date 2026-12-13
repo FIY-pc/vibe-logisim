@@ -20,6 +20,9 @@ import type {
   EditNotes,
   ToolContext,
 } from "./context.mts";
+import type { LogicRead } from "../generated/LogicRead.ts";
+import type { LogicComparison } from "../generated/LogicComparison.ts";
+import type { LogicPreview } from "../generated/LogicPreview.ts";
 import type { Edit } from "../generated/Edit.ts";
 import type { EditResult } from "../protocol/host.mts";
 
@@ -61,6 +64,133 @@ const notes = (result: EditResult & EditNotes) => ({
     ? { referenceWarning: result.referenceWarning }
     : {}),
 });
+
+export async function synthesizeLogic(
+  context: ToolContext,
+  args: Record<string, any>,
+) {
+  const { action, inputs, outputs, twoInputOnly, nandOnly, previewId } = args;
+  const draft =
+    inputs !== undefined ||
+    outputs !== undefined ||
+    twoInputOnly !== undefined ||
+    nandOnly !== undefined;
+  const valid =
+    (action === "read" && !draft && previewId === undefined) ||
+    ((action === "preview" ||
+      (action === "compare" &&
+        twoInputOnly === undefined &&
+        nandOnly === undefined)) &&
+      Array.isArray(inputs) &&
+      Array.isArray(outputs) &&
+      previewId === undefined) ||
+    (action === "apply" &&
+      !draft &&
+      typeof previewId === "string" &&
+      previewId.trim());
+  if (!valid)
+    throw new CircuitToolError(
+      "INVALID_ARGUMENT",
+      "read 只需指定电路，compare 和 preview 需要 inputs 和 outputs，只有 preview 可指定门类型，apply 只接受已预览的 previewId。",
+    );
+  const { document, circuit } = await context.target(args);
+  const base = { id: document.id, revision: document.revision, circuit };
+  const identity = context.identity(document, circuit);
+  if (action === "read") {
+    const info = await context.host.call<LogicRead>({
+      op: "logicRead",
+      ...base,
+    });
+    return { ...identity, ...info };
+  }
+  if (action === "compare") {
+    const result = await context.host.call<LogicComparison>({
+      op: "logicCompare",
+      ...base,
+      draft: { inputs, outputs, twoInputOnly: false, nandOnly: false },
+    });
+    const { inputPins, selectedRows, failures } = result;
+    const bits = (names: string[], row: number) =>
+      Object.fromEntries(
+        names.map((name, i) => [name, (row >> (names.length - i - 1)) & 1]),
+      );
+    // Return reproducible counterexamples, not thousands of repeated rows.
+    return {
+      ...identity,
+      inputPins,
+      rows: selectedRows.length,
+      reachableRows: result.reachableRows,
+      unreached: result.unreached,
+      unconstrained: result.unconstrained,
+      feedback: result.feedback,
+      failedRows: failures.length,
+      outputs: result.outputs.map(({ name, checked, mismatches }) => ({
+        name,
+        checked,
+        mismatches,
+      })),
+      examples: failures.slice(0, 3).map((row) => ({
+        inputs: bits(inputPins, row),
+        selected: bits(inputs, selectedRows[row]),
+        outputs: result.outputs
+          .filter(
+            (o) => o.expected[row] !== "x" && o.actual[row] !== o.expected[row],
+          )
+          .map((o) => ({
+            name: o.name,
+            expected: o.expected[row],
+            actual: o.actual[row],
+          })),
+      })),
+    };
+  }
+  if (action === "preview") {
+    const preview = await context.host.call<LogicPreview>({
+      op: "logicPreview",
+      ...base,
+      draft: {
+        inputs,
+        outputs,
+        twoInputOnly: twoInputOnly ?? false,
+        nandOnly: nandOnly ?? false,
+      },
+    });
+    return {
+      ...identity,
+      previewId: preview.previewId,
+      autoSave: preview.autoSave,
+      inputs,
+      twoInputOnly: twoInputOnly ?? false,
+      nandOnly: nandOnly ?? false,
+      functions: preview.functions,
+      sharedOutputs: preview.sharedOutputs,
+      check: preview.check,
+      added: {
+        components: preview.components,
+        gates: preview.gates,
+        tunnels: preview.tunnels,
+        wires: preview.wires,
+      },
+      modelContentItems: [
+        {
+          type: "inputImage",
+          mimeType: "image/png",
+          imageData: preview.image.split(",")[1],
+        },
+      ],
+    };
+  }
+  const applied = await context.send(document, [
+    (revision) => ({
+      op: "logicApply",
+      id: document.id,
+      revision,
+      circuit,
+      preview_id: previewId,
+    }),
+  ]);
+  return outcome(context, applied, { dirty: applied.change.dirty });
+}
 
 async function placements(
   context: ToolContext,

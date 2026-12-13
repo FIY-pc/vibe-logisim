@@ -187,6 +187,25 @@ pub enum SourceStatus {
     Missing,
     Unreadable { message: String },
 }
+/// Optional native libraries that the application can enable explicitly.
+/// External descriptors and filesystem paths are never accepted here.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, schemars::JsonSchema, ts_rs::TS)]
+pub enum BuiltinLibrary {
+    Wiring,
+    Gates,
+    #[serde(rename = "TTL")]
+    Ttl,
+}
+impl BuiltinLibrary {
+    pub fn descriptor(self) -> &'static str {
+        match self {
+            Self::Wiring => "#Wiring",
+            Self::Gates => "#Gates",
+            Self::Ttl => "#TTL",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 #[derive(ts_rs::TS)]
@@ -197,6 +216,16 @@ pub enum Edit {
     Place {
         name: String,
         library: Option<String>,
+        location: Point,
+        #[serde(default)]
+        attributes: BTreeMap<String, String>,
+    },
+    /// One placement, declaring a missing built-in in the same change.
+    /// This operation is deliberately outside the general batch format.
+    #[schemars(skip)] // This placement is a desktop command only.
+    PlaceBuiltin {
+        library: BuiltinLibrary,
+        name: String,
         location: Point,
         #[serde(default)]
         attributes: BTreeMap<String, String>,
@@ -218,6 +247,9 @@ pub enum Edit {
     Attributes {
         id: String,
         values: BTreeMap<String, String>,
+    },
+    AddLibrary {
+        library: BuiltinLibrary,
     },
     AddCircuit {
         name: String,
@@ -255,6 +287,9 @@ pub struct EditOutcome {
 
 /// One revision of a circuit file: its bytes and their span index.
 pub(crate) struct Source {
+    // Only Save As may set this link. Normal edits and undo always
+    // create independent sources, even for byte-identical contents.
+    rebased_from: Option<RevisionIdentity>,
     pub(crate) tree: Tree,
     /// The stored bytes when they are not the index's UTF-8 text.
     encoded: Option<Vec<u8>>,
@@ -268,6 +303,7 @@ impl Source {
         let tree = Tree::index(text)?;
         validate(&tree)?;
         Ok(Self {
+            rebased_from: None,
             tree,
             encoded,
             revision,
@@ -295,6 +331,7 @@ impl Source {
             None => validate(&tree)?,
         }
         Ok(Self {
+            rebased_from: None,
             tree,
             encoded,
             revision,
@@ -350,13 +387,51 @@ pub(crate) enum Op {
     },
 }
 
+/// A verified preview can be applied without replaying its editing and
+/// routing work. Keep only a patch and the result of the original edit.
+/// The weak reference rejects reopening or undoing to identical bytes
+/// without keeping either document alive.
+pub struct PreparedEdit {
+    base: RevisionIdentity,
+    patch: Vec<u8>,
+    result: String,
+    outcome: EditOutcome,
+}
+impl PreparedEdit {
+    pub fn matches(&self, doc: &Document) -> bool {
+        self.base.matches(doc)
+    }
+}
+
+/// Process-local identity of one occurrence of a revision. Undoing back to
+/// the same bytes still invalidates references into a previous occurrence.
+#[derive(Clone)]
+pub struct RevisionIdentity(pub(crate) std::sync::Weak<Source>);
+impl RevisionIdentity {
+    pub fn matches(&self, doc: &Document) -> bool {
+        self.0.ptr_eq(&Arc::downgrade(&doc.source))
+    }
+
+    /// Whether Save As rewrote only the relative library descriptors of
+    /// this source. The caller must still verify what those paths load.
+    pub fn rebased_to(&self, doc: &Document) -> bool {
+        doc.source
+            .rebased_from
+            .as_ref()
+            .is_some_and(|prior| self.0.ptr_eq(&prior.0))
+    }
+}
+
 #[derive(Clone)]
 pub struct Document {
+    pub(crate) instance: uuid::Uuid,
     pub id: String,
     pub path: Option<PathBuf>,
     pub(crate) name: String,
     pub(crate) source: Arc<Source>,
     pub(crate) saved_digest: Option<String>,
+    /// Only writes by this open document, never restored from a journal.
+    pub(crate) last_write: Option<Arc<crate::file::WriteReceipt>>,
     pub(crate) undo: Vec<Step>,
     pub(crate) redo: Vec<Step>,
     /// Changes the session journal has yet to record; `None` when it has to
@@ -419,9 +494,32 @@ fn validate_project(tree: &Tree) -> Result<()> {
     Ok(())
 }
 
-/// Replaces the relative file of every `file#` and `jar#` library with
-/// `rewrite(file)`; `None` when there is none. Only those `desc` values change.
-fn rewrite_libraries(tree: &Tree, rewrite: impl Fn(&Path) -> PathBuf) -> Result<Option<String>> {
+/// Resolve a recorded library name as the native loader does. If the
+/// literal file is missing, try the basename beside the referring file,
+/// including names from a different OS. The fallback may also be missing.
+/// Keep the opened name, since nested references resolve beside it.
+pub fn library_file_path(directory: &Path, name: &str) -> PathBuf {
+    let path = directory.join(name);
+    if path.is_file() {
+        return path;
+    }
+    directory.join(name.rsplit(['/', '\\']).next().unwrap_or(name))
+}
+
+// Resolve each name once across a draft and its undo and redo steps.
+// A change on disk during Save As must not split their library bindings.
+type LibraryRewrites = HashMap<String, Option<PathBuf>>;
+
+/// Rewrite only the file part of external library descriptors. Move
+/// relative references and any resolved fallback, including one used
+/// in place of a stale absolute reference. Leave unresolved names intact
+/// except for making their original base directory explicit.
+fn rewrite_libraries(
+    tree: &Tree,
+    from: &Path,
+    paths: &mut LibraryRewrites,
+    rewrite: impl Fn(&Path) -> PathBuf,
+) -> Result<Option<String>> {
     let mut out = Splices::new(tree);
     for lib in tree.named(tree.root(), "lib") {
         let desc = tree.get(lib, "desc");
@@ -429,13 +527,24 @@ fn rewrite_libraries(tree: &Tree, rewrite: impl Fn(&Path) -> PathBuf) -> Result<
             let Some(rest) = desc.strip_prefix(prefix) else {
                 continue;
             };
-            let (file, suffix) = rest
-                .split_once('#')
-                .map(|(file, suffix)| (file, format!("#{suffix}")))
-                .unwrap_or((rest, String::new()));
-            let file = Path::new(file);
-            if file.is_relative() {
-                let next = rewrite(file);
+            let suffix_start = if prefix == "jar#" {
+                rest.find('#').unwrap_or(rest.len())
+            } else {
+                rest.len()
+            };
+            let (file, suffix) = rest.split_at(suffix_start);
+            let next = paths.entry(file.to_owned()).or_insert_with(|| {
+                let literal = from.join(file);
+                let loaded = library_file_path(from, file);
+                if loaded != literal && loaded.is_file() {
+                    Some(rewrite(&loaded))
+                } else if Path::new(file).is_relative() {
+                    Some(rewrite(&literal))
+                } else {
+                    None
+                }
+            });
+            if let Some(next) = next {
                 out.set(lib, "desc", &format!("{prefix}{}{suffix}", next.display()));
             }
             break;
@@ -450,18 +559,22 @@ fn rewrite_libraries(tree: &Tree, rewrite: impl Fn(&Path) -> PathBuf) -> Result<
 
 // Keep relative library references meaningful when Save As changes the source
 // directory. History uses the same base so undo cannot resurrect broken paths.
-fn rebase_libraries(bytes: &[u8], from: &Path, to: &Path) -> Result<Vec<u8>> {
+fn rebase_libraries(
+    bytes: &[u8],
+    from: &Path,
+    to: &Path,
+    paths: &mut LibraryRewrites,
+) -> Result<Vec<u8>> {
     if from == to {
         return Ok(bytes.to_vec());
     }
     let source = Source::new(bytes.to_vec())?;
-    let rebased = rewrite_libraries(&source.tree, |file| {
-        let absolute = from.join(file);
+    let rebased = rewrite_libraries(&source.tree, from, paths, |absolute| {
         let base: Vec<_> = to.components().collect();
         let target: Vec<_> = absolute.components().collect();
         let common = base.iter().zip(&target).take_while(|(a, b)| a == b).count();
         if common == 0 {
-            return absolute;
+            return absolute.to_path_buf();
         }
         let mut relative = PathBuf::new();
         for _ in common..base.len() {
@@ -476,6 +589,13 @@ fn rebase_libraries(bytes: &[u8], from: &Path, to: &Path) -> Result<Vec<u8>> {
 }
 
 impl Document {
+    /// The open file binding, separate from the persisted history ID.
+    pub fn instance(&self) -> uuid::Uuid {
+        self.instance
+    }
+    pub fn revision_identity(&self) -> RevisionIdentity {
+        RevisionIdentity(Arc::downgrade(&self.source))
+    }
     pub fn new(name: String) -> Self {
         Self::from_bytes(name, None, EMPTY_CIRCUIT.as_bytes().to_vec(), false)
             .expect("valid built-in circuit")
@@ -502,11 +622,13 @@ impl Document {
         let source = Source::new(bytes)?;
         let saved_digest = saved.then(|| source.revision.clone());
         Ok(Self {
+            instance: uuid::Uuid::new_v4(),
             id: uuid::Uuid::new_v4().to_string(),
             path,
             name,
             source: Arc::new(source),
             saved_digest,
+            last_write: None,
             undo: Vec::new(),
             redo: Vec::new(),
             pending: None,
@@ -536,7 +658,12 @@ impl Document {
         let Some(directory) = self.path.as_deref().and_then(Path::parent) else {
             return Ok(Cow::Borrowed(self.bytes()));
         };
-        let rewritten = rewrite_libraries(&self.source.tree, |file| directory.join(file))?;
+        let rewritten = rewrite_libraries(
+            &self.source.tree,
+            directory,
+            &mut LibraryRewrites::new(),
+            Path::to_path_buf,
+        )?;
         Ok(rewritten.map_or(Cow::Borrowed(self.bytes()), |text| {
             Cow::Owned(text.into_bytes())
         }))
@@ -544,23 +671,54 @@ impl Document {
     pub fn saved_revision(&self) -> Option<&str> {
         self.saved_digest.as_deref()
     }
+    /// The most recent in-process save, identified by the handle we
+    /// persisted, even if another writer has since replaced the path.
+    pub fn last_write(&self) -> Option<&crate::FileStamp> {
+        self.last_write.as_ref().map(|receipt| &receipt.written)
+    }
+    /// The file that our most recent save locked and replaced. Comparing
+    /// only the new file can hide a foreign replacement before that save.
+    pub fn replaced_file(&self) -> Option<&crate::FileStamp> {
+        self.last_write.as_ref()?.previous.as_ref()
+    }
     pub fn bytes_at_path(&self, path: Option<&Path>) -> Result<Vec<u8>> {
         match (
             self.path.as_deref().and_then(Path::parent),
             path.and_then(Path::parent),
         ) {
-            (Some(from), Some(to)) => rebase_libraries(self.bytes(), from, to),
+            (Some(from), Some(to)) if from != to => {
+                // Match Save As for existing destinations, including
+                // Windows verbatim paths. History can also refer to a
+                // directory that no longer exists.
+                let target = to.canonicalize().ok();
+                rebase_libraries(
+                    self.bytes(),
+                    from,
+                    target.as_deref().unwrap_or(to),
+                    &mut LibraryRewrites::new(),
+                )
+            }
             _ => Ok(self.bytes().to_vec()),
         }
     }
     /// This revision, for the native side: bytes, ids and the difference to a
     /// later revision without either file being written.
     pub fn snapshot(&self) -> crate::Revision {
-        crate::Revision::new(&self.id, &self.name, self.path.as_deref(), &self.source)
+        crate::Revision::new(
+            self.instance,
+            &self.id,
+            &self.name,
+            self.path.as_deref(),
+            &self.source,
+        )
     }
     /// The content digest: the revision name the window and the AI use.
     pub fn revision(&self) -> String {
         self.source.revision.clone()
+    }
+    /// Resolve a unique built-in library or report it missing.
+    pub fn builtin_id(&self, library: BuiltinLibrary) -> Result<Option<String>> {
+        editing::builtin_id(&self.source.tree, library.descriptor())
     }
     /// What the component palette is built from: the project version and its
     /// libraries. Editing a circuit leaves it unchanged, so the UI keeps its
@@ -584,6 +742,20 @@ impl Document {
         } else {
             Ok(())
         }
+    }
+    /// A saved digest only describes the last save. A copy whose source
+    /// has since disappeared or diverged still needs an explicit decision.
+    pub fn check_close(&self) -> Result<()> {
+        if self.dirty() {
+            return Err(Error::InvalidCommand("还有未保存的修改".into()));
+        }
+        if !matches!(self.source_status(), SourceStatus::Unchanged { .. }) {
+            return Err(Error::InvalidCommand(format!(
+                "「{}」的源文件已变化或无法读取，请先另存副本或确认放弃",
+                self.name()
+            )));
+        }
+        Ok(())
     }
     pub fn source_status(&self) -> SourceStatus {
         let Some(path) = &self.path else {
@@ -634,6 +806,8 @@ impl Document {
                 ..EditOutcome::default()
             },
         )?;
+        self.instance = uuid::Uuid::new_v4();
+        self.last_write = None;
         self.saved_digest = Some(revision);
         self.record(Op::Saved(self.saved_digest.clone()));
         Ok(changed_circuits(&previous.tree, &self.source.tree))
@@ -689,10 +863,15 @@ impl Document {
             width_errors: None,
         })
     }
+    /// Circuit definitions added, modified or removed, in the same order
+    /// used by edits. Does not expand every component into a view.
+    pub fn changed_circuits_since(&self, before: &Document) -> Vec<String> {
+        changed_circuits(&before.source.tree, &self.source.tree)
+    }
     /// The view change from `before`, an earlier state of this document, to
     /// this one: its fields now and the circuits whose content differs.
     pub fn change_since(&self, before: &Document) -> Result<DocumentChange> {
-        let changed = changed_circuits(&before.source.tree, &self.source.tree);
+        let changed = self.changed_circuits_since(before);
         self.view_change(&before.revision(), &changed)
     }
     /// Whether a view of this document shows the same as one of `before`:
@@ -743,24 +922,68 @@ impl Document {
     /// history. For checking what an edit does before applying it; applying
     /// the same edit afterwards gives the same revision.
     pub fn preview(&self, expected: &str, circuit: &str, edit: Edit) -> Result<Document> {
+        Ok(self.preview_edit(expected, circuit, edit)?.0)
+    }
+    fn preview_edit(
+        &self,
+        expected: &str,
+        circuit: &str,
+        edit: Edit,
+    ) -> Result<(Document, EditOutcome)> {
         let mut preview = Document {
+            instance: self.instance,
             id: self.id.clone(),
             path: self.path.clone(),
             name: self.name.clone(),
             source: self.source.clone(),
             saved_digest: self.saved_digest.clone(),
+            last_write: self.last_write.clone(),
             undo: Vec::new(),
             redo: Vec::new(),
             pending: None,
         };
-        preview.edit(expected, circuit, edit)?;
-        Ok(preview)
+        let outcome = preview.edit(expected, circuit, edit)?;
+        Ok((preview, outcome))
+    }
+    /// Prepare the same change as `preview` along with a short-lived patch.
+    /// The caller owns checks on mutable external state (path, libraries).
+    pub fn prepare_edit(
+        &self,
+        expected: &str,
+        circuit: &str,
+        edit: Edit,
+        title: &str,
+    ) -> Result<(Document, PreparedEdit)> {
+        let (preview, mut outcome) = self.preview_edit(expected, circuit, edit)?;
+        outcome.title = title.to_owned();
+        let prepared = PreparedEdit {
+            base: self.revision_identity(),
+            patch: patch::diff(self.bytes(), preview.bytes()),
+            result: preview.revision(),
+            outcome,
+        };
+        Ok((preview, prepared))
+    }
+    /// Commit the exact, previously checked bytes using normal history
+    /// and journal recording. No buffer from the caller can be substituted.
+    pub fn apply_prepared(&mut self, prepared: &PreparedEdit) -> Result<EditOutcome> {
+        if !prepared.matches(self) {
+            return Err(Error::StaleRevision);
+        }
+        let bytes = patch::apply(self.bytes(), &prepared.patch)?;
+        if digest(&bytes) != prepared.result {
+            return Err(Error::StaleRevision);
+        }
+        self.change(bytes, prepared.outcome.clone())
     }
     /// Applies an edit as splices of the stored file, so bytes the edit does
     /// not touch stay as they are. `Replace` keeps the current bytes of every
     /// top-level element (circuit, library, …) whose content it leaves equal.
     /// Returns what changed, for the host's edit result and history title.
     pub fn edit(&mut self, expected: &str, circuit: &str, edit: Edit) -> Result<EditOutcome> {
+        if let Edit::Move { ids, delta, .. } = &edit {
+            return self.translate(expected, circuit, ids, *delta, crate::WireEdit::default());
+        }
         self.check(expected)?;
         let outcome = EditOutcome {
             title: edit_title(&edit, circuit, self),
@@ -771,7 +994,7 @@ impl Document {
             edit,
             Edit::Wire { .. }
                 | Edit::Place { .. }
-                | Edit::Move { .. }
+                | Edit::PlaceBuiltin { .. }
                 | Edit::Delete { .. }
                 | Edit::Attributes { .. }
                 | Edit::Batch { .. }
@@ -822,7 +1045,8 @@ impl Document {
             let mut sheet = None;
             for item in items {
                 match item {
-                    Edit::Place { location, name, .. } => {
+                    Edit::Place { location, name, .. }
+                    | Edit::PlaceBuiltin { location, name, .. } => {
                         let sheet = sheet.get_or_insert_with(|| {
                             editing::find(tree, circuit)
                                 .and_then(|c| editing::Sheet::new(tree, c))
@@ -833,17 +1057,6 @@ impl Document {
                         }
                     }
                     Edit::Attributes { id, .. } => outcome.components.push(id),
-                    Edit::Move { ids, delta, .. } => {
-                        let (components, wires) = editing::moved(
-                            &previous.tree,
-                            &self.source.tree,
-                            circuit,
-                            &ids,
-                            delta,
-                        )?;
-                        outcome.components.extend(components);
-                        outcome.wires.extend(wires);
-                    }
                     _ => {}
                 }
             }
@@ -935,55 +1148,65 @@ impl Document {
         target: Option<&Path>,
         target_revision: Option<&str>,
     ) -> Result<()> {
+        self.write_checked(expected, target, target_revision, None)
+    }
+    /// For edits approved against a particular source file. Check the
+    /// identity under the same lock as the conditional replacement.
+    pub fn save_to_source(&mut self, expected: &str, source: &crate::FileStamp) -> Result<()> {
+        self.write_checked(expected, None, None, Some(source))
+    }
+    fn write_checked(
+        &mut self,
+        expected: &str,
+        target: Option<&Path>,
+        target_revision: Option<&str>,
+        identity: Option<&crate::FileStamp>,
+    ) -> Result<()> {
         self.check(expected)?;
         let target = target
             .or(self.path.as_deref())
             .ok_or_else(|| Error::InvalidCommand("请先选择保存位置".into()))?;
-        let parent = target.parent().unwrap_or(Path::new("."));
-        let parent = parent.canonicalize()?;
-        let target = parent.join(
-            target
-                .file_name()
-                .ok_or_else(|| Error::InvalidCommand("无效文件名".into()))?,
-        );
-        if self.path.as_deref() == Some(target.as_path()) {
-            let current = std::fs::read(&target).map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    Error::ExternalChange
-                } else {
-                    e.into()
-                }
-            })?;
-            if self.saved_digest.as_deref() != Some(digest(&current).as_str()) {
-                return Err(Error::ExternalChange);
-            }
-        } else if target.exists() {
-            let current = std::fs::read(&target)?;
-            if target_revision != Some(digest(&current).as_str()) {
+        let target = save_destination(target)?;
+        let parent = target.parent().expect("resolved parent").to_path_buf();
+        let in_place = self.path.as_deref() == Some(target.as_path());
+        if identity.is_some() && !in_place {
+            return Err(Error::ExternalChange);
+        }
+        let overwrite = if in_place {
+            Some(self.saved_digest.as_deref().ok_or(Error::ExternalChange)?)
+        } else {
+            if target_revision.is_none() && target.exists() {
                 return Err(Error::InvalidCommand(
                     "目标文件已存在或已经改变，请重新选择保存位置".into(),
                 ));
             }
-        }
-        if target_revision.is_some() && !target.exists() {
-            return Err(Error::ExternalChange);
-        }
+            target_revision
+        };
         // Saving into another directory rewrites relative library paths in
         // the draft and in every undo and redo step.
         let rebased = match self.path.as_ref().and_then(|p| p.parent()) {
             Some(previous) if previous != parent => {
-                let bytes = rebase_libraries(self.bytes(), previous, &parent)?;
+                let mut paths = LibraryRewrites::new();
+                let bytes = rebase_libraries(self.bytes(), previous, &parent, &mut paths)?;
                 let source = if bytes != self.bytes() {
-                    Arc::new(Source::new(bytes)?)
+                    let mut rebased = Source::new(bytes)?;
+                    rebased.rebased_from = Some(self.revision_identity());
+                    Arc::new(rebased)
                 } else {
                     self.source.clone()
                 };
-                let rebase = |steps: &[Step]| {
+                let mut rebase = |steps: &[Step]| {
                     steps
                         .iter()
                         .map(|step| {
                             Ok(Step {
-                                bytes: rebase_libraries(&step.bytes, previous, &parent)?.into(),
+                                bytes: rebase_libraries(
+                                    &step.bytes,
+                                    previous,
+                                    &parent,
+                                    &mut paths,
+                                )?
+                                .into(),
                                 title: step.title.clone(),
                             })
                         })
@@ -997,23 +1220,32 @@ impl Document {
             .as_ref()
             .map_or(self.bytes(), |(source, _, _)| source.bytes());
         // A new file gets a new file's permissions, not the temporary file's private 0600.
-        let mut builder = tempfile::Builder::new();
-        #[cfg(unix)]
-        builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
-        let mut temp = builder.tempfile_in(&parent)?;
+        let mut temp = match overwrite {
+            #[cfg(unix)]
+            None => tempfile::Builder::new()
+                .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666))
+                .tempfile_in(&parent)?,
+            _ => tempfile::NamedTempFile::new_in(&parent)?,
+        };
         temp.write_all(bytes)?;
         temp.as_file().sync_all()?;
-        if let Ok(meta) = std::fs::metadata(&target) {
-            temp.as_file().set_permissions(meta.permissions())?;
-        }
-        if self.path.as_deref() == Some(target.as_path()) || target_revision.is_some() {
-            temp.persist(&target)
-                .map_err(|e| Error::Io(e.to_string()))?;
+        #[cfg(windows)]
+        let staged = crate::FileStamp::of(temp.as_file()).ok();
+        let (written, previous) = if let Some(expected) = overwrite {
+            crate::file::replace(temp, &target, expected, in_place, identity)?
         } else {
             // A competing writer may create the target after the existence check.
-            temp.persist_noclobber(&target)
+            let new_file = temp
+                .persist_noclobber(&target)
                 .map_err(|e| Error::Io(e.to_string()))?;
-        }
+            (new_file, None)
+        };
+        #[cfg(windows)]
+        let published = staged.and_then(|stamp| stamp.published(written, &target));
+        #[cfg(unix)]
+        let published = crate::FileStamp::of(&written).ok();
+        self.last_write =
+            published.map(|written| Arc::new(crate::file::WriteReceipt { previous, written }));
         if let Some((source, undo, redo)) = rebased {
             self.source = source;
             self.undo = undo;
@@ -1024,6 +1256,7 @@ impl Document {
         if self.path.as_deref() != Some(target.as_path()) || self.name != name {
             self.path = Some(target);
             self.name = name;
+            self.instance = uuid::Uuid::new_v4();
             self.record(Op::Location {
                 path: self.path.clone(),
                 name: self.name.clone(),
@@ -1044,12 +1277,27 @@ impl Document {
                 .to_string_lossy()
                 .into_owned();
             self.path = Some(next);
+            self.instance = uuid::Uuid::new_v4();
             self.record(Op::Location {
                 path: self.path.clone(),
                 name: self.name.clone(),
             });
         }
     }
+}
+
+/// Resolve the parent, keeping the final path component. Atomic saves
+/// replace this directory entry, even for a missing file or a symlink.
+pub(crate) fn save_destination(target: &Path) -> Result<PathBuf> {
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    Ok(parent.canonicalize()?.join(
+        target
+            .file_name()
+            .ok_or_else(|| Error::InvalidCommand("无效文件名".into()))?,
+    ))
 }
 
 /// Where `path` is after `from` moved to `to`: `to` itself when `path` is
@@ -1075,6 +1323,20 @@ impl Document {
         delta: Point,
         wires: crate::WireEdit,
     ) -> Result<EditOutcome> {
+        self.translate_with_ports(expected, circuit, ids, delta, wires, &[])
+    }
+
+    /// Apply a native move with the component contacts at its destination.
+    /// Two wire ends that land on a port must remain independently selectable.
+    pub fn translate_with_ports(
+        &mut self,
+        expected: &str,
+        circuit: &str,
+        ids: &[String],
+        delta: Point,
+        wires: crate::WireEdit,
+        ports: &[Point],
+    ) -> Result<EditOutcome> {
         self.check(expected)?;
         let title = format!("移动 {} 个对象", ids.len());
         let outcome = EditOutcome {
@@ -1083,7 +1345,9 @@ impl Document {
             ..EditOutcome::default()
         };
         let before = self.source.clone();
-        let Some(text) = editing::translate(&before.tree, circuit, ids, delta, &wires)? else {
+        let Some((text, selected)) =
+            editing::translate(&before.tree, circuit, ids, delta, &wires, ports)?
+        else {
             return Ok(outcome);
         };
         let previous = self.source.revision.clone();
@@ -1092,10 +1356,9 @@ impl Document {
         if outcome.changed_circuits.is_empty() && self.source.revision == previous {
             return Ok(outcome);
         }
-        let (components, moved_wires) =
-            editing::moved(&before.tree, &self.source.tree, circuit, ids, delta)?;
-        outcome.components = components;
-        outcome.wires = moved_wires;
+        outcome.components =
+            editing::moved_components(&before.tree, &self.source.tree, circuit, ids, delta)?;
+        outcome.wires = selected;
         Ok(outcome)
     }
 }
@@ -1134,7 +1397,8 @@ fn batch(tree: &Tree, circuit: &str, edits: &[Edit]) -> Result<Option<String>> {
         return Err(Error::InvalidCommand("批量修改是空的".into()));
     }
     let mut current: Option<Tree> = None;
-    for edit in edits {
+    let mut remaining = edits;
+    while let Some((edit, rest)) = remaining.split_first() {
         if !matches!(
             edit,
             Edit::Wire { .. } | Edit::Place { .. } | Edit::Delete { .. } | Edit::Attributes { .. }
@@ -1144,9 +1408,21 @@ fn batch(tree: &Tree, circuit: &str, edits: &[Edit]) -> Result<Option<String>> {
             ));
         }
         let base = current.as_ref().unwrap_or(tree);
-        if let Some(text) = editing::apply(base, circuit, edit.clone())? {
+        let (count, text) = if matches!(
+            (edit, rest.first()),
+            (Edit::Place { .. }, Some(Edit::Place { .. }))
+                | (Edit::Wire { .. }, Some(Edit::Wire { .. }))
+        ) && let Some((n, text)) =
+            editing::insert_run(base, circuit, remaining)?
+        {
+            (n, Some(text))
+        } else {
+            (1, editing::apply(base, circuit, edit.clone())?)
+        };
+        if let Some(text) = text {
             current = Some(base.reindex(text)?.0);
         }
+        remaining = &remaining[count..];
     }
     Ok(current.map(|tree| tree.text().to_owned()))
 }
@@ -1166,6 +1442,19 @@ fn edit_title(edit: &Edit, circuit: &str, doc: &Document) -> String {
             _ => "绘制导线".into(),
         },
         Edit::Place { name, .. } => format!("放置 {name}"),
+        Edit::PlaceBuiltin { name, library, .. } => {
+            let desc = library.descriptor();
+            if doc
+                .source
+                .tree
+                .named(doc.source.tree.root(), "lib")
+                .any(|item| doc.source.tree.get(item, "desc") == desc)
+            {
+                format!("放置 {name}")
+            } else {
+                format!("放置 {name} 并添加元件库 {desc}")
+            }
+        }
         Edit::Move { ids, .. } => format!("移动 {} 个对象", ids.len()),
         Edit::Delete { ids } => format!("删除 {} 个对象", ids.len()),
         Edit::Attributes { id, values } => {
@@ -1195,6 +1484,7 @@ fn edit_title(edit: &Edit, circuit: &str, doc: &Document) -> String {
             }
             all => format!("{} 处修改", all.len()),
         },
+        Edit::AddLibrary { library } => format!("添加元件库 {}", library.descriptor()),
         Edit::AddCircuit { .. } => "添加电路".into(),
         Edit::RenameCircuit { .. } => "重命名电路".into(),
         Edit::DeleteCircuit => "删除电路".into(),

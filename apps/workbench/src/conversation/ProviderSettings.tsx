@@ -315,6 +315,9 @@ function ProviderForm({
                 {working === "probe" ? "正在检测…" : "检测连接"}
               </Button>
             </Flex>
+            <Text color="gray">
+              检测连接会向所选模型发送一次测试请求，可能消耗额度。
+            </Text>
             {result && (
               <Callout.Root
                 color={result.error ? "red" : "green"}

@@ -34,13 +34,14 @@ export async function verifyEditing(command: Command, stream: Stream) {
     ids: string[],
     x: number,
     y: number,
+    detach?: boolean,
   ): Promise<Document> =>
     command({
       op: "edit",
       id: doc.id,
       revision: doc.revision,
       circuit: "main",
-      edit: { kind: "move", ids, delta: { x, y } },
+      edit: { kind: "move", ids, delta: { x, y }, detach },
     }).then(documentOf);
   const component = (doc: Document, label: string) =>
     doc.circuits[0].components.find((c) => c.attributes.label === label)!.id;
@@ -185,9 +186,114 @@ export async function verifyEditing(command: Command, stream: Stream) {
   await signal(crossing, "a", "1", ["outA"]);
   await signal(crossing, "b", "0", ["outB"]);
   await signal(crossing, "a", "1", ["outA"]);
+  // A straight run may be two wire elements. Drag both pieces over
+  // another intact run, and over the other run's own invisible break.
+  for (const split of [false, true]) {
+    const vertical = split
+      ? wire(200, 50, 200, 160) + wire(200, 160, 200, 240)
+      : wire(200, 50, 200, 240);
+    const input = await open(
+      pin("a", 100, 100) +
+        pin("outA", 300, 100, true) +
+        pin("b", 200, 50) +
+        pin("outB", 200, 240, true) +
+        wire(100, 100, 200, 100) +
+        wire(300, 100, 200, 100) +
+        vertical,
+    );
+    const initial = await source(input);
+    const moved = await move(input, ["w0", "w1"], 0, 60);
+    await signal(moved, "a", "1", ["outA"]);
+    await signal(moved, "b", "0", ["outB"]);
+    await signal(moved, "a", "0", ["outA"]);
+    await signal(moved, "b", "1", ["outB"]);
+    await signal(moved, "a", "0", ["outA"]);
+    assert.ok(
+      (await source(moved)).includes(vertical),
+      "The unmoved wire changed",
+    );
+    const back = documentOf(
+      await command({ op: "undo", id: moved.id, revision: moved.revision }),
+    );
+    assert.equal(await source(back), initial);
+  }
+
+  // A real port at the new position keeps the four ends selectable.
+  // Include a gate whose input is not at the component's anchor.
+  for (const gate of [false, true]) {
+    const tap = await command({
+      op: "import",
+      name: "port.circ",
+      xml: project(
+        pin("a", 100, 100) +
+          pin("outA", 300, 100, true) +
+          pin("top", 200, 50, true) +
+          pin("bottom", 200, 240, true) +
+          (gate
+            ? '<comp lib="1" name="AND Gate" loc="(230,170)"><a name="inputs" val="2"/><a name="size" val="30"/></comp>'
+            : pin("tap", 200, 160, true)) +
+          wire(100, 100, 200, 100) +
+          wire(200, 100, 300, 100) +
+          wire(200, 50, 200, 160) +
+          wire(200, 160, 200, 240),
+      ).replace("<main ", '<lib desc="#Gates" name="1"/><main '),
+    });
+    const outputs = ["outA", "top", "bottom", ...(gate ? [] : ["tap"])];
+    for (const detach of [false, true]) {
+      const ids = ["w0", "w1"];
+      if (detach) ids.push(component(tap, "a"), component(tap, "outA"));
+      const landed = await move(tap, ids, 0, 60, detach);
+      const atContact = landed.circuits[0].wires.filter(({ from, to }) =>
+        [from, to].some(({ x, y }) => x === 200 && y === 160),
+      );
+      assert.equal(atContact.length, 4, gate ? "gate input" : "pin");
+      await signal(landed, "a", "1", outputs);
+      await signal(landed, "a", "0", outputs);
+      const undo = documentOf(
+        await command({ op: "undo", id: tap.id, revision: landed.revision }),
+      );
+      assert.equal(undo.revision, tap.revision);
+    }
+  }
+  // The upper branch follows the run until a tip blocks its route.
+  const tee = await open(
+    pin("a", 100, 100) +
+      pin("outA", 300, 100, true) +
+      pin("top", 200, 40, true) +
+      pin("bottom", 200, 240, true) +
+      wire(100, 100, 200, 100) +
+      wire(200, 100, 300, 100) +
+      wire(200, 40, 200, 100) +
+      wire(200, 160, 200, 240),
+  );
+  for (const y of [40, 60]) {
+    const ids = ["w0", "w1"];
+    const preview = await command({
+      op: "movePreview",
+      id: tee.id,
+      revision: tee.revision,
+      circuit: "main",
+      ids,
+      delta: { x: 0, y },
+    });
+    const joint = await move(tee, ids, 0, y);
+    if (y === 40) {
+      assert.deepEqual(preview.unconnected, []);
+      await signal(joint, "a", "1", ["outA", "top"]);
+      await signal(joint, "a", "0", ["outA", "top"]);
+    } else {
+      assert.deepEqual(preview.unconnected, [{ x: 200, y: 100 }]);
+      await signal(joint, "a", "1", ["outA", "bottom"]);
+      assert.equal(client.bits(component(joint, "top")), "x");
+    }
+    const undo = documentOf(
+      await command({ op: "undo", id: tee.id, revision: joint.revision }),
+    );
+    assert.equal(undo.revision, tee.revision);
+  }
   await client.stop();
   console.log(
-    "Verified moves: multi-bit fanout and T junction; touching ports; moving a wire; a part dropped onto a wire connects; independent crossings; one-step undo.",
+    "Verified moves: multi-bit fanout and T junction; touching ports; moving a wire; ports on wire runs; independent crossings including file breaks; one-step undo.",
   );
 }
 

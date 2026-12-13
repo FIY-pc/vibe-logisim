@@ -26,6 +26,39 @@
 .inspector .inspector-content {
   padding: 0 14px 14px;
 }
+.part-warning {
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  border-radius: var(--radius-2);
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: var(--font-size-2);
+  line-height: 1.55;
+}
+.breadcrumbs .pinout-warning.ui-button {
+  color: var(--warning);
+  background: var(--warning-soft);
+}
+.breadcrumbs .pinout-warning small {
+  font-size: inherit;
+}
+@container (max-width:580px) {
+  .breadcrumbs .pinout-warning small {
+    display: none;
+  }
+  .breadcrumbs .pinout-warning span::after {
+    content: "有差异";
+  }
+}
+.canvas-surface > .part-warning {
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
+  border-radius: 0;
+  overflow: auto;
+  max-height: 25%;
+  flex: none;
+  overflow-wrap: anywhere;
+}
 .inspector .inspector-description {
   margin: 0 0 12px;
   color: var(--muted);

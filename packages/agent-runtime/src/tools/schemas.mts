@@ -13,6 +13,7 @@ export type ToolName =
   | "inspect_circuit"
   | "render_circuit"
   | "describe_component"
+  | "synthesize_logic"
   | "place_component"
   | "set_attributes"
   | "connect"
@@ -108,9 +109,10 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
     name: "define_circuit",
     label: "管理电路定义",
     description:
-      "Add, rename or remove definitions of a file, or set its main one. A definition used as a subcircuit cannot be removed. Returns the definitions afterwards.",
+      "Add, rename or remove definitions of a file, set its main one, or enable a missing built-in library via addLibrary. A definition used as a subcircuit cannot be removed. Returns the definitions afterwards.",
     parameters: object({
       path: PATH,
+      addLibrary: { type: "string", enum: ["TTL", "Wiring", "Gates"] },
       add: array(str(), 32),
       rename: array(object({ from: str(), to: str() }, ["from", "to"]), 32),
       remove: array(str(), 32),
@@ -178,6 +180,57 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
       library: PART.properties.library,
       attributes: map(str()),
     }),
+  },
+  synthesize_logic: {
+    name: "synthesize_logic",
+    label: "生成组合逻辑",
+    description:
+      "Read, compare, preview or apply combinational logic. Compare checks current outputs against supplied expectations without edits. Reports counts and up to three failing input combinations. For each output, unreached counts specified cells no input can exercise and unconstrained counts x cells that may take either value. feedback warns that independent test vectors may differ from live simulation. Unreachable and unconstrained cases do not count toward checked values. Read lists usable one-bit inputs, reusable signals (single-driver tunnels or connected outputs), available outputs and protected connections. Preview fills isolated outputs or a blank sheet, checks every external input combination against the specification and previous outputs, and returns a drawing, checks and a single-use previewId. Apply takes that previewId on the same definition and revision, as one undoable edit. Preview checks the supplied logic, so also test the intended behavior independently.",
+    parameters: object(
+      {
+        path: PATH,
+        circuit: CIRCUIT,
+        action: {
+          type: "string",
+          enum: ["read", "compare", "preview", "apply"],
+        },
+        inputs: array(
+          str(),
+          10,
+          "Compare or preview. External inputs or signal names, first most significant. Omit outputs assigned by this request. Use [] for constants.",
+        ),
+        outputs: array(
+          object(
+            {
+              name: str(
+                "Compare an existing output. Preview an available output or a new name on a blank definition.",
+              ),
+              expression: str(
+                "Use input names, 0, 1, !, &, ^, | and parentheses. In an all-expression request later equations can reference earlier outputs. Preview wires those references and reports sharedOutputs. Compare uses earlier expected values.",
+              ),
+              column: str(
+                "One character per binary row in ascending order: 0, 1 or x (unconstrained).",
+              ),
+            },
+            ["name"],
+          ),
+          8,
+          "Compare or preview. Supply exactly one expression or column per output.",
+        ),
+        twoInputOnly: {
+          ...bool,
+          description: "Preview only. Limit multi-input gates to two inputs.",
+        },
+        nandOnly: {
+          ...bool,
+          description: "Preview only. Use NAND for all logic gates.",
+        },
+        previewId: str(
+          "Apply only. Use the previewId from the reviewed candidate.",
+        ),
+      },
+      ["action"],
+    ),
   },
   place_component: {
     name: "place_component",

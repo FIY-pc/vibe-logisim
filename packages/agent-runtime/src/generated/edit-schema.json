@@ -1,5 +1,14 @@
 {
   "$defs": {
+    "BuiltinLibrary": {
+      "description": "Optional native libraries that the application can enable explicitly.\nExternal descriptors and filesystem paths are never accepted here.",
+      "enum": [
+        "Wiring",
+        "Gates",
+        "TTL"
+      ],
+      "type": "string"
+    },
     "Point": {
       "properties": {
         "x": {
@@ -141,6 +150,22 @@
         "kind",
         "id",
         "values"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "kind": {
+          "const": "addLibrary",
+          "type": "string"
+        },
+        "library": {
+          "$ref": "#/$defs/BuiltinLibrary"
+        }
+      },
+      "required": [
+        "kind",
+        "library"
       ],
       "type": "object"
     },

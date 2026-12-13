@@ -7,8 +7,8 @@
  * A turn: `ask` builds the tool set (file tools rooted at the folder plus the
  * circuit tools), prepends the workspace context to the question, runs the
  * Agent and streams its events to the UI as RuntimeEvents. When the turn
- * ends, `folderCheckpoint` records every file the turn changed as one
- * undoable history entry and the UI is told (`files-changed`).
+ * ends, the folder checkpoint captures writes since the last record.
+ * These may include concurrent edits by the user or other tools.
  */
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
@@ -94,6 +94,7 @@ export interface AskRequest {
 }
 
 interface PendingTurn {
+  fileHistoryWarning?: string;
   turnId: string;
   conversationId: string;
   folder: HostFolder | null;
@@ -786,21 +787,31 @@ export class TurnRunner extends EventEmitter {
         this.emitHistory();
       }
       this.transcript = recoverTranscript(this.transcript);
-      // The user's own edits before this turn get their own history entry so
-      // the turn's checkpoint holds only what the AI changed.
-      if (status.folder)
-        await this.host
-          .call({
+      // Keep edits predating the request in a separate group when possible.
+      // The history is an interval of disk activity, not proof of authorship.
+      let fileHistoryWarning: string | undefined;
+      if (status.folder) {
+        const start = await this.host
+          .call<{ historyWarning?: string }>({
             op: "folderCheckpoint",
             folder_id: status.folder.id,
             title: "文件改动",
           })
-          .catch(() => undefined);
+          .catch((error: unknown) => ({
+            historyWarning:
+              error instanceof Error ? error.message : String(error),
+          }));
+        if (start?.historyWarning)
+          fileHistoryWarning =
+            "开始时未能记录工程状态，可能包含本轮之前的改动。" +
+            start.historyWarning;
+      }
       const turnId = randomUUID();
       const pending: PendingTurn = {
         turnId,
         conversationId: this.conversationId!,
         folder: status.folder,
+        fileHistoryWarning,
       };
       this.activeTurnId = turnId;
       this.pending = pending;
@@ -1284,18 +1295,25 @@ export class TurnRunner extends EventEmitter {
       recovery = status === "interrupted" ? "continue" : problem.action;
     } finally {
       let change: FolderChange | null = null;
+      let fileHistoryWarning = pending.fileHistoryWarning;
       try {
         this.transcript = [...this.agent.state.messages];
         this.persist();
-        // Everything the turn changed on disk becomes one undoable entry.
+        // A checkpoint failure does not imply the files stayed unchanged.
         const recorded = pending.folder
-          ? await this.host.call<{ change: FolderChange | null }>({
+          ? await this.host.call<{
+              change: FolderChange | null;
+              historyWarning?: string;
+            }>({
               op: "folderCheckpoint",
               folder_id: pending.folder.id,
               title:
-                question.replace(/\s+/g, " ").trim().slice(0, 40) || "AI 修改",
+                question.replace(/\s+/g, " ").trim().slice(0, 40) || "文件改动",
             })
           : null;
+        if (recorded?.historyWarning)
+          fileHistoryWarning =
+            "未能记录本轮文件改动，请检查工程文件。" + recorded.historyWarning;
         change = recorded?.change ?? null;
         if (change && pending.folder)
           this.emitEvent({
@@ -1316,7 +1334,7 @@ export class TurnRunner extends EventEmitter {
         (m) => m.type === "turn" && m.id === pending.turnId,
       );
       // The record says how the turn ended, how long it took and which
-      // files it changed, so a reloaded window shows what the live one did.
+      // file history result, so a reloaded window shows the same review.
       if (turn) {
         Object.assign(turn, {
           status,
@@ -1325,6 +1343,7 @@ export class TurnRunner extends EventEmitter {
           recovery,
           stoppedByUser: status === "interrupted" && this.stoppedByUser,
           ...(change ? { change } : {}),
+          ...(fileHistoryWarning ? { fileHistoryWarning } : {}),
         });
         this.emitMessage(turn);
       }

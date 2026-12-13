@@ -14,3 +14,7 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.app-menu-content .menu-icon > svg {
+  width: 16px;
+  height: 16px;
+}

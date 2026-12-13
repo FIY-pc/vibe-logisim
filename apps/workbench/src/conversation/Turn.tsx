@@ -1,6 +1,6 @@
 import { Button, Text } from "../design/ui";
 import { memo, useEffect, useId, useRef, useState } from "react";
-import { Check, ChevronRight, Play, Settings2, Undo2 } from "lucide-react";
+import { Check, ChevronRight, Play, Settings2, Files } from "lucide-react";
 import { ChatMarkdown, CopyButton, type Message } from "./ConversationContent";
 import {
   formatDuration,
@@ -12,7 +12,7 @@ import {
 import { useTurnDisclosure } from "./TurnExpansion";
 import { ToolOutputAccess } from "./ToolOutput";
 
-/** The files a turn changed, as the folder history recorded them. */
+/** The folder checkpoint recorded over the duration of a turn. */
 export interface TurnChange {
   id: string;
   title: string;
@@ -40,7 +40,7 @@ interface Props {
   notice: string | null;
   /** Another action or turn is in flight: undo and continue wait. */
   locked: boolean;
-  onUndo: (change: TurnChange) => void;
+  onReview: (change: TurnChange, warning?: string) => void;
   /** Continues from retained progress; only on the latest unfinished turn. */
   onContinue?: () => void;
   onConfigure?: () => void;
@@ -50,13 +50,13 @@ interface Props {
 
 /** The AI's reply to one user message. While it runs, every step shows as it
  * happens; once it has finished, the steps fold into one summary line above
- * the answer, and the files it changed stay below with an undo. */
+ * the answer. A folder checkpoint links to a separate review. */
 export function Turn({
   segment,
   live,
   notice,
   locked,
-  onUndo,
+  onReview,
   onContinue,
   onConfigure,
   onError,
@@ -189,12 +189,20 @@ export function Turn({
           )}
         </div>
       )}
+      {turn?.fileHistoryWarning && (
+        <p className="turn-history-warning" role="note">
+          {turn.fileHistoryWarning}
+        </p>
+      )}
       {change && change.files.length > 0 && (
         <div className="chat-card turn-files">
           <span>
-            <strong>AI 改动了 {change.files.length} 个文件</strong>
+            <strong>
+              {turn?.fileHistoryWarning ? "文件改动" : "本轮记录的文件改动"} ·{" "}
+              {change.files.length} 项
+            </strong>
             <ul>
-              {change.files.map((file) => (
+              {change.files.slice(0, 3).map((file) => (
                 <li key={file.path}>
                   <Text kind="meta" asChild>
                     <small>{KINDS[file.kind] || file.kind}</small>
@@ -202,24 +210,25 @@ export function Turn({
                   {file.path}
                 </li>
               ))}
+              {change.files.length > 3 && (
+                <li>另有 {change.files.length - 3} 项</li>
+              )}
             </ul>
           </span>
-          {change.undone ? (
+          {change.undone && (
             <Text kind="meta" color="gray" asChild>
               <small>已撤销</small>
             </Text>
-          ) : (
-            <Button
-              variant="ghost"
-              color="gray"
-              disabled={locked || !change.undoable}
-              data-tip={change.undoable ? undefined : "包含未保留内容的大文件"}
-              onClick={() => onUndo(change)}
-            >
-              <Undo2 size={16} aria-hidden />
-              撤销
-            </Button>
           )}
+          <Button
+            variant="ghost"
+            color="gray"
+            disabled={locked}
+            onClick={() => onReview(change, turn?.fileHistoryWarning)}
+          >
+            <Files size={16} aria-hidden />
+            查看改动
+          </Button>
         </div>
       )}
     </div>

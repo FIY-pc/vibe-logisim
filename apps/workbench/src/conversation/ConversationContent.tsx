@@ -49,13 +49,14 @@ export interface Message {
   context?: ReferenceContext & { references?: ReferenceSummary[] };
   canEdit?: boolean;
   /** Turn records: when the turn started, how long it took, why it ended and
-   * the files it changed. */
+   * file changes recorded during the turn. */
   startedAt?: number;
   elapsedMs?: number;
   error?: string | null;
   recovery?: "settings" | "continue";
   stoppedByUser?: boolean;
   change?: TurnChange;
+  fileHistoryWarning?: string;
 }
 export function mergeActivity(previous: Message, next: Message): Message {
   // A transport completion must not erase a tool's failed/unknown result.

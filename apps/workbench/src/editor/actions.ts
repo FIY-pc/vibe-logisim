@@ -1,11 +1,13 @@
+import { flushSync } from "react-dom";
 import type { EditResult } from "../generated/EditResult";
 import { pastedWires } from "./geometry";
 import { keepSymbols } from "./symbols";
+import { selectedOutputs } from "./logicEntry";
 import { catalogGroup } from "./palette";
 import { command } from "../shared/transport";
 import { HostError } from "../shared/host-error";
 import type { CatalogTool, Document, Edit, XmlNode } from "../shared/types";
-import type { SourceDraft } from "./store";
+import type { SourceDraft, LogicTarget } from "./store";
 import type { Stores } from "../app/createWorkbench";
 import { reaction } from "../app/reaction";
 import { currentView, type View } from "../app/view";
@@ -30,8 +32,30 @@ export function createEditorActions(stores: Stores) {
         edit: change,
       }),
     );
+    const beforeNotice = notices.getState().notice;
     documents.getState().applyChange(result.change);
     const next = documents.getState().docs.find((item) => item.id === doc.id);
+    const destination = `${doc.id}:${result.revision}:${circuit.name}`;
+    // On a quick drag the preview dots can disappear before they are
+    // noticed. Report what the committed gesture could not reconnect.
+    if (
+      change.kind === "move" &&
+      result.unconnected.length &&
+      currentView(stores).scope === destination &&
+      notices.getState().notice === beforeNotice
+    ) {
+      const { bindings, labels } = stores.settings.getState();
+      const undo = bindings.undo ? `${labels.undo} 撤销移动` : "可撤销移动";
+      const [{ x, y }] = result.unconnected;
+      const n = result.unconnected.length;
+      const location = n === 1 ? `(${x}, ${y})` : `(${x}, ${y}) 等 ${n} 处`;
+      notices
+        .getState()
+        .setNotice(
+          `已移动，原位置 ${location} 未能接回 · ${undo}`,
+          destination,
+        );
+    }
     // Field commits keep their object selected. Moves and pastes select objects
     // under their new ids, as in Logisim. Late responses and selections the
     // user changed meanwhile are left alone.
@@ -63,19 +87,55 @@ export function createEditorActions(stores: Stores) {
     }
     if (kept.length) {
       editor.getState().setSelected({
-        scope: `${doc.id}:${result.revision}:${circuit.name}`,
+        scope: destination,
         ids: kept,
       });
     }
   };
 
-  /** Commits a placement the canvas made at `revision`. */
-  const placeComponent = async (
+  const openLogic = (view: View, intent?: LogicTarget["intent"]) => {
+    const { doc, circuit, scope } = view;
+    if (shell.getState().pending) {
+      notices
+        .getState()
+        .setNotice("正在处理文件或电路，请完成后再打开组合逻辑。");
+      return;
+    }
+    const active = currentView(stores);
+    if (
+      !doc ||
+      !circuit ||
+      active.scope !== scope ||
+      active.doc?.path !== doc.path
+    )
+      return;
+    const { selected } = editor.getState();
+    editor.getState().setLogicTarget({
+      id: doc.id,
+      revision: doc.revision,
+      circuit: circuit.name,
+      path: doc.path,
+      opening: documents.getState().opening(doc.id),
+      outputs:
+        selected.scope === scope
+          ? selectedOutputs(doc, circuit, selected.ids)
+          : [],
+      intent,
+    });
+  };
+
+  /** Commits a component or wire placement. Mark the accepted revision
+   * before updating the store so a continuation drag knows its origin. */
+  const placeDrawing = async (
     doc: Document,
     circuit: string,
     revision: string,
     change: Edit,
+    beforeApply: (revision: string) => void,
+    single = false,
   ) => {
+    const { selected, navigation } = editor.getState();
+    const origin = navigation.current;
     const result = await busy(() =>
       command<EditResult>({
         op: "edit",
@@ -85,7 +145,22 @@ export function createEditorActions(stores: Stores) {
         edit: change,
       }),
     );
+    beforeApply(result.revision);
     documents.getState().applyChange(result.change);
+    const view = currentView(stores);
+    const current = editor.getState();
+    if (
+      single &&
+      !current.place &&
+      current.selected === selected &&
+      current.tool === "select" &&
+      navigation.current === origin &&
+      view.doc?.id === doc.id &&
+      view.doc.revision === result.revision &&
+      view.circuit?.name === circuit &&
+      result.selection.components.length
+    )
+      select(view, result.selection.components);
     return result;
   };
 
@@ -102,19 +177,26 @@ export function createEditorActions(stores: Stores) {
   const select = ({ scope }: View, ids: string[]) =>
     editor.getState().setSelected({ scope, ids });
 
-  /** Selects objects and shows their properties. */
-  const inspect = (view: View, ids: string[]) => {
-    select(view, ids);
-    if (ids.length) shell.getState().revealInspector();
+  /** The parts browser takes focus only on an explicit request. */
+  const browse = (parts: boolean) => {
+    // The very next key may be a tool shortcut. Reveal and focus the field
+    // before another key can reach the canvas, including across drawer mode.
+    flushSync(() => {
+      if (parts) {
+        shell.getState().setResourceTab("components");
+        shell.getState().revealFiles();
+      } else shell.getState().revealNavigator();
+    });
+    const { searchInput, circuitSearchInput } = editor.getState();
+    const field = (parts ? searchInput : circuitSearchInput).current;
+    field?.focus();
+    field?.select();
   };
-
-  /** Starts placing a catalog tool. */
   const startPlacing = (view: View, tool: CatalogTool) => {
     editor.getState().setPlace(tool);
     select(view, []);
-    shell.getState().revealInspector();
     editor.getState().setTool("select");
-    if (shell.getState().narrow) shell.getState().closeDrawers();
+    shell.getState().closeDrawers();
   };
 
   /** Opens the XML source dialog. Only the latest read opens, and only in the
@@ -184,21 +266,33 @@ export function createEditorActions(stores: Stores) {
       ([docs]) => keepSymbols(docs.map((doc) => doc.id)),
     );
 
+  // Many editor updates happen without touching a document. Recompute the
+  // subcircuit dependencies only when a new snapshot arrives.
+  let lastCatalogDoc: Document | null = null;
+  let dependencies = "";
   /** Loads the component catalog of each shown circuit. Returns the stop. */
   const watchCatalog = () =>
     reaction(
       [documents, editor],
       () => {
         const { doc, circuit } = currentView(stores);
-        // Icons depend on the project's libraries, not on its edits.
-        return [doc?.id, doc?.paletteIdentity, circuit?.name];
+        if (doc !== lastCatalogDoc) {
+          lastCatalogDoc = doc;
+          dependencies = JSON.stringify(
+            doc?.circuits.map((c) => [
+              c.name,
+              c.components
+                .filter((part) => !part.library)
+                .map((part) => part.name),
+            ]),
+          );
+        }
+        return [doc?.id, doc?.paletteIdentity, circuit?.name, dependencies];
       },
       () => {
         const { doc, circuit } = currentView(stores);
-        if (!doc || !circuit) {
-          editor.getState().setCatalog([]);
-          return;
-        }
+        editor.getState().setCatalog([]);
+        if (!doc || !circuit) return;
         let live = true;
         let waiting = () => {};
         const load = (revision: string) =>
@@ -231,7 +325,7 @@ export function createEditorActions(stores: Stores) {
                 .setCatalog(
                   root.children
                     .filter((n) => n.tag === "group")
-                    .map(catalogGroup),
+                    .map((group) => catalogGroup(doc, group)),
                 );
           })
           .catch((e) => {
@@ -246,11 +340,13 @@ export function createEditorActions(stores: Stores) {
 
   return {
     edit,
-    placeComponent,
+    openLogic,
+    placeDrawing,
     history,
     select,
-    inspect,
     startPlacing,
+    browseParts: () => browse(true),
+    browseCircuits: () => browse(false),
     readSource,
     applySource,
     watchCatalog,

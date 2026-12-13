@@ -14,6 +14,7 @@
 @import "../editor/editor-controls.css" layer(layout);
 @import "../editor/inspector.css" layer(layout);
 @import "../editor/InterfaceEditor.css" layer(layout);
+@import "../editor/LogicDialog.css" layer(layout);
 @import "../history/DocumentHistory.css" layer(layout);
 @import "../history/HistoryReview.css" layer(layout);
 @import "../shared/CodeEditor.css" layer(layout);
@@ -24,6 +25,7 @@
 @import "../workspace/reader/Reader.css" layer(layout);
 @import "../workspace/DocumentWorkspace.css" layer(layout);
 @import "../workspace/Files.css" layer(layout);
+@import "../workspace/FileHistoryDialog.css" layer(layout);
 @import "../workspace/ProjectInfo.css" layer(layout);
 @import "./controls.css" layer(controls);
 @import "./tokens.css";

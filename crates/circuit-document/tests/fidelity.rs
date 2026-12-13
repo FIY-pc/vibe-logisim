@@ -546,6 +546,207 @@ fn j4_redrawing_a_wire_changes_nothing() {
 }
 
 #[test]
+fn moved_wire_selection_follows_the_written_pieces_only() {
+    let input = r#"<project><circuit name="main">
+        <wire from="(0,0)" to="(10,0)"/>
+        <wire from="(50,20)" to="(70,20)"/>
+        <wire from="(0,10)" to="(100,10)"/>
+        <wire from="(0,20)" to="(100,20)"/>
+    </circuit></project>"#;
+    let mut d = open(input);
+    // Remove one earlier wire, move another on top of two existing wires.
+    let outcome = d
+        .translate(
+            &d.revision(),
+            "main",
+            &["w2".into()],
+            p(0, 10),
+            WireEdit {
+                removed: vec!["w0".into()],
+                added: vec![(p(0, 10), p(0, 20))],
+            },
+        )
+        .unwrap();
+    assert_eq!(outcome.wires, ["w1"]);
+    assert_eq!(wires(&d, "main")[1], (p(0, 20), p(100, 20)));
+    d.undo(&d.revision()).unwrap();
+    assert_eq!(text(&d), input);
+}
+
+#[test]
+fn moving_a_split_run_across_an_intact_wire_keeps_it_intact() {
+    let input = r#"<project><circuit name="main">
+        <wire from="(0,20)" to="(40,20)"/>
+        <wire from="(40,0)" to="(40,100)"/>
+        <wire from="(100,20)" to="(40,20)"/>
+    </circuit></project>"#;
+    for all in [false, true] {
+        let mut d = open(input);
+        let mut ids = vec!["w0".into(), "w2".into()];
+        if all {
+            ids.push("w1".into());
+        }
+        let outcome = d
+            .edit(
+                &d.revision(),
+                "main",
+                Edit::Move {
+                    ids,
+                    delta: p(0, 20),
+                    detach: Some(true),
+                },
+            )
+            .unwrap();
+        let offset = if all { 20 } else { 0 };
+        assert_eq!(
+            wires(&d, "main"),
+            [
+                (p(0, 40), p(40, 40)),
+                (p(40, offset), p(40, 100 + offset)),
+                (p(100, 40), p(40, 40)),
+            ]
+        );
+        assert_eq!(
+            outcome.wires,
+            if all {
+                vec!["w0", "w1", "w2"]
+            } else {
+                vec!["w0", "w2"]
+            }
+        );
+        d.undo(&d.revision()).unwrap();
+        assert_eq!(text(&d), input);
+    }
+}
+
+#[test]
+fn moving_onto_two_straight_breaks_only_coalesces_the_moved_run() {
+    // The middle piece comes first and the file directions are mixed.
+    let input = r#"<project><circuit name="main">
+        <wire from="(60,20)" to="(40,20)"/>
+        <wire from="(40,0)" to="(40,40)"/>
+        <wire from="(40,100)" to="(40,40)"/>
+        <wire from="(0,20)" to="(40,20)"/>
+        <wire from="(60,40)" to="(60,0)"/>
+        <wire from="(60,40)" to="(60,100)"/>
+        <wire from="(60,20)" to="(100,20)"/>
+    </circuit></project>"#;
+    let mut d = open(input);
+    let outcome = d
+        .translate(
+            &d.revision(),
+            "main",
+            &["w3".into(), "w0".into(), "w6".into()],
+            p(0, 20),
+            WireEdit::default(),
+        )
+        .unwrap();
+    let result = wires(&d, "main");
+    assert_eq!(result.len(), 5);
+    assert_eq!(outcome.wires, ["w0"]);
+    assert_eq!(result[0], (p(100, 40), p(0, 40)));
+    let original = wires(&open(input), "main");
+    assert_eq!(
+        result[1..],
+        [original[1], original[2], original[4], original[5]]
+    );
+    d.translate(
+        &d.revision(),
+        "main",
+        &outcome.wires,
+        p(0, 10),
+        WireEdit::default(),
+    )
+    .unwrap();
+    assert_eq!(wires(&d, "main")[0], (p(100, 50), p(0, 50)));
+    d.undo(&d.revision()).unwrap();
+    assert_eq!(wires(&d, "main"), result);
+    d.undo(&d.revision()).unwrap();
+    assert_eq!(text(&d), input);
+    for extra in [
+        input.replace("from=\"(0,20)\"", "name=\"keep\" from=\"(0,20)\""),
+        input.replace("to=\"(100,20)\"/>", "to=\"(100,20)\"><!-- keep --></wire>"),
+    ] {
+        let mut d = open(&extra);
+        assert!(
+            d.translate(
+                &d.revision(),
+                "main",
+                &["w3".into(), "w0".into(), "w6".into()],
+                p(0, 20),
+                WireEdit::default()
+            )
+            .is_err()
+        );
+        assert_eq!(text(&d), extra);
+    }
+}
+
+#[test]
+fn moving_a_tee_keeps_the_new_return_route_joined() {
+    let input = r#"<project><circuit name="main">
+        <wire from="(100,100)" to="(200,100)"/>
+        <wire from="(200,100)" to="(300,100)"/>
+        <wire from="(200,40)" to="(200,100)"/>
+        <wire from="(200,160)" to="(200,240)"/>
+    </circuit></project>"#;
+    // The route to the old branch meets an existing tip. Even though
+    // their ends are collinear, the new wire must attach to what moved.
+    let mut d = open(input);
+    let outcome = d
+        .translate(
+            &d.revision(),
+            "main",
+            &["w0".into(), "w1".into()],
+            p(0, 60),
+            WireEdit {
+                removed: vec!["w2".into()],
+                added: vec![(p(200, 40), p(200, 160))],
+            },
+        )
+        .unwrap();
+    assert_eq!(outcome.wires, ["w0", "w1"]);
+    let at = p(200, 160);
+    assert_eq!(
+        wires(&d, "main")
+            .iter()
+            .filter(|&&(a, b)| a == at || b == at)
+            .count(),
+        4
+    );
+    d.undo(&d.revision()).unwrap();
+    assert_eq!(text(&d), input);
+}
+
+#[test]
+fn moving_a_four_way_junction_keeps_all_four_ends() {
+    let input = r#"<project><circuit name="main">
+        <wire from="(0,20)" to="(40,20)"/>
+        <wire from="(40,0)" to="(40,20)"/>
+        <wire from="(100,20)" to="(40,20)"/>
+        <wire from="(40,20)" to="(40,100)"/>
+    </circuit></project>"#;
+    let mut d = open(input);
+    let ids = (0..4).map(|n| format!("w{n}")).collect();
+    edit(
+        &mut d,
+        "main",
+        Edit::Move {
+            ids,
+            delta: p(10, 20),
+            detach: None,
+        },
+    );
+    let result = wires(&d, "main");
+    assert_eq!(result.len(), 4);
+    assert!(
+        result
+            .iter()
+            .all(|&(a, b)| a == p(50, 40) || b == p(50, 40))
+    );
+}
+
+#[test]
 fn moved_wire_ending_on_a_trunk_splits_it() {
     let mut d = trunk();
     edit(
@@ -1023,4 +1224,224 @@ fn a_batch_selects_new_wires_after_deleting_old_ones() {
     d.undo(&d.revision()).unwrap();
     assert_eq!(d.bytes(), original);
     assert!(!d.view().unwrap().can_undo);
+}
+
+#[test]
+fn optional_library_addition_is_a_single_reversible_declaration() {
+    use vibe_circuit_document::BuiltinLibrary;
+    for original in [CLASSIC, NEWER] {
+        let mut d = open(original);
+        let first = d.revision();
+        let key = d.palette_identity();
+        let add = Edit::AddLibrary {
+            library: BuiltinLibrary::Ttl,
+        };
+        let preview = d.preview(&first, "main", add.clone()).unwrap();
+        assert_eq!(text(&d), original);
+        let change = d.edit(&first, "main", add.clone()).unwrap();
+        assert!(change.changed_circuits.is_empty());
+        assert_eq!(d.revision(), preview.revision());
+        assert_ne!(d.palette_identity(), key);
+        let delta = diff(original, &text(&d));
+        assert_eq!(delta.len(), 1);
+        assert!(delta[0].contains("desc=\"#TTL\" name=\"2\""));
+        let second = d.revision();
+        assert!(d.edit(&first, "main", add.clone()).is_err());
+        assert!(d.edit(&second, "main", add).is_err());
+        assert_eq!(d.revision(), second);
+        d.undo(&second).unwrap();
+        assert_eq!(text(&d), original);
+        assert_eq!(d.palette_identity(), key);
+    }
+    let mut d = open(&CLASSIC.replace("lib=\"0\" map=", "lib=\"2\" map="));
+    edit(
+        &mut d,
+        "main",
+        Edit::AddLibrary {
+            library: BuiltinLibrary::Ttl,
+        },
+    );
+    assert_eq!(d.view().unwrap().libraries.last().unwrap().id, "3");
+    let mut empty = open(r#"<project version="1.0"><circuit name="main"/></project>"#);
+    edit(
+        &mut empty,
+        "main",
+        Edit::AddLibrary {
+            library: BuiltinLibrary::Wiring,
+        },
+    );
+    assert_eq!(empty.view().unwrap().libraries[0].descriptor, "#Wiring");
+}
+
+#[test]
+fn placing_a_builtin_declares_it_once_and_undo_restores_the_exact_file() {
+    use vibe_circuit_document::BuiltinLibrary;
+    let place = |x| Edit::PlaceBuiltin {
+        name: "7400".into(),
+        library: BuiltinLibrary::Ttl,
+        location: p(x, 420),
+        attributes: BTreeMap::new(),
+    };
+    for original in [
+        CLASSIC,
+        NEWER,
+        r#"<project><circuit name="main"/></project>"#,
+    ] {
+        let original = original.replace("lib=\"0\" map=", "lib=\"2\" map=");
+        let mut doc = open(&original);
+        let start = doc.revision();
+        let catalog = doc
+            .preview(
+                &start,
+                "main",
+                Edit::AddLibrary {
+                    library: BuiltinLibrary::Ttl,
+                },
+            )
+            .unwrap();
+        let id = catalog.view().unwrap().libraries.last().unwrap().id.clone();
+        let predicted = doc.preview(&start, "main", place(400)).unwrap();
+        assert_eq!(text(&doc), original);
+        assert!(
+            doc.edit(
+                &start,
+                "main",
+                Edit::Batch {
+                    edits: vec![place(400)]
+                }
+            )
+            .is_err()
+        );
+        assert!(doc.edit(&start, "missing", place(400)).is_err());
+        assert_eq!(text(&doc), original);
+        let result = doc.edit(&start, "main", place(400)).unwrap();
+        assert_eq!(result.changed_circuits, ["main"]);
+        assert_eq!(result.components.len(), 1);
+        assert!(result.title.contains("#TTL"));
+        assert_eq!(doc.bytes(), predicted.bytes());
+        let main = doc.circuit_view("main").unwrap().unwrap();
+        let chip = main
+            .components
+            .iter()
+            .find(|c| c.id == result.components[0])
+            .unwrap();
+        assert_eq!(chip.name, "7400");
+        assert_eq!(chip.library.as_ref(), Some(&id));
+        assert!(doc.edit(&start, "main", place(600)).is_err());
+        let once = doc.revision();
+        let result = doc.edit(&once, "main", place(600)).unwrap();
+        assert_eq!(result.title, "放置 7400");
+        assert_eq!(text(&doc).matches("#TTL").count(), 1);
+        doc.undo(&doc.revision()).unwrap();
+        assert_eq!(doc.revision(), once);
+        doc.undo(&doc.revision()).unwrap();
+        assert_eq!(text(&doc), original);
+        assert!(!doc.view().unwrap().can_undo);
+        doc.redo(&doc.revision()).unwrap();
+        assert_eq!(doc.revision(), once);
+    }
+}
+#[test]
+fn prepared_edit_belongs_to_one_open_revision_and_keeps_its_undo_title() {
+    let mut doc = open(NEWER);
+    let old = doc.revision();
+    let edit = Edit::Batch {
+        edits: vec![
+            Edit::Place {
+                name: "Pin".into(),
+                library: Some("0".into()),
+                location: Point { x: 230, y: 100 },
+                attributes: BTreeMap::new(),
+            },
+            Edit::Wire {
+                points: vec![Point { x: 200, y: 100 }, Point { x: 230, y: 100 }],
+            },
+        ],
+    };
+    let expected = doc.preview(&old, "main", edit.clone()).unwrap();
+    let (preview, prepared) = doc.prepare_edit(&old, "main", edit, "Add logic").unwrap();
+    assert_eq!(doc.bytes(), NEWER.as_bytes());
+    assert_eq!(preview.bytes(), expected.bytes());
+    let mut reopened = open(NEWER);
+    reopened.id = doc.id.clone();
+    assert!(matches!(
+        reopened.apply_prepared(&prepared),
+        Err(Error::StaleRevision)
+    ));
+    assert_eq!(reopened.bytes(), doc.bytes());
+    let outcome = doc.apply_prepared(&prepared).unwrap();
+    assert_eq!(doc.bytes(), preview.bytes());
+    assert_eq!(outcome.components.len(), 1);
+    assert!(!outcome.wires.is_empty());
+    assert_eq!(outcome.changed_circuits, ["main"]);
+    assert!(matches!(
+        doc.apply_prepared(&prepared),
+        Err(Error::StaleRevision)
+    ));
+    assert_eq!(doc.undo(&preview.revision()).unwrap().title, "Add logic");
+    assert_eq!(doc.bytes(), NEWER.as_bytes());
+    assert!(matches!(
+        doc.apply_prepared(&prepared),
+        Err(Error::StaleRevision)
+    ));
+    assert_eq!(doc.redo(&old).unwrap().title, "Add logic");
+    assert_eq!(doc.bytes(), expected.bytes());
+}
+
+#[test]
+fn insertion_runs_match_sequential_edits_including_junctions_and_duplicates() {
+    let pin = |x| Edit::Place {
+        name: "Pin".into(),
+        library: Some("0".into()),
+        location: Point { x, y: 340 },
+        attributes: BTreeMap::from([("label".into(), format!("P{x}"))]),
+    };
+    let line = |a, b, c, d| Edit::Wire {
+        points: vec![Point { x: a, y: b }, Point { x: c, y: d }],
+    };
+    let edits = vec![
+        pin(90),
+        pin(190),
+        pin(290),
+        line(90, 340, 90, 280),
+        line(90, 280, 290, 280),
+        line(290, 280, 290, 340),
+        line(190, 340, 190, 280), // split a new segment
+        line(290, 340, 290, 280), // duplicate, reversed
+        line(150, 60, 150, 100),  // split an existing segment
+        line(260, 40, 260, 120),
+        line(310, 40, 310, 120),
+        line(240, 80, 320, 80), // crossings
+        Edit::Wire {
+            points: vec![
+                Point { x: 400, y: 20 },
+                Point { x: 400, y: 50 },
+                Point { x: 400, y: 100 },
+            ],
+        },
+        pin(390),
+        pin(490),
+    ];
+    for xml in [
+        NEWER,
+        CLASSIC,
+        r#"<project><circuit name="main"/></project>"#,
+    ] {
+        let mut one = open(xml);
+        let mut all = open(xml);
+        for edit in edits.iter().cloned() {
+            one.edit(&one.revision(), "main", edit).unwrap();
+        }
+        all.edit(
+            &all.revision(),
+            "main",
+            Edit::Batch {
+                edits: edits.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(text(&all), text(&one));
+        all.undo(&all.revision()).unwrap();
+        assert_eq!(text(&all), xml);
+    }
 }

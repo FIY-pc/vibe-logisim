@@ -1,4 +1,6 @@
 //! The Logisim process boundary. No Python or desktop APIs are required.
+pub mod evaluation;
+mod opening;
 mod process;
 mod runtime;
 pub mod simulation;
@@ -10,13 +12,13 @@ use serde_json::{Value, json, value::RawValue};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    io::{AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStdin},
 };
-use vibe_circuit_document::{Point, Revision, WireEdit, digest};
+use vibe_circuit_document::{FileStamp, Point, Revision, WireEdit, digest};
 use xmltree::{Element, XMLNode};
 #[derive(Clone, Copy)]
 pub struct Viewport {
@@ -106,7 +108,7 @@ struct Worker {
     input: ChildStdin,
     lines: Lines<BufReader<tokio::process::ChildStdout>>,
     runtime: PathBuf,
-    dependencies: BTreeMap<PathBuf, String>,
+    dependencies: LibrarySnapshot,
     /// Set while a reply is owed. A caller dropped mid-request leaves it set, and
     /// the unread reply would be taken by the next request.
     awaiting: bool,
@@ -146,6 +148,18 @@ impl Worker {
             "reload" => Reply::Reload,
             _ => Reply::Error(String::from_utf8_lossy(&bytes).into_owned()),
         })
+    }
+
+    async fn exchange(&mut self, line: &str) -> Result<Reply> {
+        self.awaiting = true;
+        self.input
+            .write_all(line.as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        self.input.flush().await.map_err(|e| e.to_string())?;
+        let reply = self.receive(false).await?;
+        self.awaiting = false;
+        Ok(reply)
     }
 
     /// The request line for `operation` on `revision` (README, Worker
@@ -230,20 +244,9 @@ impl Worker {
                 .line(revision, operation, whole)
                 .map_err(Failure::Operation)?;
             drop(encode);
-            self.awaiting = true;
             let roundtrip = timing::span("native.roundtrip");
-            let reply = async {
-                self.input
-                    .write_all(line.as_bytes())
-                    .await
-                    .map_err(|e| e.to_string())?;
-                self.input.flush().await.map_err(|e| e.to_string())?;
-                self.receive(false).await
-            }
-            .await
-            .map_err(Failure::Exchange)?;
+            let reply = self.exchange(&line).await.map_err(Failure::Exchange)?;
             drop(roundtrip);
-            self.awaiting = false;
             match reply {
                 Reply::Ok(bytes) => {
                     self.hold(revision);
@@ -358,65 +361,128 @@ fn wires(wires: impl Iterator<Item = (Point, Point)>) -> String {
 #[derive(Clone, Debug, Default)]
 pub struct MoveResult {
     pub wires: WireEdit,
+    /// Real component ports under shared endpoints after the translation.
+    pub ports: Vec<Point>,
     pub unconnected: Vec<Point>,
 }
 
 pub struct Native {
+    evaluation: Option<evaluation::Cached>,
     launcher: Launcher,
     worker: Option<Worker>,
+    opening: Option<opening::Opening>,
     observed_version: Option<String>,
-    files: KnownFiles,
+    files: LibraryCache,
 }
 
 /// A library file as a request last read it. Libraries rarely change, so a
-/// request reads one again only when its size, modification time or (on
-/// Unix) inode or change time differ.
+/// cached scan reads again on a change of file identity or metadata.
 struct Known {
-    stamp: Stamp,
+    stamp: FileStamp,
     digest: String,
     /// The `desc` of each top-level `<lib>` of a circuit file.
-    libraries: Vec<String>,
+    libraries: Option<Vec<String>>,
 }
-#[derive(PartialEq, Eq)]
-struct Stamp {
-    len: u64,
-    modified: Option<SystemTime>,
-    inode: u64,
-    changed: (i64, i64),
+/// Process-local identity of the loaded library graph. Persistent
+/// artifacts keep their portable content fingerprints. A live grant or
+/// worker must also distinguish replacement by a byte-identical file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LibrarySnapshot {
+    contents: BTreeMap<PathBuf, String>,
+    files: BTreeMap<PathBuf, FileStamp>,
+    // A rebase may change path spelling. Keep each resolved edge in
+    // traversal order, including duplicate references to the same file.
+    resolved: Vec<(PathBuf, String)>,
 }
-impl Stamp {
-    fn of(path: &Path) -> Result<Self> {
-        let metadata = std::fs::metadata(path).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        let (inode, changed) = {
-            use std::os::unix::fs::MetadataExt;
-            (metadata.ino(), (metadata.ctime(), metadata.ctime_nsec()))
-        };
-        #[cfg(not(unix))]
-        let (inode, changed) = (0, (0, 0));
-        Ok(Self {
-            len: metadata.len(),
-            modified: metadata.modified().ok(),
-            inode,
-            changed,
-        })
+impl LibrarySnapshot {
+    pub fn read(revision: &Revision) -> Result<Self> {
+        LibraryCache::default().snapshot(revision)
+    }
+    // The target may be unchanged even though an ancestor symlink
+    // briefly pointed to a different library. Track just links, without
+    // invalidating a run on ordinary directory or sibling file changes.
+    fn record_links(&mut self, path: &Path) -> Result<()> {
+        let mut pending = vec![path.to_owned()];
+        let mut visited = BTreeSet::new();
+        while let Some(path) = pending.pop() {
+            for entry in path.ancestors().take_while(|p| p.parent().is_some()) {
+                if !visited.insert(entry.to_owned()) {
+                    break;
+                }
+                let metadata = std::fs::symlink_metadata(entry).map_err(|e| e.to_string())?;
+                #[cfg(unix)]
+                let is_link = metadata.is_symlink();
+                #[cfg(windows)]
+                let is_link = {
+                    use std::os::windows::fs::MetadataExt;
+                    // FILE_ATTRIBUTE_REPARSE_POINT also covers junctions.
+                    metadata.file_attributes() & 0x400 != 0
+                };
+                if is_link {
+                    // Save As can introduce ../ before an unchanged
+                    // link. Resolve its parent, never the link itself.
+                    let parent = entry.parent().unwrap();
+                    let name = entry.file_name().ok_or("无效的组件库链接")?;
+                    let key = parent.canonicalize().map_err(|e| e.to_string())?.join(name);
+                    self.files
+                        .insert(key, FileStamp::entry(entry).map_err(|e| e.to_string())?);
+                    if let Ok(target) = std::fs::read_link(entry) {
+                        pending.push(parent.join(target));
+                    }
+                    if pending.len() > 64 || visited.len() > 4096 {
+                        return Err("外部组件库链接层数超过限制".into());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    fn same_targets(&self, other: &Self) -> bool {
+        self.complete()
+            && other.complete()
+            && self.files == other.files
+            && self.resolved == other.resolved
+    }
+
+    pub fn complete(&self) -> bool {
+        !self
+            .contents
+            .values()
+            .any(|fingerprint| fingerprint == "missing")
     }
 }
+/// A per-owner cache for repeated scans. For a conditional write use
+/// `revision_dependencies` to re-read the bytes regardless of file stamps.
 #[derive(Default)]
-struct KnownFiles(HashMap<PathBuf, Known>);
-impl KnownFiles {
+pub struct LibraryCache(HashMap<PathBuf, Known>);
+impl LibraryCache {
+    pub fn scan(&mut self, revision: &Revision) -> Result<BTreeMap<PathBuf, String>> {
+        Ok(self.snapshot(revision)?.contents)
+    }
+    fn snapshot(&mut self, revision: &Revision) -> Result<LibrarySnapshot> {
+        let descs = revision
+            .libraries()
+            .into_iter()
+            .map(|(_, desc)| desc)
+            .collect();
+        self.dependencies(revision.directory(), descs)
+    }
+
     fn get(&mut self, path: &Path, circuit: bool) -> Result<&Known> {
-        let stamp = Stamp::of(path)?;
-        if !self.0.get(path).is_some_and(|known| known.stamp == stamp) {
+        let stamp = FileStamp::at(path).map_err(|e| e.to_string())?;
+        if !self
+            .0
+            .get(path)
+            .is_some_and(|known| known.stamp == stamp && (!circuit || known.libraries.is_some()))
+        {
             let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+            if stamp != FileStamp::at(path).map_err(|e| e.to_string())? {
+                return Err("读取时组件库已改变，请重试。".into());
+            }
             let known = Known {
                 stamp,
                 digest: digest(&bytes),
-                libraries: if circuit {
-                    library_descriptors(&bytes)?
-                } else {
-                    Vec::new()
-                },
+                libraries: circuit.then(|| library_descriptors(&bytes)).transpose()?,
             };
             if self.0.len() >= 256 {
                 self.0.clear();
@@ -433,8 +499,8 @@ impl KnownFiles {
         &mut self,
         directory: Option<&Path>,
         descs: Vec<String>,
-    ) -> Result<BTreeMap<PathBuf, String>> {
-        let mut dependencies = BTreeMap::new();
+    ) -> Result<LibrarySnapshot> {
+        let mut snapshot = LibrarySnapshot::default();
         let mut visited = BTreeSet::new();
         let mut pending = vec![(directory.map(Path::to_path_buf), descs)];
         while let Some((directory, descs)) = pending.pop() {
@@ -445,22 +511,42 @@ impl KnownFiles {
                 if !path.is_absolute() || !path.is_file() {
                     // Let the native loader resolve runtime-specific plugin
                     // aliases and report missing files with its own context.
-                    dependencies.insert(path, "missing".into());
+                    snapshot.contents.insert(path, "missing".into());
                     continue;
                 }
-                let path = path.canonicalize().map_err(|e| e.to_string())?;
-                let known = self.get(&path, circuit)?;
-                dependencies.insert(path.clone(), known.digest.clone());
-                if circuit && visited.insert(path.clone()) {
+                // Logisim resolves the next relative descriptor beside the
+                // name it opened, including a symlink, not beside its target.
+                // Keep that name bound to its target. A set of canonical files
+                // alone misses two aliases swapping their contents.
+                let target = path.canonicalize().map_err(|e| e.to_string())?;
+                let known = self.get(&target, circuit)?;
+                snapshot.files.insert(target.clone(), known.stamp.clone());
+                snapshot
+                    .resolved
+                    .push((target.clone(), known.digest.clone()));
+                let fingerprint = if path == target {
+                    known.digest.clone()
+                } else {
+                    snapshot.record_links(&path)?;
+                    format!(
+                        "{}@{}",
+                        known.digest,
+                        digest(target.as_os_str().as_encoded_bytes())
+                    )
+                };
+                snapshot.contents.insert(path.clone(), fingerprint);
+                if let Some(nested) = &known.libraries
+                    && circuit
+                    && visited.insert(path.clone())
+                {
                     if visited.len() > 256 {
                         return Err("外部组件库数量超过限制".into());
                     }
-                    let nested = known.libraries.clone();
-                    pending.push((path.parent().map(Path::to_path_buf), nested));
+                    pending.push((path.parent().map(Path::to_path_buf), nested.clone()));
                 }
             }
         }
-        Ok(dependencies)
+        Ok(snapshot)
     }
 }
 impl Native {
@@ -473,8 +559,10 @@ impl Native {
         Self {
             launcher,
             worker: None,
+            opening: None,
+            evaluation: None,
             observed_version: None,
-            files: KnownFiles::default(),
+            files: LibraryCache::default(),
         }
     }
     pub fn launcher(&self) -> &Launcher {
@@ -499,41 +587,38 @@ impl Native {
             self.worker = None;
         }
         if self.worker.is_none() {
-            let classes = self.launcher.classes(runtime).await?;
-            let hash = digest(&std::fs::read(runtime).map_err(|e| e.to_string())?);
-            let mut command = self.launcher.command("CircuitWorker", runtime).await?;
-            command
-                .arg(java_path(runtime))
-                .arg(hash)
-                .arg(java_path(&classes));
-            let mut child = command.spawn().map_err(|e| e.to_string())?;
-            let input = child.stdin.take().ok_or("Logisim stdin 不可用")?;
-            let stderr = StderrCapture::start(child.stderr.take().ok_or("Logisim stderr 不可用")?);
-            let lines = BufReader::new(child.stdout.take().ok_or("Logisim stdout 不可用")?).lines();
-            let mut worker = Worker {
-                child,
-                stderr,
-                input,
-                lines,
-                runtime: runtime.into(),
-                dependencies: BTreeMap::new(),
-                awaiting: false,
-                held: Vec::new(),
+            let prepared = match self.opening.take() {
+                Some(opening) => opening.claim(runtime).await,
+                None => None,
             };
-            // The handshake names the runtime version: `ready <version>`.
-            let hello = match worker.receive(true).await? {
-                Reply::Ok(hello) => hello,
-                Reply::Error(message) => return Err(message),
-                Reply::Reload => return Err("Logisim 未就绪".into()),
+            let (worker, version) = match prepared {
+                Some(ready) => ready,
+                None => {
+                    let classes = self.launcher.classes(runtime).await?;
+                    let hash = digest(&std::fs::read(runtime).map_err(|e| e.to_string())?);
+                    Worker::start(&self.launcher, runtime, &classes, &hash).await?
+                }
             };
-            let version = hello.strip_prefix(b"ready").ok_or("Logisim 未就绪")?;
-            if let Some(version) = runtime::plain_version(&String::from_utf8_lossy(version)) {
+            if let Some(version) = version {
                 self.facts().record_version(version.clone());
                 self.observed_version = Some(version);
             }
             self.worker = Some(worker);
         }
         Ok(self.worker.as_mut().unwrap())
+    }
+    /// Prime the next native request with fresh file contents, even if the
+    /// platform cannot distinguish two saves by their metadata.
+    pub fn refresh_dependencies(
+        &mut self,
+        revision: &Revision,
+    ) -> Result<BTreeMap<PathBuf, String>> {
+        Ok(self.refresh_snapshot(revision)?.contents)
+    }
+    /// Refresh both byte digests and the identities of the files being used.
+    pub fn refresh_snapshot(&mut self, revision: &Revision) -> Result<LibrarySnapshot> {
+        self.files = LibraryCache::default();
+        self.files.snapshot(revision)
     }
     /// Answers `operation` on `revision`. The worker is brought to the
     /// revision on the way, from what it holds or whole, in the same round
@@ -543,12 +628,7 @@ impl Native {
             .facts()
             .runtime_for_version(revision.source_version().as_deref())?;
         let scan = timing::span("native.dependencies");
-        let descs = revision
-            .libraries()
-            .into_iter()
-            .map(|(_, desc)| desc)
-            .collect();
-        let dependencies = self.files.dependencies(revision.directory(), descs)?;
+        let dependencies = self.files.snapshot(revision)?;
         drop(scan);
         // Logisim's LibraryManager also caches external files globally. Drop the
         // process when dependencies change, so geometry and verification cannot
@@ -726,6 +806,7 @@ impl Native {
             remove: Vec<String>,
             add: Vec<[i32; 4]>,
             unconnected: Vec<[i32; 2]>,
+            ports: Vec<[i32; 2]>,
         }
         let moved: Moved = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         Ok(MoveResult {
@@ -737,6 +818,11 @@ impl Native {
                     .map(|[x0, y0, x1, y1]| (Point { x: x0, y: y0 }, Point { x: x1, y: y1 }))
                     .collect(),
             },
+            ports: moved
+                .ports
+                .into_iter()
+                .map(|[x, y]| Point { x, y })
+                .collect(),
             unconnected: moved
                 .unconnected
                 .into_iter()
@@ -902,6 +988,46 @@ impl Native {
         circuit: &str,
         viewport: Viewport,
     ) -> Result<String> {
+        self.draw(revision, circuit, viewport, vec![]).await
+    }
+
+    /// Render a complete trial assignment in a private circuit state. The
+    /// painting worker must agree with the verification worker's outputs.
+    pub async fn render_trial(
+        &mut self,
+        revision: &Revision,
+        circuit: &str,
+        viewport: Viewport,
+        inputs: &[(String, bool)],
+        expected: &[(String, bool)],
+    ) -> Result<String> {
+        let pins = |tag: &str, values: &[(String, bool)]| -> Vec<Element> {
+            values
+                .iter()
+                .map(|(name, value)| {
+                    xml(
+                        tag,
+                        &[
+                            ("name", name.clone()),
+                            ("value", u8::from(*value).to_string()),
+                        ],
+                        vec![],
+                    )
+                })
+                .collect()
+        };
+        let mut nodes = pins("input", inputs);
+        nodes.extend(pins("expected", expected));
+        self.draw(revision, circuit, viewport, vec![xml("trial", &[], nodes)])
+            .await
+    }
+    async fn draw(
+        &mut self,
+        revision: &Revision,
+        circuit: &str,
+        viewport: Viewport,
+        children: Vec<Element>,
+    ) -> Result<String> {
         let Viewport {
             x,
             y,
@@ -922,7 +1048,11 @@ impl Native {
             .request(
                 revision,
                 xml(
-                    "render",
+                    if children.is_empty() {
+                        "render"
+                    } else {
+                        "render-trial"
+                    },
                     &[
                         ("circuit", circuit.into()),
                         ("x", x.to_string()),
@@ -931,13 +1061,14 @@ impl Native {
                         ("height", height.to_string()),
                         ("scale", scale.to_string()),
                     ],
-                    vec![],
+                    children,
                 ),
             )
             .await?;
         Ok(format!("data:image/png;base64,{}", B64.encode(bytes)))
     }
     pub async fn shutdown(&mut self) {
+        self.opening = None;
         if let Some(mut worker) = self.worker.take() {
             let _ = worker.child.kill().await;
         }
@@ -954,13 +1085,23 @@ fn libraries(revision: &Revision) -> Vec<Element> {
         .collect()
 }
 
-/// The library files a circuit file on disk loads, with the digest of each,
-/// and theirs in turn; a file that cannot be found is recorded as `missing`.
+/// Fresh content and path fingerprints for all transitive libraries. Do
+/// not trust file stamps across a preview and a later conditional write.
+pub fn revision_dependencies(revision: &Revision) -> Result<BTreeMap<PathBuf, String>> {
+    LibraryCache::default().scan(revision)
+}
+
+/// The paths a circuit file loads and their content fingerprints, including
+/// any resolved path change. Missing files are recorded as `missing`.
 pub fn library_dependencies(file: &Path) -> Result<BTreeMap<PathBuf, String>> {
-    let mut files = KnownFiles::default();
-    let file = file.canonicalize().map_err(|e| e.to_string())?;
-    let descs = files.get(&file, true)?.libraries.clone();
-    files.dependencies(file.parent(), descs)
+    let mut files = LibraryCache::default();
+    let path = std::path::absolute(file).map_err(|e| e.to_string())?;
+    let descs = files
+        .get(&path, true)?
+        .libraries
+        .clone()
+        .unwrap_or_default();
+    Ok(files.dependencies(path.parent(), descs)?.contents)
 }
 
 /// The file a library descriptor read in `directory` names and whether it
@@ -977,14 +1118,8 @@ fn library_file(directory: Option<&Path>, desc: &str) -> Option<(PathBuf, bool)>
     let Some(directory) = directory else {
         return Some((PathBuf::from(name), circuit));
     };
-    let path = directory.join(name);
-    if path.is_file() {
-        return Some((path, circuit));
-    }
-    // Match the native loader's basename fallback for moved files.
-    let base = name.replace('\\', "/");
     Some((
-        directory.join(base.rsplit('/').next().unwrap_or(name)),
+        vibe_circuit_document::library_file_path(directory, name),
         circuit,
     ))
 }
@@ -1046,6 +1181,112 @@ mod tests {
 </project>
 "##;
 
+    #[test]
+    fn rebasing_may_change_spelling_but_never_swap_identical_library_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let child = root.join("nested");
+        std::fs::create_dir(&child).unwrap();
+        for file in ["a.circ", "b.circ"] {
+            std::fs::write(root.join(file), CIRCUIT).unwrap();
+        }
+        let scan = |base: &Path, paths: [&str; 2]| {
+            LibraryCache::default()
+                .dependencies(
+                    Some(base),
+                    paths.iter().map(|s| format!("file#{s}")).collect(),
+                )
+                .unwrap()
+        };
+        let original = scan(&root, ["a.circ", "b.circ"]);
+        let moved = scan(&child, ["../a.circ", "../b.circ"]);
+        let switched = scan(&root, ["b.circ", "a.circ"]);
+        assert_ne!(original.contents, moved.contents);
+        assert!(original.same_targets(&moved));
+        assert_eq!(original.files, switched.files);
+        assert_eq!(original.contents, switched.contents);
+        assert!(!original.same_targets(&switched));
+        let missing = scan(&root, ["a.circ", "missing.circ"]);
+        assert!(!missing.same_targets(&missing));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn moving_a_running_file_keeps_unchanged_links_but_not_replacements() {
+        use std::{fs, os::unix::fs::symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let child = root.join("copies");
+        fs::create_dir(&child).unwrap();
+        let actual = root.join("actual.circ");
+        let link = root.join("parts.circ");
+        fs::write(&actual, CIRCUIT).unwrap();
+        symlink(&actual, &link).unwrap();
+        let scan = |base: &Path, path: &str| {
+            LibraryCache::default()
+                .dependencies(Some(base), vec![format!("file#{path}")])
+                .unwrap()
+        };
+        let original = scan(&root, "parts.circ");
+        let moved = scan(&child, "../parts.circ");
+        assert!(original.same_targets(&moved));
+        let replacement = root.join("new-link");
+        symlink(&actual, &replacement).unwrap();
+        fs::rename(&replacement, &link).unwrap();
+        let replaced = scan(&child, "../parts.circ");
+        assert!(!original.same_targets(&replaced));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn scans_bind_library_names_to_targets_and_read_beside_aliases() {
+        use std::{fs, os::unix::fs::symlink};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let stored = root.join("stored");
+        fs::create_dir(&stored).unwrap();
+        // Even byte-identical targets are distinct files.
+        for file in ["first.circ", "second.circ"] {
+            fs::write(
+                stored.join(file),
+                r#"<project><lib desc="file#next.circ"/></project>"#,
+            )
+            .unwrap();
+        }
+        let a = root.join("A.circ");
+        let b = root.join("B.circ");
+        symlink(stored.join("first.circ"), &a).unwrap();
+        symlink(stored.join("second.circ"), &b).unwrap();
+        let next = root.join("next.circ");
+        fs::write(&next, CIRCUIT).unwrap();
+        fs::write(stored.join("next.circ"), CIRCUIT).unwrap();
+        let mut files = LibraryCache::default();
+        let mut scan = || {
+            files
+                .dependencies(
+                    Some(&root),
+                    vec!["file#A.circ".into(), "file#B.circ".into()],
+                )
+                .unwrap()
+                .contents
+        };
+        let before = scan();
+        assert_eq!(before.len(), 3);
+        assert_eq!(before[&next], digest(CIRCUIT.as_bytes()));
+        assert!(library_dependencies(&a).unwrap().contains_key(&next));
+        fs::remove_file(stored.join("next.circ")).unwrap();
+        assert_eq!(scan(), before);
+        fs::remove_file(&a).unwrap();
+        fs::remove_file(&b).unwrap();
+        symlink(stored.join("second.circ"), &a).unwrap();
+        symlink(stored.join("first.circ"), &b).unwrap();
+        let swapped = scan();
+        assert_ne!(swapped, before);
+        assert_eq!(swapped[&a], before[&b]);
+        fs::remove_file(&next).unwrap();
+        assert_eq!(scan()[&next], "missing");
+    }
+
     fn native() -> (Native, tempfile::TempDir) {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
@@ -1076,6 +1317,51 @@ mod tests {
         );
         let observed = native.observe(&revision, "main").await.unwrap();
         assert!(observed.is_object(), "{observed}");
+    }
+
+    #[tokio::test]
+    #[ignore = "starts JVMs"]
+    async fn trial_pictures_reject_disagreement_and_do_not_mutate_the_project() {
+        let (mut native, _state) = native();
+        let bytes = br##"<project source="2.7.1" version="1.0">
+          <lib name="0" desc="#Wiring"/><main name="main"/>
+          <options/><mappings/><toolbar/><circuit name="main">
+            <comp name="Pin" lib="0" loc="(100,100)"><a name="label" val="A"/></comp>
+            <comp name="Pin" lib="0" loc="(200,100)"><a name="label" val="Y"/><a name="output" val="true"/><a name="facing" val="west"/></comp>
+            <wire from="(100,100)" to="(200,100)"/>
+          </circuit></project>"##;
+        let doc = Document::from_bytes("drawing.circ".into(), None, bytes.to_vec(), false).unwrap();
+        let revision = doc.snapshot();
+        let view = Viewport {
+            x: 20,
+            y: 20,
+            width: 260,
+            height: 180,
+            scale: 1.0,
+        };
+        let original = native.render(&revision, "main", view).await.unwrap();
+        let mut frames = Vec::new();
+        for bit in [false, true, false] {
+            let pins = [("A".to_owned(), bit)];
+            let wrong = native
+                .render_trial(&revision, "main", view, &pins, &[("Y".to_owned(), !bit)])
+                .await
+                .unwrap_err();
+            assert!(wrong.contains("不符"), "{wrong}");
+            let picture = native
+                .render_trial(&revision, "main", view, &pins, &[("Y".to_owned(), bit)])
+                .await
+                .unwrap();
+            assert!(picture.starts_with("data:image/png;base64,"));
+            frames.push(picture);
+        }
+        assert_ne!(frames[0], frames[1]);
+        assert_eq!(frames[0], frames[2]);
+        assert_eq!(
+            original,
+            native.render(&revision, "main", view).await.unwrap()
+        );
+        native.shutdown().await;
     }
 
     async fn errors(native: &mut Native, doc: &Document) -> Vec<Option<Vec<[i32; 2]>>> {

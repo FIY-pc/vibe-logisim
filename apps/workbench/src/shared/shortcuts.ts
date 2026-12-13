@@ -13,6 +13,7 @@ export const shortcutCommands = [
     key: "Mod+D",
   },
   { id: "undo", label: "撤销", group: "编辑与视图", key: "Mod+Z" },
+  { id: "logic", label: "生成与核对组合逻辑", group: "工具", key: "L" },
   { id: "find", label: "查找元件", group: "编辑与视图", key: "Mod+F" },
   { id: "circuitSearch", label: "查找电路", group: "编辑与视图", key: "/" },
   { id: "fit", label: "适合窗口", group: "编辑与视图", key: "F" },
@@ -169,6 +170,10 @@ export function loadBindings(value: unknown): Bindings {
     if (normalized === undefined) return { ...defaultBindings };
     next[item.id] = normalized;
   }
+  // Before synthesis existed a custom binding could already own L.
+  // Leave the new action unbound instead of resetting the user's shortcuts.
+  if (!("logic" in value) && bindingProblem("logic", next.logic, next))
+    next.logic = null;
   // Keep existing custom bindings when introducing the canvas shortcut.
   if (
     !("duplicate" in value) &&

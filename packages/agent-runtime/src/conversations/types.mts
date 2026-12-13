@@ -37,7 +37,8 @@ export interface RuntimeMessage {
   detail?: string | null;
   resultStatus?: string;
   canEdit?: boolean;
-  /** On a turn record: the files the turn changed; `undone` once the user undid them. */
+  /** Changes observed between folder checkpoints can include outside edits. */
+  fileHistoryWarning?: string;
   change?: FolderChange & { undone?: boolean };
 }
 export interface ConversationRecord {

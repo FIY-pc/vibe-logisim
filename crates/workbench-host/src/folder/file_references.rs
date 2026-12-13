@@ -8,7 +8,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
 };
-use vibe_circuit_document::{Folder, digest};
+use vibe_circuit_document::{Document, FileStamp, Folder, digest};
 #[derive(Serialize, Deserialize)]
 struct Anchor {
     path: String,
@@ -37,41 +37,10 @@ pub(crate) struct References {
     file: PathBuf,
     journal: Journal,
 }
-#[cfg(unix)]
-fn file_key(file: &fs::File) -> Result<String> {
-    use std::os::unix::fs::MetadataExt;
-    let metadata = file.metadata().map_err(|e| e.to_string())?;
-    // Birth time also detects inode reuse after an out-of-app deletion.
-    Ok(format!(
-        "{}:{}:{:?}",
-        metadata.dev(),
-        metadata.ino(),
-        metadata.created().ok()
-    ))
-}
-#[cfg(windows)]
-fn file_key(file: &fs::File) -> Result<String> {
-    use std::os::windows::io::AsRawHandle;
-    use windows::Win32::{
-        Foundation::HANDLE,
-        Storage::FileSystem::{FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx},
-    };
-    let mut info = FILE_ID_INFO::default();
-    // The handle remains open throughout this query. Unsupported file systems fail
-    // explicitly; a same-name file must never be accepted as an identity fallback.
-    unsafe {
-        GetFileInformationByHandleEx(
-            HANDLE(file.as_raw_handle()),
-            FileIdInfo,
-            (&mut info as *mut FILE_ID_INFO).cast(),
-            std::mem::size_of::<FILE_ID_INFO>() as u32,
-        )
-    }
-    .map_err(|e| format!("无法确认文件身份：{e}"))?;
-    Ok(format!(
-        "{}:{:?}",
-        info.VolumeSerialNumber, info.FileId.Identifier
-    ))
+pub(super) fn file_key(file: &fs::File) -> Result<String> {
+    vibe_circuit_document::FileStamp::of(file)
+        .map(|stamp| stamp.identity_key())
+        .map_err(|e| format!("无法确认文件身份：{e}").into())
 }
 fn under(path: &str, parent: &str) -> bool {
     path == parent || path.starts_with(&(parent.to_owned() + "/"))
@@ -204,6 +173,11 @@ impl References {
         limit: u64,
     ) -> Result<(Vec<u8>, Value)> {
         let path = folder.resolve(relative, true).map_err(|e| e.to_string())?;
+        // Opening a directory as a file can report permission denied
+        // on Windows. Check before opening, then check the handle too.
+        if !fs::metadata(&path)?.is_file() {
+            return Err("请选择普通文件".into());
+        }
         let file = fs::File::open(&path).map_err(|e| e.to_string())?;
         let metadata = file.metadata().map_err(|e| e.to_string())?;
         if !metadata.is_file() {
@@ -288,50 +262,76 @@ impl References {
     }
 }
 impl Host {
+    // Check the identity of a previously written or reviewed file in addition
+    // to the saved digest checked by Document. A metadata-only change is OK.
+    fn save_target(
+        &self,
+        folder: Option<&Folder>,
+        doc: &Document,
+        path: &Path,
+        reviewed: Option<&FileStamp>,
+    ) -> Result<(Option<String>, Option<FileStamp>)> {
+        let target = || -> Result<_> {
+            let relative = if let Some(folder) = folder {
+                folder.verified_identity()?;
+                let relative = relative_path(folder, path)?;
+                if folder.resolve(&relative, true)? != path {
+                    return Err("源文件位置已改变，请重新确认保存位置".into());
+                }
+                Some(relative)
+            } else {
+                None
+            };
+            let Some(previous) = reviewed.or_else(|| doc.last_write()) else {
+                return Ok((relative, None));
+            };
+            let current = FileStamp::entry(path)?;
+            if current.identity_key() != previous.identity_key() {
+                return Err("源文件已被替换，请另存或重新载入".into());
+            }
+            Ok((relative, Some(reviewed.cloned().unwrap_or(current))))
+        };
+        target().inspect_err(|_| self.external.close_document(&doc.id))
+    }
+
     /// A successful structural edit remains a success even if writing its source fails.
     /// `result` is the document's view; saving in place changes only `dirty`.
-    pub(crate) async fn auto_save_edit(&self, result: &mut Value) {
+    pub(crate) async fn auto_save_edit(&self, result: &mut Value, source: Option<&FileStamp>) {
         let (Some(id), Some(revision)) = (result["id"].as_str(), result["revision"].as_str())
         else {
             return;
         };
         let (id, revision) = (id.to_owned(), revision.to_owned());
         let guard = self.folder.lock().await;
-        let Some(folder) = guard.as_ref() else {
-            return;
-        };
         let mut workspace = self.workspace.lock().await;
         let Ok(document) = workspace.get(&id) else {
             return;
         };
-        let Some(path) = document
-            .path
-            .as_ref()
-            .filter(|path| path.starts_with(&folder.path))
-            .cloned()
-        else {
+        let Some(path) = document.path.as_deref() else {
             return;
         };
-        // Resolve the real target again: a replaced parent symlink must never redirect an automatic write.
-        let check = relative_path(folder, &path).and_then(|relative| {
-            let resolved = folder.resolve(&relative, true).map_err(|e| e.to_string())?;
-            if resolved != path {
-                return Err("源文件位置已改变，请重新确认保存位置".into());
+        let folder = guard
+            .as_ref()
+            .filter(|folder| path.starts_with(&folder.path));
+        if !self.auto_save_mode().applies(Some(path), folder.is_some()) {
+            return;
+        }
+        let check = self.save_target(folder, document, path, source);
+        let saved = check.and_then(|(relative, expected)| {
+            match expected.as_ref() {
+                Some(stamp) => workspace.get_mut(&id)?.save_to_source(&revision, stamp),
+                None => workspace.save_in_place(&id, &revision),
             }
-            Ok(relative)
-        });
-        let saved = check.and_then(|relative| {
-            workspace
-                .save_in_place(&id, &revision)
-                .map(|()| relative)
-                .map_err(HostError::from)
+            .map(|()| relative)
+            .map_err(HostError::from)
         });
         drop(workspace);
         match saved {
             Ok(relative) => {
                 result["dirty"] = json!(false);
-                if let Err(error) = References::open(&self.state, folder)
-                    .and_then(|mut references| references.refresh_known(folder, &relative))
+                if let (Some(folder), Some(relative)) = (folder, relative)
+                    && let Err(error) = References::open(&self.state, folder)
+                        .and_then(|mut references| references.refresh_known(folder, &relative))
                 {
                     result["referenceWarning"] = json!(error.to_string());
                 }
@@ -352,10 +352,29 @@ impl Host {
         // guard also prevents a read from rebinding the new inode midway through save.
         let guard = self.folder.lock().await;
         let mut workspace = self.workspace.lock().await;
-        let original = workspace.get(id).map_err(|e| e.to_string())?.path.clone();
-        let saved = workspace
-            .save_checked(id, revision, path, target_revision)
-            .map_err(|e| e.to_string())?;
+        let doc = workspace.get(id)?;
+        let original = doc.path.clone();
+        let expected = if let Some(original) = original.as_deref()
+            && let Some(folder) = guard.as_ref().filter(|f| original.starts_with(&f.path))
+            && path.is_none_or(|target| {
+                target == original
+                    || target
+                        .canonicalize()
+                        .is_ok_and(|resolved| resolved == original)
+            }) {
+            self.save_target(Some(folder), doc, original, None)?.1
+        } else {
+            None
+        };
+        let saved = if let Some(stamp) = expected
+            && (path.is_none() || path == original.as_deref())
+        {
+            let doc = workspace.get_mut(id)?;
+            doc.save_to_source(revision, &stamp)?;
+            doc.view()?
+        } else {
+            workspace.save_checked(id, revision, path, target_revision)?
+        };
         drop(workspace);
         let mut result = serde_json::to_value(&saved).map_err(|e| e.to_string())?;
         if let Some(path) = saved
@@ -391,6 +410,67 @@ mod autosave_tests {
         .await
         .unwrap()
     }
+    #[tokio::test]
+    async fn switching_auto_save_never_flushes_an_existing_draft() {
+        use crate::{AppRequest, AutoSaveMode};
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let state = temp.path().join("state");
+        let source = project.join("main.circ");
+        std::fs::write(&source, EMPTY_CIRCUIT).unwrap();
+        let host = Host::new(temp.path().into(), state.clone(), None).unwrap();
+        let change_mode = |mode| host.dispatch(AppRequest::SetAutoSave { mode });
+        host.dispatch(FolderRequest::FolderOpen { path: project })
+            .await
+            .unwrap();
+        let original = host
+            .dispatch(DocumentRequest::Open {
+                path: source.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(host.auto_save_mode(), AutoSaveMode::Project);
+        change_mode(AutoSaveMode::Off).await.unwrap();
+        let draft = rename(&host, &original, "draft").await;
+        assert_eq!(draft["change"]["dirty"], true);
+        change_mode(AutoSaveMode::All).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), EMPTY_CIRCUIT);
+        let saved = rename(&host, &draft["change"], "final").await;
+        assert_eq!(saved["change"]["dirty"], false);
+        assert!(std::fs::read_to_string(&source).unwrap().contains("final"));
+
+        let file = temp.path().join("alone.circ");
+        std::fs::write(&file, EMPTY_CIRCUIT).unwrap();
+        let single = host
+            .dispatch(DocumentRequest::Open { path: file.clone() })
+            .await
+            .unwrap();
+        let saved = rename(&host, &single, "outside").await;
+        assert_eq!(saved["change"]["dirty"], false);
+        assert!(std::fs::read_to_string(&file).unwrap().contains("outside"));
+        // Once a dirty draft exists a newer file must win, even in All mode.
+        change_mode(AutoSaveMode::Off).await.unwrap();
+        let draft = rename(&host, &saved["change"], "working").await;
+        std::fs::write(&file, EMPTY_CIRCUIT).unwrap();
+        change_mode(AutoSaveMode::All).await.unwrap();
+        let conflict = rename(&host, &draft["change"], "conflict").await;
+        assert_eq!(conflict["change"]["dirty"], true);
+        assert!(conflict["saveError"].is_string());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), EMPTY_CIRCUIT);
+        let unnamed = host
+            .dispatch(DocumentRequest::New {
+                name: "test.circ".into(),
+            })
+            .await
+            .unwrap();
+        let fresh = rename(&host, &unnamed, "untitled").await;
+        assert!(fresh["change"]["path"].is_null());
+        assert!(fresh["saveError"].is_null());
+        assert_eq!(fresh["change"]["dirty"], true);
+        assert_eq!(AutoSaveMode::load(&state), AutoSaveMode::All);
+    }
+
     #[tokio::test]
     async fn structural_edits_save_only_project_sources_and_conflicts_keep_drafts() {
         let temp = tempfile::tempdir().unwrap();

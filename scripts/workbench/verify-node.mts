@@ -47,7 +47,7 @@ function cleanEnvironment(state: string) {
   for (const key of Object.keys(env))
     if (
       key.toLowerCase() === "path" ||
-      /^(NODE_OPTIONS|NODE_PATH|NODE_V8_COVERAGE|VIBE_LOGISIM_CODE_MODE_HOST|VIBE_LOGISIM_NODE|VIBE_LOGISIM_AGENT_ROOT)$/.test(
+      /^(NODE_OPTIONS|NODE_PATH|NODE_V8_COVERAGE|NAPI_RS_NATIVE_LIBRARY_PATH|NAPI_RS_FORCE_WASI|VIBE_LOGISIM_CODE_MODE_HOST|VIBE_LOGISIM_NODE|VIBE_LOGISIM_AGENT_ROOT)$/.test(
         key,
       )
     )
@@ -228,19 +228,12 @@ export async function verifyNodeRuntime(resources: string, label: string) {
   if (process.platform === "win32")
     await probe(resources, label + " with canonical Windows path", true);
 }
-async function verifyCommands(resources: string) {
-  if (!["win32", "darwin"].includes(process.platform)) return;
+async function checkWithNode(resources: string, script: string) {
   const windows = process.platform === "win32";
   await new Promise<void>((resolve, reject) => {
     const child = spawn(
       path.join(resources, "runtimes/node", windows ? "node.exe" : "node"),
-      [
-        path.join(
-          import.meta.dirname,
-          windows ? "windows-command-check.mts" : "macos-command-check.mts",
-        ),
-        resources,
-      ],
+      [path.join(import.meta.dirname, script), resources],
       {
         env: cleanEnvironment(resources),
         stdio: "inherit",
@@ -251,7 +244,7 @@ async function verifyCommands(resources: string) {
     child.on("close", (code) =>
       code === 0
         ? resolve()
-        : reject(new Error(`Packaged command check exited ${code}`)),
+        : reject(new Error(`Packaged ${script} exited ${code}`)),
     );
   });
 }
@@ -267,6 +260,7 @@ export async function verifyNodeRelocation(resources: string) {
         ? ["runtimes/java"]
         : []),
       "packages/agent-runtime",
+      "node_modules",
       "config/runtime-lock.json",
     ])
       await cp(path.join(resources, item), path.join(directory, item), {
@@ -277,7 +271,11 @@ export async function verifyNodeRelocation(resources: string) {
       directory,
       "Node runtime relocated to Unicode path",
     );
-    await verifyCommands(directory);
+    await checkWithNode(directory, "packaged-material-check.mts");
+    if (process.platform === "win32")
+      await checkWithNode(directory, "windows-command-check.mts");
+    if (process.platform === "darwin")
+      await checkWithNode(directory, "macos-command-check.mts");
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

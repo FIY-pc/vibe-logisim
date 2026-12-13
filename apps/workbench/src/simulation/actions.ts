@@ -5,13 +5,17 @@ import type { PaintEvent } from "../generated/PaintEvent";
 import type { Request } from "../generated/Request";
 import type { RunInfo } from "../generated/RunInfo";
 import type { SimulationEvent } from "../generated/SimulationEvent";
+import { observeAssignment, type AssignmentReceipt } from "./assignment";
 import { traced } from "./simulation";
 import { command } from "../shared/transport";
 import type { Component, Document, Point } from "../shared/types";
+import { libraryDescriptor } from "../editor/componentLabels";
 import { sourceStatusOf } from "../workspace/documents";
 import {
   live,
   ofView,
+  initialRun,
+  samePath,
   type LivePaint,
   type MemoryTarget,
   type PendingInput,
@@ -19,7 +23,20 @@ import {
 } from "./store";
 import type { Stores } from "../app/createWorkbench";
 import { reaction } from "../app/reaction";
+import { resolvePath } from "../editor/circuitPath";
 import { currentView, type View } from "../app/view";
+
+const runKey = (documentId: string, revision: string, circuit: string) =>
+  JSON.stringify([documentId, revision, circuit]);
+const keyOf = (run: RunInfo) =>
+  runKey(run.documentId, run.revision, run.rootCircuit);
+const sameRun = (one: RunInfo | null, two: RunInfo) =>
+  !!one && one.runId === two.runId;
+const sameView = (one: View, two: View) =>
+  one.scope === two.scope &&
+  one.doc?.path === two.doc?.path &&
+  one.root === two.root &&
+  samePath(one.instance, two.instance);
 
 /** The controls the window offers; `start` makes a run and the others drive
  * the run of the shown circuit, making one first when there is none. */
@@ -51,9 +68,6 @@ export interface MemoryWriteRequest extends MemoryRequest {
   expected: string;
   value: string;
 }
-
-const sleep = (milliseconds: number) =>
-  new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
 
 /** Whether the poke tool operates a component: input pins, clocks and
  * buttons; the run says why when it cannot (driven by the parent). */
@@ -121,11 +135,39 @@ export function createSimulationActions(stores: Stores) {
     error instanceof Error ? error.message : String(error);
   let inputKey = 0;
 
+  // Reserve input order at click time, even when a press is awaiting its
+  // first frame. Navigation must still be free to request that frame.
+  let controls: Promise<unknown> = Promise.resolve();
+  const ordered = <T>(action: () => Promise<T>) => {
+    const next = controls.then(action);
+    controls = next.catch(() => undefined);
+    return next;
+  };
+
   let queue: Promise<unknown> = Promise.resolve();
+  let acknowledged = 0;
   /** Sends a request after the ones before it. A failure is shown and reads
    * as `null`. */
-  const request = <T>(body: Request, silent = false): Promise<T | null> => {
-    const next = queue.then(() => command<T>(body));
+  const request = <T>(
+    body: Request,
+    silent = false,
+    valid?: () => boolean,
+  ): Promise<T | null> => {
+    const next = queue.then(async () => {
+      if (valid && !valid()) return null;
+      const run = state().run;
+      const reply = await command<T>(body);
+      if (
+        run &&
+        sameRun(state().run, run) &&
+        reply &&
+        typeof reply === "object" &&
+        "commandSequence" in reply &&
+        typeof reply.commandSequence === "number"
+      )
+        acknowledged = Math.max(acknowledged, reply.commandSequence);
+      return reply;
+    });
     queue = next.catch(() => undefined);
     return next.then(
       (result) => {
@@ -141,11 +183,17 @@ export function createSimulationActions(stores: Stores) {
     );
   };
   /** Sends a command to the run; its number, or `null` when it failed. */
-  const send = async (change: Command, silent = false) =>
+  const send = async (
+    change: Command,
+    owner: RunInfo,
+    silent = false,
+    valid?: () => boolean,
+  ) =>
     (
       await request<{ commandSequence: number }>(
-        { op: "simulationCommand", command: change },
+        { op: "simulationCommand", runId: owner.runId, command: change },
         silent,
+        valid,
       )
     )?.commandSequence ?? null;
 
@@ -161,45 +209,154 @@ export function createSimulationActions(stores: Stores) {
     );
   };
 
-  /** A start on its way, until its run's event arrives: a second action on
-   * the same circuit waits for it instead of starting another run. */
-  let starting: { scope: string; done: Promise<boolean> } | null = null;
-  /** Makes the shown circuit's run, unless the view already shows the run. */
-  const ensureRun = (view: View): Promise<boolean> => {
-    if (ofView(state(), view)) return Promise.resolve(true);
-    if (starting?.scope === view.scope) return starting.done;
-    const { doc, circuit } = view;
-    if (!doc || !circuit || !canRun(view)) return Promise.resolve(false);
-    const done = request<RunInfo>({
-      op: "simulationStart",
-      documentId: doc.id,
-      revision: doc.revision,
-      circuit: circuit.name,
-      frequency: state().frequency,
-    }).then((run) => {
-      if (!run && starting?.done === done) starting = null;
-      return Boolean(run);
+  // Commands like "poke" use a component id in the *currently shown*
+  // instance on the host. Check the exact run and instance at dispatch.
+  const stillHere = (view: View) => sameView(view, currentView(stores));
+  const sendHere = (view: View, change: Command, owner: RunInfo) => {
+    const valid = () =>
+      stillHere(view) && sameRun(live(state(), view)?.run ?? null, owner);
+    return send(change, owner, false, valid);
+  };
+  let starting: {
+    documentId: string;
+    scope: string;
+    done: Promise<RunInfo | null>;
+  } | null = null;
+
+  // A start can answer before its run event or its first picture. Never
+  // address a child until the host has actually reached its instance.
+  const ready = (view: View, owner: RunInfo): Promise<boolean> => {
+    const check = () => sameRun(live(state(), view)?.run ?? null, owner);
+    if (!stillHere(view)) return Promise.resolve(false);
+    if (check()) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      let seen = sameRun(state().run, owner);
+      const finish = (result: boolean) => {
+        clearTimeout(timeout);
+        for (const stop of stops) stop();
+        resolve(result);
+      };
+      const inspect = () => {
+        if (!stillHere(view) || (seen && !sameRun(state().run, owner)))
+          return finish(false);
+        if (check()) return finish(true);
+        if (sameRun(state().run, owner)) seen = true;
+      };
+      const stops = [simulation, documents, editor].map((store) =>
+        store.subscribe(inspect),
+      );
+      const timeout = setTimeout(() => {
+        if (starting?.scope === keyOf(owner)) starting = null;
+        toast("未收到这个实例的仿真画面，请重试。");
+        finish(false);
+      }, PAGE_TIMEOUT);
+      inspect();
     });
-    starting = { scope: view.scope, done };
+  };
+  const ensureRun = (
+    view: View,
+    replace?: RunInfo,
+  ): Promise<RunInfo | null> | null => {
+    const { doc, root } = view;
+    if (!doc || !root || !stillHere(view)) return null;
+    const scope = runKey(doc.id, doc.revision, root);
+    if (starting) {
+      if (starting.scope === scope) return starting.done;
+      toast("另一电路正在启动，请稍后再试。");
+      return null;
+    }
+    if (ofView(state(), view)) return Promise.resolve(state().run);
+    if (!canRun(view) || (state().run && state().run !== replace)) return null;
+    const opened = documents.getState().opening(doc.id);
+    const done = request<RunInfo>(
+      {
+        op: "simulationStart",
+        documentId: doc.id,
+        revision: doc.revision,
+        circuit: root,
+        frequency: state().frequency,
+      },
+      false,
+      () =>
+        opened === documents.getState().opening(doc.id) &&
+        stillHere(view) &&
+        (!state().run || state().run === replace),
+    ).then((owner) => {
+      if (!owner && starting?.done === done) starting = null;
+      return owner;
+    });
+    starting = { documentId: doc.id, scope, done };
     return done;
   };
+  /** Ends only the run the action was made against. */
+  const stop = async (): Promise<boolean> => {
+    const owner = state().run;
+    return (
+      !!owner &&
+      !!(
+        await request<{ stopped: boolean }>(
+          { op: "simulationStop", runId: owner.runId },
+          false,
+          () => sameRun(state().run, owner),
+        )
+      )?.stopped
+    );
+  };
+  const askToReplace = (view: View, action: RunAction, input = false) => {
+    const owner = state().run;
+    if (!owner || !view.doc || !view.root) return;
+    const id = view.doc.id;
+    const opening = documents.getState().opening(id);
+    const navigation = editor.getState().navigation.current;
+    const target = `${view.doc.name} · ${view.root}`;
+    notices.getState().setDecision({
+      title: `切换仿真到「${target}」？`,
+      message: `将结束「${owner.documentName} · ${owner.rootCircuit}」的仿真。当前输入、波形和 RAM 内容会清空，已留存的观察不受影响。${input ? "启动后请重新操作输入。" : ""}`,
+      actions: [
+        {
+          label: action === "toggle-clock" ? "切换并运行时钟" : "结束并切换",
+          primary: true,
+          run: async () => {
+            if (
+              !opening ||
+              documents.getState().opening(id) !== opening ||
+              editor.getState().navigation.current !== navigation ||
+              !stillHere(view) ||
+              owner !== state().run
+            )
+              throw new Error("当前电路或运行已变化，请取消后重试。");
+            if (!(await run(view, action, owner)))
+              throw new Error(state().error || "未能切换仿真，请重试。");
+          },
+        },
+      ],
+    });
+  };
 
-  /** Ends the run, whatever the window shows. */
-  const stop = async (): Promise<boolean> =>
-    Boolean(await request<{ stopped: boolean }>({ op: "simulationStop" }));
-
-  /** Runs one control action as the released version does: the first one
-   * starts a run, later ones share it. Toggles are the run's: it reads its
-   * own clock. */
-  const run = async (view: View, action: RunAction): Promise<boolean> => {
+  const run = async (
+    view: View,
+    action: RunAction,
+    replace?: RunInfo,
+  ): Promise<boolean> => {
     if (action === "stop") return ofView(state(), view) && stop();
     const had = ofView(state(), view);
-    if (!had && !canRun(view)) return false;
-    if (!(await ensureRun(view))) return false;
-    if (action === "start") return true;
-    // A new run propagates already; toggling there would turn it off.
-    if (action === "toggle-propagation" && !had) return true;
-    return (await send({ kind: action })) !== null;
+    if (!had && !canRun(view)) {
+      toast("当前电路尚未就绪，请等待载入或处理文件变化后重试");
+      return false;
+    }
+    if (!had && !replace && state().run) {
+      askToReplace(view, action);
+      return false;
+    }
+    const target = ensureRun(view, replace);
+    if (!target) return false;
+    return ordered(async () => {
+      const owner = await target;
+      if (!owner || !(await ready(view, owner))) return false;
+      if (action === "start") return true;
+      if (action === "toggle-propagation" && !had) return true;
+      return (await sendHere(view, { kind: action }, owner)) !== null;
+    });
   };
 
   /** Marks an input as not yet shown by a frame. */
@@ -228,20 +385,29 @@ export function createSimulationActions(stores: Stores) {
     view: View,
     component: Component,
     change: Command,
-  ): Promise<boolean> => {
+  ): Promise<RunInfo | null> => {
     if (!ofView(state(), view) && !canRun(view)) {
       toast("当前电路尚未就绪，请等待载入或处理文件变化后重试");
-      return false;
+      return null;
     }
+    if (state().run && !ofView(state(), view)) {
+      askToReplace(view, "start", true);
+      return null;
+    }
+    const target = ensureRun(view);
+    if (!target) return null;
     const marker = beginInput(component.id);
-    try {
-      if (!(await ensureRun(view))) return false;
-      const sequence = await send(change);
-      settle(marker, sequence);
-      return sequence !== null;
-    } finally {
-      settle(marker, null);
-    }
+    return ordered(async () => {
+      try {
+        const owner = await target;
+        if (!owner || !(await ready(view, owner))) return null;
+        const sequence = await sendHere(view, change, owner);
+        settle(marker, sequence);
+        return sequence !== null ? owner : null;
+      } finally {
+        settle(marker, null);
+      }
+    });
   };
 
   /** Clicks a component with the poke tool: memories open their contents,
@@ -262,13 +428,18 @@ export function createSimulationActions(stores: Stores) {
   };
 
   /** The button held down, and whether its press landed. */
-  let holding: { componentId: string; pressed: Promise<boolean> } | null = null;
+  let holding: {
+    view: View;
+    componentId: string;
+    pressed: Promise<RunInfo | null>;
+  } | null = null;
 
   /** Holds a button down; a press that starts the run first waits for it. */
   const press = (view: View, component: Component) => {
     release();
     patch({ pressed: component.id });
     holding = {
+      view,
       componentId: component.id,
       pressed: operate(view, component, {
         kind: "button",
@@ -285,14 +456,25 @@ export function createSimulationActions(stores: Stores) {
     holding = null;
     if (!record) return;
     if (state().pressed === record.componentId) patch({ pressed: null });
-    void record.pressed.then(async (pressed) => {
+    void ordered(async () => {
+      const pressed = await record.pressed;
       if (!pressed) return;
       const marker = beginInput(record.componentId);
       settle(
         marker,
         await send(
           { kind: "button", componentId: record.componentId, value: "0" },
+          pressed,
           true,
+          () => {
+            const { run, frame } = state();
+            return (
+              sameRun(run, pressed) &&
+              !!frame &&
+              frame.circuit === record.view.circuit?.name &&
+              samePath(frame.instancePath, record.view.instance)
+            );
+          },
         ),
       );
     });
@@ -308,51 +490,104 @@ export function createSimulationActions(stores: Stores) {
   ): Promise<boolean> =>
     Boolean(bits) &&
     /^[01x]+$/.test(bits) &&
-    operate(view, component, {
+    !!(await operate(view, component, {
       kind: "input",
       componentId: component.id,
       bits,
-    });
+    }));
+
+  /** Apply a complete assignment in one settled step. Unlike a poke, it
+   * must never replace another running document or reach a child instance. */
+  const setInputs = async (view: View, pins: Record<string, boolean>) => {
+    const { doc, circuit, instance } = view;
+    if (!doc || !circuit || instance.length || !canRun(view))
+      throw new Error("暂时无法仿真，请检查电路状态。");
+    const opening = documents.getState().opening(doc.id);
+    const navigation = editor.getState().navigation.current;
+    const current = () =>
+      opening &&
+      opening === documents.getState().opening(doc.id) &&
+      navigation === editor.getState().navigation.current &&
+      stillHere(view);
+    const assertCurrent = () => {
+      if (!current()) throw new Error("当前文件或电路已变化，请重新核对。");
+    };
+    const owner = state().run;
+    const result = await request<AssignmentReceipt>(
+      {
+        op: "simulationInputs",
+        documentId: doc.id,
+        revision: doc.revision,
+        circuit: circuit.name,
+        pins,
+        frequency: state().frequency,
+      },
+      false,
+      () =>
+        !!current() &&
+        canRun(view) &&
+        state().run === owner &&
+        (!owner || (owner.documentPath === doc.path && !!live(state(), view))),
+    );
+    assertCurrent();
+    if (!result)
+      throw new Error(state().error || "当前仿真已变化，请重新核对。");
+    const components = await observeAssignment(simulation, view, pins, result);
+    assertCurrent();
+    return components;
+  };
 
   /** The watched ports of the shown run, as `componentId:port`. */
   const watched = () => state().trace?.signals.map((signal) => signal.id) ?? [];
   /** Records the ports given, from now; none stops and clears the waveform. */
-  const sendTrace = (keys: string[]) =>
-    send({
-      kind: "trace",
-      signals: keys.map((key) => {
-        const split = key.lastIndexOf(":");
-        return {
-          componentId: key.slice(0, split),
-          port: Number(key.slice(split + 1)) || 0,
-        };
-      }),
-    });
+  const sendTrace = (view: View, keys: string[]) => {
+    const owner = live(state(), view)?.run;
+    if (!owner) return;
+    return sendHere(
+      view,
+      {
+        kind: "trace",
+        signals: keys.map((key) => {
+          const split = key.lastIndexOf(":");
+          return {
+            componentId: key.slice(0, split),
+            port: Number(key.slice(split + 1)) || 0,
+          };
+        }),
+      },
+      owner,
+    );
+  };
 
   /** Watches or stops watching a port of the shown run; the waveform follows
    * the watch list. */
   const toggleWatch = (view: View, key: string) => {
     if (!live(state(), view)) return;
     const list = watched();
-    if (list.includes(key)) void sendTrace(list.filter((item) => item !== key));
+    if (list.includes(key))
+      void sendTrace(
+        view,
+        list.filter((item) => item !== key),
+      );
     else if (list.length >= WATCH_LIMIT)
       toast(`最多同时观察 ${WATCH_LIMIT} 个端口`);
-    else void sendTrace([...list, key]);
+    else void sendTrace(view, [...list, key]);
   };
 
   /** Stops watching every port, which closes the waveform. */
   const clearWatches = (view: View) => {
-    if (live(state(), view)) void sendTrace([]);
+    if (live(state(), view)) void sendTrace(view, []);
   };
 
   /** Stops recording, keeping the samples on screen. */
-  const stopTrace = async () => {
-    await send({ kind: "trace-stop" });
+  const stopTrace = async (view: View) => {
+    const owner = live(state(), view)?.run;
+    if (owner) await sendHere(view, { kind: "trace-stop" }, owner);
   };
 
   /** Records the watched ports again, after a stop: a new waveform. */
-  const startTrace = async () => {
-    await sendTrace(watched());
+  const startTrace = async (view: View) => {
+    await sendTrace(view, watched());
   };
 
   /** Reads a page of a memory: a RAM's from the run, a ROM's from the
@@ -373,44 +608,58 @@ export function createSimulationActions(stores: Stores) {
         count,
       });
     }
-    const sequence = await send({
+    return ramPage(view, {
       kind: "memory",
       componentId: component.id,
       offset,
       count,
     });
-    return sequence === null ? null : pageAfter(sequence, component.id, offset);
   };
 
-  /** Waits for the frame that took a memory command, then takes its page. */
-  const pageAfter = async (
-    sequence: number,
-    componentId: string,
-    offset: number,
+  /** The same component id may occur in another bank or file. Check at
+   * dispatch and when the page arrives, not only when the user clicks. */
+  const ramPage = async (
+    view: View,
+    change: Extract<Command, { kind: "memory" | "memory-write" }>,
   ): Promise<MemoryPage | null> => {
-    const run = state().run;
-    const deadline = performance.now() + PAGE_TIMEOUT;
-    while (run && state().run === run && performance.now() < deadline) {
-      const { frame, page } = state();
-      if (
-        frame &&
-        frame.commandSequence >= sequence &&
-        page?.componentId === componentId &&
-        page.offset === offset
-      )
-        return page;
-      await sleep(25);
-    }
-    return null;
+    const run = live(state(), view)?.run;
+    if (!run) return null;
+    const valid = () =>
+      live(state(), view)?.run === run && !!live(state(), currentView(stores));
+    const sequence = await send(change, run, false, valid);
+    if (sequence === null || !valid()) return null;
+    return new Promise((resolve) => {
+      const finish = (page: MemoryPage | null) => {
+        clearTimeout(timer);
+        unsubscribe();
+        resolve(page);
+      };
+      const inspect = () => {
+        if (!valid()) return finish(null);
+        const { frame, page } = state();
+        if (!frame || frame.commandSequence < sequence) return;
+        finish(
+          page?.componentId === change.componentId &&
+            page.offset === change.offset &&
+            page.storage === "runtime"
+            ? page
+            : null,
+        );
+      };
+      const unsubscribe = simulation.subscribe(inspect);
+      const timer = setTimeout(() => finish(null), PAGE_TIMEOUT);
+      inspect();
+    });
   };
 
   /** Writes one word: a RAM's through the run, a ROM's as a document edit. */
   const writeMemory = async (
     view: View,
     { component, offset, count, address, expected, value }: MemoryWriteRequest,
-  ): Promise<MemoryPage | null> => {
+  ): Promise<boolean> => {
     const doc = view.doc;
-    if (!doc || !view.circuit) return null;
+    if (!doc || !view.circuit || currentView(stores).scope !== view.scope)
+      return false;
     if (component.name === "ROM") {
       const document = await shell.getState().busy(() =>
         command<Document>({
@@ -425,9 +674,11 @@ export function createSimulationActions(stores: Stores) {
         }),
       );
       documents.getState().mergeDocument(document, doc.revision);
-      return readMemory(view, { component, offset, count });
+      // The panel reads its current offset when it sees the new revision.
+      // A read with the pre-write revision would fail even on success.
+      return true;
     }
-    const sequence = await send({
+    return !!(await ramPage(view, {
       kind: "memory-write",
       componentId: component.id,
       offset,
@@ -435,8 +686,7 @@ export function createSimulationActions(stores: Stores) {
       address,
       expected: Number.parseInt(expected, 16),
       value: Number.parseInt(value, 16),
-    });
-    return sequence === null ? null : pageAfter(sequence, component.id, offset);
+    }));
   };
 
   /** Opens the memory panel of a component, or closes it when it is the same
@@ -444,11 +694,20 @@ export function createSimulationActions(stores: Stores) {
   const openMemory = (view: View, id: string) => {
     const { doc, circuit } = view;
     const component = circuit?.components.find((item) => item.id === id);
-    if (!doc || !circuit || !component) return;
+    if (
+      !doc ||
+      !circuit ||
+      !component ||
+      libraryDescriptor(doc, component.library) !== "#Memory" ||
+      !["RAM", "ROM"].includes(component.name)
+    )
+      return;
     const open = state().memory;
     const target: MemoryTarget = {
       documentId: doc.id,
       circuit: circuit.name,
+      root: view.root ?? circuit.name,
+      instance: view.instance,
       name: component.name,
       id: component.id,
     };
@@ -456,6 +715,9 @@ export function createSimulationActions(stores: Stores) {
       open &&
       open.documentId === target.documentId &&
       open.circuit === target.circuit &&
+      open.root === target.root &&
+      samePath(open.instance, target.instance) &&
+      open.name === target.name &&
       open.id === target.id
     ) {
       patch({ memory: null });
@@ -473,36 +735,73 @@ export function createSimulationActions(stores: Stores) {
 
   const closeMemory = () => patch({ memory: null });
 
-  /** The picture the canvas shows, on white, as a PNG data URL. */
-  const shownPicture = (): string | undefined => {
-    const canvas = document.querySelector<HTMLCanvasElement>(
-      "canvas.canvas-picture",
-    );
-    if (!canvas?.width || !canvas.height) return undefined;
-    const copy = document.createElement("canvas");
-    copy.width = canvas.width;
-    copy.height = canvas.height;
-    const ctx = copy.getContext("2d");
-    if (!ctx) return undefined;
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, copy.width, copy.height);
-    ctx.drawImage(canvas, 0, 0);
-    return copy.toDataURL("image/png");
+  type Recorder = (picture: LivePaint) => string;
+  let recorder: Recorder | null = null;
+  const setRecorder = (draw: Recorder | null) => {
+    recorder = draw;
   };
 
-  /** Keeps the run's newest frame and the picture on the canvas as an
-   * observation, and offers it. */
-  const capture = async (view: View): Promise<ObservationRecord | null> => {
-    if (!live(state(), view)) return null;
-    try {
-      const record = await shell.getState().busy(() =>
-        command<ObservationRecord>({
-          op: "observationCapture",
-          title: "",
-          imageData: shownPicture(),
-        }),
+  /** F6 may follow an input or a tick before its first frame has arrived. */
+  const awaitInput = async (valid: () => boolean) => {
+    await controls;
+    await queue;
+    const through = acknowledged;
+    await new Promise<void>((resolve, reject) => {
+      const finish = (error?: string) => {
+        for (const stop of stops) stop();
+        clearTimeout(timer);
+        if (error) reject(new Error(error));
+        else resolve();
+      };
+      const check = () => {
+        if (!valid()) finish("仿真实例已切换，请重新留存。");
+        else if ((state().frame?.commandSequence ?? -1) >= through) finish();
+      };
+      const stops = [simulation, documents, editor].map((store) =>
+        store.subscribe(check),
       );
-      patch({ lastCapture: record });
+      const timer = setTimeout(
+        () => finish("还没收到仿真画面，请重新留存。"),
+        PAGE_TIMEOUT,
+      );
+      check();
+    });
+  };
+
+  /** Freeze values, waveform and the drawing together without pausing the
+   * clock. Never attach a picture read from another frame or instance. */
+  const capture = async (view: View): Promise<ObservationRecord | null> => {
+    const current = live(state(), view);
+    if (!current || !view.doc || shell.getState().pending) return null;
+    const draw = recorder;
+    const { run, frame } = current;
+    const opening = documents.getState().opening(view.doc.id);
+    const navigation = editor.getState().navigation.current;
+    const valid = () =>
+      !!opening &&
+      opening === documents.getState().opening(run.documentId) &&
+      navigation === editor.getState().navigation.current &&
+      stillHere(view) &&
+      live(state(), view)?.run === run;
+    try {
+      const record = await shell.getState().busy(async () => {
+        await awaitInput(valid);
+        if (!valid()) throw new Error("仿真实例已切换，请重新留存。");
+        const snapshot = await command<{ token: string; paint: PaintEvent }>({
+          op: "observationPrepare",
+          run,
+          circuit: frame.circuit,
+          instancePath: frame.instancePath,
+        });
+        if (!valid()) throw new Error("仿真实例已切换，请重新留存。");
+        return command<ObservationRecord>({
+          op: "observationCapture",
+          token: snapshot.token,
+          title: "",
+          imageData: draw?.(painted(null, snapshot.paint)),
+        });
+      });
+      if (valid()) patch({ lastCapture: record });
       return record;
     } catch (error) {
       onError(error);
@@ -517,9 +816,12 @@ export function createSimulationActions(stores: Stores) {
     value: number,
   ): Promise<boolean> => {
     if (!(value > 0) || !canRun(view)) return false;
+    const owner = state().run;
     if (
+      owner &&
       ofView(state(), view) &&
-      (await send({ kind: "configure", frequency: value })) === null
+      (await sendHere(view, { kind: "configure", frequency: value }, owner)) ===
+        null
     )
       return false;
     patch({ frequency: value });
@@ -535,45 +837,43 @@ export function createSimulationActions(stores: Stores) {
   const onEvent = (event: SimulationEvent) => {
     const current = state();
     if (event.kind === "run") {
-      const mine = starting !== null;
-      starting = null;
       const { run } = current;
-      if (
-        run &&
-        run.documentId === event.run.documentId &&
-        run.startedAt === event.run.startedAt
-      )
+      if (run && sameRun(run, event.run)) {
+        // Save As may change relative references and thus the revision,
+        // but preserves the instance, live inputs, trace and pending work.
+        if (
+          run.documentName !== event.run.documentName ||
+          run.documentPath !== event.run.documentPath ||
+          run.revision !== event.run.revision
+        ) {
+          if (adopting === run) adopting = event.run;
+          patch({ run: event.run });
+        }
         return;
+      }
+      const mine = starting?.scope === keyOf(event.run);
+      if (mine) starting = null;
+      acknowledged = 0;
       adopting = mine ? null : event.run;
-      patch({
-        run: event.run,
-        frame: null,
-        components: {},
-        paint: null,
-        trace: null,
-        page: null,
-        ended: null,
-        error: "",
-        pending: [],
-        pressed: null,
-      });
+      patch({ ...initialRun(), run: event.run });
       return;
     }
     if (event.kind === "ended") {
-      holding = null;
-      patch({
-        run: null,
-        frame: null,
-        components: {},
-        paint: null,
-        trace: null,
-        page: null,
-        ended: event.ended,
-        pending: [],
-        pressed: null,
-      });
-      if (editor.getState().instance.length)
-        editor.getState().showInstance(editor.getState().circuitName, []);
+      // A new subscription also receives the last ending when the host is
+      // idle. It can refer to a file closed and reopened with the same id.
+      const { run } = current;
+      const { ended } = event;
+      if (
+        !run ||
+        run.documentId !== ended.documentId ||
+        run.rootCircuit !== ended.rootCircuit ||
+        ended.at < run.startedAt
+      )
+        return;
+      // A held button can already be waiting for a replacement run.
+      // Its release stays paired to the ID of the actual press.
+      adopting = null;
+      patch({ ...initialRun(), ended });
       return;
     }
     if (!current.run) return;
@@ -595,13 +895,21 @@ export function createSimulationActions(stores: Stores) {
           ? traced(current.trace, event.trace)
           : current.trace,
       page: full ? (event.memory ?? null) : (event.memory ?? current.page),
-      pending: current.pending.filter(
-        (item) =>
-          item.sequence === undefined || item.sequence > event.commandSequence,
-      ),
+      pending: current.pending.length
+        ? current.pending.filter(
+            (item) =>
+              item.sequence === undefined ||
+              item.sequence > event.commandSequence,
+          )
+        : current.pending,
     });
   };
 
+  // At most one navigation is in flight. If a user goes back before
+  // that frame arrives, follow the newest view after the receipt, even
+  // though the old frame may still look like the desired destination.
+  type Moving = { run: RunInfo; view: View; sequence?: number };
+  let moving: Moving | null = null;
   /** Keeps the run on the instance the page shows: entering an instance,
    * going up, or showing the root circuit again moves the view, and the run
    * follows. A run the page did not start moves the page instead, once. */
@@ -609,6 +917,22 @@ export function createSimulationActions(stores: Stores) {
     const view = currentView(stores);
     const current = state();
     const { run, frame } = current;
+    if (moving && !sameRun(run, moving.run)) moving = null;
+    if (moving) {
+      if (
+        moving.sequence === undefined ||
+        !frame ||
+        frame.commandSequence < moving.sequence
+      )
+        return;
+      const target = moving.view;
+      moving = null;
+      patch({ navigating: false });
+      if (sameView(view, target) && !live(state(), view)) {
+        toast("实例未能切换，请返回上层后重试。");
+        return;
+      }
+    }
     if (!run || !frame || !view.doc || !view.circuit) return;
     const adopt = adopting === run;
     adopting = null;
@@ -617,20 +941,72 @@ export function createSimulationActions(stores: Stores) {
     if (
       adopt &&
       (view.circuit.name !== frame.circuit ||
-        view.instance.join("/") !== frame.instancePath.join("/"))
+        view.root !== run.rootCircuit ||
+        !samePath(view.instance, frame.instancePath))
     ) {
-      editor.getState().showInstance(frame.circuit, frame.instancePath);
+      const path = resolvePath(view.doc, run.rootCircuit, frame.instancePath);
+      if (
+        path.circuitName === frame.circuit &&
+        path.ancestors.length === frame.instancePath.length
+      )
+        editor.getState().showPath(path);
       return;
     }
-    if (live(current, view) || !ofView(current, view)) return;
+    if (live(state(), view) || !ofView(state(), view)) return;
     release();
-    void request({ op: "simulationNavigate", instancePath: view.instance });
+    const target: Moving = { run, view };
+    moving = target;
+    patch({ navigating: true });
+    void request<{ commandSequence: number }>(
+      {
+        op: "simulationNavigate",
+        runId: run.runId,
+        instancePath: view.instance,
+      },
+      false,
+      () => sameRun(state().run, run) && stillHere(view),
+    ).then((result) => {
+      if (moving !== target) return;
+      if (!result) {
+        moving = null;
+        patch({ navigating: false });
+        if (!stillHere(view)) follow();
+        return;
+      }
+      target.sequence = result.commandSequence;
+      follow();
+    });
   };
 
   /** Starts the window's part of the run: the run follows the shown
    * instance, and a button held while the window loses focus is released.
    * Returns the stop. */
   const start = (): (() => void) => {
+    // Observe removal synchronously. A close followed immediately by a
+    // reopen can disappear entirely from a batched reaction.
+    const forgetClosed = documents.subscribe(({ docs, active }, previous) => {
+      if (active !== previous.active && state().observations)
+        patch({ observations: null });
+      if (docs === previous.docs) return;
+      const closed = (id: string) =>
+        previous.docs.some((d) => d.id === id) &&
+        !docs.some((d) => d.id === id);
+      const { run, ended, lastCapture, observations, memory } = state();
+      if (starting && closed(starting.documentId)) starting = null;
+      if (
+        (run && closed(run.documentId)) ||
+        (ended && closed(ended.documentId))
+      ) {
+        adopting = null;
+        holding = null;
+        patch(initialRun());
+      }
+      if (lastCapture && closed(lastCapture.documentId))
+        patch({ lastCapture: null });
+      if (observations && closed(observations.documentId))
+        patch({ observations: null });
+      if (memory && closed(memory.documentId)) closeMemory();
+    });
     const following = reaction(
       [simulation, documents, editor],
       () => {
@@ -641,18 +1017,57 @@ export function createSimulationActions(stores: Stores) {
           view.doc?.revision,
           view.circuit?.name,
           view.instance.join("/"),
+          view.root,
           run,
-          Boolean(frame),
+          frame?.circuit,
+          frame?.instancePath.join("/"),
+          frame?.commandSequence,
         ] as const;
       },
       follow,
+    );
+    // A hidden bank must never reopen in a different instance that shares
+    // its ids. A ROM write keeps its component and the page stays open.
+    const watchMemory = reaction(
+      [simulation, documents, editor],
+      () => {
+        const view = currentView(stores);
+        return [
+          state().memory,
+          view.scope,
+          view.root,
+          view.instance.join("/"),
+        ] as const;
+      },
+      ([memory]) => {
+        if (!memory) return;
+        const { doc, circuit, instance, root } = currentView(stores);
+        if (
+          !doc ||
+          !circuit ||
+          memory.documentId !== doc.id ||
+          memory.circuit !== circuit.name ||
+          memory.root !== root ||
+          !samePath(memory.instance, instance) ||
+          !circuit.components.some(
+            (c) =>
+              c.id === memory.id &&
+              c.name === memory.name &&
+              libraryDescriptor(doc, c.library) === "#Memory",
+          )
+        )
+          closeMemory();
+      },
     );
     const letGo = () => release();
     window.addEventListener("blur", letGo);
     document.addEventListener("pointerup", letGo);
     document.addEventListener("visibilitychange", letGo);
     return () => {
+      forgetClosed();
       following();
+      moving = null;
+      watchMemory();
       window.removeEventListener("blur", letGo);
       document.removeEventListener("pointerup", letGo);
       document.removeEventListener("visibilitychange", letGo);
@@ -662,11 +1077,13 @@ export function createSimulationActions(stores: Stores) {
 
   return {
     run,
+    retryNavigation: follow,
     stop,
     poke,
     press,
     release,
     setInput,
+    setInputs,
     watched,
     toggleWatch,
     clearWatches,
@@ -675,6 +1092,7 @@ export function createSimulationActions(stores: Stores) {
     readMemory,
     writeMemory,
     capture,
+    setRecorder,
     changeFrequency,
     openMemory,
     closeMemory,

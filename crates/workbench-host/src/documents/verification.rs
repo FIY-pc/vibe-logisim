@@ -2,8 +2,24 @@ use crate::{Host, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+pub use vibe_logisim_runtime::evaluation::{InputEvent, TraceWatch};
 use vibe_logisim_runtime::xml;
 use xmltree::{Element, XMLNode};
+
+/// Explicit selection for an isolated check. Existing callers and logic
+/// previews continue to use the compatibility verifier by default.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub enum CheckEngine {
+    Auto,
+    Compatibility,
+}
+
+struct Row {
+    outputs: Value,
+    oscillating: bool,
+    signals: Option<Value>,
+}
 
 /// One input assignment and the output pins it must produce.
 #[derive(Debug, Deserialize, Serialize, ts_rs::TS)]
@@ -11,20 +27,6 @@ pub struct TestVector {
     pub inputs: BTreeMap<String, u32>,
     #[serde(default)]
     pub expected: BTreeMap<String, u32>,
-}
-#[derive(Debug, Deserialize, Serialize, ts_rs::TS)]
-pub struct TraceWatch {
-    pub component: String,
-    pub port: u32,
-    /// Sample label; defaults to `component:port`.
-    #[serde(default)]
-    pub name: Option<String>,
-}
-#[derive(Debug, Deserialize, Serialize, ts_rs::TS)]
-pub struct InputEvent {
-    pub tick: u32,
-    pub input: String,
-    pub value: u32,
 }
 /// A button pressed or released at a tick.
 #[derive(Clone, Debug, Deserialize, Serialize, ts_rs::TS)]
@@ -35,6 +37,7 @@ pub struct ButtonEvent {
 }
 /// One trace run: initial inputs, stimulus per tick and the ports sampled.
 pub struct TracePlan {
+    pub engine: Option<CheckEngine>,
     pub ticks: u32,
     pub inputs: BTreeMap<String, u32>,
     pub watches: Vec<TraceWatch>,
@@ -44,7 +47,7 @@ pub struct TracePlan {
     /// ROM component id and the words loaded into it before the run.
     pub program: Option<(String, Vec<u32>)>,
 }
-fn input_nodes(inputs: &BTreeMap<String, u32>) -> Result<Vec<Element>> {
+fn check_inputs(inputs: &BTreeMap<String, u32>) -> Result<()> {
     if inputs.len() > 256
         || inputs
             .keys()
@@ -52,6 +55,10 @@ fn input_nodes(inputs: &BTreeMap<String, u32>) -> Result<Vec<Element>> {
     {
         return Err("输入必须使用有效引脚标签，最多 256 个".into());
     }
+    Ok(())
+}
+fn input_nodes(inputs: &BTreeMap<String, u32>) -> Result<Vec<Element>> {
+    check_inputs(inputs)?;
     Ok(inputs
         .iter()
         .map(|(name, value)| {
@@ -66,8 +73,9 @@ fn input_nodes(inputs: &BTreeMap<String, u32>) -> Result<Vec<Element>> {
 fn children(node: &Element) -> impl Iterator<Item = &Element> {
     node.children.iter().filter_map(XMLNode::as_element)
 }
-fn outputs(row: &Element) -> BTreeMap<String, Value> {
+fn outputs(row: &Element, tag: &str) -> BTreeMap<String, Value> {
     children(row)
+        .filter(|node| node.name == tag)
         .map(|out| {
             let value = out
                 .attributes
@@ -80,12 +88,94 @@ fn outputs(row: &Element) -> BTreeMap<String, Value> {
         })
         .collect()
 }
+fn watch_nodes(
+    selected: &vibe_circuit_document::Circuit,
+    watches: &[TraceWatch],
+) -> Result<Vec<Element>> {
+    let mut nodes = Vec::new();
+    let mut seen = BTreeSet::new();
+    for watch in watches {
+        let key = watch.key();
+        if !seen.insert(key.clone()) || watch.port > 255 {
+            return Err("观察端口重复或无效".into());
+        }
+        let component = selected
+            .components
+            .iter()
+            .find(|c| c.id == watch.component)
+            .ok_or("观察元件已改变")?;
+        nodes.push(xml(
+            "watch",
+            &[
+                ("name", key),
+                ("factory", component.name.clone()),
+                ("x", component.location.x.to_string()),
+                ("y", component.location.y.to_string()),
+                ("port", watch.port.to_string()),
+            ],
+            vec![],
+        ));
+    }
+    Ok(nodes)
+}
 impl Host {
     pub(crate) async fn verify_vectors_document(
         &self,
         doc: &vibe_circuit_document::Document,
         circuit: &str,
         vectors: Vec<TestVector>,
+    ) -> Result<Value> {
+        self.verify_with_signals(doc, circuit, vectors, &[]).await
+    }
+    // For checking derived signals against the original inputs without adding
+    // temporary pins or changing the live simulation.
+    pub(crate) async fn verify_with_signals(
+        &self,
+        doc: &vibe_circuit_document::Document,
+        circuit: &str,
+        vectors: Vec<TestVector>,
+        watches: &[TraceWatch],
+    ) -> Result<Value> {
+        self.verify_batch(doc, circuit, vectors, watches, None)
+            .await
+    }
+
+    async fn accelerated_rows(
+        &self,
+        snapshot: &vibe_circuit_document::Revision,
+        circuit: &str,
+        vectors: &[TestVector],
+    ) -> std::result::Result<(Value, Vec<Row>), String> {
+        let evaluation = self
+            .native
+            .lock()
+            .await
+            .evaluation(snapshot, circuit)
+            .await?;
+        let inputs: Vec<_> = vectors.iter().map(|v| v.inputs.clone()).collect();
+        tokio::task::spawn_blocking(move || {
+            let rows = evaluation
+                .vectors(inputs.iter())?
+                .into_iter()
+                .map(|outputs| Row {
+                    outputs: json!(outputs),
+                    oscillating: false,
+                    signals: None,
+                })
+                .collect();
+            Ok((json!(evaluation.runtime), rows))
+        })
+        .await
+        .map_err(|_| "加速计算失败")?
+    }
+
+    pub(crate) async fn verify_batch(
+        &self,
+        doc: &vibe_circuit_document::Document,
+        circuit: &str,
+        vectors: Vec<TestVector>,
+        watches: &[TraceWatch],
+        engine: Option<CheckEngine>,
     ) -> Result<Value> {
         if vectors.is_empty() || vectors.len() > 1024 {
             return Err("请提供 1–1024 组测试向量".into());
@@ -98,6 +188,7 @@ impl Host {
             .map_err(|e| e.to_string())?
             .ok_or("找不到电路")?;
         for vector in &vectors {
+            check_inputs(&vector.inputs)?;
             if vector.expected.keys().any(|name| {
                 !selected.components.iter().any(|c| {
                     c.name == "Pin"
@@ -108,38 +199,139 @@ impl Host {
                 return Err("预期输出必须使用输出引脚的标签".into());
             }
         }
-        let rows = vectors
-            .iter()
-            .map(|v| input_nodes(&v.inputs).map(|inputs| xml("vector", &[], inputs)))
-            .collect::<Result<Vec<_>>>()?;
-        let result = self
-            .simulation
-            .verify(
-                &snapshot,
-                xml("simulate", &[("circuit", circuit.into())], rows),
-            )
-            .await
-            // The runtime's own text names what the check rejected; the generic
-            // code text would lose it.
-            .map_err(|error| error.detail().unwrap_or(&error.message).to_owned())?;
-        let returned: Vec<_> = children(&result).filter(|n| n.name == "vector").collect();
+        let attempt = if matches!(engine, Some(CheckEngine::Auto)) && watches.is_empty() {
+            Some(self.accelerated_rows(&snapshot, circuit, &vectors).await)
+        } else {
+            None
+        };
+        let (runtime, returned, used, fallback) = match attempt {
+            Some(Ok((runtime, rows))) => (runtime, rows, "rust", None),
+            other => {
+                let mut rows = vectors
+                    .iter()
+                    .map(|v| input_nodes(&v.inputs).map(|inputs| xml("vector", &[], inputs)))
+                    .collect::<Result<Vec<_>>>()?;
+                rows.extend(watch_nodes(&selected, watches)?);
+                let result = self
+                    .simulation
+                    .verify(
+                        &snapshot,
+                        xml("simulate", &[("circuit", circuit.into())], rows),
+                    )
+                    .await
+                    .map_err(|error| error.detail().unwrap_or(&error.message).to_owned())?;
+                let rows = children(&result)
+                    .filter(|n| n.name == "vector")
+                    .map(|row| Row {
+                        outputs: json!(outputs(row, "output")),
+                        oscillating: row
+                            .attributes
+                            .get("oscillating")
+                            .is_some_and(|v| v == "true"),
+                        signals: (!watches.is_empty()).then(|| json!(outputs(row, "signal"))),
+                    })
+                    .collect();
+                (
+                    json!(result.attributes),
+                    rows,
+                    "compatibility",
+                    other.and_then(|r| r.err()),
+                )
+            }
+        };
         if returned.len() != vectors.len() {
-            return Err("原生仿真返回了不完整的向量结果".into());
+            return Err("仿真返回了不完整的向量结果".into());
         }
         let mut passed = 0;
         let mut failed = 0;
         let mut unchecked = 0;
-        let rows: Vec<_> = returned.into_iter().zip(vectors).enumerate().map(|(index, (row, vector))| {
-            let actual = outputs(row);
-            let oscillating = row.attributes.get("oscillating").is_some_and(|v| v == "true");
-            let matched = vector.expected.iter().all(|(key, value)| actual.get(key).is_some_and(|a| a["value"].as_u64() == Some(u64::from(*value))));
-            let status = if oscillating || !matched { failed += 1; "failed" } else if vector.expected.is_empty() { unchecked += 1; "unchecked" } else { passed += 1; "passed" };
-            json!({"index":index,"inputs":vector.inputs,"expected":vector.expected,"outputs":actual,"oscillating":oscillating,"status":status})
-        }).collect();
-        Ok(
-            json!({"documentId":id,"revision":revision,"circuit":circuit,"runtime":result.attributes,"isolated":true,"passed":passed,"failed":failed,"unchecked":unchecked,"rows":rows}),
-        )
+        let mut rows = Vec::with_capacity(vectors.len());
+        for (index, (row, vector)) in returned.into_iter().zip(vectors).enumerate() {
+            let matched = vector.expected.iter().all(|(key, value)| {
+                row.outputs
+                    .get(key)
+                    .is_some_and(|a| a["value"].as_u64() == Some(u64::from(*value)))
+            });
+            let status = if row.oscillating || !matched {
+                failed += 1;
+                "failed"
+            } else if vector.expected.is_empty() {
+                unchecked += 1;
+                "unchecked"
+            } else {
+                passed += 1;
+                "passed"
+            };
+            let mut record = json!({
+                "index":index, "inputs":vector.inputs, "expected":vector.expected,
+                "oscillating":row.oscillating, "status":status,
+            });
+            record["outputs"] = row.outputs;
+            if let Some(signals) = row.signals {
+                record["signals"] = signals;
+            }
+            rows.push(record);
+        }
+        let mut reply = json!({
+            "documentId":id, "revision":revision, "circuit":circuit, "runtime":runtime,
+            "isolated":true, "passed":passed, "failed":failed, "unchecked":unchecked,
+        });
+        reply["rows"] = Value::Array(rows);
+        if engine.is_some() {
+            reply["engine"] = json!(used);
+            if let Some(reason) = fallback {
+                reply["fallbackReason"] = json!(reason);
+            }
+        }
+        Ok(reply)
     }
+    async fn accelerated_trace(
+        &self,
+        snapshot: &vibe_circuit_document::Revision,
+        selected: &vibe_circuit_document::Circuit,
+        plan: &TracePlan,
+    ) -> std::result::Result<(Value, Vec<Value>), String> {
+        if plan.program.is_some() || plan.reset.is_some() || !plan.buttons.is_empty() {
+            return Err("按钮和程序刺激需要原版仿真".into());
+        }
+        for watch in &plan.watches {
+            let component = selected
+                .components
+                .iter()
+                .find(|c| c.id == watch.component)
+                .ok_or("观察元件已改变")?;
+            if selected.components.iter().any(|other| {
+                other.id != component.id
+                    && other.name == component.name
+                    && other.location == component.location
+            }) {
+                return Err("堆叠端口需要原版确认".into());
+            }
+        }
+        let evaluation = self
+            .native
+            .lock()
+            .await
+            .evaluation(snapshot, &selected.name)
+            .await?;
+        let (ticks, inputs, watches, events) = (
+            plan.ticks,
+            plan.inputs.clone(),
+            plan.watches.clone(),
+            plan.events.clone(),
+        );
+        tokio::task::spawn_blocking(move || {
+            let samples = evaluation
+                .trace(ticks, &inputs, &watches, &events)?
+                .into_iter()
+                .map(|sample| json!(sample))
+                .collect();
+            Ok((json!(evaluation.runtime), samples))
+        })
+        .await
+        .map_err(|_| "加速计算失败")?
+    }
+
     pub(crate) async fn trace_document(
         &self,
         doc: &vibe_circuit_document::Document,
@@ -149,13 +341,14 @@ impl Host {
         let id = &doc.id;
         let revision = doc.revision();
         let TracePlan {
+            engine,
             ticks,
-            inputs,
-            watches,
-            events,
-            buttons,
-            reset,
-            program,
+            ref inputs,
+            ref watches,
+            ref events,
+            ref buttons,
+            ref reset,
+            ref program,
         } = plan;
         let stimulus = events.len() + buttons.len() + program.as_ref().map_or(0, |p| p.1.len());
         if !(1..=10000).contains(&ticks)
@@ -170,35 +363,9 @@ impl Host {
             .circuit_view(circuit)
             .map_err(|e| e.to_string())?
             .ok_or("找不到电路")?;
-        let mut nodes = input_nodes(&inputs)?;
-        let mut seen = BTreeSet::new();
-        for watch in &watches {
-            let key = watch
-                .name
-                .clone()
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| format!("{}:{}", watch.component, watch.port));
-            if !seen.insert(key.clone()) || watch.port > 255 {
-                return Err("观察端口重复或无效".into());
-            }
-            let component = selected
-                .components
-                .iter()
-                .find(|c| c.id == watch.component)
-                .ok_or("观察元件已改变")?;
-            nodes.push(xml(
-                "watch",
-                &[
-                    ("name", key),
-                    ("factory", component.name.clone()),
-                    ("x", component.location.x.to_string()),
-                    ("y", component.location.y.to_string()),
-                    ("port", watch.port.to_string()),
-                ],
-                vec![],
-            ));
-        }
-        if let Some(id) = &reset {
+        let mut nodes = input_nodes(inputs)?;
+        nodes.extend(watch_nodes(&selected, watches)?);
+        if let Some(id) = reset {
             let button = selected
                 .components
                 .iter()
@@ -214,7 +381,7 @@ impl Host {
                 vec![],
             ));
         }
-        for event in &events {
+        for event in events {
             if event.tick > ticks || !inputs.contains_key(&event.input) {
                 return Err("输入事件超出 tick 范围或未在初始输入中声明".into());
             }
@@ -228,7 +395,7 @@ impl Host {
                 vec![],
             ));
         }
-        for button in &buttons {
+        for button in buttons {
             if button.tick > ticks {
                 return Err("按钮事件超出 tick 范围".into());
             }
@@ -252,7 +419,7 @@ impl Host {
                 vec![],
             ));
         }
-        if let Some((rom_id, words)) = &program {
+        if let Some((rom_id, words)) = program {
             if words.len() > 4096 {
                 return Err("程序刺激最多 4096 个字".into());
             }
@@ -276,25 +443,57 @@ impl Host {
                 .collect();
             nodes.push(rom_node);
         }
-        let result = self
-            .simulation
-            .verify(
-                &snapshot,
-                xml(
-                    "trace",
-                    &[("circuit", circuit.into()), ("ticks", ticks.to_string())],
-                    nodes,
-                ),
-            )
-            .await
-            // The runtime's own text names what the check rejected; the generic
-            // code text would lose it.
-            .map_err(|error| error.detail().unwrap_or(&error.message).to_owned())?;
-        let samples: Vec<_> = children(&result).filter(|r| r.name == "sample").map(|row| json!({"tick":row.attributes.get("tick").and_then(|s| s.parse::<u32>().ok()),"oscillating":row.attributes.get("oscillating").is_some_and(|v|v=="true"),"signals":outputs(row)})).collect();
+        let attempt = if matches!(engine, Some(CheckEngine::Auto)) {
+            Some(self.accelerated_trace(&snapshot, &selected, &plan).await)
+        } else {
+            None
+        };
+        let (runtime, samples, used, fallback) = match attempt {
+            Some(Ok((runtime, samples))) => (runtime, samples, "rust", None),
+            other => {
+                let result = self
+                    .simulation
+                    .verify(
+                        &snapshot,
+                        xml(
+                            "trace",
+                            &[("circuit", circuit.into()), ("ticks", ticks.to_string())],
+                            nodes,
+                        ),
+                    )
+                    .await
+                    // The runtime's own text names what the check rejected; the generic
+                    // code text would lose it.
+                    .map_err(|error| error.detail().unwrap_or(&error.message).to_owned())?;
+                let samples = children(&result)
+                    .filter(|r| r.name == "sample")
+                    .map(|row| json!({
+                        "tick": row.attributes.get("tick").and_then(|s| s.parse::<u32>().ok()),
+                        "oscillating": row.attributes.get("oscillating").is_some_and(|v| v == "true"),
+                        "signals": outputs(row, "signal"),
+                    }))
+                    .collect();
+                (
+                    json!(result.attributes),
+                    samples,
+                    "compatibility",
+                    other.and_then(|r| r.err()),
+                )
+            }
+        };
         let completed = samples.len() == ticks as usize + 1
             && !samples.iter().any(|r| r["oscillating"] == true);
-        Ok(
-            json!({"documentId":id,"revision":revision,"circuit":circuit,"runtime":result.attributes,"isolated":true,"completed":completed,"requestedTicks":ticks,"samples":samples}),
-        )
+        let mut result = json!({
+            "documentId":id, "revision":revision, "circuit":circuit,
+            "runtime":runtime, "isolated":true, "completed":completed, "requestedTicks":ticks,
+        });
+        result["samples"] = Value::Array(samples);
+        if engine.is_some() {
+            result["engine"] = json!(used);
+            if let Some(reason) = fallback {
+                result["fallbackReason"] = json!(reason);
+            }
+        }
+        Ok(result)
     }
 }

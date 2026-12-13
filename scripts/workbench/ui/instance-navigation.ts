@@ -1,0 +1,330 @@
+import assert from "node:assert/strict";
+import { createWorkbench } from "../../../apps/workbench/src/app/createWorkbench";
+import { currentView } from "../../../apps/workbench/src/app/view";
+import type { RunInfo } from "../../../apps/workbench/src/generated/RunInfo";
+import type {
+  Component,
+  Document,
+} from "../../../apps/workbench/src/shared/types";
+import {
+  live,
+  simulationStatus,
+} from "../../../apps/workbench/src/simulation/store";
+
+const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const block = () => {
+  let done!: () => void;
+  const waiting = new Promise<void>((resolve) => {
+    done = resolve;
+  });
+  return { done, waiting };
+};
+
+export async function verifyInstanceNavigation(doc: Document) {
+  const instance = (
+    id: string,
+    name: string,
+    library: string | null = null,
+  ): Component => ({
+    id,
+    name,
+    library,
+    attributes: {},
+    location: { x: 10, y: 10 },
+  });
+  const pin = instance("c10_10", "Pin", "0");
+  const sheet = (name: string, ...components: Component[]) => ({
+    name,
+    components,
+    wires: [],
+    attributes: {},
+  });
+  const file = (id: string) => ({
+    ...doc,
+    id,
+    revision: "one",
+    name: id + ".circ",
+    main: "root",
+    libraries: [{ descriptor: "#Wiring", id: "0" }],
+    circuits: [
+      sheet("root", pin, instance("left", "cell"), instance("right", "cell")),
+      sheet("cell", pin, instance("inner", "leaf")),
+      sheet("leaf", pin),
+    ],
+  });
+  const a = file("Alpha"),
+    b = file("Beta");
+  const { stores, actions } = createWorkbench();
+  const { navigation: nav, simulation: sim } = actions;
+  const { documents, editor, simulation, notices } = stores;
+  const shown = () => currentView(stores);
+  const active = (id: string) => documents.getState().setActive(id);
+  const owner = (d: Document, startedAt = 1): RunInfo => ({
+    runId: `${d.id}:${startedAt}`,
+    documentId: d.id,
+    documentName: d.name,
+    documentPath: d.path,
+    rootCircuit: d.main,
+    revision: d.revision,
+    startedAt,
+    runtime: "current",
+  });
+  const frame = (
+    circuit: string,
+    path: string[],
+    seq: number,
+    running = false,
+  ) =>
+    sim.onEvent({
+      kind: "frame",
+      full: true,
+      circuit,
+      instancePath: path,
+      commandSequence: seq,
+      clock: {
+        ticks: 1,
+        running,
+        automatic: true,
+        pending: false,
+        frequency: 2,
+        actualFrequency: 0,
+        oscillating: false,
+      },
+      components: {},
+      paint: { wires: {}, dots: {}, components: {}, ops: [], lists: [] },
+      timing: { captureMs: 1, encodeMs: 1 },
+    });
+  const original = (globalThis as any).__command;
+  const starts: string[] = [];
+  const requests: string[][] = [];
+  const inputs: string[] = [];
+  let sequence = 0;
+  const gate = block();
+  let fail = false;
+  let early = false;
+  documents.getState().setDocs([a, b]);
+  active(a.id);
+  const end = sim.start();
+  try {
+    (globalThis as any).__command = async (request: any) => {
+      switch (request.op) {
+        case "simulationStart": {
+          starts.push(request.documentId + ":" + request.circuit);
+          if (starts.length === 1) await gate.waiting;
+          const target = documents
+            .getState()
+            .docs.find((d) => d.id === request.documentId)!;
+          const run = owner(target, starts.length);
+          sim.onEvent({ kind: "run", run });
+          frame("root", [], 0, true);
+          return run;
+        }
+        case "simulationNavigate":
+          assert.equal(request.runId, simulation.getState().run?.runId);
+          requests.push(request.instancePath);
+          if (fail) throw new Error("navigate unavailable");
+          if (early) frame("root", [], sequence + 1);
+          return { commandSequence: ++sequence };
+        case "simulationCommand":
+          assert.equal(request.runId, simulation.getState().run?.runId);
+          inputs.push(request.command.kind);
+          return { commandSequence: ++sequence };
+        default:
+          return null;
+      }
+    };
+    nav.enterCircuit(shown(), "cell", "left");
+    nav.enterCircuit(shown(), "leaf", "inner");
+    assert.deepEqual(shown().instance, ["left", "inner"]);
+    assert.equal(shown().root, "root");
+    nav.focusObject(shown(), "leaf", pin.id);
+    assert.deepEqual(shown().instance, ["left", "inner"]);
+    active(b.id);
+    assert.equal(shown().circuit?.name, "root");
+    assert.equal(editor.getState().focusTarget, null);
+    active(a.id);
+    assert.deepEqual(shown().instance, ["left", "inner"]);
+    nav.leaveInstance(shown(), 0);
+    assert.equal(shown().circuit?.name, "root");
+
+    // A queued start and a second document use identical component ids.
+    const pending = sim.poke(shown(), pin, { x: 10, y: 10 });
+    await flush();
+    active(b.id);
+    await sim.poke(shown(), pin, { x: 10, y: 10 });
+    assert.match(notices.getState().notice, /正在启动/);
+    gate.done();
+    await pending;
+    await flush();
+    assert.deepEqual(starts, ["Alpha:root"]);
+    assert.deepEqual(inputs, []);
+    const foreign = simulationStatus(simulation.getState(), shown());
+    assert(
+      foreign.exists && !foreign.live && !foreign.current && !foreign.running,
+    );
+    await sim.run(shown(), "toggle-clock");
+    assert.match(notices.getState().decision?.message ?? "", /Alpha.*RAM/);
+    assert.equal(starts.length, 1);
+    notices.getState().setDecision(null);
+    nav.returnToSimulation(shown());
+    await flush();
+    assert(live(simulation.getState(), shown()));
+    // Go back before the child's frame. A stale root picture is not live.
+    nav.enterCircuit(shown(), "cell", "left");
+    await flush();
+    nav.leaveInstance(shown());
+    await flush();
+    assert.deepEqual(requests, [["left"]]);
+    assert.equal(live(simulation.getState(), shown()), null);
+    const click = sim.poke(shown(), pin, { x: 10, y: 10 });
+    await flush();
+    assert.deepEqual(inputs, []);
+    frame("cell", ["left"], 1);
+    await flush();
+    assert.deepEqual(requests, [["left"], []]);
+    assert.deepEqual(inputs, []);
+    frame("root", [], 2);
+    await click;
+    await flush();
+    assert.deepEqual(inputs, ["poke"]);
+    frame("root", [], 3);
+    await flush();
+    nav.enterCircuit(shown(), "cell", "right");
+    nav.enterCircuit(shown(), "leaf", "inner");
+    await flush();
+    assert.deepEqual(requests.at(-1), ["right", "inner"]);
+    frame("leaf", ["right", "inner"], 4);
+    await flush();
+    assert(live(simulation.getState(), shown()));
+
+    sim.onEvent({
+      kind: "ended",
+      ended: {
+        documentId: a.id,
+        rootCircuit: "root",
+        reasonCode: "revision-changed",
+        at: 10,
+      },
+    });
+    const next = { ...a, revision: "two" };
+    documents.getState().mergeDocument(next);
+    assert.deepEqual(shown().instance, ["right", "inner"]);
+    assert(simulationStatus(simulation.getState(), shown()).stale);
+    sequence = 0;
+    const restarted = sim.run(shown(), "start");
+    await flush();
+    assert.equal(starts.at(-1), "Alpha:root");
+    assert.deepEqual(requests.at(-1), ["right", "inner"]);
+    frame("leaf", ["right", "inner"], 1);
+    assert(await restarted);
+    assert(live(simulation.getState(), shown()));
+    fail = true;
+    nav.leaveInstance(shown(), 0);
+    await flush();
+    assert.equal(live(simulation.getState(), shown()), null);
+    assert.equal(simulation.getState().navigating, false);
+    assert.match(simulation.getState().error, /unavailable/);
+    fail = false;
+    early = true;
+    sim.retryNavigation();
+    await flush();
+    assert(live(simulation.getState(), shown()));
+    assert.equal(simulation.getState().error, "");
+    early = false;
+    nav.enterCircuit(shown(), "cell", "right");
+    nav.enterCircuit(shown(), "leaf", "inner");
+    await flush();
+    frame("leaf", ["right", "inner"], 3);
+    await flush();
+    assert(live(simulation.getState(), shown()));
+    active(b.id);
+    await sim.run(shown(), "start");
+    assert(notices.getState().decision);
+    await notices.getState().decision!.actions[0].run();
+    assert.equal(starts.at(-1), "Beta:root");
+    assert(live(simulation.getState(), shown()));
+    // Retargeting an existing id, including while in another file,
+    // must not silently enter the replacement.
+    documents.getState().mergeDocument({
+      ...a,
+      revision: "three",
+      circuits: [
+        a.circuits[0],
+        sheet("cell", instance("inner", "other")),
+        sheet("other"),
+        sheet("leaf"),
+      ],
+    });
+    active(a.id);
+    assert.equal(shown().circuit?.name, "cell");
+    assert.deepEqual(shown().instance, ["right"]);
+    assert.match(notices.getState().notice, /路径/);
+    documents.getState().setDocs([b]);
+    active(b.id);
+    documents.getState().update(a);
+    assert.equal(shown().circuit?.name, "root");
+    assert.deepEqual(shown().instance, []);
+    // A reusable file id cannot revive a previous run, an outstanding
+    // assignment or an older document read after a close/reopen.
+    const ended = {
+      kind: "ended" as const,
+      ended: {
+        documentId: b.id,
+        rootCircuit: "root",
+        reasonCode: "revision-changed" as const,
+        at: 11,
+      },
+    };
+    active(b.id);
+    sim.onEvent(ended);
+    assert(simulationStatus(simulation.getState(), shown()).stale);
+    active(a.id);
+    active(b.id);
+    assert(simulationStatus(simulation.getState(), shown()).stale);
+    const readGate = block();
+    const sent: string[] = [];
+    (globalThis as any).__command = async (request: any) => {
+      sent.push(request.op);
+      if (request.op === "read") {
+        await readGate.waiting;
+        return { ...b, revision: "old" };
+      }
+      return null;
+    };
+    documents.getState().reread(b.id);
+    const assignment = sim.setInputs(shown(), { [pin.id]: true });
+    const opening = documents.getState().opening(b.id);
+    documents.getState().setDocs([a]);
+    documents.getState().update(b);
+    assert.notEqual(documents.getState().opening(b.id), opening);
+    await assert.rejects(assignment, /文件或电路已变化/);
+    readGate.done();
+    await flush();
+    assert.deepEqual(sent, ["read"]);
+    assert.equal(shown().doc?.revision, b.revision);
+    assert.equal(simulation.getState().ended, null);
+    sim.onEvent(ended);
+    assert.equal(simulation.getState().ended, null);
+    sim.onEvent({ kind: "run", run: owner(b, 15) });
+    sim.onEvent(ended);
+    assert.equal(simulation.getState().run?.startedAt, 15);
+    frame("root", [], 0);
+    const switched = sim.setInputs(shown(), { [pin.id]: false });
+    active(a.id);
+    active(b.id);
+    await assert.rejects(switched, /文件或电路已变化/);
+    assert.deepEqual(sent, ["read"]);
+    documents.getState().setDocs([a]);
+    documents.getState().update(b);
+    sim.onEvent({ ...ended, ended: { ...ended.ended, at: 20 } });
+    assert.equal(simulation.getState().run, null);
+    assert.equal(simulation.getState().ended, null);
+  } finally {
+    gate.done();
+    end();
+    (globalThis as any).__command = original;
+  }
+  console.log(
+    "PASS: circuit paths outlast edits and file switches, delayed frames and starts cannot send input to another instance or document",
+  );
+}

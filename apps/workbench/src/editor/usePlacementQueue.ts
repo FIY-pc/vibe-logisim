@@ -1,30 +1,56 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useMemo } from "react";
 import type {
   CatalogTool,
   Circuit,
   Document,
   Edit,
   Point,
-  XmlNode,
 } from "../shared/types";
-import type { PlacementState } from "./usePlacement";
+import type { PlacementState, PlacementTemplate } from "./usePlacement";
 
 export interface PlacementPreview {
   key: number;
   name: string;
   point: Point;
-  template: XmlNode;
+  template: PlacementTemplate | null;
   /** The revision the placement made, once committed. */
   committed: string | null;
 }
 
-/**
- * Clicks while placing: each takes the template and attributes of its
- * moment and is committed in order, each from the revision the previous one
- * made. Until the document shows a placement, its ghost stays where it was
- * clicked; a failure drops the rest of the queue and says how many were not
- * placed.
- */
+interface WaitingPart {
+  kind: "waiting";
+  name: string;
+  location: Point;
+  resolve: (
+    revision: string,
+  ) => Promise<{ template: PlacementTemplate; edit: Edit }>;
+}
+
+const withinOrigin = (template: PlacementTemplate, point: Point) => {
+  const bounds = template.children.find((n) => n.tag === "bounds");
+  return (
+    !bounds ||
+    (point.x + Number(bounds.attributes.x) >= 0 &&
+      point.y + Number(bounds.attributes.y) >= 0)
+  );
+};
+const outside = "请把整个元件放在坐标原点的右下方";
+
+interface WirePreview {
+  key: number;
+  points: Point[];
+}
+
+export type PlaceDrawing = (
+  revision: string,
+  edit: Edit,
+  beforeApply: (revision: string) => void,
+  single?: boolean,
+) => Promise<{ revision: string }>;
+
+/** Commit placements and wire paths in order. The next drag can start at
+ * an unacknowledged loose end. A failed edit invalidates subsequent edits,
+ * which must never be applied to a different base or circuit. */
 export function usePlacementQueue({
   doc,
   circuit,
@@ -38,19 +64,39 @@ export function usePlacementQueue({
   circuit: Circuit;
   place: CatalogTool | null;
   placement: PlacementState;
-  onPlace: (revision: string, edit: Edit) => Promise<{ revision: string }>;
+  onPlace: PlaceDrawing;
   onCancelPlace: () => void;
   onError: (e: unknown) => void;
 }) {
-  const queue = useRef<{ key: number; revision: string; edit: Edit }[]>([]);
+  const queue = useRef<
+    {
+      key: number;
+      revision: string;
+      edit: Edit | WaitingPart;
+      single?: boolean;
+    }[]
+  >([]);
   const placing = useRef(false);
   const queueRevision = useRef<string | null>(null);
   const alive = useRef(true);
+  const shownRevision = useRef(doc.revision);
   const placeCommand = useRef(onPlace);
   placeCommand.current = onPlace;
   const sequence = useRef(0);
+  const ownRevision = useRef<string | null>(null);
+  const [wires, setWires] = useState<WirePreview[]>([]);
+  const pendingLines = useMemo(
+    () =>
+      wires.flatMap(({ points }) =>
+        points.slice(1).map((to, i) => ({ from: points[i], to })),
+      ),
+    [wires],
+  );
   const [previews, setPreviews] = useState<PlacementPreview[]>([]);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    shownRevision.current = doc.revision;
+  }, [doc.revision]);
+  useLayoutEffect(() => {
     alive.current = true;
     return () => {
       alive.current = false;
@@ -77,11 +123,34 @@ export function usePlacementQueue({
     try {
       while (alive.current && queue.current.length) {
         const item = queue.current[0];
+        const base = queueRevision.current || item.revision;
+        if (item.edit.kind === "waiting") {
+          const { template, edit } = await item.edit.resolve(base);
+          if (!alive.current || queue.current[0] !== item) return;
+          // A template response can arrive after an unrelated edit. Only
+          // accept it on the revision from which we requested the shape.
+          if ((ownRevision.current ?? shownRevision.current) !== base)
+            throw new Error("电路已更改，请重新放置元件");
+          if (!withinOrigin(template, item.edit.location))
+            throw new Error(outside);
+          item.edit = edit;
+          setPreviews((previous) =>
+            previous.map((p) => (p.key === item.key ? { ...p, template } : p)),
+          );
+        }
         const next = await placeCommand.current(
-          queueRevision.current || item.revision,
+          base,
           item.edit,
+          (revision) => {
+            ownRevision.current = revision;
+          },
+          item.single,
         );
         queueRevision.current = next.revision;
+        if (alive.current && item.edit.kind === "wire")
+          setWires((previous) =>
+            previous.filter(({ key }) => key !== item.key),
+          );
         if (alive.current)
           setPreviews((previous) =>
             previous.map((preview) =>
@@ -95,14 +164,22 @@ export function usePlacementQueue({
         if (queue.current[0] === item) queue.current.shift();
       }
     } catch (e) {
-      const remaining = queue.current.length;
+      const following = queue.current.slice(1);
+      const wires = following.filter(({ edit }) => edit.kind === "wire").length;
+      const parts = following.length - wires;
       queue.current = [];
       if (alive.current) {
         setPreviews((previous) =>
           previous.filter((preview) => preview.committed),
         );
+        setWires([]);
+        const message = e instanceof Error ? e.message : String(e);
         onError(
-          `${e instanceof Error ? e.message : String(e)}${remaining > 1 ? `；后续 ${remaining - 1} 个元件未放置` : ""}`,
+          [
+            message,
+            ...(parts ? [`后续 ${parts} 个元件未放置`] : []),
+            ...(wires ? [`后续 ${wires} 次连线未提交`] : []),
+          ].join(" · "),
         );
       }
     } finally {
@@ -110,9 +187,9 @@ export function usePlacementQueue({
       queueRevision.current = null;
     }
   };
-  const enqueue = (point: Point) => {
-    const template = placement.template;
-    if (!place || !template || placement.error) return;
+  const enqueue = (point: Point, drop = false) => {
+    const { template, readTemplate } = placement;
+    if (!place || (!template && !readTemplate)) return;
     if (
       circuit.components.some(
         (c) =>
@@ -122,7 +199,9 @@ export function usePlacementQueue({
       ) ||
       queue.current.some(
         (item) =>
-          item.edit.kind === "place" &&
+          (item.edit.kind === "place" ||
+            item.edit.kind === "placeBuiltin" ||
+            item.edit.kind === "waiting") &&
           item.edit.name === place.name &&
           item.edit.location.x === point.x &&
           item.edit.location.y === point.y,
@@ -131,35 +210,55 @@ export function usePlacementQueue({
       onError("此位置已有相同元件");
       return;
     }
-    const bounds = template.children.find((n) => n.tag === "bounds");
-    if (
-      bounds &&
-      (point.x + Number(bounds.attributes.x) < 0 ||
-        point.y + Number(bounds.attributes.y) < 0)
-    ) {
-      onError("请把整个元件放在坐标原点的右下方");
+    if (template && !withinOrigin(template, point)) {
+      onError(outside);
       return;
     }
     const key = ++sequence.current;
+    // React may not have rendered the answer to the previous pointer-up
+    // yet. Only our own acknowledged edit can advance the base in that gap.
     if (!placing.current && !queue.current.length)
-      queueRevision.current = doc.revision;
+      queueRevision.current = ownRevision.current ?? doc.revision;
+    const change = (shape: PlacementTemplate): Edit => ({
+      ...(shape.preview
+        ? { kind: "placeBuiltin" as const, library: shape.preview.library }
+        : { kind: "place" as const, library: place.library || null }),
+      name: place.name,
+      location: point,
+      attributes: { ...placement.attributes },
+    });
     queue.current.push({
       key,
       revision: doc.revision,
-      edit: {
-        kind: "place",
-        name: place.name,
-        library: place.library || null,
-        location: point,
-        attributes: { ...placement.attributes },
-      },
+      single: drop || !placement.repeat,
+      edit: template
+        ? change(template)
+        : {
+            kind: "waiting",
+            name: place.name,
+            location: point,
+            resolve: async (revision) => {
+              const shape = await readTemplate!(revision);
+              return { template: shape, edit: change(shape) };
+            },
+          },
     });
     setPreviews((previous) => [
       ...previous,
       { key, name: place.name, point, template, committed: null },
     ]);
-    if (!placement.repeat) onCancelPlace();
+    if (!drop && !placement.repeat) onCancelPlace();
     void drain();
   };
-  return { previews, enqueue };
+  const commitWire = (points: Point[]) => {
+    const key = ++sequence.current;
+    queue.current.push({
+      key,
+      revision: doc.revision,
+      edit: { kind: "wire", points },
+    });
+    setWires((previous) => [...previous, { key, points }]);
+    void drain();
+  };
+  return { previews, enqueue, pendingLines, commitWire, ownRevision };
 }

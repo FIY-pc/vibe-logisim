@@ -12,6 +12,129 @@ const attribute = (node: any, name: string) =>
     (entry: any) => entry.attributes.name === name,
   )?.attributes;
 
+/** Browsing optional tools cannot add a library, change the source or
+ * consume an undo step. Placing the first one must do both edits at once. */
+async function verifyBuiltinPlacement(
+  command: Command,
+  directory: string,
+  xml: string,
+  legacy: boolean,
+) {
+  let doc = await command({ op: "import", name: "optional.circ", xml });
+  const scope = () => ({
+    id: doc.id,
+    revision: doc.revision,
+    circuit: doc.main,
+  });
+  const source = async () => (await command({ op: "source", ...scope() })).xml;
+  const history = () => command({ op: "historyList", id: doc.id });
+  const catalog = () => command({ op: "catalog", ...scope() });
+  const current = await history();
+  const before = await source(),
+    start = scope();
+  const group = await command({
+    op: "builtinCatalog",
+    ...scope(),
+    library: "TTL",
+  });
+  const lib = group.attributes.id;
+  assert(
+    !doc.libraries.some(
+      (entry: any) => entry.id === lib || entry.descriptor === "#TTL",
+    ),
+  );
+  const chip = entries(group, "tool").find(
+    (t: any) => t.attributes.name === "7402",
+  );
+  assert(chip && !chip.attributes.disabled);
+  const ordinary = await catalog();
+  assert(!entries(ordinary, "group").some((g: any) => g.attributes.id === lib));
+  const preset = {
+    name: "7402",
+    library: "TTL",
+    attributes: { facing: "east" },
+  };
+  const { template, picture, paletteIdentity } = await command({
+    op: "builtinTemplate",
+    ...scope(),
+    ...preset,
+  });
+  assert.equal(entries(template, "comp")[0].attributes.lib, lib);
+  assert(picture.ops.length > 0);
+  assert.equal(picture.ports.length, 12);
+  assert.deepEqual(
+    picture.ports
+      .filter((port: any) => port.direction === "output")
+      .map((port: any) => [port.x, port.y])
+      .sort(),
+    (legacy
+      ? [
+          [50, 30],
+          [110, 30],
+          [130, -30],
+          [70, -30],
+        ]
+      : [
+          [10, 30],
+          [70, 30],
+          [90, -30],
+          [30, -30],
+        ]
+    ).sort(),
+  );
+  const change = {
+    kind: "placeBuiltin",
+    ...preset,
+    location: { x: 300, y: 200 },
+  };
+  const place = (edit: any) => command({ op: "edit", ...scope(), edit });
+  await assert.rejects(place({ ...change, location: { x: 0, y: 0 } }));
+  await assert.rejects(place({ ...change, name: "Pin" }));
+  await assert.rejects(place({ ...change, attributes: { facing: "invalid" } }));
+  await assert.rejects(place({ kind: "batch", edits: [change] }));
+  assert.equal(await source(), before);
+  assert.deepEqual(await history(), current);
+  doc = await place(change);
+  assert.equal(doc.paletteIdentity, paletteIdentity);
+  const after = await source();
+  assert.equal((after.match(/#TTL/g) ?? []).length, 1);
+  assert.equal(
+    doc.libraries.find((item: any) => item.descriptor === "#TTL").id,
+    lib,
+  );
+  assert.equal((await history()).entries.length, current.entries.length + 1);
+  await assert.rejects(place(change));
+  await assert.rejects(command({ op: "edit", ...start, edit: change }));
+  assert.equal(await source(), after);
+  doc = await place({ ...change, location: { x: 500, y: 200 } });
+  assert.equal(((await source()).match(/#TTL/g) ?? []).length, 1);
+  for (const expected of [after, before]) {
+    doc = await command({ op: "undo", ...scope() });
+    assert.equal(await source(), expected);
+  }
+  doc = await command({ op: "redo", ...scope() });
+  assert.equal(await source(), after);
+  const file = path.join(directory, legacy ? "legacy-ttl.circ" : "ttl.circ");
+  doc = await command({ op: "save", ...scope(), path: file });
+  await command({ op: "close", ...scope() });
+  doc = await command({ op: "open", path: file });
+  const placed = doc.circuits[0].components.find((c: any) => c.name === "7402");
+  assert.equal(placed.library, lib);
+  const drawing = await command({
+    op: "symbols",
+    ...scope(),
+    symbols: [
+      { library: lib, name: placed.name, attributes: placed.attributes },
+    ],
+  });
+  assert.deepEqual(drawing.symbols[0].ports, picture.ports);
+  assert.equal(await readFile(file, "utf8"), after);
+  await command({ op: "close", ...scope() });
+  console.log(
+    `Verified ${legacy ? "2.15" : "2.16"} TTL catalog, ghost, pinout, rejected placement, single-step declaration, repeat, undo/redo and saved symbol.`,
+  );
+}
+
 export async function verifyNativeComponents(command: Command) {
   const directory = await mkdtemp(
     path.join(tmpdir(), "vibe-native-components-"),
@@ -20,6 +143,12 @@ export async function verifyNativeComponents(command: Command) {
     const fresh = await command({ op: "new", name: "native-components.circ" });
     const freshSource = (await command({ op: "source", id: fresh.id })).xml;
     for (const version of ["2.7.1", "2.15.0.2"]) {
+      await verifyBuiltinPlacement(
+        command,
+        directory,
+        freshSource.replace('source="2.7.1"', `source="${version}"`),
+        version.startsWith("2.15."),
+      );
       let doc = await command({
         op: "import",
         name: `native-${version}.circ`,

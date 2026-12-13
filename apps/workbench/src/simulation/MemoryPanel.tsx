@@ -3,8 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, RefreshCw, X } from "lucide-react";
 import { tip } from "../shared/Tooltips";
 import type { MemoryPage } from "../generated/MemoryPage";
-import type { Document } from "../shared/types";
-import type { Component } from "../shared/types";
+import type { Document, Component } from "../shared/types";
 
 const hex = (value: number, bits = 1) =>
   value
@@ -36,7 +35,8 @@ export function MemoryPanel({
   start,
   readPage,
   writePage,
-  onDocument,
+  automatic,
+  runId,
   onClose,
 }: {
   doc: Document;
@@ -46,30 +46,46 @@ export function MemoryPanel({
   live: boolean;
   /** The run's page for this component, as frames deliver it. */
   page: MemoryPage | null;
-  /** "运行中" or "已暂停", for a run's page. */
+  /** The run clock, for a RAM page. */
   state: string;
   ticks: number | undefined;
   /** The document has no unsaved edits. */
   designSaved: boolean;
   start: () => Promise<boolean>;
   readPage: (offset: number) => Promise<MemoryPage | null>;
-  writePage: (write: MemoryWrite) => Promise<MemoryPage | null>;
-  onDocument: (doc: Document, expectedBaseRevision?: string) => void;
+  writePage: (write: MemoryWrite) => Promise<boolean>;
+  automatic: boolean;
+  runId?: number;
   onClose: () => void;
 }) {
-  const [rom, setRom] = useState<MemoryPage | null>(null),
+  const [rom, setRom] = useState<{ scope: string; page: MemoryPage } | null>(
+      null,
+    ),
     [offset, setOffset] = useState(0),
     [address, setAddress] = useState("0"),
     [pending, setPending] = useState(false),
     [error, setError] = useState("");
   const epoch = useRef(0);
+  const grid = useRef<HTMLDivElement>(null);
   // The words the page last showed, to mark the ones a frame changed.
   const previous = useRef(new Map<number, number>());
   const ram = component.name === "RAM";
-  const scope = `${doc.id}:${doc.revision}:${circuit}:${component.id}:${ram ? "ram" : "rom"}`;
+  const scope = JSON.stringify([
+    doc.id,
+    doc.revision,
+    circuit,
+    component.id,
+    ram ? runId : "rom",
+  ]);
   // A run's page is live: frames replace it while the panel shows the same
   // page. A ROM's page is read on request and kept here.
-  const shown = ram ? (page?.offset === offset ? page : null) : rom;
+  const shown = ram
+    ? live && page?.offset === offset
+      ? page
+      : null
+    : rom?.scope === scope
+      ? rom.page
+      : null;
   // A word a frame changed since the page was last drawn is highlighted, as
   // in the released version; the map is updated once this render is drawn.
   const changed = new Set<number>();
@@ -97,46 +113,58 @@ export function MemoryPanel({
     const requested = epoch.current;
     const result = await readPage(at);
     if (requested !== epoch.current) return;
-    if (!result) throw new Error("未能读取存储器内容，请检查运行状态。");
-    if (!ram) setRom(result);
+    if (
+      !result ||
+      result.offset !== at ||
+      result.componentId !== component.id ||
+      result.storage !== (ram ? "runtime" : "design")
+    )
+      throw new Error("未能读取该地址，请检查地址范围和仿真状态。");
+    if (!ram) setRom({ page: result, scope });
     setOffset(at);
     setAddress(hex(at));
+    if (at !== offset && grid.current) grid.current.scrollTop = 0;
   };
   const runAction = async (action: () => Promise<unknown>) => {
+    const requested = epoch.current;
     setPending(true);
     setError("");
     try {
       await action();
       return true;
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (requested === epoch.current)
+        setError(e instanceof Error ? e.message : String(e));
       return false;
     } finally {
-      setPending(false);
+      if (requested === epoch.current) setPending(false);
     }
   };
   useEffect(() => {
     epoch.current++;
     setRom(null);
-    setOffset(0);
-    setAddress("0");
-    if (ram ? live : true) void runAction(() => read(0));
+    setError("");
+    setPending(false);
+    if (!ram || live) void runAction(() => read(offset));
     return () => {
       epoch.current++;
     };
   }, [scope, ram && live]);
-  const write = (word: number, value: string) =>
+  const write = (at: number, word: number, value: string) =>
     runAction(async () => {
-      if (!shown) return;
+      if (!shown || shown.words[at - shown.offset] !== word)
+        throw new Error(`地址 ${hex(at)} 的内容已变化，请刷新后再编辑。`);
       if (
         !/^[\da-f]+$/i.test(value) ||
         BigInt("0x" + value) >= 1n << BigInt(shown.dataBits)
       )
-        throw new Error(`请输入 ${shown.dataBits} 位以内的十六进制数据`);
+        throw new Error(
+          `地址 ${hex(at, shown.addressBits)} 只能写入 ${hex(0, shown.dataBits)} 到 ${hex(2 ** shown.dataBits - 1, shown.dataBits)} 之间的十六进制数`,
+        );
       if (BigInt("0x" + value) === BigInt(word)) return;
       const written = await writePage({
         offset,
-        address: shown.offset + shown.words.indexOf(word),
+        address: at,
         expected: hex(word, shown.dataBits),
         value: value.toUpperCase(),
       });
@@ -146,20 +174,25 @@ export function MemoryPanel({
       } else if (!written) throw new Error("ROM 写入未成功，工程未改变。");
     });
   const stateLine = !ram
-    ? designSaved
-      ? "工程已保存"
-      : "工程未保存"
+    ? !designSaved
+      ? "未保存"
+      : automatic
+        ? "自动保存"
+        : "手动保存"
     : live
       ? `${state} · ${ticks ?? "—"} tick`
-      : "运行已结束 · 内容已失效";
+      : "尚未运行";
   return (
     <section className="memory-panel" aria-label="存储器内容">
       <header>
-        <strong>
+        <strong
+          data-tip={`${circuit} › ${component.attributes.label || component.name}`}
+        >
           {circuit} › {component.attributes.label || component.name}
         </strong>
         <span className="muted">
-          {ram ? "RAM · 运行内容" : "ROM · 工程内容"}
+          {component.attributes.label && `${component.name} · `}
+          {ram ? "仅本次仿真" : "写入工程"}
         </span>
         <span className="muted memory-state">{stateLine}</span>
         <IconButton
@@ -200,14 +233,16 @@ export function MemoryPanel({
                   ? parseInt(address.trim().replace(/^0x/i, ""), 16)
                   : NaN;
                 void runAction(() =>
-                  Number.isSafeInteger(at) && at >= 0
+                  Number.isSafeInteger(at) &&
+                  at >= 0 &&
+                  at < (shown?.length ?? 2 ** 32)
                     ? read(at)
                     : Promise.reject(new Error("地址超出存储器范围")),
                 );
               }}
             >
               <label>
-                地址{" "}
+                地址 (HEX){" "}
                 <TextField.Root
                   aria-label="跳转到字地址（十六进制）"
                   value={address}
@@ -250,8 +285,22 @@ export function MemoryPanel({
             {pending && (
               <span className="spinner" aria-label="正在读取存储器" />
             )}
+            <span className="memory-hint">
+              {ram
+                ? "Enter 写入仿真"
+                : automatic
+                  ? "Enter 写入文件"
+                  : "Enter 修改工程"}{" "}
+              · Esc 取消
+            </span>
           </div>
-          <div className="memory-grid">
+          <div
+            className="memory-grid"
+            ref={grid}
+            data-wide={
+              !!shown && (shown.dataBits > 16 || shown.addressBits > 16)
+            }
+          >
             {shown?.words.map((word, index) => (
               <MemoryWord
                 key={`${scope}:${shown.offset + index}`}
@@ -292,7 +341,7 @@ function MemoryWord({
   /** A frame changed the word since the page was drawn. */
   changed: boolean;
   disabled: boolean;
-  write: (word: number, value: string) => Promise<boolean>;
+  write: (at: number, word: number, value: string) => Promise<boolean>;
 }) {
   const original = useRef(value);
   const current = hex(value, bits);
@@ -307,9 +356,13 @@ function MemoryWord({
       <TextField.Root
         aria-label={`地址 ${hex(address, addressBits)}`}
         value={draft}
-        disabled={disabled}
+        readOnly={disabled}
+        onClick={(e) => {
+          if (!editing) e.currentTarget.select();
+        }}
         spellCheck={false}
-        onFocus={() => {
+        onFocus={(event) => {
+          event.currentTarget.select();
           original.current = value;
           setEditing(true);
         }}
@@ -319,15 +372,18 @@ function MemoryWord({
           setDraft(current);
         }}
         onKeyDown={(e) => {
+          if (disabled || e.nativeEvent.isComposing) return;
           if (e.key === "Escape") e.currentTarget.blur();
           if (e.key === "Enter") {
             e.preventDefault();
             const input = e.currentTarget;
-            void write(original.current, draft.replace(/^0x/i, "")).then(
-              (saved) => {
-                if (saved) input.blur();
-              },
-            );
+            void write(
+              address,
+              original.current,
+              draft.replace(/^0x/i, ""),
+            ).then((saved) => {
+              if (saved) input.blur();
+            });
           }
         }}
       />

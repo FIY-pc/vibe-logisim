@@ -12,9 +12,6 @@
   border-bottom: 1px solid var(--border);
   font-size: var(--font-size-1);
 }
-.document-history > nav > :last-child {
-  margin-left: auto;
-}
 .document-history-list {
   flex: 1;
   min-height: 0;
@@ -50,4 +47,22 @@
 .history-entry time {
   font-size: var(--font-size-1);
   color: var(--muted);
+}
+
+.document-history > nav strong {
+  flex: 1;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+  font-weight: 500;
+  color: var(--muted);
+}
+.history-entry-title {
+  overflow-wrap: anywhere;
+}
+.history-entry-title .current {
+  background: var(--accent-3);
+  color: var(--accent-11);
+  border-color: transparent;
 }

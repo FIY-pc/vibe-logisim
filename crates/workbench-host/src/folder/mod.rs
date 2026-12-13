@@ -72,12 +72,7 @@ impl Host {
             .resolve(to, false)
             .map_err(|error| error.to_string())?;
         let mut workspace = self.workspace.lock().await;
-        if workspace.documents.values().any(|document| {
-            document
-                .path
-                .as_ref()
-                .is_some_and(|path| path.starts_with(&target))
-        }) {
+        if workspace.has_open_at_or_below(&target) {
             return Err("目标路径已有打开的文档，请先关闭该文档".into());
         }
         let history = Recording::start(&self.state, folder);
@@ -118,6 +113,7 @@ impl Host {
                     )
                     .into());
                 }
+                document.check_close()?;
                 closed.push(document.id.clone());
             }
         }
@@ -131,7 +127,7 @@ impl Host {
             .map_err(|error| format!("无法移入回收站：{error}"))?;
         for id in &closed {
             workspace
-                .close(id, false)
+                .close(id, true)
                 .map_err(|error| error.to_string())?;
         }
         references.changed(relative, None)?;
@@ -265,6 +261,13 @@ impl Host {
             .as_ref()
             .filter(|f| f.id == folder_id)
             .ok_or("工程文件夹已改变，请重新操作")?;
+        let workspace = self.workspace.lock().await;
+        let target = folder.resolve(path, false).map_err(|e| e.to_string())?;
+        if workspace.at_path(&target).is_some()
+            || (!directory && workspace.has_open_at_or_below(&target))
+        {
+            return Err("目标路径已有打开的文档，请先另存副本或选择其他名称".into());
+        }
         if !checkpoint {
             let result = folder.create(path, directory).map_err(|e| e.to_string())?;
             return Ok(json!({"path":result,"historyWarning":null}));
@@ -439,11 +442,8 @@ impl Host {
                     return Err(format!("“{}”在确认后发生改变，请重新导入", item.name).into());
                 }
                 ensure_clean(&workspace, std::slice::from_ref(&target))?;
-                if workspace
-                    .documents
-                    .values()
-                    .any(|doc| doc.path.as_ref() == Some(&target))
-                {
+                if let Some(doc) = workspace.at_path(&target) {
+                    doc.check_close()?;
                     Document::from_bytes(
                         item.name.clone(),
                         None,
@@ -472,6 +472,7 @@ impl Host {
                 let mut n = 2;
                 while fs::symlink_metadata(&target).is_ok()
                     || reserved.contains(&target_key(&target))
+                    || workspace.has_open_at_or_below(&target)
                 {
                     target = destination.join(format!("{stem} ({n}){extension}"));
                     n += 1;
@@ -544,14 +545,16 @@ impl Host {
             Err(error) => Ok(json!({"change":null,"historyWarning":error.to_string()})),
         }
     }
-    pub(crate) async fn file_history(&self, folder_id: &str) -> Result<Value> {
+    pub(crate) async fn file_history(&self, folder_id: &str, recorded_only: bool) -> Result<Value> {
         let guard = self.folder.lock().await;
         let folder = guard
             .as_ref()
             .filter(|f| f.id == folder_id)
             .ok_or("工程文件夹已改变，请重新操作")?;
         let mut history = History::open(&self.state, folder)?;
-        history.checkpoint(folder, "文件改动", None)?;
+        if !recorded_only {
+            history.checkpoint(folder, "文件改动", None)?;
+        }
         Ok(history.list())
     }
     pub(crate) async fn file_history_detail(
@@ -583,51 +586,75 @@ impl Host {
             .collect::<Vec<_>>();
         let mut workspace = self.workspace.lock().await;
         let mut references = References::open(&self.state, folder)?;
+        let mut warnings = Vec::new();
         // Moving preserves drafts and document identity. Content restoration must not.
         if let Some((from, to)) = &change.movement {
             let target = folder.resolve(from, false).map_err(|e| e.to_string())?;
-            if workspace
-                .documents
-                .values()
-                .any(|doc| doc.path.as_ref().is_some_and(|p| p.starts_with(&target)))
-            {
+            if workspace.has_open_at_or_below(&target) {
                 return Err("目标路径已有打开的文档，请先关闭该文档".into());
             }
             let (source, target) = folder.rename(to, from).map_err(|e| e.to_string())?;
             workspace.relocate(&source, &target);
-            references.changed(to, Some(from))?;
-            history.checkpoint(
-                folder,
-                &format!("撤销：{}", change.title),
-                Some((to.clone(), from.clone())),
-            )?;
+            if let Err(error) = references.changed(to, Some(from)) {
+                warnings.push(error.to_string());
+            }
         } else {
             ensure_clean(&workspace, &paths)?;
-            for doc in workspace.documents.values() {
-                if let Some(path) = &doc.path
-                    && let Ok(relative) = path.strip_prefix(&folder.path)
-                    && let Some(value) = change
-                        .before
-                        .get(&relative.to_string_lossy().replace('\\', "/"))
-                    && !value.directory
-                {
-                    Document::from_bytes(String::new(), None, history.bytes(value)?, true)
-                        .map_err(|e| e.to_string())?;
-                }
-            }
-            let result = history.restore(folder, &change);
-            if result.is_ok() {
-                for path in History::paths(&change) {
-                    let before = change.before.get(&path);
-                    if before.is_some_and(|v| v.directory) {
-                        continue;
+            let mut removed = Vec::new();
+            for relative in History::paths(&change) {
+                let Some(doc) = workspace.at_path(&folder.path.join(&relative)) else {
+                    continue;
+                };
+                match change.before.get(&relative) {
+                    // The user may be undoing an external deletion that
+                    // restores exactly the bytes still open in this tab.
+                    Some(value) if !value.directory => {
+                        if doc.saved_revision() != Some(value.digest.as_str()) {
+                            doc.check_close()?;
+                        }
+                        Document::from_bytes(String::new(), None, history.bytes(value)?, true)
+                            .map_err(|e| e.to_string())?;
                     }
-                    references.restore(folder, &path, before.and_then(|v| v.binding.as_deref()))?;
+                    _ => {
+                        doc.check_close()?;
+                        removed.push(doc.id.clone());
+                    }
                 }
             }
-            history.checkpoint(folder, &format!("撤销：{}", change.title), None)?;
-            self.persist(&mut workspace).await;
-            result.map_err(|e| format!("撤销未能全部完成，请刷新文件改动：{e}"))?;
+            if let Err(error) = history.restore(folder, &change) {
+                // A failed write may have encountered a concurrent edit.
+                // Keep the original action available for a guarded retry.
+                let _ = history.checkpoint(folder, "文件改动", None);
+                return Err(error);
+            }
+            // Only these files were explicitly removed by this action.
+            for id in &removed {
+                workspace.close(id, true)?;
+            }
+            if !removed.is_empty() {
+                self.emit_workspace(&workspace);
+            }
+            for path in History::paths(&change) {
+                let before = change.before.get(&path);
+                if before.is_some_and(|v| v.directory) {
+                    continue;
+                }
+                if let Err(error) =
+                    references.restore(folder, &path, before.and_then(|v| v.binding.as_deref()))
+                {
+                    warnings.push(error.to_string());
+                    break;
+                }
+            }
+        }
+        // Once the disk change succeeded, a bookkeeping error must not
+        // invite a second application of that change.
+        if let Err(error) = history.finish_undo(folder, &change) {
+            warnings.push(error.to_string());
+        }
+        self.persist(&mut workspace).await;
+        if !warnings.is_empty() {
+            return Ok(json!({"restored":true,"historyWarning":warnings.join("，")}));
         }
         Ok(json!({"restored":true}))
     }

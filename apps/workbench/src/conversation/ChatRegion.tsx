@@ -17,7 +17,12 @@ export function ChatRegion() {
   const { doc, circuit } = view;
   const selection = useSelection();
   const folder = useFiles((state) => state.folder);
-  const quotation = useConversation((state) => state.quotation);
+  const quotation = useConversation(
+    (state) =>
+      state.quotations.find(
+        (item) => item.documentId === doc?.id && item.folderId === folder?.id,
+      ) ?? null,
+  );
   const referenceDrop = useConversation((state) => state.referenceDrop);
   const visible = useShell(
     (state) => state.right === "chat" && showRight(state),
@@ -50,11 +55,7 @@ export function ChatRegion() {
       onFollowReference={(href, message) =>
         followConversationReference(href, message.context)
       }
-      onQuoted={(id) =>
-        stores.conversation
-          .getState()
-          .setQuotation((current) => (current?.id === id ? null : current))
-      }
+      onQuoted={stores.conversation.getState().takeQuotation}
     />
   );
 }

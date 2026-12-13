@@ -1,7 +1,7 @@
 import { IconButton } from "../design/ui";
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
-import { useNotices } from "../app/hooks";
+import { useNotices, useView } from "../app/hooks";
 
 const NOTICE_TIME = 6000;
 
@@ -10,16 +10,24 @@ const NOTICE_TIME = 6000;
 export function Notice() {
   const notice = useNotices((state) => state.notice);
   const setNotice = useNotices((state) => state.setNotice);
+  const about = useNotices((state) => state.noticeScope);
+  const { scope } = useView();
+  const outdated = about !== null && about !== scope;
   const [held, setHeld] = useState(false);
   useEffect(() => {
-    if (!notice || held) return;
+    if (!notice || outdated) {
+      setHeld(false);
+      if (notice) setNotice((current) => (current === notice ? "" : current));
+      return;
+    }
+    if (held) return;
     const timer = setTimeout(
       () => setNotice((current) => (current === notice ? "" : current)),
       NOTICE_TIME,
     );
     return () => clearTimeout(timer);
-  }, [notice, held, setNotice]);
-  if (!notice) return null;
+  }, [notice, held, setNotice, outdated]);
+  if (!notice || outdated) return null;
   return (
     <div
       className="capture-notice"

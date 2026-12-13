@@ -160,9 +160,11 @@ jobs:
         run: |
           npm run package:desktop
           npm run test:product
-      - name: Launch Linux portable desktop and verify restart recovery
+      - name: Launch Linux portable and Debian packages and verify restart recovery
         if: runner.os == 'Linux'
-        run: xvfb-run -a npm run test:desktop
+        run: |
+          xvfb-run -a npm run test:desktop
+          xvfb-run -a npm run test:desktop -- --deb
       - name: Launch Windows portable desktop and verify restart recovery
         if: runner.os == 'Windows'
         run: npm run test:desktop

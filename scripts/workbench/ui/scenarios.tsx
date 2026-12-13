@@ -1,13 +1,21 @@
+import { verifySimulationOrder } from "./simulation-order";
+import { verifyExternal } from "./external";
 import { verifyWelcome } from "./welcome";
 import { verifyUpdates } from "./updates";
 import { verifyDocumentWorkspace } from "./document-workspace";
 import { verifyFilePreview } from "./file-preview";
+import { verifyInstanceNavigation } from "./instance-navigation";
+import { verifyMemory } from "./memory";
 import { verifyPinPresets } from "./pin-presets";
 import { verifySearchControls } from "./search-controls";
 import { verifyMenusUI } from "./menus";
 import { verifySourceEditor } from "./source-editor";
 import { verifyEditorRequestLifetimes } from "./editor-request-lifetimes";
+import { verifyLogicDialog } from "./logic";
 import { verifyDocumentLoadError } from "./document-load-error";
+import { verifyCanvasTiming } from "./canvas-timing";
+import { verifyCanvasPaths } from "./canvas-paths";
+import { createSettingsStore } from "../../../apps/workbench/src/shared/settings";
 import { verifyStraightWires } from "./straight-wires";
 import { verifyClassroomUI } from "./classroom";
 import { verifyAISettings } from "./ai-settings";
@@ -45,7 +53,13 @@ let observedFocus: any = null;
 let templateHandler: ((request: any) => any) | null = null;
 import { usePlacement } from "../../../apps/workbench/src/editor/usePlacement";
 import { PlacementInspector } from "../../../apps/workbench/src/editor/PlacementInspector";
-import { clickMenuItem, openMenu, pickOption, Workbench } from "./workbench";
+import {
+  clickMenuItem,
+  menuItem,
+  openMenu,
+  pickOption,
+  Workbench,
+} from "./workbench";
 const noPlacement = {
   tool: null,
   template: null,
@@ -82,6 +96,7 @@ const doc = (id: string) => ({
   dirty: false,
   canUndo: false,
   canRedo: false,
+  libraries: [],
   circuits:
     id === "B"
       ? [circuit("B-main"), circuit("ancestor")]
@@ -114,6 +129,7 @@ const state = () => ({
 };
 (globalThis as any).__command = async (request: any) => {
   if (request.op === "folderRecent") return [];
+  if (request.op === "setAutoSave") return request.mode;
   calls.push(request);
   if (request.op === "agent") {
     if (request.method === "bind") runtimeDoc = request.args.documentId;
@@ -219,12 +235,12 @@ const input = async (value: string) => {
   });
 };
 const errors: any[] = [];
-const chat = (d: any, visible = true, opened = true) => (
+const chat = (d: any, visible = true, opened = true, folderOnly = false) => (
   <Workbench>
     <Chat
       visible={visible}
-      doc={d}
-      circuit={d.main}
+      doc={folderOnly ? null : d}
+      circuit={folderOnly ? null : d.main}
       folder={
         opened ? { id: d.id, path: `/fixture/${d.id}`, name: d.id } : null
       }
@@ -335,29 +351,109 @@ assert.equal(
   document.querySelector<HTMLTextAreaElement>("textarea")!.value,
   "B own draft",
 );
+const folderBinds = () =>
+  calls.filter(
+    (request) => request.method === "bind" && !request.args.documentId,
+  ).length;
+const beforeFolder = folderBinds();
+await render(chat(doc("B"), true, true, true));
+assert.equal(folderBinds(), beforeFolder + 1);
+await input("folder-only draft");
+await render(chat(doc("B"), false, false, true));
+await render(chat(doc("B"), false, true, true));
+assert.equal(
+  folderBinds(),
+  beforeFolder + 1,
+  "Reopening a project does not wake a hidden chat",
+);
+await render(chat(doc("B"), true, true, true));
+assert.equal(
+  folderBinds(),
+  beforeFolder + 2,
+  "The same project is bound again on its next visit",
+);
+assert.equal(
+  document.querySelector<HTMLTextAreaElement>("textarea")!.value,
+  "folder-only draft",
+);
 await act(async () => root.unmount());
 root = createRoot(document.getElementById("root")!);
 subscribers.clear();
 runtimeDoc = "A";
+const agentCalls = () => calls.filter((call) => call.op === "agent");
+const beforeManual = agentCalls().length;
 await render(<App />);
-await click(
-  [...document.querySelectorAll(".panel-tabs button")].find(
-    (n) => n.textContent === "连接",
-  )!,
+assert.equal(
+  document
+    .querySelector('[aria-label="AI 助手"]')
+    ?.getAttribute("aria-expanded"),
+  "false",
 );
+await click(document.querySelector('.titlebar [aria-label="改动"]'));
+
+assert(
+  document.querySelector('[aria-label="改动面板"] [aria-label="收起工作栏"]'),
+);
+assert.equal(document.querySelector(".panel-tabs"), null);
+await openMenu("电路", document.querySelector(".titlebar")!);
+await clickMenuItem("查看连接");
+assert(document.querySelector('[aria-label="信号追踪面板"] .trace-heading'));
 await act(async () =>
   hostChange(change({ ...doc("A"), revision: "r2", dirty: true }, "r1")),
 );
 assert.ok(document.querySelector(".file-title .dirty-dot"));
 assert.ok(document.querySelector('.editor-toolbar [aria-label="撤销"]'));
 assert.equal(document.querySelector('[aria-label="整理布局"]'), null);
-await click(
-  [...document.querySelectorAll(".panel-tabs button")].find(
-    (n) => n.textContent === "对话",
-  )!,
+assert.equal(
+  agentCalls().length,
+  beforeManual,
+  "Manual work and changes never bind chat",
+);
+assert.equal(document.querySelector('[aria-label="消息"]'), null);
+const binding = defer();
+const initialTransport = (globalThis as any).__command;
+(globalThis as any).__command = async (request: any) => {
+  if (request.method === "bind") await binding.promise;
+  return initialTransport(request);
+};
+await act(async () =>
+  document.body.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      bubbles: true,
+      ctrlKey: true,
+      shiftKey: true,
+      key: "o",
+    }),
+  ),
+);
+await settle();
+await act(async () => emit({ topic: "resync", data: null }));
+await act(async () => binding.resolve());
+await settle();
+(globalThis as any).__command = initialTransport;
+const firstOpen = agentCalls().slice(beforeManual);
+assert.equal(firstOpen.filter((call) => call.method === "bind").length, 1);
+assert.equal(
+  firstOpen.filter(
+    (call) => call.method === "conversations" && call.args?.action === "new",
+  ).length,
+  1,
+);
+await input("working draft");
+await click(document.querySelector('[aria-label="收起工作栏"]'));
+await click(document.querySelector('[aria-label="AI 助手"]'));
+assert.equal(
+  document.querySelector<HTMLTextAreaElement>('[aria-label="消息"]')?.value,
+  "working draft",
+);
+assert.equal(
+  agentCalls()
+    .slice(beforeManual)
+    .filter((call) => call.method === "bind").length,
+  1,
 );
 console.log(
-  "PASS: App connection tab keeps agent document event subscription alive",
+  "PASS: manual mode keeps host events without agent startup, first shortcut starts one conversation and collapsing preserves drafts",
 );
 const saveTransport = (globalThis as any).__command;
 (globalThis as any).__command = async (request: any) =>
@@ -428,7 +524,47 @@ const latestMutationDocument = {
   }
   return saveTransport(request);
 };
-await openMenu("更多");
+// Layout preferences live in Settings. The resource strip only changes pages.
+assert.equal(document.querySelector(".rail-heading .ui-icon-button"), null);
+for (const enabled of [false, true]) {
+  await openMenu("设置与帮助");
+  const split = "在左栏下方固定电路列表";
+  assert.equal(menuItem(split).getAttribute("aria-checked"), String(enabled));
+  await clickMenuItem(split);
+  assert.equal(
+    document.querySelectorAll(".resource-tabs button").length,
+    enabled ? 3 : 2,
+  );
+  if (!enabled)
+    assert.match(
+      document.querySelector(".rail-navigation")!.textContent!,
+      /main/,
+    );
+}
+for (const [from, to] of [
+  ["仅项目文件夹", "所有已有文件"],
+  ["所有已有文件", "关闭"],
+  ["关闭", "仅项目文件夹"],
+]) {
+  await openMenu("设置与帮助");
+  await clickMenuItem("自动保存");
+  assert.equal(menuItem(from).getAttribute("aria-checked"), "true");
+  await clickMenuItem(to);
+  assert.equal(
+    document.querySelector(".file-title .file-mode")?.textContent,
+    to === "所有已有文件" ? "自动保存" : "手动保存",
+  );
+}
+for (const enabled of [true, false]) {
+  await openMenu("设置与帮助");
+  assert.equal(
+    menuItem("加速画布绘制").getAttribute("aria-checked"),
+    String(enabled),
+  );
+  await clickMenuItem("加速画布绘制");
+  assert.equal(createSettingsStore().getState().accelerateCanvas, !enabled);
+}
+await openMenu("文件");
 await clickMenuItem("保存");
 await act(async () => hostChange(change(latestMutationDocument, "r2")));
 await act(async () => {
@@ -482,6 +618,11 @@ const appKey = async (key: string, extra: KeyboardEventInit = {}) =>
     ),
   );
 await appKey("g");
+const grid = document.querySelector(".canvas-grid pattern")!;
+assert(
+  Number(grid.querySelector("circle")!.getAttribute("cx")) > 0,
+  "the dot must not be clipped to the upper left corner",
+);
 assert.equal(
   document.querySelector(".canvas svg > rect")!.getAttribute("fill"),
   "url(#grid)",
@@ -491,17 +632,62 @@ assert.equal(
   document.querySelector(".canvas svg > rect")!.getAttribute("fill"),
   "transparent",
 );
+const wide = window.innerWidth;
+Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
 await appKey("/");
+await act(async () => window.dispatchEvent(new Event("resize")));
+assert.notEqual(
+  document.querySelector<HTMLElement>(".workspace-rail")?.style.display,
+  "none",
+);
 assert.ok(
   document.activeElement ===
     document.querySelector('input[aria-label="查找电路"]'),
   `focus is on ${document.activeElement?.outerHTML.slice(0, 120)}`,
 );
-await click(
-  [...document.querySelectorAll(".circuit-list button")].find(
-    (n) => n.textContent === "ancestor",
-  )!,
+const pageSearch = document.querySelector<HTMLInputElement>(
+  'input[aria-label="查找电路"]',
+)!;
+const filterPages = async (text: string) =>
+  act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!.set!.call(pageSearch, text);
+    pageSearch.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+await filterPages("missing circuit");
+assert.match(
+  document.querySelector(".circuit-list")!.textContent!,
+  /找不到匹配的电路/,
 );
+await filterPages("ANCEST");
+const goToPage = (isComposing: boolean) =>
+  act(async () =>
+    pageSearch.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        isComposing,
+      }),
+    ),
+  );
+await goToPage(true);
+assert.notEqual(
+  document.querySelector(".breadcrumbs strong")!.textContent,
+  "ancestor",
+);
+await goToPage(false);
+assert.equal(pageSearch.value, "");
+assert.equal(
+  document.querySelector<HTMLElement>(".workspace-rail")?.style.display,
+  "none",
+);
+Object.defineProperty(window, "innerWidth", {
+  configurable: true,
+  value: wide,
+});
+await act(async () => window.dispatchEvent(new Event("resize")));
 assert.equal(
   document.querySelector(".breadcrumbs strong")!.textContent,
   "ancestor",
@@ -512,12 +698,12 @@ await click(document.querySelector('.find-dialog [aria-label="关闭"]'));
 console.log(
   "PASS: editor keyboard dispatch toggles grid and opens actionable circuit/component search",
 );
-await openMenu("更多");
+await openMenu("设置与帮助");
 await clickMenuItem("帮助与反馈");
 await clickMenuItem("立即检查更新");
 assert.match(document.querySelector(".capture-notice")!.textContent!, /开发版/);
 assert.equal(document.querySelector(".error-bar")?.textContent ?? null, null);
-await openMenu("更多");
+await openMenu("设置与帮助");
 await clickMenuItem("帮助与反馈");
 await clickMenuItem("反馈问题…");
 assert.ok(document.querySelector('[role="dialog"][aria-label="反馈问题"]'));
@@ -591,7 +777,7 @@ const auditSnapshot = () => ({
 };
 const startupSnapshot = auditSnapshot();
 await render(<App />);
-await openMenu("更多");
+await openMenu("文件");
 await clickMenuItem("新建电路");
 assert.match(document.querySelector(".file-title")!.textContent!, /C.circ/);
 auditStatusGate = null;
@@ -689,6 +875,7 @@ const cd = {
   ...doc("A"),
   circuits: [{ ...circuit("main"), components: [component] }],
 };
+let picked: string[] = [];
 const canvas = (d: any, ids: string[] = [], duplicateRequest = 0) => (
   <Canvas
     doc={d}
@@ -696,10 +883,15 @@ const canvas = (d: any, ids: string[] = [], duplicateRequest = 0) => (
     tool="select"
     selection={ids}
     duplicateRequest={duplicateRequest}
-    setSelection={() => {}}
+    setSelection={(ids) => {
+      picked = ids;
+    }}
     place={null}
     placement={noPlacement}
-    onPlace={async () => d}
+    onPlace={async (_revision, edit) => {
+      edits.push(edit);
+      return d;
+    }}
     onCancelPlace={() => {}}
     edit={async (e: any) => {
       edits.push(e);
@@ -719,7 +911,7 @@ const canvas = (d: any, ids: string[] = [], duplicateRequest = 0) => (
 );
 await render(canvas(cd));
 // Points at circuit (x, 100) through the view the canvas shows (600px wide).
-const pointer = async (type: string, x: number) => {
+const pointer = async (type: string, x: number, shiftKey = false) => {
   const [vx, vy, vw] = document
     .querySelector(".canvas svg[viewBox]")!
     .getAttribute("viewBox")!
@@ -731,6 +923,7 @@ const pointer = async (type: string, x: number) => {
       new MouseEvent(type, {
         bubbles: true,
         button: 0,
+        shiftKey,
         clientX: (x - vx) * scale,
         clientY: (100 - vy) * scale,
       }),
@@ -752,7 +945,122 @@ console.log(
   "PASS: revision change cancels in-flight canvas drag instead of editing new revision",
 );
 
+// Exercise a real port from the drawing, independently of component names.
+const portBounds = { x: -20, y: -10, width: 20, height: 20 };
+const portDoc = { ...cd, id: "terminals", paletteIdentity: "pins" };
+(globalThis as any).__command = async (request: any) =>
+  request.op === "symbols"
+    ? {
+        symbols: [
+          {
+            bounds: portBounds,
+            ink: portBounds,
+            ops: [],
+            ports: [{ x: 0, y: 0, width: 1, index: 0, direction: "output" }],
+          },
+        ],
+        widthErrors: [],
+      }
+    : originalHost(request);
+await render(canvas(portDoc));
+await pointer("pointermove", 100);
+assert.ok(document.querySelector(".port-target"));
+await pointer("pointerdown", 100);
+await pointer("pointerup", 100);
+assert.deepEqual(picked, ["c0"]);
+assert.equal(edits.length, 0);
+await pointer("pointerdown", 100);
+await pointer("pointermove", 130);
+await pointer("pointerup", 210);
+assert.deepEqual(edits.pop(), {
+  kind: "wire",
+  points: [
+    { x: 100, y: 100 },
+    { x: 210, y: 100 },
+  ],
+});
+const movingCanvas = document.querySelector<HTMLElement>(".canvas")!;
+const beforeBounds = movingCanvas.getBoundingClientRect;
+const initialBounds = beforeBounds.call(movingCanvas);
+await pointer("pointerdown", 90);
+movingCanvas.getBoundingClientRect = () => ({
+  ...initialBounds,
+  top: initialBounds.top + 32,
+  left: initialBounds.left + 24,
+});
+await pointer("pointerup", 90);
+assert.deepEqual(
+  edits,
+  [],
+  "Revealing a context row during selection must never move the part",
+);
+movingCanvas.getBoundingClientRect = beforeBounds;
+await pointer("pointerdown", 90);
+movingCanvas.getBoundingClientRect = () => ({
+  ...initialBounds,
+  top: initialBounds.top + 32,
+  left: initialBounds.left + 24,
+});
+await pointer("pointermove", 110);
+await pointer("pointerup", 120);
+movingCanvas.getBoundingClientRect = beforeBounds;
+assert.deepEqual(edits.pop(), {
+  kind: "move",
+  ids: ["c0"],
+  delta: { x: 30, y: 0 },
+});
+await pointer("pointerdown", 100, true);
+await pointer("pointerup", 130, true);
+assert.equal(edits.pop().detach, true);
+await pointer("pointerdown", 100);
+await pointer("pointermove", 140);
+await pointer("pointercancel", 140);
+await pointer("pointerup", 150);
+await pointer("pointerdown", 100);
+await render(canvas({ ...portDoc, revision: "new" }));
+await pointer("pointerup", 150);
+assert.deepEqual(edits, []);
+(globalThis as any).__command = originalHost;
+console.log(
+  "PASS: terminal drag wires, click selects, body and Shift drag move at release, cancel and revision guard prevent stray edits",
+);
+// A batched trackpad gesture zooms in over one point and out over another.
+// The scale returns to the starting value while the view moves by half the
+// distance between the two anchors, measured in the starting coordinates.
+const canvasBox = () =>
+  document
+    .querySelector(".canvas-grid")!
+    .getAttribute("viewBox")!
+    .split(" ")
+    .map(Number);
+const [leftBefore, topBefore, widthBefore] = canvasBox();
+const doubleStep = Math.log(2) / 0.002;
+await act(async () => {
+  for (const [clientX, clientY, deltaY] of [
+    [120, 60, -doubleStep],
+    [420, 300, doubleStep],
+  ]) {
+    document.querySelector(".canvas")!.dispatchEvent(
+      new window.WheelEvent("wheel", {
+        bubbles: true,
+        clientX,
+        clientY,
+        deltaY,
+      }),
+    );
+  }
+});
+const [leftAfter, topAfter, widthAfter] = canvasBox();
+assert.ok(
+  Math.abs(widthAfter - widthBefore) < 1e-7,
+  "Batched wheel inputs lost a scale change",
+);
+assert.ok(Math.abs(leftAfter - leftBefore + (150 * widthBefore) / 600) < 1e-7);
+assert.ok(Math.abs(topAfter - topBefore + (120 * widthBefore) / 600) < 1e-7);
+assert.equal(edits.length, 0);
 await verifyPinPresets(cd as any);
+await verifyMemory(cd as any);
+await verifyInstanceNavigation(cd as any);
 
 // Native template requests and placement commits must carry the same facing.
 let rotationReady = false;
@@ -1606,12 +1914,16 @@ await verifyMenusUI();
 await verifyDialogFoundation();
 await verifyDialogControls();
 await verifyRestoredInteractions();
+verifyCanvasPaths();
+await verifyCanvasTiming();
 await verifyStraightWires();
 await verifyFilesUI();
 await verifyFileClipboard();
 await verifyCloseFolder();
 await verifyWelcome();
 await verifyUpdates();
+await verifyExternal();
+await verifySimulationOrder();
 await verifyDocumentWorkspace();
 await verifyFilePreview();
 await verifyReferencesUI();
@@ -1626,6 +1938,7 @@ await verifyAISettings();
 await verifySearchControls();
 await verifySourceEditor();
 await verifyEditorRequestLifetimes();
+await verifyLogicDialog();
 await verifyDocumentLoadError();
 await verifyClassroomUI();
 console.log("All focused UI lifecycle checks passed");

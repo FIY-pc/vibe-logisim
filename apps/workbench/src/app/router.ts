@@ -1,6 +1,7 @@
 import type { SimulationEvent } from "../generated/SimulationEvent";
 import { subscribeEvents } from "../shared/events";
 import type { Actions, Stores } from "./createWorkbench";
+import { readingOnly } from "../workspace/filesStore";
 import { reaction } from "./reaction";
 
 /** Applies host events: simulation frames, resynchronization after a
@@ -36,9 +37,7 @@ export function routeEvents(
     if (event.topic === "change") documents.getState().applyChange(event.data);
     // An open document's file changed, could not be loaded, or is gone.
     if (event.topic === "source")
-      documents
-        .getState()
-        .setSourceStatus(event.data.id, event.data.status);
+      documents.getState().setSourceStatus(event.data.id, event.data.status);
     // Documents were opened or closed outside this window's commands.
     if (event.topic === "workspace")
       void documents
@@ -51,17 +50,32 @@ export function routeEvents(
   });
 }
 
-/** Shows the conversation tab whenever no document is open. Returns the stop. */
-export function showChatWithoutDocument({ documents, shell }: Stores) {
+/** Closing the last circuit must never open chat on behalf of the user. */
+export function resetReview({ documents, shell, files, conversation }: Stores) {
   const activeId = () => {
     const { docs, active } = documents.getState();
     return docs.find((d) => d.id === active)?.id;
   };
   return reaction(
-    [documents],
-    () => [activeId()],
-    ([id]) => {
-      if (!id) shell.getState().setRight("chat");
+    [documents, files],
+    () =>
+      [
+        activeId(),
+        files.getState().folder?.id,
+        readingOnly(files.getState()),
+        ...documents.getState().docs.map((doc) => doc.id),
+      ] as const,
+    ([id, folder, reading, ...ids]) => {
+      if (conversation.getState().quotations.length)
+        conversation.getState().pruneQuotations(folder, ids);
+      if (id && !reading) return;
+      const { right, visible, drawer } = shell.getState();
+      if ((!folder && !id) || right !== "chat")
+        shell.setState({
+          right: "chat",
+          visible: { ...visible, review: false },
+          drawer: drawer === "review" ? null : drawer,
+        });
     },
   );
 }

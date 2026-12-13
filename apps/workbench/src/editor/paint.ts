@@ -8,7 +8,12 @@
  * lands on the same pixels as Logisim's own (docs/rendering.md).
  */
 import type { Bounds, Circuit, Component, Point } from "../shared/types";
-import { fallbackBounds, wireBounds, type View } from "./geometry";
+import {
+  fallbackBounds,
+  straightJoin,
+  wireBounds,
+  type View,
+} from "./geometry";
 import type { Op, SymbolEntry, SymbolPicture } from "./symbols";
 
 interface Style {
@@ -49,8 +54,13 @@ export interface Program {
   /** The points whose connection decides the steps marked with them ("U"). */
   conditions: Point[];
   clips: boolean;
-  /** Its strokes in device space, by sub-pixel origin, for one scale. */
-  strokes: { k: number; byOrigin: Map<string, Path2D[]> };
+  /** Its strokes in device space, by snapped outline, for one scale. */
+  strokes: {
+    k: number;
+    accelerated?: boolean;
+    axes?: { x: number[]; y: number[] };
+    byOrigin: Map<number | string, Path2D[]>;
+  };
 }
 
 const caps: CanvasLineCap[] = ["butt", "round", "square"];
@@ -529,6 +539,8 @@ export interface Scene {
   bounds: Map<string, Bounds>;
   /** Every drawn component's ends, in circuit coordinates. */
   ports: Point[];
+  /** Component terminals and loose ends that start a drag in Select. */
+  wireStarts: Set<string>;
 }
 
 function sortedInsert(map: Map<number, number[]>, key: number, value: number) {
@@ -548,19 +560,30 @@ function firstAbove(values: number[], bound: number) {
 }
 
 /**
- * The static picture of a circuit. Junctions and connection-dependent
- * appearance follow Logisim after its wire repair splits wires at every point
- * something ends on: a point counts each wire end there, each wire passing
- * through twice, and each component end.
+ * For a static picture, follow WireRepair's order: merge straight runs,
+ * then split wires at remaining ends and ports. Each passing wire counts
+ * twice at a split. Keep the document's original segments for editing.
  */
 export function buildScene(
   circuit: Circuit,
   resolve: (component: Component) => SymbolEntry | null | undefined,
   widthErrors: Set<string>,
+  pendingLines: Pick<SceneWire, "from" | "to">[] = [],
 ): Scene {
+  // While routing, show the same junctions and loose ends as the accepted
+  // picture will, without giving provisional lines ids or selectable bounds.
+  const segments = pendingLines.length
+    ? [...circuit.wires, ...pendingLines]
+    : circuit.wires;
   const points = new Map<
     string,
-    { ends: number; ports: number; through: number }
+    {
+      ends: number;
+      ports: number;
+      through: number;
+      other?: Point;
+      straight?: boolean;
+    }
   >();
   const at = (x: number, y: number) => {
     const key = `${x},${y}`;
@@ -568,9 +591,15 @@ export function buildScene(
     if (!found) points.set(key, (found = { ends: 0, ports: 0, through: 0 }));
     return found;
   };
-  for (const w of circuit.wires) {
-    at(w.from.x, w.from.y).ends++;
-    at(w.to.x, w.to.y).ends++;
+  const addEnd = (point: Point, other: Point) => {
+    const p = at(point.x, point.y);
+    if (p.other) p.straight = straightJoin(p.other, point, other);
+    else p.other = other;
+    p.ends++;
+  };
+  for (const w of segments) {
+    addEnd(w.from, w.to);
+    addEnd(w.to, w.from);
   }
   const drawn: { component: Component; picture: SymbolPicture }[] = [];
   const broken: Scene["broken"] = [];
@@ -601,7 +630,10 @@ export function buildScene(
   for (const w of circuit.wires) bounds.set(w.id, wireBounds(w));
   const rows = new Map<number, number[]>(),
     columns = new Map<number, number[]>();
-  for (const key of points.keys()) {
+  for (const [key, p] of points) {
+    // One split run crossing an intact wire leaves no split point here.
+    // A port or another end prevents the merge and preserves the junction.
+    if (p.ends === 2 && !p.ports && p.straight) continue;
     const comma = key.indexOf(",");
     const x = Number(key.slice(0, comma)),
       y = Number(key.slice(comma + 1));
@@ -610,7 +642,7 @@ export function buildScene(
   }
   for (const values of rows.values()) values.sort((a, b) => a - b);
   for (const values of columns.values()) values.sort((a, b) => a - b);
-  for (const w of circuit.wires) {
+  for (const w of segments) {
     const horizontal = w.from.y === w.to.y;
     if (!horizontal && w.from.x !== w.to.x) continue;
     const line = horizontal ? w.from.y : w.from.x;
@@ -629,7 +661,9 @@ export function buildScene(
         .through++;
   }
   const dots: Scene["dots"] = [];
-  for (const [key, p] of points)
+  const wireStarts = new Set<string>();
+  for (const [key, p] of points) {
+    if (p.ports || (p.ends === 1 && !p.through)) wireStarts.add(key);
     if ((p.ends || p.through) && p.ends + 2 * p.through + p.ports > 2) {
       const comma = key.indexOf(",");
       dots.push({
@@ -638,6 +672,7 @@ export function buildScene(
         error: widthErrors.has(key),
       });
     }
+  }
   const parts = drawn.map(({ component: c, picture }): Part => {
     const compiled = program(picture);
     const when = compiled.conditions.map(({ x, y }) => {
@@ -667,7 +702,7 @@ export function buildScene(
     to: w.to,
     error: widthErrors.has(`${w.from.x},${w.from.y}`),
   }));
-  return { wires, dots, parts, broken, bounds, ports };
+  return { wires, dots, parts, broken, bounds, ports, wireStarts };
 }
 
 /** The canvas state already set, so a frame sets each property only when it changes. */
@@ -724,21 +759,72 @@ function strokeWith(
   }
 }
 
-/** A program's strokes in device space for scale `k` and an origin `fx, fy` past a whole pixel. */
-function strokePaths(compiled: Program, k: number, fx: number, fy: number) {
-  const cache = compiled.strokes;
-  if (cache.k !== k) {
-    cache.k = k;
-    cache.byOrigin.clear();
+/** Translation within a pixel only matters where an endpoint crosses
+ * a pixel boundary. For one axis each floor is monotone in the offset,
+ * so equal sums mean every endpoint snapped to the same pixel. Quadratic
+ * controls move with the mean of the endpoints, cubic ones with their end.
+ * Fills, text, images and clips still use the full, unsnapped transform. */
+function strokeAxes(steps: Step[], k: number) {
+  const x = new Set<number>();
+  const y = new Set<number>();
+  for (const step of steps) {
+    if (step.kind !== "stroke") continue;
+    const s = step.segments;
+    if (s[0] !== M) return;
+    for (let i = 0; i < s.length;) {
+      const code = s[i++];
+      if (code === Z) continue;
+      if (code === Q) i += 2;
+      if (code === C) i += 4;
+      if (code !== M && code !== L && code !== Q && code !== C) return;
+      const px = s[i++] * k,
+        py = s[i++] * k;
+      // Far outside useful device coordinates or invalid: avoid relying
+      // on unit-precision additions at this scale.
+      if (!(Math.abs(px) < 2 ** 31 && Math.abs(py) < 2 ** 31)) return;
+      x.add(px);
+      y.add(py);
+      // Keep complex, one-off outlines on the exact-origin path.
+      if (x.size + y.size > 64) return;
+    }
   }
-  const key = `${fx} ${fy}`;
+  return { x: [...x], y: [...y] };
+}
+
+function snapped(points: number[], offset: number) {
+  let sum = 0;
+  if (offset === 0) return 0;
+  for (const p of points) sum += Math.floor(p + offset) - Math.floor(p);
+  return sum;
+}
+
+/** A program's strokes in device space for scale `k` and an origin `fx, fy` past a whole pixel. */
+function strokePaths(
+  compiled: Program,
+  k: number,
+  fx: number,
+  fy: number,
+  accelerated: boolean,
+) {
+  const cache = compiled.strokes;
+  if (cache.k !== k || cache.accelerated !== accelerated) {
+    cache.k = k;
+    cache.accelerated = accelerated;
+    cache.byOrigin.clear();
+    cache.axes = accelerated ? strokeAxes(compiled.steps, k) : undefined;
+  }
+  // A fractional origin advances at most 64 coordinates per axis.
+  // Leave room for rounding at integer boundaries.
+  const key = cache.axes
+    ? 256 * snapped(cache.axes.x, fx) + snapped(cache.axes.y, fy)
+    : `${fx} ${fy}`;
   let paths = cache.byOrigin.get(key);
   if (!paths) {
     paths = [];
     for (const step of compiled.steps)
       if (step.kind === "stroke")
         paths.push(deviceOutline(step.segments, k, fx, fy));
-    cache.byOrigin.set(key, paths);
+    if (cache.byOrigin.size < 256) cache.byOrigin.set(key, paths);
   }
   return paths;
 }
@@ -753,6 +839,7 @@ function replay(
   x: number,
   y: number,
   alpha: number,
+  accelerated: boolean,
 ) {
   const bx = Math.floor(x),
     by = Math.floor(y);
@@ -769,7 +856,7 @@ function replay(
     const style = step.style;
     switch (step.kind) {
       case "stroke":
-        strokes ??= strokePaths(compiled, k, x - bx, y - by);
+        strokes ??= strokePaths(compiled, k, x - bx, y - by, accelerated);
         if (space !== 2) ctx.setTransform(1, 0, 0, 1, bx, by);
         space = 2;
         strokeWith(ctx, pen, style, style.alpha * alpha, k);
@@ -825,6 +912,7 @@ function replay(
 }
 
 export interface Frame {
+  accelerateCanvas?: boolean;
   view: View;
   /** The canvas size in CSS pixels. */
   width: number;
@@ -856,24 +944,47 @@ export interface Live {
   components: Map<string, Op[]>;
 }
 
-/** Whether the segment `[x1, y1, x2, y2]` lies on wire `w`: the runtime
- * splits and joins the document's wires as Logisim's wire repair does. */
-function lies(
-  w: SceneWire,
-  [x1, y1, x2, y2]: readonly [number, number, number, number, ...unknown[]],
+/** During a drag a native run may span several hidden document pieces,
+ * or a single hidden piece may span several native wires. Clip by interval
+ * on the same line, leaving any still visible stretches in their live color. */
+export function clipLiveWires(
+  removed: Pick<SceneWire, "from" | "to">[],
+  draw: (x1: number, y1: number, x2: number, y2: number, color: string) => void,
 ) {
-  const { from, to } = w;
-  if (from.y === to.y && y1 === from.y && y2 === from.y)
-    return (
-      Math.min(x1, x2) >= Math.min(from.x, to.x) &&
-      Math.max(x1, x2) <= Math.max(from.x, to.x)
-    );
-  if (from.x === to.x && x1 === from.x && x2 === from.x)
-    return (
-      Math.min(y1, y2) >= Math.min(from.y, to.y) &&
-      Math.max(y1, y2) <= Math.max(from.y, to.y)
-    );
-  return false;
+  if (!removed.length) return draw;
+  const cuts = new Map<string, [number, number][]>();
+  for (const { from, to } of removed) {
+    const horizontal = from.y === to.y;
+    const key = horizontal ? `h${from.y}` : `v${from.x}`;
+    const axis = horizontal ? "x" : "y";
+    const a = from[axis],
+      b = to[axis];
+    if (a === b) continue;
+    const ranges = cuts.get(key) ?? [];
+    ranges.push([Math.min(a, b), Math.max(a, b)]);
+    cuts.set(key, ranges);
+  }
+  for (const ranges of cuts.values()) ranges.sort((a, b) => a[0] - b[0]);
+  return (x1: number, y1: number, x2: number, y2: number, color: string) => {
+    const horizontal = y1 === y2;
+    const ranges = cuts.get(horizontal ? `h${y1}` : `v${x1}`);
+    if (!ranges) return draw(x1, y1, x2, y2, color);
+    const part = (start: number, end: number) =>
+      horizontal
+        ? draw(start, y1, end, y1, color)
+        : draw(x1, start, x1, end, color);
+    const a = horizontal ? x1 : y1,
+      b = horizontal ? x2 : y2;
+    let start = Math.min(a, b);
+    const end = Math.max(a, b);
+    for (const [from, to] of ranges) {
+      if (from >= end) break;
+      if (from > start) part(start, from);
+      start = Math.max(start, to);
+      if (start >= end) return;
+    }
+    part(start, end);
+  };
 }
 
 const pens = new WeakMap<CanvasRenderingContext2D, Pen>();
@@ -972,9 +1083,8 @@ export function paintFrame(
   const { scene, hidden, live } = frame;
   if (live) {
     const gone = hidden.size ? scene.wires.filter((w) => hidden.has(w.id)) : [];
-    for (const w of live.wires.values())
-      if (!gone.length || !gone.some((g) => lies(g, w)))
-        line(w[0], w[1], w[2], w[3], w[4]);
+    const liveLine = clipLiveWires(gone, line);
+    for (const w of live.wires.values()) liveLine(w[0], w[1], w[2], w[3], w[4]);
     strokeLines();
   } else
     strokeWires(
@@ -1014,6 +1124,7 @@ export function paintFrame(
       ox + (part.x + dx) * k,
       oy + (part.y + dy) * k,
       copy ? 0.7 : 1,
+      frame.accelerateCanvas !== false,
     );
   };
   for (const part of scene.parts)
@@ -1052,6 +1163,7 @@ export function paintFrame(
       ox + ghost.x * k,
       oy + ghost.y * k,
       ghost.alpha,
+      frame.accelerateCanvas !== false,
     );
   ctx.restore();
 }

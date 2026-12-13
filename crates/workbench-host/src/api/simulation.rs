@@ -4,13 +4,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use vibe_circuit_document::Edit;
-use vibe_logisim_runtime::simulation::{Command, MemoryPage, MemoryStorage, RunDocument};
+use vibe_logisim_runtime::simulation::{Command, MemoryPage, MemoryStorage, RunDocument, RunInfo};
 
 /// The interactive run and the frames kept from it.
 ///
 /// There is at most one run. The window drives it with `simulationStart`,
 /// `simulationCommand`, `simulationNavigate` and `simulationStop`, all
-/// addressed to the run there is, and follows it through `simulation` events:
+/// addressed to a specific `runId` (or the current run when omitted).
+/// Follow the run through `simulation` events:
 /// every subscription starts with the run's whole state (`run`, then a full
 /// `frame`), then gets each frame with what changed, then `ended`. Replies
 /// never carry run state. None of these requests changes a document:
@@ -35,9 +36,23 @@ pub enum SimulationRequest {
         #[ts(optional)]
         frequency: Option<f64>,
     },
+    /// Explicitly replay one binary assignment at this root. Starts if idle.
+    /// Returns the run ID, start time and command sequence of the assignment.
+    SimulationInputs {
+        document_id: String,
+        revision: String,
+        circuit: String,
+        pins: BTreeMap<String, bool>,
+        #[serde(default)]
+        #[ts(optional)]
+        frequency: Option<f64>,
+    },
     /// Sends a command to the run. Returns `{commandSequence}`: a frame with
     /// at least that sequence shows its effect.
     SimulationCommand {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        run_id: Option<String>,
         command: Command,
     },
     /// Shows a subcircuit instance of the run, keeping its state: the path
@@ -45,10 +60,17 @@ pub enum SimulationRequest {
     /// to the root. Releases held buttons, clears the waveform and the shown
     /// memory page; the next frame is whole. Returns `{commandSequence}`.
     SimulationNavigate {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        run_id: Option<String>,
         instance_path: Vec<String>,
     },
-    /// Ends the run. Returns `{"stopped": false}` when there was none.
-    SimulationStop,
+    /// Ends the run. Returns `{"stopped": false}` when no run matched.
+    SimulationStop {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        run_id: Option<String>,
+    },
     /// A page of a ROM's stored contents (`MemoryPage` with `design`
     /// storage), read through the editor worker. A RAM's contents belong to a
     /// run: send the run a `memory` command and read the page from its frames.
@@ -99,11 +121,19 @@ pub enum SimulationRequest {
     ObservationImage {
         record: String,
     },
-    /// Keeps the run's newest frame with its waveform, read from what the run
-    /// already delivered, never from the runtime. `imageData` is the picture
-    /// the window showed, a PNG data URL of at most 8 MB, kept beside the
-    /// record.
+    /// Freezes a frame for the window to draw. Returns a one-use token
+    /// and the whole picture from the same instant as the readings.
+    ObservationPrepare {
+        run: RunInfo,
+        circuit: String,
+        instance_path: Vec<String>,
+    },
+    /// Keeps the prepared readings or, without a token, the newest frame
+    /// already delivered. An optional PNG data URL is limited to 8 MB.
     ObservationCapture {
+        #[serde(default)]
+        #[ts(optional)]
+        token: Option<String>,
         #[serde(default)]
         title: String,
         #[serde(default)]
@@ -138,6 +168,7 @@ fn page_frame(
 impl SimulationRequest {
     pub(crate) const OPS: &[&str] = &[
         "simulationStart",
+        "simulationInputs",
         "simulationCommand",
         "simulationNavigate",
         "simulationStop",
@@ -146,6 +177,7 @@ impl SimulationRequest {
         "observationList",
         "observationGet",
         "observationImage",
+        "observationPrepare",
         "observationCapture",
         "observationRename",
         "observationDelete",
@@ -153,13 +185,15 @@ impl SimulationRequest {
     pub(crate) fn meta(&self) -> Meta {
         match self {
             Self::SimulationStart { .. }
+            | Self::SimulationInputs { .. }
             | Self::SimulationCommand { .. }
             | Self::SimulationNavigate { .. } => Meta::new(Read).stage(Stage::Simulation),
-            Self::SimulationStop => Meta::new(Read),
+            Self::SimulationStop { .. } => Meta::new(Read),
             Self::ObservationList { .. }
             | Self::ObservationGet { .. }
             | Self::ObservationImage { .. } => Meta::new(Read).agent(),
-            Self::ObservationCapture { .. }
+            Self::ObservationPrepare { .. }
+            | Self::ObservationCapture { .. }
             | Self::ObservationRename { .. }
             | Self::ObservationDelete { .. } => Meta::new(Read),
             Self::Memory { .. } => Meta::new(Read).stage(Stage::Library),
@@ -179,19 +213,48 @@ impl Host {
                 circuit,
                 frequency,
             } => {
+                let _starting = self.simulation_start.lock().await;
                 let (revision, view) = self.revision_view(&document_id, &revision).await?;
                 let document = RunDocument { revision, view };
                 value(self.simulation.start(document, &circuit, frequency).await?)
             }
-            SimulationRequest::SimulationCommand { command } => {
-                let sequence = self.simulation.command(command).await?;
+            SimulationRequest::SimulationInputs {
+                document_id,
+                revision,
+                circuit,
+                pins,
+                frequency,
+            } => {
+                let _starting = self.simulation_start.lock().await;
+                let (revision, view) = self.revision_view(&document_id, &revision).await?;
+                let (run, sequence) = self
+                    .simulation
+                    .set_inputs_with_run(RunDocument { revision, view }, &circuit, &pins, frequency)
+                    .await?;
+                value(
+                    json!({"startedAt":run.started_at,"runId":run.run_id,"commandSequence":sequence}),
+                )
+            }
+            SimulationRequest::SimulationCommand { run_id, command } => {
+                let sequence = self
+                    .simulation
+                    .command_for(run_id.as_deref(), command)
+                    .await?;
                 value(json!({"commandSequence": sequence}))
             }
-            SimulationRequest::SimulationNavigate { instance_path } => {
-                let sequence = self.simulation.navigate(instance_path).await?;
+            SimulationRequest::SimulationNavigate {
+                run_id,
+                instance_path,
+            } => {
+                let sequence = self
+                    .simulation
+                    .navigate_for(run_id.as_deref(), instance_path)
+                    .await?;
                 value(json!({"commandSequence": sequence}))
             }
-            SimulationRequest::SimulationStop => value(json!({"stopped": self.simulation.stop()})),
+            SimulationRequest::SimulationStop { run_id } => {
+                value(json!({"stopped": self.simulation.stop_for(run_id.as_deref())}))
+            }
             SimulationRequest::Memory {
                 id,
                 revision,
@@ -231,9 +294,23 @@ impl Host {
                 value(record)
             }
             SimulationRequest::ObservationImage { record } => self.observation_image(&record),
-            SimulationRequest::ObservationCapture { title, image_data } => {
-                self.capture(title, image_data).await
+            SimulationRequest::ObservationPrepare {
+                run,
+                circuit,
+                instance_path,
+            } => {
+                let token = uuid::Uuid::new_v4().to_string();
+                let paint = self
+                    .simulation
+                    .prepare_picture(&run, &circuit, &instance_path, token.clone())
+                    .ok_or("仿真实例已切换，请重新留存。")?;
+                Ok(json!({"token":token,"paint":paint}))
             }
+            SimulationRequest::ObservationCapture {
+                title,
+                image_data,
+                token,
+            } => self.capture(title, image_data, token).await,
             SimulationRequest::ObservationRename { record, title } => {
                 self.rename_observation(&record, &title)
             }

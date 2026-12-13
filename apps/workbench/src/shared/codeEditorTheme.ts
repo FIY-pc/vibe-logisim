@@ -18,7 +18,7 @@ import { xml } from "@codemirror/lang-xml";
 import { tags } from "@lezer/highlight";
 
 // CSS variables follow the surrounding Radix Theme without rebuilding editor state.
-const theme = EditorView.theme({
+export const codeTheme = EditorView.theme({
   "&": {
     color: "var(--gray-12)",
     backgroundColor: "var(--color-background)",
@@ -65,6 +65,9 @@ const theme = EditorView.theme({
   ".cm-matchingBracket": { backgroundColor: "var(--accent-a4)" },
   "&.cm-merge-a .cm-changedLine": { backgroundColor: "var(--red-a3)" },
   "&.cm-merge-b .cm-changedLine": { backgroundColor: "var(--green-a3)" },
+  '&[data-long-line="true"] .cm-changedLine': {
+    backgroundColor: "transparent",
+  },
   "&.cm-merge-a .cm-changedText": { background: "var(--red-a5)" },
   "&.cm-merge-b .cm-changedText": { background: "var(--green-a5)" },
   "&.cm-merge-a .cm-changedLineGutter": { backgroundColor: "var(--red-9)" },
@@ -106,11 +109,17 @@ const phrases = EditorState.phrases.of({
 
 /** Shared XML reading/editing tools. Host commands remain responsible for circuit validation. */
 export function xmlExtensions(label: string): Extension[] {
+  return reviewExtensions(label, true);
+}
+export function reviewExtensions(
+  label: string,
+  xmlSource: boolean,
+): Extension[] {
   return [
-    theme,
+    codeTheme,
     highlight,
     phrases,
-    xml({ autoCloseTags: false }),
+    xmlSource ? xml({ autoCloseTags: false }) : [],
     lineNumbers(),
     foldGutter(),
     bracketMatching(),

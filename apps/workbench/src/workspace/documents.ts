@@ -1,3 +1,4 @@
+import type { AutoSaveMode } from "../generated/AutoSaveMode";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { ProjectFolder } from "./Files";
 import type { SourceStatus } from "../generated/SourceStatus";
@@ -6,6 +7,11 @@ import type { DocumentSummary } from "../generated/DocumentSummary";
 import { applyDocumentChange } from "../shared/document-change";
 import { command } from "../shared/transport";
 import type { Document } from "../shared/types";
+import {
+  standalone,
+  restorePath,
+  type CircuitPath,
+} from "../editor/circuitPath";
 import type { EditorState } from "../editor/store";
 import { recordWidthErrors } from "../editor/symbols";
 import type { FilesState } from "./filesStore";
@@ -20,8 +26,12 @@ type DocumentResult = Document & {
 };
 
 export interface DocumentsState {
+  autoSaveMode: AutoSaveMode;
+  setAutoSaveMode(mode: AutoSaveMode): Promise<void>;
   /** The open documents. Written synchronously, so continuations read the latest list. */
   docs: Document[];
+  /** Identity for this opening only. File-backed document ids can be reused. */
+  opening(id: string): symbol | undefined;
   /** The active document's id. */
   active: string | null;
   /** The last failed automatic save per document, kept while it stays dirty. */
@@ -52,7 +62,10 @@ export interface DocumentsState {
   update(document: Document): void;
   /** Takes the documents the host opened or closed outside a command of this
    * window: adds, removes and reads the open one, without reading the rest. */
-  setWorkspace(change: { documents: DocumentSummary[]; active: string | null }): Promise<void>;
+  setWorkspace(change: {
+    documents: DocumentSummary[];
+    active: string | null;
+  }): Promise<void>;
   setSourceStatus(id: string, status: SourceStatus): void;
   /** Asks the host about the active document's file now. */
   recheck(): Promise<void>;
@@ -60,9 +73,24 @@ export interface DocumentsState {
 
 /** The host's last word on `doc`'s file. */
 export const sourceStatusOf = (
-  { sourceStatuses }: DocumentsState,
+  { sourceStatuses }: Pick<DocumentsState, "sourceStatuses">,
   doc: Document | null,
 ) => (doc ? sourceStatuses[doc.id] : undefined);
+
+/** A source can be missing or obsolete even when the last saved bytes
+ * equal the working copy. Retain the tab until its owner decides. */
+export function requiresCopy(
+  state: Pick<DocumentsState, "sourceStatuses">,
+  doc: Document | null,
+) {
+  const status = sourceStatusOf(state, doc);
+  return (
+    !!doc?.path &&
+    !!status &&
+    status.state !== "unchanged" &&
+    status.state !== "untitled"
+  );
+}
 
 export function createDocumentsStore({
   notices,
@@ -78,16 +106,56 @@ export function createDocumentsStore({
   // The newest read of each document; an older read's answer is dropped.
   const reads = new Map<string, number>();
   let readCount = 0;
+  // This is window state, not a file edit. Closing a document forgets it,
+  // even if reopening the same file gives it the same id.
+  const locations = new Map<string, CircuitPath>();
+  const openings = new Map<string, symbol>();
+  const recover = (doc: Document, saved: CircuitPath) => {
+    const path = restorePath(doc, saved);
+    if (path !== saved && saved.ancestors.length)
+      notices
+        .getState()
+        .setNotice(`原实例路径已变化，已回到「${path.circuitName}」。`);
+    return path;
+  };
   return createStore<DocumentsState>()((set, get) => ({
     docs: [],
+    opening(id) {
+      if (!get().docs.some((doc) => doc.id === id)) return;
+      if (!openings.has(id)) openings.set(id, Symbol());
+      return openings.get(id);
+    },
     active: null,
+    autoSaveMode: "project",
+    setAutoSaveMode: async (mode) => {
+      const applied = await command<AutoSaveMode>({ op: "setAutoSave", mode });
+      ++epoch;
+      set({ autoSaveMode: applied });
+    },
     saveFailures: {},
     sourceStatuses: {},
     setDocs: (value) => {
       epoch++;
       const next = typeof value === "function" ? value(get().docs) : value;
+      const byId = new Map(next.map((doc) => [doc.id, doc]));
+      for (const previous of get().docs) {
+        const doc = byId.get(previous.id);
+        if (!doc) {
+          locations.delete(previous.id);
+          openings.delete(previous.id);
+        }
+        if (
+          !doc ||
+          previous.revision !== doc.revision ||
+          previous.path !== doc.path
+        )
+          reads.delete(previous.id);
+      }
       set((state) => ({
         docs: next,
+        sourceStatuses: Object.fromEntries(
+          Object.entries(state.sourceStatuses).filter(([id]) => byId.has(id)),
+        ),
         saveFailures: Object.fromEntries(
           next.flatMap((doc) => {
             const failure = (doc as DocumentResult).saveError;
@@ -99,6 +167,13 @@ export function createDocumentsStore({
           }),
         ),
       }));
+      const doc = next.find((d) => d.id === get().active);
+      if (doc) {
+        const { circuitName, ancestors } = editor.getState();
+        const current = { circuitName, ancestors };
+        const path = recover(doc, current);
+        if (path !== current) editor.getState().showPath(path);
+      }
       // A failed read of a revision says nothing about the next one.
       notices.getState().dropOutdatedError(next);
       for (const doc of next) {
@@ -117,6 +192,28 @@ export function createDocumentsStore({
     },
     setActive: (id) => {
       epoch++;
+      if (get().active !== id) {
+        const { docs, active } = get();
+        const { circuitName, ancestors, navigation } = editor.getState();
+        if (active && docs.some((d) => d.id === active))
+          locations.set(active, { circuitName, ancestors });
+        const doc = docs.find((d) => d.id === id);
+        notices.getState().dropOutdatedError(doc ? [doc] : []);
+        notices.getState().clearFileError("open");
+        const saved = doc && locations.get(doc.id);
+        navigation.next();
+        editor.setState({
+          ...(doc && saved
+            ? recover(doc, saved)
+            : standalone(doc?.main ?? "main")),
+          selected: { scope: "", ids: [] },
+          focusTarget: null,
+          place: null,
+          search: "",
+          circuitSearch: "",
+          catalog: [],
+        });
+      }
       set({ active: id });
     },
     invalidate: () => {
@@ -130,6 +227,7 @@ export function createDocumentsStore({
           active: string | null;
           folder: ProjectFolder | null;
           recoveryError: string | null;
+          autoSaveMode?: AutoSaveMode;
         }>({ op: "status" });
         // Status can wait on the native runtime after taking its document snapshot.
         // Never let that earlier snapshot replace a newer event or local action.
@@ -138,16 +236,9 @@ export function createDocumentsStore({
         const nextActive = status.documents.some((d) => d.id === active)
           ? active
           : status.active;
+        if (status.autoSaveMode) set({ autoSaveMode: status.autoSaveMode });
         get().setDocs(status.documents);
-        if (get().active !== nextActive) {
-          get().setActive(nextActive);
-          editor
-            .getState()
-            .setCircuitName(
-              status.documents.find((d) => d.id === nextActive)?.main || "main",
-            );
-          editor.getState().setPlace(null);
-        }
+        if (get().active !== nextActive) get().setActive(nextActive);
         if (includeFolder) files.getState().setFolder(status.folder);
         if (status.recoveryError)
           notices.getState().onError(status.recoveryError);
@@ -196,7 +287,11 @@ export function createDocumentsStore({
             previous.map((item) => (item.id === view.id ? view : item)),
           );
         })
-        .catch(notices.getState().onError);
+        .catch((error) => {
+          if (reads.get(id) !== read) return;
+          reads.delete(id);
+          notices.getState().onError(error);
+        });
     },
     update: (document) => {
       get().setDocs((old) =>
@@ -215,7 +310,9 @@ export function createDocumentsStore({
         (summary) => !docs.some((doc) => doc.id === summary.id),
       );
       const addedViews = await Promise.all(
-        added.map((summary) => command<Document>({ op: "read", id: summary.id })),
+        added.map((summary) =>
+          command<Document>({ op: "read", id: summary.id }),
+        ),
       );
       // Documents the window already shows keep their content; a change that
       // moved one arrives as a `change` event, from the same host.
@@ -223,21 +320,8 @@ export function createDocumentsStore({
       get().setDocs(next);
       const shown = next.some((doc) => doc.id === active)
         ? active
-        : next[0]?.id ?? null;
-      if (shown !== get().active) {
-        get().setActive(shown);
-        editor
-          .getState()
-          .setCircuitName(next.find((doc) => doc.id === shown)?.main || "main");
-        editor.getState().setPlace(null);
-      }
-      set((state) => ({
-        sourceStatuses: Object.fromEntries(
-          Object.entries(state.sourceStatuses).filter(([id]) =>
-            next.some((doc) => doc.id === id),
-          ),
-        ),
-      }));
+        : (next[0]?.id ?? null);
+      if (shown !== get().active) get().setActive(shown);
     },
     setSourceStatus: (id, status) =>
       set((state) => ({
@@ -246,16 +330,20 @@ export function createDocumentsStore({
     recheck: async () => {
       const doc = get().docs.find((item) => item.id === get().active);
       if (!doc) return;
+      const opening = get().opening(doc.id);
+      const publish = (status: SourceStatus) => {
+        if (
+          opening === get().opening(doc.id) &&
+          get().docs.find((item) => item.id === doc.id)?.path === doc.path
+        )
+          get().setSourceStatus(doc.id, status);
+      };
       try {
-        get().setSourceStatus(
-          doc.id,
+        publish(
           await command<SourceStatus>({ op: "sourceStatus", id: doc.id }),
         );
       } catch (error) {
-        get().setSourceStatus(doc.id, {
-          state: "unreadable",
-          message: String(error),
-        });
+        publish({ state: "unreadable", message: String(error) });
       }
     },
   }));

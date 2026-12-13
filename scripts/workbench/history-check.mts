@@ -132,6 +132,9 @@ try {
   });
   assert.equal(review.original, source);
   assert.equal(review.xml, xml);
+  assert.deepEqual(review.originalCircuits, ["main", "child"]);
+  assert.deepEqual(review.revisedCircuits, ["main", "child"]);
+  assert.deepEqual(review.changedCircuits, ["child"]);
   doc = await command({ op: "save", ...binding() });
   list = await history();
   assert.equal(list.entries[0].kind, "save");
@@ -165,6 +168,40 @@ try {
   });
   assert.equal(againstCurrent.original, source);
   assert.equal(againstCurrent.xml, xml);
+  // A reviewed version must restore the exact side of this entry, even if
+  // another entry or the saved file currently contains the other side.
+  const restoreSide = (before: boolean, fields: Record<string, unknown> = {}) =>
+    command({
+      op: "historyRestore",
+      ...binding(),
+      entry: {
+        id: change.id,
+        before,
+        path: doc.path,
+        automatic: false,
+        ...fields,
+      },
+    });
+  await assert.rejects(
+    () => restoreSide(true, { id: baseline }),
+    /没有.*修改前/,
+  );
+  await assert.rejects(() => restoreSide(true, { path: null }), /文件位置/);
+  await assert.rejects(
+    () => restoreSide(true, { automatic: true }),
+    /自动保存/,
+  );
+  assert.equal((await history()).entries[0].kind, "undo");
+  doc = await restoreSide(true);
+  assert.equal(doc.revision, initial);
+  assert.equal(doc.dirty, true);
+  assert.equal(await readFile(file, "utf8"), xml);
+  const beforeEntry = (await history()).entries[0];
+  assert.equal(beforeEntry.restoredFrom, change.id);
+  assert.match(beforeEntry.title, /修改前/);
+  doc = await restoreSide(false);
+  assert.equal(doc.revision, edited);
+  assert.equal(doc.dirty, false);
   const count = (await history()).entries.length;
   await stop();
   await start();
@@ -269,8 +306,65 @@ try {
     ).original,
     externalSource,
   );
+  await assert.rejects(
+    () =>
+      command({
+        op: "historyRestore",
+        ...historicalBinding,
+        entry: {
+          id: externalEntry,
+          before: false,
+          path: restored.path,
+          automatic: false,
+        },
+      }),
+    /组件库已改变/,
+  );
+
+  const project = path.join(state, "project");
+  await mkdir(project);
+  const inside = path.join(project, "wire.circ");
+  await writeFile(inside, source);
+  await command({ op: "folderOpen", path: project });
+  doc = await command({ op: "open", path: inside });
+  doc = await command({
+    op: "edit",
+    ...binding(),
+    circuit: "child",
+    edit: { kind: "replace", xml },
+  });
+  const changed = (await history()).entries[0];
+  assert.equal(await readFile(inside, "utf8"), xml);
+  await assert.rejects(() => restoreSide(true, { id: changed.id }), /自动保存/);
+  assert.equal(await readFile(inside, "utf8"), xml);
+  doc = await restoreSide(true, { id: changed.id, automatic: true });
+  assert.equal(doc.dirty, false);
+  assert.equal(await readFile(inside, "utf8"), source);
+  doc = await command({ op: "undo", ...binding() });
+  assert.equal(await readFile(inside, "utf8"), xml);
+  const withExtra = xml.replace(
+    "</project>",
+    '<circuit name="A&amp;B"/></project>',
+  );
+  doc = await command({
+    op: "edit",
+    ...binding(),
+    circuit: "child",
+    edit: { kind: "replace", xml: withExtra },
+  });
+  const addition = (await history()).entries[0];
+  const added = await command({
+    op: "historyReview",
+    ...binding(),
+    entry: addition.id,
+    mode: "change",
+  });
+  assert.deepEqual(added.changedCircuits, ["A&B"]);
+  assert.deepEqual(added.revisedCircuits, ["main", "child", "A&B"]);
+  await restoreSide(true, { id: addition.id, automatic: true });
+  assert.equal(await readFile(inside, "utf8"), xml);
   console.log(
-    "Verified immutable history baselines, before/after and current comparison, readonly live simulation, restore+undo, stale/source guards, changed external libraries and restart recovery.",
+    "Verified exact history sides, project write scope and undo, immutable history baselines, before/after and current comparison, readonly live simulation, restore+undo, stale/source guards, changed external libraries and restart recovery.",
   );
 } finally {
   await stop();

@@ -39,7 +39,7 @@ struct HostResult<'a> {
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<(Value, u64), HostError>>>>>;
 pub struct Agent {
     child: Mutex<Child>,
-    input: Arc<Mutex<ChildStdin>>,
+    input: Arc<Mutex<Option<ChildStdin>>>,
     pending: Pending,
     next: AtomicU64,
     events: Arc<Mutex<(u64, VecDeque<Value>)>>,
@@ -89,7 +89,9 @@ impl Agent {
         let mut child = command
             .spawn()
             .map_err(|e| format!("AI 运行时启动失败: {e}"))?;
-        let input = Arc::new(Mutex::new(child.stdin.take().ok_or("AI stdin 不可用")?));
+        let input = Arc::new(Mutex::new(Some(
+            child.stdin.take().ok_or("AI stdin 不可用")?,
+        )));
         let mut lines = BufReader::new(child.stdout.take().ok_or("AI stdout 不可用")?).lines();
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
         let sequence = std::time::SystemTime::now()
@@ -182,9 +184,10 @@ impl Agent {
                                 json!({"kind":"hostResult","id":message["id"],"error":error})
                                     .to_string()
                             });
-                            let mut output = output.lock().await;
-                            let _ = output.write_all((line + "\n").as_bytes()).await;
-                            let _ = output.flush().await;
+                            if let Some(output) = output.lock().await.as_mut() {
+                                let _ = output.write_all((line + "\n").as_bytes()).await;
+                                let _ = output.flush().await;
+                            }
                         });
                     }
                     _ => {}
@@ -217,7 +220,11 @@ impl Agent {
         })
     }
     pub async fn shutdown(&self) {
-        let _ = self.input.lock().await.shutdown().await;
+        // ChildStdin::poll_shutdown does not close a Unix pipe. Drop the
+        // shared descriptor so the worker sees EOF and can finish cleanly
+        // before another window tries to open the same workspace.
+        self.alive.store(false, Ordering::Release);
+        self.input.lock().await.take();
         let mut child = self.child.lock().await;
         if tokio::time::timeout(Duration::from_secs(5), child.wait())
             .await
@@ -241,7 +248,11 @@ impl Agent {
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id, tx);
         {
-            let mut input = self.input.lock().await;
+            let mut guard = self.input.lock().await;
+            let Some(input) = guard.as_mut() else {
+                self.pending.lock().await.remove(&id);
+                return Err("AI 运行时已退出".into());
+            };
             let written = input
                 .write_all(
                     (json!({"id":id,"method":method,"args":args}).to_string() + "\n").as_bytes(),

@@ -1,6 +1,6 @@
 import { useRef } from "react";
-import { Files } from "./Files";
-import { useFiles, useNotices, useView } from "../app/hooks";
+import { absolutePath, Files } from "./Files";
+import { useConversation, useFiles, useNotices, useView } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 
 /** The project folder's file tree in the rail. */
@@ -10,6 +10,12 @@ export function FilesRegion() {
   const live = useRef(doc);
   live.current = doc;
   const folder = useFiles((state) => state.folder);
+  const reading = useFiles((state) =>
+    state.editorFocus === "material" ? state.preview?.path : null,
+  );
+  const writing = useConversation(
+    (state) => state.writingFolder === folder?.id,
+  );
   const version = useFiles((state) => state.treeVersion);
   const onError = useNotices((state) => state.onError);
   const { refreshWorkspace } = stores.documents.getState();
@@ -19,7 +25,8 @@ export function FilesRegion() {
       doc = live.current;
     if (!folder || !paths.length) return;
     if (!doc) throw new Error("打开电路后可以引用文件");
-    stores.conversation.getState().setQuotation({
+    stores.conversation.getState().queueQuotation({
+      folderId: folder.id,
       id: crypto.randomUUID(),
       documentId: doc.id,
       files: { folderId: folder.id, paths },
@@ -29,12 +36,20 @@ export function FilesRegion() {
     <Files
       folder={folder}
       version={version}
-      activePath={doc?.path || null}
+      writing={writing}
+      activePath={
+        folder && reading
+          ? absolutePath(folder.path, reading)
+          : doc?.path || null
+      }
       onFolder={actions.workspace.onFolder}
       onCloseFolder={() => void actions.workspace.closeFolder()}
       onRename={() => refreshWorkspace()}
       onOpen={actions.workspace.openDocument}
-      onPreview={stores.files.getState().setPreview}
+      onPreview={(file) => {
+        stores.files.getState().setPreview(file);
+        stores.shell.getState().closeDrawers();
+      }}
       onError={onError}
       onCopyFile={stores.files.getState().setCopiedFile}
       onReference={(paths) => {

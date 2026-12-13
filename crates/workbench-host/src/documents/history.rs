@@ -1,19 +1,11 @@
-use crate::{Host, Result, api::document::fitted_viewport, value};
+use crate::{HistoryTarget, Host, Result, api::document::fitted_viewport, value};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::{
-    collections::{BTreeMap, HashMap},
-    path::{Path, PathBuf},
-    time::SystemTime,
-};
+use std::{collections::BTreeMap, path::PathBuf};
 use vibe_circuit_document::{
     Document, Edit, SourceStatus,
     history::{DocumentHistory, HistoricalSnapshot, HistoryEntry},
 };
-
-/// Library digests by path, valid while the file's length and modification
-/// time stay the same.
-pub(crate) type Digests = HashMap<PathBuf, (u64, SystemTime, String)>;
 
 #[derive(Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
@@ -24,8 +16,13 @@ pub struct HistoryList {
 }
 /// One history entry with the source before and after it.
 #[derive(Serialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
 pub struct HistoryReview {
     entry: HistoryEntry,
+    original_circuits: Vec<String>,
+    revised_circuits: Vec<String>,
+    // Changes to circuit definitions, excluding project-wide metadata.
+    changed_circuits: Vec<String>,
     mode: String,
     original: String,
     xml: String,
@@ -64,7 +61,7 @@ impl Action {
     }
     pub(crate) fn edit(id: &str, edit: &Edit) -> Self {
         let title = match edit {
-            Edit::Place { .. } => "放置元件",
+            Edit::Place { .. } | Edit::PlaceBuiltin { .. } => "放置元件",
             Edit::Wire { .. } => "绘制导线",
             Edit::Move { .. } => "移动对象",
             Edit::Attributes { .. } => "修改元件属性",
@@ -82,10 +79,10 @@ impl Action {
         self.title = title;
         self
     }
-    pub(crate) fn restore(id: &str, entry: &str) -> Self {
+    pub(crate) fn restore(id: &str, entry: &HistoryTarget) -> Self {
         Self {
-            restored: Some(entry.to_string()),
-            ..Self::document("restore", "恢复历史版本", id)
+            restored: Some(entry.entry().to_string()),
+            ..Self::document("restore", entry.title(), id)
         }
     }
 }
@@ -102,59 +99,13 @@ impl Host {
             bytes: doc.bytes().into(),
         })
     }
-    /// The library files a document loads, with the digest of each, resolved
-    /// the way the native loader does: relative to the document's folder, or
-    /// by file name in that folder. A circuit library brings its own
-    /// libraries. A file that cannot be found is recorded as `missing`.
+    /// Use the same library names and relative directories as native requests.
     pub(crate) fn dependencies(&self, doc: &Document) -> Result<BTreeMap<PathBuf, String>> {
-        let directory = doc.path.as_deref().and_then(Path::parent);
-        let mut dependencies = BTreeMap::new();
-        for desc in doc.library_descriptors() {
-            let (name, circuit) = if let Some(name) = desc.strip_prefix("file#") {
-                (name, true)
-            } else if let Some(name) = desc.strip_prefix("jar#") {
-                (name.split_once('#').map_or(name, |(file, _)| file), false)
-            } else {
-                continue;
-            };
-            let mut path = match directory {
-                Some(directory) => directory.join(name),
-                None => PathBuf::from(name),
-            };
-            if let Some(directory) = directory
-                && !path.is_file()
-            {
-                path = directory.join(name.replace('\\', "/").rsplit('/').next().unwrap_or(name));
-            }
-            // An untitled document has no folder to resolve a relative path in.
-            if !path.is_absolute() || !path.is_file() {
-                dependencies.insert(path, "missing".into());
-                continue;
-            }
-            let path = path.canonicalize().map_err(|e| e.to_string())?;
-            dependencies.insert(path.clone(), self.file_digest(&path)?);
-            if circuit {
-                dependencies.extend(vibe_logisim_runtime::library_dependencies(&path)?);
-            }
-        }
-        Ok(dependencies)
-    }
-    fn file_digest(&self, path: &Path) -> Result<String> {
-        let metadata = std::fs::metadata(path).map_err(|e| e.to_string())?;
-        let stamp = metadata.modified().ok().map(|time| (metadata.len(), time));
-        let mut digests = self.digests.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((len, time)) = stamp
-            && let Some((known_len, known_time, digest)) = digests.get(path)
-            && (*known_len, *known_time) == (len, time)
-        {
-            return Ok(digest.clone());
-        }
-        let digest =
-            vibe_circuit_document::digest(&std::fs::read(path).map_err(|e| e.to_string())?);
-        if let Some((len, time)) = stamp {
-            digests.insert(path.to_path_buf(), (len, time, digest.clone()));
-        }
-        Ok(digest)
+        Ok(self
+            .digests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .scan(&doc.snapshot())?)
     }
     pub(crate) async fn history_before(
         &self,
@@ -292,8 +243,15 @@ impl Host {
         mode: &str,
     ) -> Result<Value> {
         let (entry, before, after) = self.history_pair(id, revision, entry, mode).await?;
+        // Use the same XML parser as edits. Names can be escaped and an
+        // edit made inside a nested circuit need not touch the main page.
+        let original = before.document(id)?;
+        let revised = after.document(id)?;
         value(HistoryReview {
             entry,
+            original_circuits: original.summary().circuits,
+            revised_circuits: revised.summary().circuits,
+            changed_circuits: revised.changed_circuits_since(&original),
             mode: mode.into(),
             original: before.xml(),
             xml: after.xml(),
@@ -340,19 +298,42 @@ impl Host {
         &self,
         id: &str,
         revision: &str,
-        entry: &str,
+        entry: &HistoryTarget,
     ) -> Result<Value> {
-        let (_, _, snapshot) = self
+        let (_, before, after) = self
             .history_store()
-            .resolve(id, entry, false)
+            .resolve(id, entry.entry(), entry.before())
             .map_err(|e| e.to_string())?;
+        let snapshot = if entry.before() {
+            before.ok_or("没有这条记录的修改前版本")?
+        } else {
+            after
+        };
         let historical = snapshot.document(id).map_err(|e| e.to_string())?;
         if snapshot.dependencies.is_some() {
             self.historical_native(id, &snapshot)?;
         }
+        // The host holds the history gate across this check and auto-save.
+        // Save As and opening a folder can change the destination of a
+        // restore without changing the document revision.
+        let folder = self.folder.lock().await;
         let mut workspace = self.workspace.lock().await;
         let current = workspace.get_mut(id).map_err(|e| e.to_string())?;
         current.check(revision).map_err(|e| e.to_string())?;
+        if let HistoryTarget::Reviewed {
+            path, automatic, ..
+        } = entry
+        {
+            let writes_file = folder.as_ref().is_some_and(|f| {
+                current
+                    .path
+                    .as_ref()
+                    .is_some_and(|p| p.starts_with(&f.path))
+            });
+            if *path != current.path || *automatic != writes_file {
+                return Err("文件位置或自动保存范围已改变，请重新打开历史版本".into());
+            }
+        }
         if !matches!(
             current.source_status(),
             SourceStatus::Untitled | SourceStatus::Unchanged { .. }
@@ -372,7 +353,7 @@ impl Host {
                 &main,
                 Edit::Replace {
                     xml,
-                    title: Some("恢复历史版本".into()),
+                    title: Some(entry.title().into()),
                 },
             )
             .map_err(|e| e.to_string())?;

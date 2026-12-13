@@ -1,3 +1,4 @@
+import { CanvasCommands } from "./CanvasCommands";
 import { Canvas } from "./Canvas";
 import type { PlacementState } from "./usePlacement";
 import { live } from "../simulation/store";
@@ -5,8 +6,8 @@ import {
   useEditor,
   useNotices,
   useSelection,
+  useSettings,
   useSimulation,
-  useSimulationState,
   useView,
 } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
@@ -17,6 +18,7 @@ export function CanvasRegion({ placement }: { placement: PlacementState }) {
   const view = useView();
   const { doc, circuit } = view;
   const selection = useSelection();
+  const accelerateCanvas = useSettings((state) => state.accelerateCanvas);
   const tool = useEditor((state) => state.tool);
   const place = useEditor((state) => state.place);
   const fitToken = useEditor((state) => state.fitToken);
@@ -25,35 +27,59 @@ export function CanvasRegion({ placement }: { placement: PlacementState }) {
   const deleteRequest = useEditor((state) => state.deleteRequest);
   const showGrid = useEditor((state) => state.showGrid);
   const focusTarget = useEditor((state) => state.focusTarget);
-  const shown = live(useSimulationState(), view);
-  const paint = useSimulation((state) => state.paint);
+  // An acknowledgement, clock readout or waveform alone needs no canvas update.
+  const paint = useSimulation((state) =>
+    live(state, view) ? state.paint : null,
+  );
   const pending = useSimulation((state) => state.pending);
   const pressed = useSimulation((state) => state.pressed);
   const onError = useNotices((state) => state.onError);
   if (!doc || !circuit) return null;
+  const opening = stores.documents.getState().opening(doc.id);
+  const current = () => {
+    const docs = stores.documents.getState();
+    return (
+      docs.active === doc.id &&
+      docs.opening(doc.id) === opening &&
+      docs.docs.some(
+        (d) =>
+          d.id === doc.id && d.revision === doc.revision && d.path === doc.path,
+      )
+    );
+  };
   const { setZoom, setCanvasObservation, setPlace, setSignalView } =
     stores.editor.getState();
   const { editor: editing, simulation: simulating, navigation } = actions;
   return (
     <Canvas
       key={`${doc.id}:${circuit.name}`}
+      commands={(insert) => <CanvasCommands insert={insert} />}
+      partDrag={stores.editor.getState().partDrag}
+      onStartPart={(part) => editing.startPlacing(view, part)}
+      accelerateCanvas={accelerateCanvas}
       doc={doc}
       circuit={circuit}
       tool={tool}
       selection={selection}
-      setSelection={(s) => editing.inspect(view, s)}
+      setSelection={(s) => editing.select(view, s)}
       place={place}
       edit={(change) => editing.edit(view, change)}
-      live={shown ? paint : null}
-      pending={shown ? pending.map((item) => item.componentId) : []}
-      pressed={shown ? pressed : null}
+      live={paint}
+      onRecorder={paint ? simulating.setRecorder : undefined}
+      pending={paint ? pending.map((item) => item.componentId) : []}
+      pressed={paint ? pressed : null}
       onPoke={(component, point) =>
         void simulating.poke(view, component, point)
       }
       onPress={(component) => simulating.press(view, component)}
       onRelease={() => simulating.release()}
-      onError={onError}
-      onStale={() => stores.documents.getState().reread(doc.id)}
+      onError={(error, about) => {
+        // Background reads can settle after Save As has closed the workspace.
+        if (!about || current()) onError(error, about);
+      }}
+      onStale={() => {
+        if (current()) stores.documents.getState().reread(doc.id);
+      }}
       fitToken={fitToken}
       zoomRequest={zoomRequest}
       duplicateRequest={duplicateRequest}
@@ -63,8 +89,15 @@ export function CanvasRegion({ placement }: { placement: PlacementState }) {
       showGrid={showGrid}
       placement={placement}
       onCancelPlace={() => setPlace(null)}
-      onPlace={(revision, change) =>
-        editing.placeComponent(doc, circuit.name, revision, change)
+      onPlace={(revision, change, beforeApply, single) =>
+        editing.placeDrawing(
+          doc,
+          circuit.name,
+          revision,
+          change,
+          beforeApply,
+          single,
+        )
       }
       focusTarget={
         focusTarget?.documentId === doc.id &&

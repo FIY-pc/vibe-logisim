@@ -1,7 +1,11 @@
+import { useState, useEffect } from "react";
+import { quickParts } from "../editor/palette";
+import { VectorCheck } from "./VectorCheck";
 import { SimulationMenu } from "./SimulationControls";
 import { simulationStatus } from "./store";
 import {
   useDocuments,
+  useEditor,
   useNotices,
   useSettings,
   useShell,
@@ -17,44 +21,69 @@ export function SimulationMenuRegion() {
   const view = useView();
   const { doc, circuit, scope } = view;
   const docs = useDocuments((state) => state.docs);
+  const catalog = useEditor((state) => state.catalog);
   const state = useSimulationState();
   const frequency = useSimulation((simulation) => simulation.frequency);
   const pending = useShell((shell) => shell.pending);
   const shortcuts = useSettings((settings) => settings.labels);
   const onError = useNotices((notices) => notices.onError);
+  const [check, setCheck] = useState<string>();
+  useEffect(() => setCheck(undefined), [scope]);
   if (!doc || !circuit) return null;
   const status = simulationStatus(state, view);
   const { run } = state;
   const { simulation, navigation } = actions;
+  const parts = check === scope && !pending ? quickParts(doc, catalog) : [];
+  function placement(role: "input" | "output") {
+    const pin = parts.find((part) => part.pinRole === role && !part.disabled);
+    if (pin)
+      return () => {
+        setCheck(undefined);
+        actions.editor.startPlacing(view, { ...pin, quick: true });
+      };
+  }
   return (
-    <SimulationMenu
-      contextKey={scope}
-      circuitName={circuit.name}
-      status={status}
-      frequency={status.frequency ?? frequency}
-      shortcuts={shortcuts}
-      disabled={Boolean(pending)}
-      run={(action) => void simulation.run(view, action).catch(onError)}
-      capture={async () => {
-        await simulation.capture(view);
-      }}
-      onError={onError}
-      onObservations={() =>
-        stores.simulation.getState().setObservations({ documentId: doc.id })
-      }
-      onFrequencyChange={async (value) => {
-        await simulation.changeFrequency(view, value);
-      }}
-      onReturnToSimulation={
-        run &&
-        !status.live &&
-        docs.some(
-          (item) =>
-            item.id === run.documentId && item.revision === run.revision,
-        )
-          ? () => navigation.returnToSimulation(view)
-          : undefined
-      }
-    />
+    <>
+      <SimulationMenu
+        onCheck={() => setCheck(scope)}
+        contextKey={scope}
+        circuitName={circuit.name}
+        status={status}
+        frequency={status.frequency ?? frequency}
+        shortcuts={shortcuts}
+        disabled={Boolean(pending)}
+        run={(action) => void simulation.run(view, action).catch(onError)}
+        capture={async () => {
+          await simulation.capture(view);
+        }}
+        onError={onError}
+        onObservations={() =>
+          stores.simulation.getState().setObservations({ documentId: doc.id })
+        }
+        onFrequencyChange={async (value) => {
+          await simulation.changeFrequency(view, value);
+        }}
+        onReturnToSimulation={
+          run &&
+          !status.live &&
+          docs.some(
+            (item) =>
+              item.id === run.documentId && item.revision === run.revision,
+          )
+            ? () => navigation.returnToSimulation(view)
+            : undefined
+        }
+      />
+      {check === scope && (
+        <VectorCheck
+          key={scope}
+          doc={doc}
+          circuit={circuit}
+          onPlaceInput={placement("input")}
+          onPlaceOutput={placement("output")}
+          onClose={() => setCheck(undefined)}
+        />
+      )}
+    </>
   );
 }

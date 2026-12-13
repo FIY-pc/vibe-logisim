@@ -2,6 +2,7 @@ import { Button, IconButton } from "../design/ui";
 import type { ReactNode } from "react";
 import {
   MousePointer2,
+  PlusCircle,
   Waypoints,
   Hand,
   MousePointerClick,
@@ -16,6 +17,9 @@ import {
 } from "lucide-react";
 import type { CatalogTool, Tool } from "../shared/types";
 import { bindingLabel } from "../shared/shortcuts";
+import { usePartButton, type PartDrag } from "./usePartDrop";
+import { PinIcon } from "./ComponentPalette";
+import { paletteKey } from "./palette";
 import { tip } from "../shared/Tooltips";
 
 interface Props {
@@ -28,6 +32,10 @@ interface Props {
   hasSelection: boolean;
   zoom: number;
   showGrid: boolean;
+  parts: CatalogTool[];
+  dragTarget?: PartDrag;
+  onPart: (part: CatalogTool) => void;
+  onBrowse: () => void;
   onTool: (tool: Tool) => void;
   onCancelPlace: () => void;
   onHistory: (op: "undo" | "redo") => void;
@@ -37,6 +45,13 @@ interface Props {
   onZoom: (factor: number) => void;
   onToggleGrid: () => void;
 }
+// Let Space pan immediately after choosing a tool, without reactivating
+// the focused button or placing the part on pointer down.
+const focusCanvas = (button: HTMLElement) =>
+  button
+    .closest(".workspace")
+    ?.querySelector<HTMLElement>(".canvas")
+    ?.focus({ preventScroll: true });
 const actionButton = (
   label: string,
   hint: string,
@@ -65,6 +80,10 @@ export function EditorToolbar({
   hasSelection,
   zoom,
   showGrid,
+  parts,
+  dragTarget,
+  onPart,
+  onBrowse,
   onTool,
   onCancelPlace,
   onHistory,
@@ -74,12 +93,18 @@ export function EditorToolbar({
   onZoom,
   onToggleGrid,
 }: Props) {
+  const partButton = usePartButton(dragTarget);
   return (
     <div className="editor-toolbar canvas-tools" aria-label="画布工具">
       <div className="canvas-tool-modes" role="group" aria-label="画布操作方式">
         {(
           [
-            ["select", "选择", MousePointer2, ""],
+            [
+              "select",
+              "选择",
+              MousePointer2,
+              "拖动端口或线头接线，拖动元件主体移动",
+            ],
             [
               "wire",
               "布线",
@@ -97,16 +122,57 @@ export function EditorToolbar({
             {...tip(detail ? `${label}\n${detail}` : label, shortcuts[id])}
             aria-label={label}
             aria-pressed={tool === id && !place}
-            onClick={() => {
+            onClick={(event) => {
               onTool(id);
               onCancelPlace();
+              focusCanvas(event.currentTarget);
             }}
           >
             <Icon size={16} aria-hidden="true" />
-            <span>{label}</span>
+            <span>{id === "poke" ? "交互" : label}</span>
             {shortcuts[id] && <kbd aria-hidden="true">{shortcuts[id]}</kbd>}
           </Button>
         ))}
+      </div>
+      <div className="canvas-parts" role="group" aria-label="常用元件">
+        {parts.map((part) => (
+          <Button
+            key={paletteKey(part)}
+            className={part.pinRole ? "quick-pin" : "quick-gate"}
+            variant="ghost"
+            color="gray"
+            aria-label={`放置${part.label}`}
+            aria-pressed={paletteKey(place) === paletteKey(part)}
+            {...tip(part.disabled || `放置${part.label}`)}
+            disabled={!!part.disabled}
+            {...partButton(part, (button) => {
+              onPart({ ...part, quick: true });
+              focusCanvas(button);
+            })}
+          >
+            {part.pinRole ? (
+              <PinIcon output={part.pinRole === "output"} />
+            ) : part.icon ? (
+              <img src={part.icon} draggable={false} alt="" />
+            ) : (
+              part.label
+            )}
+            {part.pinRole && (
+              <span>{part.pinRole === "input" ? "输入" : "输出"}</span>
+            )}
+          </Button>
+        ))}
+        <Button
+          variant="ghost"
+          color="gray"
+          className="browse-parts"
+          aria-label="添加元件"
+          {...tip("浏览与搜索元件", shortcuts.palette)}
+          onClick={onBrowse}
+        >
+          <PlusCircle aria-hidden />
+          <span>元件</span>
+        </Button>
       </div>
       <div className="canvas-tool-actions" role="group" aria-label="电路编辑">
         {actionButton(
@@ -165,11 +231,12 @@ export function EditorToolbar({
         <Button
           variant="ghost"
           color="gray"
+          aria-label="适合窗口"
           {...tip("适合窗口", shortcuts.fit)}
           onClick={onFit}
         >
           <Maximize size={16} aria-hidden="true" />
-          适合
+          <span>适合</span>
         </Button>
         <IconButton
           aria-label="网格"

@@ -1,9 +1,15 @@
 import assert from "node:assert/strict";
 import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { createWorkbench } from "../../../apps/workbench/src/app/createWorkbench";
+import { currentView } from "../../../apps/workbench/src/app/view";
+import type { PlaceDrawing } from "../../../apps/workbench/src/editor/usePlacementQueue";
 import { Canvas } from "../../../apps/workbench/src/editor/Canvas";
 import { straightWireGroups } from "../../../apps/workbench/src/editor/geometry";
-import { buildScene } from "../../../apps/workbench/src/editor/paint";
+import {
+  buildScene,
+  clipLiveWires,
+} from "../../../apps/workbench/src/editor/paint";
 import type {
   Circuit,
   Document,
@@ -61,23 +67,86 @@ export async function verifyStraightWires() {
   expectGroup(groups, "w0", ["w0"]);
   expectGroup(groups, "w1", ["w1", "w2"]);
   expectGroup(groups, "branch", ["branch"]);
-  // A wire passing through the shared endpoint is also a real junction.
-  groups = straightWireGroups(
-    picture([...straight, line("through", 100, 50, 100, 150)]),
-  );
+  // WireRepair merges two collinear ends before splitting at junctions.
+  // An intact crossing stays independent even at a break in the other run.
+  const through = line("through", 100, 50, 100, 150);
+  const across = [...straight, through];
+  for (const wires of [
+    across,
+    across.map((w) => line(w.id, w.to.y, w.to.x, w.from.y, w.from.x)),
+  ]) {
+    const scene = picture(wires);
+    assert.deepEqual(scene.dots, []);
+    groups = straightWireGroups(scene);
+    expectGroup(groups, "w0", ["w0", "w1", "w2"]);
+    expectGroup(groups, "through", ["through"]);
+  }
+  const plain = picture([line("run", 0, 100, 300, 100), through]);
+  assert.deepEqual(plain.dots, []);
+  const leg = line("leg", 100, 100, 100, 150);
+  const junction = [{ x: 100, y: 100, error: false }];
+  assert.deepEqual(picture([plain.wires[0], leg]).dots, junction);
+  const tee = picture([plain.wires[0], leg]);
+  assert.deepEqual([...tee.wireStarts].sort(), ["0,100", "100,150", "300,100"]);
+  assert(!plain.wireStarts.has("100,100"));
+  assert(!picture([...straight, bend]).wireStarts.has("300,100"));
+  const joined = picture([...straight, line("top", 100, 50, 100, 100), leg]);
+  assert.deepEqual(joined.dots, junction);
+  groups = straightWireGroups(joined);
   expectGroup(groups, "w0", ["w0"]);
   expectGroup(groups, "w1", ["w1", "w2"]);
-  // A crossing away from endpoints does not join or split the selected run.
-  groups = straightWireGroups(
-    picture([...straight, line("crossing", 50, 50, 50, 150)]),
+  expectGroup(groups, "top", ["top"]);
+  expectGroup(groups, "leg", ["leg"]);
+  // A component port at the crossing also prevents the initial merge.
+  const withPort = main(across);
+  withPort.components.push({
+    id: "at-crossing",
+    library: "0",
+    name: "Tunnel",
+    attributes: {},
+    location: { x: 100, y: 100 },
+  });
+  const box = { x: -10, y: -10, width: 10, height: 20 };
+  const scene = buildScene(
+    withPort,
+    () => ({
+      picture: {
+        bounds: box,
+        ink: box,
+        ports: [{ index: 0, x: 0, y: 0, width: 1, direction: "input" }],
+        ops: [],
+      },
+      definition: null,
+      error: "",
+    }),
+    new Set(),
   );
-  expectGroup(groups, "w0", ["w0", "w1", "w2"]);
-  expectGroup(groups, "crossing", ["crossing"]);
-  const scene = picture(straight);
-  scene.ports.push({ x: 100, y: 100 });
+  assert.deepEqual(scene.dots, junction);
   groups = straightWireGroups(scene);
   expectGroup(groups, "w0", ["w0"]);
   expectGroup(groups, "w1", ["w1", "w2"]);
+
+  // Hide selected spans even when the live runtime merged them. Preserve
+  // the color of both remainders, parallel wires, and a crossing wire.
+  const painted: [number, number, number, number, string][] = [];
+  const draw = clipLiveWires(
+    [...straight, line("v", 0, 80, 0, 20)],
+    (...args) => painted.push(args),
+  );
+  draw(300, 100, 0, 100, "hidden");
+  draw(0, 100, 80, 100, "hidden");
+  draw(330, 100, -10, 100, "a");
+  draw(0, 0, 0, 100, "b");
+  draw(0, 90, 300, 90, "c");
+  draw(100, 50, 100, 150, "d");
+  assert.deepEqual(painted, [
+    [-10, 100, 0, 100, "a"],
+    [300, 100, 330, 100, "a"],
+    [0, 0, 0, 20, "b"],
+    [0, 80, 0, 100, "b"],
+    [0, 90, 300, 90, "c"],
+    [100, 50, 100, 150, "d"],
+  ]);
 
   // Exercise real pointer selection, perpendicular dragging and deletion.
   const container = document.createElement("div");
@@ -89,7 +158,7 @@ export async function verifyStraightWires() {
       return { removed: [], added: [], unconnected: [] };
     return { focus: { components: [], wires: [], wireBundles: [] } };
   };
-  const circuit = main([...straight, bend]);
+  const circuit = main([...across, bend]);
   const doc: Document = {
     id: "straight-wires",
     name: "straight.circ",
@@ -106,13 +175,15 @@ export async function verifyStraightWires() {
   const edits: Edit[] = [];
   const errors: unknown[] = [];
   let selected: string[] = [];
+  let submitDrawing: PlaceDrawing | null = null;
+  let shown = doc;
   function Harness({ tool = "select" }: { tool?: Tool }) {
     const [selection, setSelection] = useState<string[]>([]);
     selected = selection;
     return (
       <Canvas
-        doc={doc}
-        circuit={circuit}
+        doc={shown}
+        circuit={shown.circuits[0]}
         tool={tool}
         selection={selection}
         setSelection={setSelection}
@@ -128,7 +199,13 @@ export async function verifyStraightWires() {
           change: () => {},
           rotate: () => {},
         }}
-        onPlace={async () => ({ revision: "r1" })}
+        onPlace={
+          submitDrawing ??
+          (async (_revision, edit) => {
+            edits.push(edit);
+            return { revision: "r1" };
+          })
+        }
         onCancelPlace={() => {}}
         edit={async (edit) => {
           edits.push(edit);
@@ -205,6 +282,77 @@ export async function verifyStraightWires() {
     await pointer("pointerup", 150, 100, true);
     assert.deepEqual([...selected].sort(), ["bend", "w0", "w1", "w2"]);
     assert.equal(container.querySelectorAll(".selection-outline").length, 2);
+    edits.length = 0;
+    // Multi-selection can move as a unit even from a loose endpoint.
+    await pointer("pointerdown", 0, 100);
+    await pointer("pointerup", 20, 140);
+    assert.deepEqual(
+      edits.map((e) => e.kind),
+      ["move"],
+    );
+    await pointer("pointerdown", 150, 100);
+    await pointer("pointerup", 150, 100);
+    await act(async () => root.render(<Harness key="loose" />));
+    await pointer("pointerdown", 0, 100);
+    await pointer("pointerup", 0, 100);
+    assert.deepEqual([...selected].sort(), ["w0", "w1", "w2"]);
+    await pointer("pointerdown", 0, 100);
+    await pointer("pointerup", 0, 160);
+    assert.deepEqual(edits[1], {
+      kind: "wire",
+      points: [
+        { x: 0, y: 100 },
+        { x: 0, y: 160 },
+      ],
+    });
+    await pointer("pointerdown", 0, 100, true);
+    await pointer("pointerup", 0, 160, true);
+    assert.equal(edits[2].kind, "move");
+    await pointer("pointerdown", 300, 100);
+    await pointer("pointerup", 300, 150);
+    assert.equal(edits[3].kind, "move");
+    // Start a drag while an earlier segment is still a preview. Only the
+    // exact acknowledgement may preserve it across the revision change.
+    const gates: {
+      accept: (revision: string) => void;
+      reject: (error: Error) => void;
+    }[] = [];
+    const sent: string[] = [];
+    submitDrawing = (base, edit, accept) =>
+      new Promise((resolve, reject) => {
+        assert.equal(edit.kind, "wire");
+        sent.push(base);
+        gates.push({
+          accept: (revision) => {
+            accept(revision);
+            shown = { ...doc, revision };
+            root.render(<Harness key="queue" />);
+            resolve({ revision });
+          },
+          reject,
+        });
+      });
+    await act(async () => root.render(<Harness key="queue" />));
+    await pointer("pointerdown", 0, 100);
+    await pointer("pointerup", 0, 180);
+    await pointer("pointerdown", 0, 180);
+    await act(async () => gates[0].accept("r2"));
+    await pointer("pointerup", 60, 180);
+    await pointer("pointerdown", 60, 180);
+    await pointer("pointerup", 60, 230);
+    await pointer("pointerdown", 60, 230);
+    assert.deepEqual(sent, ["r1", "r2"]);
+    await act(async () => gates[1].reject(new Error("Changed")));
+    assert.match(String(errors.pop()), /Changed.*后续 1 次连线未提交/);
+    await pointer("pointerup", 90, 230);
+    assert.deepEqual(sent, ["r1", "r2"]);
+    await pointer("pointerdown", 0, 100);
+    shown = { ...doc, revision: "elsewhere" };
+    await act(async () => root.render(<Harness key="queue" />));
+    await pointer("pointerup", 0, 230);
+    assert.deepEqual(sent, ["r1", "r2"]);
+    submitDrawing = null;
+    shown = doc;
     // The reported gesture: click, move, click, move, double-click. It must
     // submit one path; the document's straight-waypoint tests check that this
     // exact path becomes one wire, while the bent variant stays two wires.
@@ -239,6 +387,31 @@ export async function verifyStraightWires() {
       ]);
     }
     assert.deepEqual(errors, []);
+    // The preview may never be seen during a fast drag. Only an actual
+    // missing route in the resulting view should leave an undo notice.
+    for (const scenario of ["blocked", "routed", "away"]) {
+      const { stores, actions } = createWorkbench();
+      stores.documents.setState({ docs: [doc], active: doc.id });
+      (globalThis as any).__command = async () => {
+        if (scenario === "away") stores.documents.getState().setActive(null);
+        return {
+          change: { ...doc, revision: "r2", base: "r1", order: ["main"] },
+          revision: "r2",
+          selection: { wires: ["w0"], components: [] },
+          unconnected: scenario === "routed" ? [] : [{ x: 100, y: 100 }],
+        };
+      };
+      await actions.editor.edit(currentView(stores), {
+        kind: "move",
+        ids: ["w0"],
+        delta: { x: 0, y: 20 },
+      });
+      const { notice, noticeScope } = stores.notices.getState();
+      if (scenario === "blocked") {
+        assert.match(notice, /100, 100.*未能接回.*撤销移动/);
+        assert.equal(noticeScope, currentView(stores).scope);
+      } else assert.equal(notice, "");
+    }
   } finally {
     await act(async () => root.unmount());
     container.remove();

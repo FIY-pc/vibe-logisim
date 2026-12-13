@@ -36,17 +36,24 @@ macOS 的 AI 命令使用 `/bin/bash --noprofile --norc`，优先使用包内 No
 
 ## 资源与状态
 
+Windows 和 Linux 的固定 Temurin 21 用 `jlink --compress 1` 共享常量字符串，避免逐项 ZIP 压缩后再对整包压缩。这样能减小下载文件，展开后的 `lib/modules` 会更大。该参数已被 JDK 标为弃用，升级 JDK 时须复测运行时、安装包与展开占用。macOS 继续用 `zip-6`。保留编译器、`ct.sym`、两版运行文件和桥接源码。
+
 Java 桥接以 JAR 分发，避免“完整运行时摘要 + Java 包目录”让 Windows 自带解压器报 `0x80010135`。Windows 打包会检查内部文件路径不超过 140 字符，为解压位置预留空间；便携版仍建议放在较短目录（例如 `D:\Vibe`）。运行时也兼容旧版解压类目录。
 
 | `workbench/` 资源目录内    | 内容                                   |
 | -------------------------- | -------------------------------------- |
 | `packages/agent-runtime/`  | 打包的 AI 进程、模型资料和电路参考知识 |
 | `config/runtime-lock.json` | Java 与 Logisim 的版本锁定清单         |
+| `node_modules/` | 资料读取使用的 PDF.js、字体和字符映射、解码器、原生画布与许可证 |
 | `runtimes/node/`           | Node.js 与许可证                       |
 | `runtimes/java/`           | 裁剪 Java 与原有法律声明               |
 | `native/`                  | Logisim、桥接源码与预编译类            |
 | `third-party/`             | 依赖许可证、包信息与 Logisim 对应源码  |
 | `product.json`             | 平台、运行时版本及来源摘要             |
+
+工作台的 PDF 阅读器和引用预览共用一套离线文件。前端构建检查锁定的阅读器版本与类型定义一致，开发服务器和桌面包都从 `/pdf-viewer/` 加载模块、worker、字体、字符映射和解码器。
+
+包内 Node 的资料读取使用 PDF.js 的 legacy 模块和同目录 worker，保留字符映射、标准字体、ICC 与 WASM 目录及其许可证。Linux glibc x64 包只需对应的原生画布库。构建时把资料读取进程和这些依赖一起移到带空格与中文的临时目录，用包内 Node 读取含中文的 PDF、纯图像页和 PNG，并检查图像尺寸和像素。
 
 资源整体可移动，缺失时明确失败。应用状态使用 Tauri 应用数据目录，工程源文件属于用户选择的文件夹。`VIBE_WORKBENCH_STATE` 可指定独立状态目录；`VIBE_WORKBENCH_RESOURCES` 可指定完整资源目录。它们都支持含空格和非 ASCII 字符的路径。
 
@@ -54,9 +61,9 @@ Java 桥接以 JAR 分发，避免“完整运行时摘要 + Java 包目录”�
 
 ## 检查
 
-`test:product` 将资源与宿主复制到仓库外的临时目录，清除子进程 `PATH` 中的系统运行时，检查包内 Node、Java、编辑和仿真。
+`test:product` 将资源与宿主复制到仓库外的临时目录，清除子进程 `PATH` 中的系统运行时，检查包内 Node、Java、编辑和仿真。先验证两版预编译桥，再用不含预编译桥的临时副本，验证包内编译器能重建两版桥接。分别检查运行文件摘要、原版和 Rust 的计算结果。
 
-`test:desktop` 解压便携包到含空格与非 ASCII 字符的路径，在独立状态中启动实际 Tauri 窗口。它检查前端挂载、IPC、原生逻辑门测试、内置运行时启动和关闭重开后的草稿身份。Linux 需要显示服务，CI 使用 Xvfb。这些检查不发送远端模型请求，也不代替交互体验检查。
+`test:desktop` 解压便携包到含空格与非 ASCII 字符的路径，在独立状态中启动实际 Tauri 窗口。它检查前端挂载、IPC、原生逻辑门测试、内置运行时启动和关闭重开后的草稿身份。Linux 需要显示服务，CI 使用 Xvfb。`npm run test:desktop -- --deb` 另用 `dpkg-deb -x` 解出 Debian 包，从包内 `usr/bin` 启动，不设置资源路径覆盖，检查 `usr/lib/Vibe Logisim/workbench` 定位和重启恢复。该检查不安装系统包，也不执行维护脚本。这些检查不发送远端模型请求，也不代替交互体验检查。
 
 macOS 检查从 ZIP 解压 `.app`，验证签名，并在不设置资源路径覆盖的情况下启动真正的包内程序，验证 `Contents/Resources/workbench` 定位。`npm run test:desktop -- --dmg` 另将实际 DMG 只读挂载、复制应用、卸载镜像，再验证启动和恢复。`node scripts/workbench/macos-command-check.mts` 检查真实 bash、中文路径、脚本修改、输出保存和取消/超时；资源构建也会用包内 Node/Java 再运行此检查。
 

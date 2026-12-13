@@ -1,5 +1,9 @@
+import type { Component, Document } from "../shared/types";
+
 /** Display translations only; native attribute names and standard values stay intact. */
 export const propertyLabels: Record<string, string> = {
+  VccGndPorts: "显示电源和地引脚",
+  ShowInternalStructure: "显示内部结构",
   facing: "方向",
   width: "数据位宽",
   addrWidth: "地址位宽",
@@ -114,6 +118,18 @@ export const componentLabels: Record<string, string> = {
   Keyboard: "键盘",
   TTY: "终端",
   Text: "文字",
+  "7400": "7400 四路二输入与非门",
+  "7402": "7402 四路二输入或非门",
+  "7404": "7404 六路反相器",
+  "7408": "7408 四路二输入与门",
+  "7432": "7432 四路二输入或门",
+  "7447": "7447 BCD 七段译码器",
+  "7485": "7485 四位比较器",
+  "7486": "7486 四路二输入异或门",
+  "74125": "74125 四路三态缓冲器",
+  "74165": "74165 八位并入串出移位寄存器",
+  "74283": "74283 四位全加器",
+  "747266": "747266 四路二输入同或门",
   POR: "上电复位",
   ProgrammableGenerator: "可编程信号发生器",
   "Odd Parity": "奇校验",
@@ -130,6 +146,7 @@ export const componentLabels: Record<string, string> = {
 };
 /** The built-in libraries by their native names, as the palette groups them. */
 export const libraryLabels: Record<string, string> = {
+  TTL: "74 系列 · TTL",
   Wiring: "线路",
   Gates: "逻辑门",
   Plexers: "复用器",
@@ -142,3 +159,26 @@ export const isAppearanceProperty = (name: string) =>
   /^(labelfont|labelcolor|labelloc|color|font|labelvisible|appearance)$/.test(
     name,
   );
+
+// A file library can have the same name and even the same tools as a
+// built-in library. Only the descriptor behind the document id identifies it.
+export function libraryDescriptor(
+  doc: Pick<Document, "libraries">,
+  id: string | null,
+) {
+  return doc.libraries.find((lib) => lib.id === id)?.descriptor;
+}
+export function builtinName(descriptor?: string) {
+  const name = descriptor?.startsWith("#") ? descriptor.slice(1) : "";
+  return Object.hasOwn(libraryLabels, name) ? name : undefined;
+}
+export function externalSuffix(id: string | null, descriptor?: string) {
+  return descriptor && /^(file|jar)#/.test(descriptor) ? " · 外部库 " + id : "";
+}
+export function componentLabel(doc: Document, component: Component) {
+  const { library, name } = component;
+  const descriptor = libraryDescriptor(doc, library);
+  if (builtinName(descriptor) && Object.hasOwn(componentLabels, name))
+    return componentLabels[name];
+  return name + externalSuffix(library, descriptor);
+}

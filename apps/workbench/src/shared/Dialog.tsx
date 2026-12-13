@@ -81,6 +81,8 @@ type DialogFrameProps = Omit<ThemesDialog.ContentProps, "title"> & {
   open?: boolean;
   onClose: () => void;
   closeDisabled?: boolean;
+  /** Only for dismissible views with no edits or choices to lose. */
+  dismissOnOutside?: boolean;
   closeLabel?: string;
   footer?: ReactNode;
 };
@@ -92,6 +94,7 @@ export function DialogFrame({
   open = true,
   onClose,
   closeDisabled = false,
+  dismissOnOutside = false,
   closeLabel,
   footer,
   children,
@@ -131,8 +134,7 @@ export function DialogFrame({
         }}
         onPointerDownOutside={(event) => {
           onPointerDownOutside?.(event);
-          // Match native modal behavior: only an explicit close or Escape dismisses.
-          event.preventDefault();
+          if (closeDisabled || !dismissOnOutside) event.preventDefault();
         }}
         onKeyDown={(event) => {
           onKeyDown?.(event);

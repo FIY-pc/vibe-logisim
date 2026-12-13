@@ -8,6 +8,7 @@ import com.cburch.logisim.proj.Project;
 import com.cburch.logisim.std.wiring.Pin;
 import com.cburch.logisim.std.memory.Rom;
 import com.cburch.hex.HexModel;
+import java.lang.reflect.Field;
 import java.util.*;
 import org.w3c.dom.*;
 
@@ -40,44 +41,136 @@ public final class CircuitWorkbench {
         if (number < 0 || number > maximum) throw inputRangeError(pin, raw, context, bits, maximum);
         return Value.createKnown(width, (int) number);
     }
-    static void simulate(LogisimFile file, Element request, Document result) {
-        Circuit circuit = file.getCircuit(request.getAttribute("circuit"));
-        if (circuit == null) throw new IllegalArgumentException("Unknown circuit");
+    private static Map<String, Location> watchPoints(Circuit circuit, Element request) {
+        NodeList watches = request.getElementsByTagName("watch");
+        Map<String, Location> points = new LinkedHashMap<>();
+        for (int i = 0; i < watches.getLength(); i++) {
+            Element watch = (Element) watches.item(i);
+            Component c = selected(circuit, watch);
+            int index = Integer.parseInt(watch.getAttribute("port"));
+            points.put(watch.getAttribute("name"), c.getEnd(index).getLocation());
+        }
+        return points;
+    }
+    private static void appendSignals(CircuitState state, Map<String, Location> points, Element sample) {
+        Document result = sample.getOwnerDocument();
+        for (Map.Entry<String, Location> entry : points.entrySet()) {
+            Value value = state.getValue(entry.getValue());
+            Element signal = result.createElement("signal");
+            signal.setAttribute("name", entry.getKey());
+            signal.setAttribute("bits", value.toDisplayString(2));
+            if (value.isFullyDefined()) signal.setAttribute("value", Integer.toUnsignedString(value.toIntValue()));
+            sample.appendChild(signal);
+        }
+    }
+    private static Map<String, Component> namedPins(Circuit circuit) {
         Map<String, Component> pins = new LinkedHashMap<>();
         for (Component pin : pins(circuit)) {
             if (label(pin).isEmpty() || pins.put(label(pin), pin) != null)
                 throw new IllegalArgumentException("Pins must have unique labels");
         }
+        return pins;
+    }
+
+    private static void settle(CircuitState state, Map<String, Component> pins, Element vector, String context) {
+        Set<String> supplied = new HashSet<>();
+        NodeList values = vector.getElementsByTagName("input");
+        for (int j = 0; j < values.getLength(); j++) {
+            Element value = (Element) values.item(j);
+            Component pin = pins.get(value.getAttribute("name"));
+            if (pin == null || !input(pin) || !supplied.add(label(pin))) throw new IllegalArgumentException("Invalid input");
+            Pin.FACTORY.setValue(state.getInstanceState(pin), inputValue(pin, value, context));
+        }
+        for (Component pin : pins.values()) if (input(pin) && !supplied.contains(label(pin)))
+            throw new IllegalArgumentException("Missing input " + label(pin));
+        state.getPropagator().propagate();
+    }
+
+    // A preview drawing uses an isolated state, not the project's current
+    // state. Do not show a picture if this evaluation differs from the
+    // independently verified input row associated with the preview.
+    static CircuitState previewState(Project project, Circuit circuit, Element vector) {
+        Map<String, Component> pins = namedPins(circuit);
+        CircuitState state = new CircuitState(project, circuit);
+        settle(state, pins, vector, "preview");
+        if (state.getPropagator().isOscillating()) throw new IllegalArgumentException("预览输入未能稳定。");
+        NodeList expected = vector.getElementsByTagName("expected");
+        for (int i = 0; i < expected.getLength(); i++) {
+            Element sample = (Element) expected.item(i);
+            Component pin = pins.get(sample.getAttribute("name"));
+            if (pin == null || input(pin) ||
+                !Pin.FACTORY.getValue(state.getInstanceState(pin)).equals(inputValue(pin, sample, "preview")))
+                throw new IllegalArgumentException("预览图与核对结果不符，请重新预览。");
+        }
+        return state;
+    }
+
+    // Each CircuitState installs its own invalidation listener. Creating
+    // another root's child instances can otherwise dirty *all* prior states,
+    // growing their never-drained queues even with weak listeners. Neither
+    // supported runtime exposes a dispose method. Release only the private
+    // listener of a discarded root, including its child states.
+    private static final Field STATE_LISTENER = stateListener();
+
+    private static Field stateListener() {
+        try {
+            Field field = CircuitState.class.getDeclaredField("myCircuitListener");
+            if (CircuitListener.class.isAssignableFrom(field.getType()) && field.trySetAccessible())
+                return field;
+        } catch (NoSuchFieldException | SecurityException ignored) {
+            // Other builds retain their original listener lifecycle.
+        }
+        return null;
+    }
+
+    static void releaseState(CircuitState root) {
+        if (STATE_LISTENER == null || root == null) return;
+        ArrayDeque<CircuitState> pending = new ArrayDeque<>();
+        pending.add(root);
+        while (!pending.isEmpty()) {
+            CircuitState state = pending.remove();
+            try {
+                CircuitListener listener = (CircuitListener) STATE_LISTENER.get(state);
+                if (listener != null) state.getCircuit().removeCircuitListener(listener);
+            } catch (IllegalAccessException unavailable) {
+                return;
+            }
+            pending.addAll(state.getSubstates());
+        }
+    }
+
+    static void simulate(LogisimFile file, Element request, Document result) {
+        Circuit circuit = file.getCircuit(request.getAttribute("circuit"));
+        if (circuit == null) throw new IllegalArgumentException("Unknown circuit");
+        Map<String, Component> pins = namedPins(circuit);
+        Map<String, Location> points = watchPoints(circuit, request);
         Project project = new Project(file);
         try {
+            // The verifier never runs the extra default state created by Project.
+            releaseState(project.getCircuitState());
             NodeList vectors = request.getElementsByTagName("vector");
             int offset = request.hasAttribute("vectorOffset") ? Integer.parseInt(request.getAttribute("vectorOffset")) : 0;
             for (int i = 0; i < vectors.getLength(); i++) {
                 Element vector = (Element) vectors.item(i);
                 CircuitState state = new CircuitState(project, circuit);
-                Set<String> supplied = new HashSet<>();
-                NodeList values = vector.getElementsByTagName("input");
-                for (int j = 0; j < values.getLength(); j++) {
-                    Element value = (Element) values.item(j);
-                    Component pin = pins.get(value.getAttribute("name"));
-                    if (pin == null || !input(pin) || !supplied.add(label(pin))) throw new IllegalArgumentException("Invalid input");
-                    Pin.FACTORY.setValue(state.getInstanceState(pin), inputValue(pin, value, "vectors[" + (offset + i) + "].inputs"));
+                try {
+                    settle(state, pins, vector, "vectors[" + (offset + i) + "].inputs");
+                    Element row = result.createElement("vector");
+                    row.setAttribute("index", String.valueOf(i));
+                    row.setAttribute("oscillating", String.valueOf(state.getPropagator().isOscillating()));
+                    for (Component pin : pins.values()) if (!input(pin)) {
+                        Value value = Pin.FACTORY.getValue(state.getInstanceState(pin));
+                        Element out = result.createElement("output");
+                        out.setAttribute("name", label(pin));
+                        out.setAttribute("bits", value.toDisplayString(2));
+                        if (value.isFullyDefined()) out.setAttribute("value", Integer.toUnsignedString(value.toIntValue()));
+                        row.appendChild(out);
+                    }
+                    appendSignals(state, points, row);
+                    result.getDocumentElement().appendChild(row);
+                } finally {
+                    releaseState(state);
                 }
-                for (Component pin : pins.values()) if (input(pin) && !supplied.contains(label(pin)))
-                    throw new IllegalArgumentException("Missing input " + label(pin));
-                state.getPropagator().propagate();
-                Element row = result.createElement("vector");
-                row.setAttribute("index", String.valueOf(i));
-                row.setAttribute("oscillating", String.valueOf(state.getPropagator().isOscillating()));
-                for (Component pin : pins.values()) if (!input(pin)) {
-                    Value value = Pin.FACTORY.getValue(state.getInstanceState(pin));
-                    Element out = result.createElement("output");
-                    out.setAttribute("name", label(pin));
-                    out.setAttribute("bits", value.toDisplayString(2));
-                    if (value.isFullyDefined()) out.setAttribute("value", Integer.toUnsignedString(value.toIntValue()));
-                    row.appendChild(out);
-                }
-                result.getDocumentElement().appendChild(row);
             }
         } finally {
             project.getSimulator().shutDown();
@@ -141,20 +234,14 @@ public final class CircuitWorkbench {
             Pin.FACTORY.setValue(state.getInstanceState(pin), inputValue(pin, supplied, "inputs"));
         }
         if (!inputs.isEmpty()) throw new IllegalArgumentException("Unknown input");
-        NodeList watches = request.getElementsByTagName("watch");
-        Map<String, Location> points = new LinkedHashMap<>();
-        for (int i = 0; i < watches.getLength(); i++) {
-            Element watch = (Element) watches.item(i);
-            Component c = selected(circuit, watch);
-            int index = Integer.parseInt(watch.getAttribute("port"));
-            points.put(watch.getAttribute("name"), c.getEnd(index).getLocation());
-        }
+        Map<String, Location> points = watchPoints(circuit, request);
         state.getPropagator().propagate();
         NodeList resets = request.getElementsByTagName("reset");
         if (resets.getLength() == 1) {
             Component button = selected(circuit, (Element) resets.item(0));
             if (!button.getFactory().getName().equals("Button")) throw new IllegalArgumentException("Reset target must be a Button");
             for (Value value : new Value[] {Value.TRUE, Value.FALSE}) {
+                if (state.getPropagator().isOscillating()) break;
                 state.getInstanceState(button).setData(new InstanceDataSingleton(value));
                 state.markComponentAsDirty(button);
                 state.getPropagator().propagate();
@@ -185,13 +272,18 @@ public final class CircuitWorkbench {
             buttonEventsByTick.computeIfAbsent(tick, ignored -> new ArrayList<>())
                 .add(new TraceEvent(button, value));
         }
-            for (int tick = 0; tick <= ticks; tick++) {
+        for (int tick = 0; tick <= ticks; tick++) {
+            // Each propagation can clear the previous oscillation flag.
+            // Stop at the first unstable state, even between two inputs
+            // on one tick, so no later event can turn it into a pass.
             for (TraceEvent event : inputEventsByTick.getOrDefault(tick, Collections.emptyList())) {
+                if (state.getPropagator().isOscillating()) break;
                 Pin.FACTORY.setValue(state.getInstanceState(event.component), event.value);
                 state.markComponentAsDirty(event.component);
                 state.getPropagator().propagate();
             }
             for (TraceEvent event : buttonEventsByTick.getOrDefault(tick, Collections.emptyList())) {
+                if (state.getPropagator().isOscillating()) break;
                 state.getInstanceState(event.component).setData(new InstanceDataSingleton(event.value));
                 state.markComponentAsDirty(event.component);
                 state.getPropagator().propagate();
@@ -199,21 +291,14 @@ public final class CircuitWorkbench {
             Element sample = result.createElement("sample");
             sample.setAttribute("tick", String.valueOf(tick));
             sample.setAttribute("oscillating", String.valueOf(state.getPropagator().isOscillating()));
-            for (Map.Entry<String, Location> entry : points.entrySet()) {
-                Value value = state.getValue(entry.getValue());
-                Element signal = result.createElement("signal");
-                signal.setAttribute("name", entry.getKey());
-                signal.setAttribute("bits", value.toDisplayString(2));
-                if (value.isFullyDefined()) signal.setAttribute("value", Integer.toUnsignedString(value.toIntValue()));
-                sample.appendChild(signal);
-            }
+            appendSignals(state, points, sample);
             result.getDocumentElement().appendChild(sample);
             if (state.getPropagator().isOscillating()) break;
             if (tick < ticks) {
                 state.getPropagator().tick();
                 state.getPropagator().propagate();
             }
-            }
+        }
         } finally {
             project.getSimulator().shutDown();
         }

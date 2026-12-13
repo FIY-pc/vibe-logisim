@@ -64,6 +64,7 @@ pub fn page_loaded(webview: &tauri::Webview, payload: &PageLoadPayload<'_>) {
             r#"(() => {
           const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
           let startedCircuit = false;
+          let openedChat = false;
           const timer = setInterval(async () => {
             if (!window.__TAURI_INTERNALS__) return;
             if (document.querySelector('.app[data-workspace="empty"]')) {
@@ -74,8 +75,19 @@ pub fn page_loaded(webview: &tauri::Webview, payload: &PageLoadPayload<'_>) {
               }
               return;
             }
+            // The workbench starts with the assistant closed. Use the same
+            // entry point as a first-time user, including after draft recovery.
+            const assistant = document.querySelector('.app[data-workspace="circuit"] button[aria-label="AI 助手"]');
+            if (!assistant) return;
+            if (assistant.getAttribute('aria-expanded') !== 'true') {
+              if (!assistant.disabled && !openedChat) {
+                openedChat = true;
+                assistant.click();
+              }
+              return;
+            }
             const settings = document.querySelector('button[aria-label="AI 设置"]');
-            if (!settings || !window.__TAURI_INTERNALS__) return;
+            if (!settings || settings.disabled) return;
             clearInterval(timer);
             let error = null;
             try {

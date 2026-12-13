@@ -40,6 +40,8 @@ pub struct Component {
     pub factory: String,
     pub location: Point,
     pub bounds: Bounds,
+    #[serde(rename = "labelBounds", default)]
+    pub label_bounds: Option<Bounds>,
     pub ends: Vec<End>,
 }
 impl Component {
@@ -85,6 +87,9 @@ impl Scene {
             ]
             .into_iter()
             .all(bounded)
+                || c.label_bounds
+                    .as_ref()
+                    .is_some_and(|r| ![r.x, r.y, r.width, r.height].into_iter().all(bounded))
                 || c.ends
                     .iter()
                     .any(|e| !bounded(e.location.x) || !bounded(e.location.y))

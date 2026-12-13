@@ -4,4 +4,4 @@ import type { HistoryEntry } from "./HistoryEntry.ts";
 /**
  * One history entry with the source before and after it.
  */
-export type HistoryReview = { entry: HistoryEntry, mode: string, original: string, xml: string, };
+export type HistoryReview = { entry: HistoryEntry, originalCircuits: Array<string>, revisedCircuits: Array<string>, changedCircuits: Array<string>, mode: string, original: string, xml: string, };

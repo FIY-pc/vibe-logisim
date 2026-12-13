@@ -44,6 +44,7 @@ pub struct WireEdit {
 /// with the native side so it can hold and compare revisions.
 #[derive(Clone)]
 pub struct Revision {
+    instance: uuid::Uuid,
     id: String,
     name: String,
     directory: Option<std::path::PathBuf>,
@@ -51,13 +52,32 @@ pub struct Revision {
 }
 
 impl Revision {
-    pub(crate) fn new(id: &str, name: &str, path: Option<&Path>, source: &Arc<Source>) -> Self {
+    pub(crate) fn new(
+        instance: uuid::Uuid,
+        id: &str,
+        name: &str,
+        path: Option<&Path>,
+        source: &Arc<Source>,
+    ) -> Self {
         Self {
+            instance,
             id: id.to_owned(),
             name: name.to_owned(),
             directory: path.and_then(Path::parent).map(Path::to_path_buf),
             source: source.clone(),
         }
+    }
+    /// Identifies this exact source, including across undo to identical bytes.
+    pub fn identity(&self) -> crate::RevisionIdentity {
+        crate::RevisionIdentity(Arc::downgrade(&self.source))
+    }
+    pub fn has_identity(&self, source: &crate::RevisionIdentity) -> bool {
+        source.0.ptr_eq(&Arc::downgrade(&self.source))
+    }
+    /// A still-pending operation belongs to this opening of the file.
+    /// Even a round trip through Save As retires that opening.
+    pub fn is_current(&self, doc: &crate::Document) -> bool {
+        self.instance == doc.instance() && self.id == doc.id && self.identity().matches(doc)
     }
     pub fn document(&self) -> &str {
         &self.id

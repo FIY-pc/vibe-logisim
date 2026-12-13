@@ -4,8 +4,9 @@ import type { FrameEvent } from "./FrameEvent.ts";
 import type { RunInfo } from "./RunInfo.ts";
 
 /**
- * Events in order: `run` starts a run, its frames follow, and `ended` is its
- * last event. A subscription starts with the current run and a full frame
- * (or how the last run ended when none is running).
+ * A subscription starts with the current run and a full frame, or the
+ * last ending. A repeated `run` with the same run ID
+ * updates file metadata after a save or move, including the revision
+ * when relative references changed. Keep frames and trace until `ended`.
  */
 export type SimulationEvent = { "kind": "run", run: RunInfo, } | { "kind": "frame" } & FrameEvent | { "kind": "ended", ended: EndedInfo, };

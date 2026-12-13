@@ -32,7 +32,8 @@ export const FilePreviewRegion = memo(function FilePreviewRegion() {
               .onError(new Error("打开电路后可以引用资料"));
             return;
           }
-          stores.conversation.getState().setQuotation({
+          stores.conversation.getState().queueQuotation({
+            folderId: preview.folderId ?? stores.files.getState().folder?.id,
             id: crypto.randomUUID(),
             documentId,
             references: [reference],

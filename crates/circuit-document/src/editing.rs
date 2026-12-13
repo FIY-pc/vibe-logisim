@@ -297,12 +297,185 @@ fn finish(out: Splices<'_>) -> Result<Option<String>> {
     }
 }
 
+fn placed_element(
+    name: &str,
+    library: Option<&str>,
+    location: Point,
+    attributes: &BTreeMap<String, String>,
+) -> Element {
+    // Logisim's attribute order: lib, loc, name.
+    let mut comp = Element::new("comp");
+    if let Some(library) = library {
+        comp = comp.attr("lib", library);
+    }
+    comp = comp.attr("loc", location.xml()).attr("name", name);
+    for (key, value) in attributes {
+        comp = comp.child(property(key, value));
+    }
+    comp
+}
+
+fn insert_parts(tree: &Tree, node: usize, parts: &[Element], out: &mut Splices<'_>) {
+    match tree.named(node, "comp").last() {
+        Some(last) => out.insert_after(last, parts),
+        None => out.append(node, parts),
+    }
+}
+
+/// Write consecutive independent insertions in one splice. Stop before any
+/// endpoint that would split an earlier wire, or any multi-point gesture.
+/// Those go through the regular junction and waypoint rules in order.
+pub(crate) fn insert_run(
+    tree: &Tree,
+    circuit: &str,
+    edits: &[Edit],
+) -> Result<Option<(usize, String)>> {
+    let node = find(tree, circuit)?;
+    let mut out = Splices::new(tree);
+    let count = match edits.first() {
+        Some(Edit::Place { .. }) => {
+            let mut parts = Vec::new();
+            for edit in edits {
+                let Edit::Place {
+                    name,
+                    library,
+                    location,
+                    attributes,
+                } = edit
+                else {
+                    break;
+                };
+                parts.push(placed_element(
+                    name,
+                    library.as_deref(),
+                    *location,
+                    attributes,
+                ));
+            }
+            if parts.len() < 2 {
+                return Ok(None);
+            }
+            insert_parts(tree, node, &parts, &mut out);
+            parts.len()
+        }
+        Some(Edit::Wire { .. }) => {
+            let sheet = Sheet::new(tree, node)?;
+            let mut plan = Plan::new(&sheet);
+            for edit in edits {
+                let Edit::Wire { points } = edit else {
+                    break;
+                };
+                let &[from, to] = points.as_slice() else {
+                    break;
+                };
+                let next = Segment { from, to };
+                if from == to
+                    || (from.x != to.x && from.y != to.y)
+                    || plan
+                        .wires
+                        .iter()
+                        .flatten()
+                        .chain(&plan.added)
+                        .any(|w| w.same(&next) || w.inside(from) || w.inside(to))
+                {
+                    break;
+                }
+                plan.added.push(next);
+            }
+            if plan.added.len() < 2 {
+                return Ok(None);
+            }
+            plan.write(&sheet, &mut out);
+            plan.added.len()
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some((count, out.finish()?)))
+}
+
+/// A descriptor and its library id must both be unambiguous, even for
+/// imported XML. The projected catalog and the committed drop share this rule.
+pub(crate) fn builtin_id(tree: &Tree, descriptor: &str) -> Result<Option<String>> {
+    let root = tree.root();
+    let mut existing = tree
+        .named(root, "lib")
+        .filter(|&n| tree.get(n, "desc") == descriptor);
+    let Some(n) = existing.next() else {
+        return Ok(None);
+    };
+    let id = tree.get(n, "name").into_owned();
+    if existing.next().is_some()
+        || id.is_empty()
+        || tree
+            .named(root, "lib")
+            .any(|m| m != n && tree.get(m, "name") == id)
+    {
+        return Err(Error::InvalidCommand(format!(
+            "无法唯一确定元件库 {descriptor}。"
+        )));
+    }
+    Ok(Some(id))
+}
+
+/// Allocate from the original tree so a preview and the placement always
+/// agree, even in a file that refers to an undeclared library.
+fn insert_library(tree: &Tree, desc: &str, out: &mut Splices<'_>) -> String {
+    let root = tree.root();
+    // Reserve references as well as existing library definitions.
+    // An orphaned toolbar or component must never bind by accident.
+    let mut ids = HashSet::new();
+    let mut nodes = vec![root];
+    while let Some(n) = nodes.pop() {
+        if tree.tag(n) == "lib" {
+            ids.insert(tree.get(n, "name"));
+        }
+        if let Some(id) = tree.attr(n, "lib") {
+            ids.insert(id);
+        }
+        nodes.extend_from_slice(tree.children(n));
+    }
+    let id = (0..=ids.len())
+        .map(|n| n.to_string())
+        .find(|id| !ids.contains(id.as_str()))
+        .unwrap();
+    let item = Element::new("lib")
+        .attr("desc", desc)
+        .attr("name", id.as_str());
+    if let Some(last) = tree.named(root, "lib").last() {
+        out.insert_after(last, &[item]);
+    } else {
+        out.insert_before(tree.children(root)[0], &[item]);
+    }
+    id
+}
+
 /// The file after `edit`, or `None` when the edit changes nothing.
 pub(crate) fn apply(tree: &Tree, circuit: &str, edit: Edit) -> Result<Option<String>> {
     let root = tree.root();
     let node = find(tree, circuit)?;
     let mut out = Splices::new(tree);
     match edit {
+        Edit::AddLibrary { library } => {
+            let desc = library.descriptor();
+            if tree.named(root, "lib").any(|l| tree.get(l, "desc") == desc) {
+                return Err(Error::InvalidCommand(format!(
+                    "元件库 {desc} 已在当前文件中。"
+                )));
+            }
+            insert_library(tree, desc, &mut out);
+        }
+        Edit::PlaceBuiltin {
+            library,
+            name,
+            location,
+            attributes,
+        } => {
+            let descriptor = library.descriptor();
+            let id = builtin_id(tree, descriptor)?
+                .unwrap_or_else(|| insert_library(tree, descriptor, &mut out));
+            let part = placed_element(&name, Some(&id), location, &attributes);
+            insert_parts(tree, node, &[part], &mut out);
+        }
         Edit::AddCircuit { name } => {
             check_name(tree, &name)?;
             let last = tree.named(root, "circuit").last().unwrap_or(node);
@@ -378,33 +551,15 @@ pub(crate) fn apply(tree: &Tree, circuit: &str, edit: Edit) -> Result<Option<Str
             location,
             attributes,
         } => {
-            // Logisim's attribute order: lib, loc, name.
-            let mut comp = Element::new("comp");
-            if let Some(library) = library {
-                comp = comp.attr("lib", library);
-            }
-            comp = comp.attr("loc", location.xml()).attr("name", name);
-            for (key, value) in &attributes {
-                comp = comp.child(property(key, value));
-            }
-            match tree.named(node, "comp").last() {
-                Some(last) => out.insert_after(last, &[comp]),
-                None => out.append(node, &[comp]),
-            }
+            let part = placed_element(&name, library.as_deref(), location, &attributes);
+            insert_parts(tree, node, &[part], &mut out);
         }
-        Edit::Move { ids, delta, .. } => shift(
-            &Sheet::new(tree, node)?,
-            &ids,
-            delta,
-            &crate::WireEdit::default(),
-            &mut out,
-        )?,
         Edit::Delete { ids } => delete(&Sheet::new(tree, node)?, &ids, &mut out)?,
         Edit::Attributes { id, values } => {
             set_attributes(&Sheet::new(tree, node)?, id, &values, &mut out)?
         }
-        Edit::Replace { .. } | Edit::Batch { .. } => {
-            unreachable!("the document merges replacements and applies batches item by item")
+        Edit::Move { .. } | Edit::Replace { .. } | Edit::Batch { .. } => {
+            unreachable!("the document handles moves, replacements and batches")
         }
     }
     finish(out)
@@ -481,24 +636,25 @@ fn wire(sheet: &Sheet, points: &[Point], out: &mut Splices<'_>) -> Result<()> {
     Ok(())
 }
 
-/// A move: the selection translated and the wire edits the native side's
-/// `MoveGesture` gave for it (none for a plain translation): the named wires
-/// out, the segments in after the circuit's last wire. One plan, so the
-/// junction rule splits wires once, at the moved and the added ends.
-fn shift(
-    sheet: &Sheet,
+/// One plan for the translation and the selection tool's rerouted wires.
+/// Return the moved wire IDs in the resulting file, excluding new routes.
+pub(crate) fn translate(
+    tree: &Tree,
+    circuit: &str,
     ids: &[String],
     delta: Point,
     edit: &crate::WireEdit,
-    out: &mut Splices<'_>,
-) -> Result<()> {
+    landing_ports: &[Point],
+) -> Result<Option<(String, Vec<String>)>> {
+    let sheet = &Sheet::new(tree, find(tree, circuit)?)?;
+    let mut out = Splices::new(tree);
     let (comps, wires) = sheet.resolve(ids)?;
     let mut gone = BTreeSet::new();
     for id in &edit.removed {
         gone.insert(sheet.wire(id).ok_or_else(stale)?);
     }
     if delta == (Point { x: 0, y: 0 }) || (comps.is_empty() && wires.is_empty()) {
-        return Ok(());
+        return Ok(None);
     }
     for &i in &comps {
         let c = &sheet.comps[i];
@@ -521,11 +677,8 @@ fn shift(
         }
     }
     let mut plan = Plan::new(sheet);
-    let mut ends = Vec::new();
     for &k in &wires {
-        let moved = sheet.wires[k].segment.translated(delta)?;
-        ends.extend([moved.from, moved.to]);
-        plan.wires[k] = vec![moved];
+        plan.wires[k] = vec![sheet.wires[k].segment.translated(delta)?];
     }
     for &k in &gone {
         if !wires.contains(&k) {
@@ -539,7 +692,7 @@ fn shift(
             plan.added.push(Segment { from, to });
         }
     }
-    plan.split(&ends);
+    plan.split_move(sheet, &wires, landing_ports)?;
     // An added piece that duplicates a wire adds nothing.
     let mut kept: Vec<Segment> = Vec::new();
     for piece in std::mem::take(&mut plan.added) {
@@ -550,38 +703,33 @@ fn shift(
         }
     }
     plan.added = kept;
-    plan.write(sheet, out);
-    Ok(())
+    plan.write(sheet, &mut out);
+
+    // Plan::write keeps the old wire order, with any split pieces next
+    // to their original. A coincident stationary wire is never selected.
+    let mut selected = Vec::new();
+    let mut first = 0;
+    for (k, pieces) in plan.wires.iter().enumerate() {
+        let end = first + pieces.len();
+        if wires.contains(&k) {
+            selected.extend((first..end).map(|j| format!("w{j}")));
+        }
+        first = end;
+    }
+    Ok(finish(out)?.map(|text| (text, selected)))
 }
 
-/// A move with the wire edits the native side's `MoveGesture` returned.
-pub(crate) fn translate(
-    tree: &Tree,
-    circuit: &str,
-    ids: &[String],
-    delta: Point,
-    wires: &crate::WireEdit,
-) -> Result<Option<String>> {
-    let sheet = Sheet::new(tree, find(tree, circuit)?)?;
-    let mut out = Splices::new(tree);
-    shift(&sheet, ids, delta, wires, &mut out)?;
-    finish(out)
-}
-
-/// The ids the selection has after a move: the components at their new
-/// anchors and the wires along for it (every piece of a moved wire). As in
-/// Logisim, the wires a move adds to keep its ends connected are not
-/// selected, so the next drag stretches them again.
-pub(crate) fn moved(
+/// Find the moved components by their new anchors and unchanged fingerprints.
+pub(crate) fn moved_components(
     before: &Tree,
     after: &Tree,
     circuit: &str,
     ids: &[String],
     delta: Point,
-) -> Result<(Vec<String>, Vec<String>)> {
+) -> Result<Vec<String>> {
     let old = Sheet::new(before, find(before, circuit)?)?;
     let new = Sheet::new(after, find(after, circuit)?)?;
-    let (comps, wires) = old.resolve(ids)?;
+    let (comps, _) = old.resolve(ids)?;
     let mut picked: HashSet<usize> = HashSet::new();
     let mut components = Vec::new();
     for &i in &comps {
@@ -601,24 +749,7 @@ pub(crate) fn moved(
         picked.insert(j);
         components.push(new.comps[j].id.clone());
     }
-    let mut chosen: BTreeSet<usize> = BTreeSet::new();
-    let on =
-        |outer: &Segment, inner: &Segment| outer.touches(inner.from) && outer.touches(inner.to);
-    for &k in &wires {
-        let wanted = old.wires[k].segment.translated(delta)?;
-        let before = chosen.len();
-        chosen.extend(
-            new.wires
-                .iter()
-                .enumerate()
-                .filter(|(_, w)| on(&wanted, &w.segment))
-                .map(|(j, _)| j),
-        );
-        if chosen.len() == before {
-            return Err(stale());
-        }
-    }
-    Ok((components, chosen.iter().map(|j| format!("w{j}")).collect()))
+    Ok(components)
 }
 
 fn delete(sheet: &Sheet, ids: &[String], out: &mut Splices<'_>) -> Result<()> {
@@ -698,6 +829,104 @@ impl Plan {
             wires: sheet.wires.iter().map(|w| vec![w.segment]).collect(),
             added: Vec::new(),
         }
+    }
+
+    /// Two opposite ends moving together are a straight run. A crossing
+    /// wire must not be cut at an incidental file break in that run.
+    /// Actual branches and ports still split the run on native load.
+    fn split_move(
+        &mut self,
+        sheet: &Sheet,
+        moved: &BTreeSet<usize>,
+        ports: &[Point],
+    ) -> Result<()> {
+        if moved.is_empty() {
+            return Ok(());
+        }
+        let mut ends = HashMap::<Point, Vec<(usize, Point)>>::new();
+        for &k in moved {
+            let Segment { from, to } = self.wires[k][0];
+            ends.entry(from).or_default().push((k, to));
+            ends.entry(to).or_default().push((k, from));
+        }
+        let mut cuts = Vec::new();
+        let mut straight = HashMap::new();
+        for (at, incident) in ends {
+            if let &[(i, a), (j, b)] = incident.as_slice()
+                && (Segment { from: a, to: b }).inside(at)
+            {
+                straight.insert(at, (i, j, a.x == b.x));
+            } else {
+                cuts.push(at);
+            }
+        }
+
+        // A port or a return route from MoveGesture is a true contact,
+        // not a second incidental break in the stationary wiring.
+        for at in ports {
+            straight.remove(at);
+        }
+        for added in &self.added {
+            straight.remove(&added.from);
+            straight.remove(&added.to);
+        }
+
+        // If the other run ALSO has a break here, writing all four ends
+        // would create a junction. Join just the moving pair. Keep all
+        // stationary elements and unrelated waypoints byte-for-byte.
+        if !straight.is_empty() {
+            let mut fixed = HashMap::<Point, Vec<Point>>::new();
+            for segment in self
+                .wires
+                .iter()
+                .enumerate()
+                .filter(|(k, _)| !moved.contains(k))
+                .flat_map(|(_, pieces)| pieces)
+            {
+                for (at, far) in [(segment.from, segment.to), (segment.to, segment.from)] {
+                    if straight.contains_key(&at) {
+                        fixed.entry(at).or_default().push(far);
+                    }
+                }
+            }
+            straight.retain(|&at, &mut (_, _, vertical)| {
+                matches!(fixed.get(&at).map(Vec::as_slice), Some(&[a,b])
+                    if vertical != (a.x == b.x) && (Segment { from: a, to: b }).inside(at))
+            });
+            for &k in moved {
+                if straight.is_empty() {
+                    break;
+                }
+                let Some(mut run) = self.wires[k].first().copied() else {
+                    continue;
+                };
+                // A chain can start in either direction and cross several breaks.
+                for end in [&mut run.from, &mut run.to] {
+                    let mut current = k;
+                    while let Some((i, j, _)) = straight.remove(end) {
+                        let next = if i == current { j } else { i };
+                        if !sheet.tree.plain_wire(sheet.wires[next].node)
+                            || !sheet.tree.plain_wire(sheet.wires[k].node)
+                        {
+                            return Err(Error::InvalidCommand(format!(
+                                "移动到 {} 会误接两条交叉线，带附加信息的导线无法安全合并。请移到相邻网格。",
+                                end.xml()
+                            )));
+                        }
+                        let other = self.wires[next].pop().ok_or_else(stale)?;
+                        *end = if other.from == *end {
+                            other.to
+                        } else {
+                            other.from
+                        };
+                        current = next;
+                    }
+                }
+                self.wires[k][0] = run;
+            }
+        }
+        self.split(&cuts);
+        Ok(())
     }
 
     /// The junction rule: every wire is split at the given points inside it.

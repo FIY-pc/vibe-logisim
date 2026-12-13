@@ -1,6 +1,7 @@
 import { Button, IconButton } from "../design/ui";
 import { X } from "lucide-react";
-import { useNotices, useSimulation } from "../app/hooks";
+import { samePath } from "./store";
+import { useNotices, useSimulation, useView } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 
 /** Offers the last captured observation, unless another notice is shown. */
@@ -8,7 +9,18 @@ export function CaptureNotice() {
   const { stores } = useWorkbench();
   const lastCapture = useSimulation((state) => state.lastCapture);
   const notice = useNotices((state) => state.notice);
-  if (!lastCapture || notice) return null;
+  const { doc, circuit, root, instance } = useView();
+  if (
+    !lastCapture ||
+    notice ||
+    lastCapture.documentId !== doc?.id ||
+    lastCapture.documentPath !== doc.path ||
+    lastCapture.revision !== doc.revision ||
+    lastCapture.rootCircuit !== root ||
+    lastCapture.circuit !== circuit?.name ||
+    !samePath(lastCapture.instancePath, instance)
+  )
+    return null;
   const { setObservations, setLastCapture } = stores.simulation.getState();
   return (
     <div className="capture-notice" role="status">

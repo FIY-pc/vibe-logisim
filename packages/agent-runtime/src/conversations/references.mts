@@ -77,6 +77,7 @@ export async function storeReference(
       page: input.page,
       region: input.region,
       text: text.slice(0, 24_000),
+      ...(input.textSelection === true && text ? { textSelection: true } : {}),
       truncated: text.length > 24_000,
       image: checkedImage(input.image),
     };

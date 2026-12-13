@@ -1,3 +1,4 @@
+import { quickParts } from "./palette";
 import { EditorToolbar } from "./EditorToolbar";
 import {
   useEditor,
@@ -18,6 +19,7 @@ export function EditorToolbarRegion() {
   const place = useEditor((state) => state.place);
   const zoom = useEditor((state) => state.zoom);
   const showGrid = useEditor((state) => state.showGrid);
+  const catalog = useEditor((state) => state.catalog);
   const pending = useShell((state) => state.pending);
   const shortcuts = useSettings((state) => state.labels);
   if (!doc) return null;
@@ -33,6 +35,10 @@ export function EditorToolbarRegion() {
   const editing = actions.editor;
   return (
     <EditorToolbar
+      parts={quickParts(doc, catalog)}
+      dragTarget={stores.editor.getState().partDrag}
+      onPart={(part) => editing.startPlacing(view, part)}
+      onBrowse={editing.browseParts}
       tool={tool}
       place={place}
       shortcuts={shortcuts}

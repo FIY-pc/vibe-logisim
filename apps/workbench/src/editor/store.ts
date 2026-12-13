@@ -7,6 +7,8 @@ import type {
   Document,
   Tool,
 } from "../shared/types";
+import { standalone, type CircuitPath } from "./circuitPath";
+import type { PartDrag } from "./usePartDrop";
 import type { PlacementState } from "./usePlacement";
 import { createCounter, type Counter } from "../shared/counter";
 import { field, type Update } from "../shared/setter";
@@ -38,12 +40,18 @@ export interface FocusTarget {
 }
 export type FindMode = "component" | "circuit";
 
-export interface EditorState {
-  /** The shown circuit of the active document. A missing name shows the first circuit. */
-  circuitName: string;
-  /** The subcircuit instance of the run shown, as component ids from the
-   * run's root circuit; empty for the circuit itself. */
-  instance: string[];
+export interface LogicTarget {
+  /** Explicit menu request. Shortcuts and the canvas infer it from the pins. */
+  intent?: "generate" | "compare";
+  opening?: symbol;
+  outputs?: string[];
+  id: string;
+  revision: string;
+  circuit: string;
+  path: string | null;
+}
+
+export interface EditorState extends CircuitPath {
   tool: Tool;
   /** The catalog tool being placed. */
   place: CatalogTool | null;
@@ -77,6 +85,7 @@ export interface EditorState {
   /** Whether the rename-circuit prompt is open. */
   renameCircuit: boolean;
   /** The circuit whose interface editor is open. */
+  logicTarget: LogicTarget | null;
   interfaceTarget: { doc: Document; circuit: string } | null;
   /** Bumped by every navigation. Edits, source reads and simulation actions
    * that started before a navigation do not apply their results after it. */
@@ -89,10 +98,12 @@ export interface EditorState {
   circuitSearchInput: RefObject<HTMLInputElement | null>;
   /** The placement as last rendered, for the rotate shortcut. Not reactive. */
   placement: { current: PlacementState | null };
+  /** The mounted canvas accepts a pointer from a palette or toolbar button. */
+  partDrag: PartDrag;
   /** Shows a circuit itself, outside any instance. */
   setCircuitName(name: Update<string>): void;
-  /** Shows the instance at `path` of the run, whose circuit is `name`. */
-  showInstance(name: string, path: string[]): void;
+  /** Opens a resolved path. The user can navigate before starting a run. */
+  showPath(path: CircuitPath): void;
   setTool(tool: Update<Tool>): void;
   setPlace(place: Update<CatalogTool | null>): void;
   setCatalog(catalog: Update<CatalogGroup[]>): void;
@@ -114,13 +125,13 @@ export interface EditorState {
   setFocusTarget(target: Update<FocusTarget | null>): void;
   setCircuitPrompt(open: Update<boolean>): void;
   setRenameCircuit(open: Update<boolean>): void;
+  setLogicTarget(target: LogicTarget | null): void;
   setInterfaceTarget(target: Update<EditorState["interfaceTarget"]>): void;
 }
 
 export function createEditorStore() {
   return createStore<EditorState>()((set) => ({
-    circuitName: "main",
-    instance: [],
+    ...standalone("main"),
     tool: "select",
     place: null,
     catalog: [],
@@ -140,19 +151,23 @@ export function createEditorStore() {
     focusTarget: null,
     circuitPrompt: false,
     renameCircuit: false,
+    logicTarget: null,
     interfaceTarget: null,
     navigation: createCounter(),
     sourceRequest: createCounter(),
     searchInput: createRef<HTMLInputElement>(),
     circuitSearchInput: createRef<HTMLInputElement>(),
     placement: { current: null },
+    partDrag: { current: null },
     setCircuitName: (name) =>
       set((state) => ({
-        circuitName:
+        ...standalone(
           typeof name === "function" ? name(state.circuitName) : name,
-        instance: [],
+        ),
+        place: null,
+        focusTarget: null,
       })),
-    showInstance: (circuitName, instance) => set({ circuitName, instance }),
+    showPath: (path) => set({ ...path, place: null, focusTarget: null }),
     setTool: field(set, "tool"),
     setPlace: field(set, "place"),
     setCatalog: field(set, "catalog"),
@@ -179,6 +194,7 @@ export function createEditorStore() {
     setFocusTarget: field(set, "focusTarget"),
     setCircuitPrompt: field(set, "circuitPrompt"),
     setRenameCircuit: field(set, "renameCircuit"),
+    setLogicTarget: field(set, "logicTarget"),
     setInterfaceTarget: field(set, "interfaceTarget"),
   }));
 }

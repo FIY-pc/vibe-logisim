@@ -14,7 +14,22 @@ export function handleShortcuts(stores: Stores, actions: Actions): () => void {
   const onError = (error: unknown) => notices.getState().onError(error);
   const listener = (e: KeyboardEvent) => {
     if (document.querySelector('dialog[open],[aria-modal="true"]')) return;
-    if ((e.target as HTMLElement).closest(".document-reader")) return;
+    if (e.defaultPrevented || e.isComposing || !(e.target instanceof Element))
+      return;
+    if (e.target.closest(".document-reader")) return;
+    if (eventBinding(e) === "Mod+Shift+O") {
+      const { doc } = currentView(stores);
+      const folder = stores.files.getState().folder;
+      if (!doc && !folder) return;
+      e.preventDefault();
+      if (e.repeat) return;
+      shell.getState().setRight("chat");
+      shell.getState().setSide("review", true);
+      stores.conversation
+        .getState()
+        .setStartRequest({ document: doc?.id, folder: folder?.id });
+      return;
+    }
     // Typing goes to fields; keys in a menu, list or popover belong to it.
     if (
       (e.target as HTMLElement).closest(
@@ -52,30 +67,24 @@ export function handleShortcuts(stores: Stores, actions: Actions): () => void {
         editor.getState().setTool(shortcut as Tool);
         editor.getState().setPlace(null);
       } else if (shortcut === "palette") {
-        shell.getState().revealFiles();
-        shell.getState().setResourceTab("components");
-        requestAnimationFrame(() =>
-          editor.getState().searchInput.current?.focus(),
-        );
+        if (doc) editing.browseParts();
       } else if (shortcut === "rotate") {
         const { place, placement } = editor.getState();
         if (place && placement.current && canRotate(placement.current))
           placement.current.rotate();
       } else if (shortcut === "save") workspace.save(view);
       else if (shortcut === "undo") editing.history(view, "undo");
+      else if (shortcut === "logic") editing.openLogic(view);
       else if (shortcut === "find" && doc)
         editor.getState().setFind("component");
       else if (shortcut === "circuitSearch" && doc) {
-        shell.getState().revealNavigator();
-        requestAnimationFrame(() =>
-          editor.getState().circuitSearchInput.current?.focus(),
-        );
+        editing.browseCircuits();
       } else if (shortcut === "fit") editor.getState().requestFit();
       else if (shortcut === "grid")
         editor.getState().setShowGrid((shown) => !shown);
       else if (shortcut === "rail")
         shell.getState().setSide("rail", (shown) => !shown);
-      else if (shortcut === "review")
+      else if (shortcut === "review" && (doc || files.folder))
         shell.getState().setSide("review", (shown) => !shown);
       else if (shortcut === "capture")
         void simulating.capture(view).catch(onError);
@@ -85,6 +94,11 @@ export function handleShortcuts(stores: Stores, actions: Actions): () => void {
         void simulating.run(view, "toggle-propagation").catch(onError);
       else if (["tick", "step", "reset"].includes(shortcut))
         void simulating.run(view, shortcut as RunAction).catch(onError);
+      return;
+    }
+    if (key === "Alt+ArrowUp" && view.instance.length) {
+      e.preventDefault();
+      if (!e.repeat) actions.navigation.leaveInstance(view);
       return;
     }
     if (key === "Mod+N") {
@@ -106,10 +120,6 @@ export function handleShortcuts(stores: Stores, actions: Actions): () => void {
     if (key === "Mod+,") {
       e.preventDefault();
       settings.getState().setOpen(true);
-    }
-    if (key === "Mod+Shift+O") {
-      shell.getState().setSide("review", true);
-      shell.getState().setRight("chat");
     }
     if (key === "Mod+O") {
       e.preventDefault();

@@ -9,7 +9,7 @@ use super::{
         ClockState, ComponentState, EndReason, EndedInfo, Frame, FrameEvent, LiveComponent,
         MemoryPage, RunInfo, SimulationEvent, Timing, TraceDelta, TraceSample, TraceSignal,
     },
-    paint::Picture,
+    paint::{PaintEvent, Picture},
     protocol::{self, Line, RawFrame},
 };
 use crate::process::{StderrCapture, exit_failure};
@@ -164,6 +164,24 @@ struct Latest {
 }
 
 impl Latest {
+    fn record(&self) -> Option<(Frame, TraceDelta)> {
+        let frame = Frame {
+            command_sequence: self.command_sequence,
+            circuit: self.circuit.clone(),
+            instance_path: self.instance_path.clone(),
+            clock: self.clock.clone()?,
+            components: self
+                .components
+                .iter()
+                .map(|(id, live)| ComponentState::of(id, live))
+                .collect(),
+            memory: self.memory.clone(),
+            timing: self.timing,
+            at: self.at,
+        };
+        Some((frame, self.trace.whole()))
+    }
+
     /// Lays a frame over the state; returns the frame as subscribers get it.
     fn apply(&mut self, raw: RawFrame) -> FrameEvent {
         if raw.full {
@@ -223,7 +241,24 @@ impl Latest {
     }
 }
 
+/// At most one uncommitted observation per run. A new view invalidates
+/// a pending picture, even if the same instance is entered again later.
+struct Prepared {
+    token: String,
+    at: Instant,
+    frame: Frame,
+    trace: TraceDelta,
+}
+
+impl Prepared {
+    fn expired(&self) -> bool {
+        self.at.elapsed() >= Duration::from_secs(30)
+    }
+}
+
 struct State {
+    info: RunInfo,
+    prepared: Option<Prepared>,
     waiting: VecDeque<Waiter>,
     last_ack_at: Instant,
     last_frame_at: Instant,
@@ -233,7 +268,6 @@ struct State {
 }
 
 pub(crate) struct Run {
-    pub info: RunInfo,
     circuits: Vec<Circuit>,
     deadlines: Deadlines,
     state: Mutex<State>,
@@ -261,14 +295,15 @@ impl Run {
         let (exit, exited) = watch::channel(false);
         let now = Instant::now();
         let run = Arc::new(Self {
-            info,
             circuits,
             deadlines,
             state: Mutex::new(State {
+                info,
                 waiting: VecDeque::new(),
                 last_ack_at: now,
                 last_frame_at: now,
                 announced: false,
+                prepared: None,
                 latest: Latest::default(),
             }),
             commands,
@@ -292,6 +327,35 @@ impl Run {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    pub(crate) fn info(&self) -> RunInfo {
+        self.lock().info.clone()
+    }
+
+    /// A save or move can change the document's location without
+    /// changing any of the running circuitry. Publish just the new
+    /// identity, leaving the frame, inputs and trace in place.
+    pub(crate) fn relocate(&self, doc: &vibe_circuit_document::Document) {
+        let mut state = self.lock();
+        if self.ended.get().is_some()
+            || (state.info.document_name == doc.name()
+                && state.info.document_path == doc.path
+                && doc.check(&state.info.revision).is_ok())
+        {
+            return;
+        }
+        // An in-flight capture belongs to the path and revision shown
+        // when it was prepared. Keep the live state, discard only the token.
+        state.prepared = None;
+        doc.name().clone_into(&mut state.info.document_name);
+        state.info.document_path.clone_from(&doc.path);
+        state.info.revision = doc.revision();
+        if state.announced {
+            let _ = self.events.send(Arc::new(SimulationEvent::Run {
+                run: state.info.clone(),
+            }));
+        }
+    }
+
     pub(crate) fn ended(&self) -> Option<&Ended> {
         self.ended.get()
     }
@@ -309,10 +373,11 @@ impl Run {
         detail: Option<String>,
     ) -> bool {
         let detail = detail.or_else(|| cause.as_ref().and_then(|c| c.detail().map(str::to_owned)));
+        let info = self.info();
         let ended = Ended {
             info: EndedInfo {
-                document_id: self.info.document_id.clone(),
-                root_circuit: self.info.root_circuit.clone(),
+                document_id: info.document_id,
+                root_circuit: info.root_circuit,
                 reason_code: reason,
                 message: reason.message().map(str::to_owned),
                 at: now_ms(),
@@ -390,6 +455,9 @@ impl Run {
                 return;
             }
             state.last_frame_at = Instant::now();
+            if raw.full || state.prepared.as_ref().is_some_and(Prepared::expired) {
+                state.prepared = None;
+            }
             let event = state.latest.apply(raw);
             if state.announced {
                 let _ = self
@@ -425,7 +493,7 @@ impl Run {
         let clock = state.latest.clock.as_ref()?;
         Some([
             Arc::new(SimulationEvent::Run {
-                run: self.info.clone(),
+                run: state.info.clone(),
             }),
             Arc::new(SimulationEvent::Frame(Box::new(state.latest.whole(clock)))),
         ])
@@ -457,25 +525,95 @@ impl Run {
         (events, then())
     }
 
-    /// The newest state in Logisim's long form and the waveform, for keeping.
-    pub(crate) fn record(&self) -> Option<(Frame, TraceDelta)> {
+    /// Copy only the requested port values under the frame lock. Format
+    /// them after releasing it so a reader cannot stall a running clock.
+    pub(crate) fn signal_page(
+        &self,
+        ids: Option<&[String]>,
+        offset: usize,
+        limit: usize,
+    ) -> Option<(Frame, usize)> {
+        let ids = ids.map(|v| v.iter().collect::<std::collections::BTreeSet<_>>());
         let state = self.lock();
+        if self.ended().is_some() {
+            return None;
+        }
         let latest = &state.latest;
-        let frame = Frame {
+        let mut frame = Frame {
             command_sequence: latest.command_sequence,
             circuit: latest.circuit.clone(),
             instance_path: latest.instance_path.clone(),
             clock: latest.clock.clone()?,
-            components: latest
-                .components
-                .iter()
-                .map(|(id, live)| ComponentState::of(id, live))
-                .collect(),
-            memory: latest.memory.clone(),
+            components: Vec::new(),
+            memory: None,
             timing: latest.timing,
             at: latest.at,
         };
-        Some((frame, latest.trace.whole()))
+        let values = &latest.components;
+        let mut selected = Vec::new();
+        let add = |(id, live): (&String, &LiveComponent)| selected.push((id.clone(), live.clone()));
+        let total = if let Some(ids) = ids {
+            let found: Vec<_> = ids
+                .into_iter()
+                .filter_map(|id| values.get_key_value(id))
+                .collect();
+            found.iter().skip(offset).take(limit).copied().for_each(add);
+            found.len()
+        } else {
+            values.iter().skip(offset).take(limit).for_each(add);
+            values.len()
+        };
+        drop(state);
+        frame.components = selected
+            .iter()
+            .map(|(id, live)| ComponentState::of(id, live))
+            .collect();
+        Some((frame, total))
+    }
+
+    /// The newest state in Logisim's long form and the waveform, for keeping.
+    pub(crate) fn record(&self) -> Option<(RunInfo, Frame, TraceDelta)> {
+        let state = self.lock();
+        let (frame, trace) = state.latest.record()?;
+        Some((state.info.clone(), frame, trace))
+    }
+
+    /// Freeze the readings and the picture under the same lock. The renderer
+    /// can finish at its own pace while the live clock and event stream run.
+    pub(crate) fn prepare_picture(
+        &self,
+        expected: &RunInfo,
+        circuit: &str,
+        path: &[String],
+        token: String,
+    ) -> Option<PaintEvent> {
+        let mut state = self.lock();
+        let latest = &state.latest;
+        if &state.info != expected
+            || latest.circuit != circuit
+            || latest.instance_path != path
+            || self.ended.get().is_some()
+        {
+            return None;
+        }
+        let (frame, trace) = latest.record()?;
+        let picture = latest.picture.event();
+        state.prepared = Some(Prepared {
+            token,
+            frame,
+            trace,
+            at: Instant::now(),
+        });
+        Some(picture)
+    }
+
+    pub(crate) fn take_picture(&self, token: &str) -> Option<(RunInfo, Frame, TraceDelta)> {
+        let mut state = self.lock();
+        if self.ended.get().is_some() || state.prepared.as_ref()?.token != token {
+            return None;
+        }
+        let kept = state.prepared.take()?;
+        (!kept.expired()).then(|| (state.info.clone(), kept.frame, kept.trace))
     }
 
     /// Why the run counts as unresponsive, if it does.
@@ -725,6 +863,7 @@ pub(crate) mod tests {
         let ends = Arc::new(AtomicUsize::new(0));
         let counted = ends.clone();
         let info = RunInfo {
+            run_id: uuid::Uuid::new_v4().to_string(),
             document_id: "d1".into(),
             document_name: "test.circ".into(),
             document_path: None,
@@ -770,6 +909,57 @@ pub(crate) mod tests {
         .unwrap();
     }
 
+    #[tokio::test]
+    async fn pictures_bind_one_snapshot_even_when_ticks_or_commands_repeat() {
+        let (run, mut fake, _) = spawn(Deadlines::default());
+        assert!(fake.line(&frame_line(true, 1)).await);
+        sequence(&run, 1).await;
+        let expected = run.info();
+        assert!(
+            run.prepare_picture(&expected, "other", &[], "bad".into())
+                .is_none()
+        );
+        assert!(
+            run.prepare_picture(&expected, "main", &["c".into()], "bad".into())
+                .is_none()
+        );
+        let picture = run
+            .prepare_picture(&expected, "main", &[], "first".into())
+            .unwrap();
+        assert!(picture.wires.contains_key("#00d200"));
+        // Same tick, a later input. The token still names the original values.
+        assert!(fake.line(&frame_line(false, 2)).await);
+        sequence(&run, 2).await;
+        assert!(run.take_picture("wrong").is_none());
+        let (info, kept, _) = run.take_picture("first").unwrap();
+        assert_eq!(info, expected);
+        let (_, current, _) = run.record().unwrap();
+        assert_eq!(kept.clock.ticks, current.clock.ticks);
+        assert_ne!(kept.components, current.components);
+        assert_eq!(kept.command_sequence, 1);
+        assert!(run.take_picture("first").is_none());
+        // A later tick can arrive with the same command sequence.
+        run.prepare_picture(&expected, "main", &[], "old".into())
+            .unwrap();
+        run.prepare_picture(&expected, "main", &[], "new".into())
+            .unwrap();
+        assert!(run.take_picture("old").is_none());
+        let line = frame_line(false, 2).replace("ticks=\"7\"", "ticks=\"8\"");
+        assert!(fake.line(&line).await);
+        assert!(fake.line(&frame_line(false, 3)).await);
+        sequence(&run, 3).await;
+        assert_eq!(run.take_picture("new").unwrap().1.clock.ticks, 7);
+        run.prepare_picture(&expected, "main", &[], "expired".into())
+            .unwrap();
+        run.lock().prepared.as_mut().unwrap().at -= Duration::from_secs(31);
+        assert!(run.take_picture("expired").is_none());
+        run.prepare_picture(&expected, "main", &[], "before-view".into())
+            .unwrap();
+        assert!(fake.line(&frame_line(true, 4)).await);
+        sequence(&run, 4).await;
+        assert!(run.take_picture("before-view").is_none());
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn acks_answer_commands_in_order_while_frames_flow() {
         let (run, mut fake, _) = spawn(Deadlines::default());
@@ -800,7 +990,7 @@ pub(crate) mod tests {
             assert_eq!(sequence, u64::from_str_radix(bits, 2).unwrap());
         }
         // The newest state is the frames laid over each other.
-        let (frame, trace) = run.record().unwrap();
+        let (_, frame, trace) = run.record().unwrap();
         assert_eq!(frame.command_sequence, 10_000);
         assert_eq!(frame.components.len(), 2);
         assert_eq!(frame.components[1].ports[0].signal.bits, "0000 0011");
@@ -910,7 +1100,7 @@ pub(crate) mod tests {
                 .await
         );
         sequence(&run, 2).await;
-        let (_, whole) = run.record().unwrap();
+        let (_, _, whole) = run.record().unwrap();
         assert!(whole.full && whole.signals.len() == 1);
         assert_eq!(
             whole.samples.iter().map(|s| s.sample).collect::<Vec<_>>(),
@@ -922,7 +1112,7 @@ pub(crate) mod tests {
                 .await
         );
         sequence(&run, 3).await;
-        let (_, whole) = run.record().unwrap();
+        let (_, _, whole) = run.record().unwrap();
         assert_eq!(
             (whole.dropped, whole.total, whole.samples.len()),
             (600, 700, 100)

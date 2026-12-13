@@ -1,4 +1,4 @@
-import { live } from "../simulation/store";
+import { resolvePath, standalone, type CircuitPath } from "./circuitPath";
 import { command } from "../shared/transport";
 import type { Document } from "../shared/types";
 import type { Stores } from "../app/createWorkbench";
@@ -15,56 +15,50 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
   const { documents, editor, notices, shell, simulation } = stores;
   const onError = (error: unknown) => notices.getState().onError(error);
 
-  /** Shows a circuit of the view's document, outside any instance. Showing
-   * the root circuit of a run that is inside an instance takes the run back
-   * to its root. */
-  const switchCircuit = (view: View, name: string) => {
+  const showPath = (view: View, path: CircuitPath) => {
+    if (!view.doc || documents.getState().active !== view.doc.id) return;
     stores.files.getState().showCircuit();
     editor.getState().navigation.next();
-    editor.getState().setCircuitName(name);
+    editor.getState().setCircuitSearch("");
+    shell.getState().closeDrawers();
+    editor.getState().showPath(path);
     editing.select(view, []);
-    editor.getState().setPlace(null);
   };
 
-  /** Shows the instance at `path` of the run, whose circuit is `name`. */
-  const showInstance = (view: View, name: string, path: string[]) => {
-    stores.files.getState().showCircuit();
-    editor.getState().navigation.next();
-    editor.getState().showInstance(name, path);
-    editing.select(view, []);
-    editor.getState().setPlace(null);
-  };
+  /** Selecting a definition explicitly leaves its enclosing instances. */
+  const switchCircuit = (view: View, name: string) =>
+    showPath(view, standalone(name));
 
-  /** Opens a subcircuit: inside the running simulation, its instance;
-   * otherwise its definition. */
+  /** The circuit hierarchy exists even before the run supplies a frame. */
   const enterCircuit = (view: View, name: string, id: string) => {
-    if (live(simulation.getState(), view))
-      showInstance(view, name, [...view.instance, id]);
-    else switchCircuit(view, name);
+    const { doc, circuit, root } = view;
+    if (!doc || !circuit || !root) return;
+    const path = resolvePath(doc, root, [...view.instance, id]);
+    if (
+      path.circuitName === name &&
+      path.ancestors.length === view.instance.length + 1
+    )
+      showPath(view, path);
+    else onError("此实例已变化，无法进入。请重新选择。");
   };
-
-  /** Shows the instance that contains the shown one. */
-  const leaveInstance = (view: View) => {
-    const { run } = simulation.getState();
-    if (!run || !view.doc || !view.instance.length) return;
-    const path = view.instance.slice(0, -1);
-    let name = run.rootCircuit;
-    for (const id of path) {
-      const component = view.doc.circuits
-        .find((circuit) => circuit.name === name)
-        ?.components.find((item) => item.id === id);
-      if (!component) return;
-      name = component.name;
-    }
-    showInstance(view, name, path);
+  const leaveInstance = (view: View, level = view.ancestors.length - 1) => {
+    const parent = view.ancestors[level];
+    if (parent)
+      showPath(view, {
+        circuitName: parent.circuit,
+        ancestors: view.ancestors.slice(0, level),
+      });
   };
 
   /** Shows an object of the view's document: selected, revealed on the
    * canvas and in the inspector. */
   const focusObject = (view: View, name: string, id: string) => {
     const { doc } = view;
-    if (!doc) return;
-    switchCircuit(view, name);
+    if (!doc || documents.getState().active !== doc.id) return;
+    showPath(view, {
+      circuitName: name,
+      ancestors: view.circuit?.name === name ? view.ancestors : [],
+    });
     editor
       .getState()
       .setSelected({ scope: `${doc.id}:${doc.revision}:${name}`, ids: [id] });
@@ -75,21 +69,17 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
       id,
       token: Date.now(),
     });
-    shell.getState().revealInspector();
+    if (!shell.getState().narrow) shell.getState().revealInspector();
   };
 
-  /** Shows an open document at its main circuit. */
+  /** Shows the last valid path of an open document. */
   const activateDocument = (view: View, d: Document) => {
     stores.files.getState().showCircuit();
     shell.getState().closeDrawers();
     // Returning from a material tab must not reset the selected subcircuit.
     if (view.doc?.id === d.id) return;
-    editor.getState().navigation.next();
     documents.getState().setActive(d.id);
-    editor.getState().setPlace(null);
     void command({ op: "activate", id: d.id }).catch(onError);
-    editor.getState().setCircuitName(d.main);
-    editing.select(view, []);
   };
 
   /** Shows what the run shows, in its document. */
@@ -104,29 +94,38 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
             item.id === run.documentId && item.revision === run.revision,
         );
     if (!run || !runDoc) return;
-    stores.files.getState().showCircuit();
-    editor.getState().navigation.next();
     documents.getState().setActive(runDoc.id);
-    editor
-      .getState()
-      .showInstance(
-        frame?.circuit ?? run.rootCircuit,
-        frame?.instancePath ?? [],
-      );
-    editing.select(view, []);
+    showPath(
+      { ...view, doc: runDoc },
+      resolvePath(runDoc, run.rootCircuit, frame?.instancePath ?? []),
+    );
     void command({ op: "activate", id: runDoc.id }).catch(onError);
   };
 
   /** Adds a circuit to the view's document and shows it. */
   const addCircuit = async (view: View, name: string) => {
+    const { navigation } = editor.getState();
+    const origin = navigation.current;
     await editing.edit(view, { kind: "addCircuit", name });
-    switchCircuit(view, name);
+    if (origin === navigation.current) switchCircuit(view, name);
   };
 
   /** Renames the shown circuit and keeps showing it. */
   const renameCircuit = async (view: View, name: string) => {
+    const { navigation } = editor.getState();
+    const origin = navigation.current;
     await editing.edit(view, { kind: "renameCircuit", name });
-    switchCircuit(view, name);
+    if (origin !== navigation.current) return;
+    const changed = documents
+      .getState()
+      .docs.find((doc) => doc.id === view.doc?.id);
+    if (!changed) return;
+    const path = resolvePath(
+      changed,
+      view.ancestors[0]?.circuit ?? name,
+      view.instance,
+    );
+    if (path.circuitName === name) showPath(view, path);
   };
 
   /** Asks to delete the shown circuit, then shows another circuit. */
@@ -140,7 +139,10 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
         {
           label: "删除",
           run: async () => {
+            const { navigation } = editor.getState();
+            const origin = navigation.current;
             await editing.edit(view, { kind: "deleteCircuit" });
+            if (origin !== navigation.current) return;
             switchCircuit(
               view,
               doc.circuits.find((x) => x.name !== circuit.name)!.name,

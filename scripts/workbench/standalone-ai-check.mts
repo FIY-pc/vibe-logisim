@@ -18,6 +18,109 @@ const model = await startScriptedModel(({ question, calls, request }) => {
   try {
     const tools = request.tools.map((t: any) => t.function.name);
     assert(tools.includes("place_component"));
+    assert(tools.includes("synthesize_logic"));
+    if (question === "optional") {
+      if (!calls.length)
+        return {
+          tool: { name: "define_circuit", args: { addLibrary: "TTL" } },
+        };
+      assert.equal(calls[0].error, null, JSON.stringify(calls[0].error));
+      assert.equal(calls[0].result.addedLibrary.descriptor, "#TTL");
+      assert.match(calls[0].result.warnings.join(" "), /7402.*2\.15.*2\.16/);
+      assert.equal(calls[0].result.dirty, true);
+      return { text: "已添加 TTL 元件库。" };
+    }
+    if (question === "combinational") {
+      const step = (action: string, fields = {}) => ({
+        tool: { name: "synthesize_logic", args: { action, ...fields } },
+      });
+      const previous = calls.at(-1);
+      if (!previous) return step("read");
+      assert.equal(previous.error, null, JSON.stringify(previous.error));
+      const { result } = previous;
+      switch (calls.length) {
+        case 1:
+          assert.deepEqual(result.connected, ["Copy"]);
+          assert.deepEqual(result.outputs, ["Sum", "Carry"]);
+          return step("preview", {
+            inputs: ["A", "B"],
+            twoInputOnly: true,
+            nandOnly: true,
+            outputs: [
+              { name: "Sum", expression: "A ^ B" },
+              { name: "Carry", column: "x001" },
+            ],
+          });
+        case 2:
+          assert.equal(result.revision, calls[0].result.revision);
+          assert.equal(result.autoSave, false);
+          assert.equal(result.check.rows, 4);
+          assert.deepEqual(result.check.unconstrained, { Carry: 1 });
+          assert.equal(result.nandOnly, true);
+          assert.equal(result.twoInputOnly, true);
+          assert.deepEqual(result.check.preserved, ["Copy"]);
+          assert.deepEqual(
+            result.functions.map((f: any) => f.column),
+            ["0110", "0001"],
+          );
+          assert(previous.image);
+          assert(result.previewId);
+          assert.deepEqual(result.sharedOutputs, []);
+          assert.equal(result.added.gates, 6);
+          return step("preview", {
+            inputs: ["A", "B"],
+            twoInputOnly: true,
+            nandOnly: true,
+            outputs: [
+              { name: "Sum", expression: "A ^ B" },
+              { name: "Carry", expression: "A & !Sum" },
+            ],
+          });
+        case 3:
+          assert.equal(result.revision, calls[0].result.revision);
+          assert.deepEqual(result.sharedOutputs, ["Sum"]);
+          assert.deepEqual(result.check.unconstrained, {});
+          assert.equal(result.added.gates, 7);
+          assert.deepEqual(result.check.preserved, ["Copy"]);
+          assert.deepEqual(
+            result.functions.map((f: any) => f.column),
+            ["0110", "0001"],
+          );
+          assert(previous.image);
+          assert.notEqual(result.previewId, calls[1].result.previewId);
+          return step("apply", { previewId: result.previewId });
+        case 4:
+          assert.equal(result.dirty, true);
+          assert.notEqual(result.revision, calls[0].result.revision);
+          assert(result.ids.components.length && result.ids.wires.length);
+          return step("compare", {
+            inputs: ["A", "B"],
+            outputs: [
+              { name: "Sum", expression: "A | B" },
+              { name: "Carry", column: "x001" },
+            ],
+          });
+        case 5:
+          assert.equal(result.revision, calls[3].result.revision);
+          assert.equal(result.failedRows, 1);
+          assert.deepEqual(result.unconstrained, { Carry: 1 });
+          assert.deepEqual(result.outputs, [
+            { name: "Sum", checked: 4, mismatches: 1 },
+            { name: "Carry", checked: 3, mismatches: 0 },
+          ]);
+          assert.deepEqual(result.examples, [
+            {
+              inputs: { A: 1, B: 1 },
+              selected: { A: 1, B: 1 },
+              outputs: [{ name: "Sum", expected: "1", actual: "0" }],
+            },
+          ]);
+          assert.equal(result.previewId, undefined);
+          return { text: "已生成两个输出，并识别出另一份规格的反例。" };
+        default:
+          throw new Error("Unexpected synthesis step");
+      }
+    }
     for (const name of [
       "write_file",
       "exec_command",
@@ -243,6 +346,56 @@ try {
   assert.equal(
     history.messages.filter((m: any) => m.type === "user").length,
     2,
+  );
+  // Nonstandard library ids and a crossing with a split on only one axis.
+  const pin = (name: string, x: number, y: number, output = false) =>
+    `<comp name="Pin" lib="5" loc="(${x},${y})"><a name="label" val="${name}"/>${output ? '<a name="output" val="true"/><a name="facing" val="west"/>' : ""}</comp>`;
+  const logic = path.join(directory, "logic.circ");
+  const before = `<project source="2.7.1" version="1.0">
+  <lib name="5" desc="#Wiring"/><lib name="2" desc="#Gates"/>
+  <main name="main"/><options/><mappings/><toolbar/><circuit name="main">
+  ${pin("A", 100, 200)}${pin("B", 200, 100)}${pin("Copy", 300, 200, true)}
+  ${pin("Sum", 600, 150, true)}${pin("Carry", 600, 280, true)}
+  <wire from="(100,200)" to="(200,200)"/><wire from="(200,200)" to="(300,200)"/>
+  <wire from="(200,100)" to="(200,300)"/></circuit></project>`;
+  await writeFile(logic, before);
+  const src = await command({ op: "open", path: logic });
+  await agent("bind", { documentId: src.id });
+  await ask(src.id, "combinational");
+  const done = await command({ op: "read", id: src.id });
+  assert(done.dirty);
+  assert.equal(await readFile(logic, "utf8"), before);
+  assert.notEqual(done.revision, src.revision);
+  const gates = done.circuits[0].components.filter((c: any) =>
+    c.name.endsWith(" Gate"),
+  );
+  assert.equal(gates.length, 7);
+  assert(
+    gates.every(
+      (g: any) => g.name === "NAND Gate" && g.attributes.inputs === "2",
+    ),
+  );
+  const undo = await command({
+    op: "undo",
+    id: src.id,
+    revision: done.revision,
+  });
+  assert.equal(undo.revision, src.revision);
+  await ask(src.id, "optional");
+  const added = await command({ op: "read", id: src.id });
+  assert.equal(added.libraries.at(-1).descriptor, "#TTL");
+  assert.equal(await readFile(logic, "utf8"), before);
+  const rollback = await command({
+    op: "undo",
+    id: src.id,
+    revision: added.revision,
+  });
+  assert.equal(rollback.revision, src.revision);
+  console.log(
+    "PASS: scripted addLibrary with nonstandard library ids and exact undo.",
+  );
+  console.log(
+    "PASS: scripted synthesis read, preview image, checked outputs, apply, compare with a counterexample and one-step undo.",
   );
   const read = fileTools({
     root: null,

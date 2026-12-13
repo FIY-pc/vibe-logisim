@@ -37,7 +37,9 @@ export function PlacementControls({
         className="placing"
         onClick={() => setPlace(null)}
       >
-        {place.label}
+        <span aria-live="polite">
+          {placement.loading ? "正在读取…" : place.label}
+        </span>
         <X size={12} />
       </Button>
     </>

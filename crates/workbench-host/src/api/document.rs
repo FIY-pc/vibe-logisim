@@ -6,16 +6,19 @@ use crate::{
     app::diagnostics::Stage,
     documents::{
         history::Action,
+        logic::pin_names,
         movement::Move,
         project_info,
-        verification::{ButtonEvent, InputEvent, TestVector, TracePlan, TraceWatch},
+        verification::{ButtonEvent, CheckEngine, InputEvent, TestVector, TracePlan, TraceWatch},
     },
     value,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf};
-use vibe_circuit_document::{Document, DocumentChange, DocumentView, Edit, EditOutcome, Point};
+use vibe_circuit_document::{
+    BuiltinLibrary, Document, DocumentChange, DocumentView, Edit, EditOutcome, Point,
+};
 use vibe_logisim_runtime::{ConnectionSeeds, SymbolSource, Viewport, timing};
 
 /// The objects a gesture leaves selected.
@@ -88,6 +91,39 @@ pub struct ConnectionPoint {
 pub struct TraceProgramInput {
     pub component: String,
     pub words: Vec<u32>,
+}
+
+/// A plain entry id restores its recorded result. The desktop uses the
+/// reviewed form to bind the selected side and file write scope. Its object
+/// shape prevents an older host from silently restoring the other side.
+#[derive(Debug, Deserialize, Serialize, ts_rs::TS)]
+#[serde(untagged)]
+pub enum HistoryTarget {
+    Recorded(String),
+    Reviewed {
+        id: String,
+        before: bool,
+        path: Option<PathBuf>,
+        automatic: bool,
+    },
+}
+
+impl HistoryTarget {
+    pub(crate) fn entry(&self) -> &str {
+        match self {
+            Self::Recorded(id) | Self::Reviewed { id, .. } => id,
+        }
+    }
+    pub(crate) fn before(&self) -> bool {
+        matches!(self, Self::Reviewed { before: true, .. })
+    }
+    pub(crate) fn title(&self) -> &'static str {
+        if self.before() {
+            "恢复到修改前"
+        } else {
+            "恢复历史版本"
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, ts_rs::TS)]
@@ -225,6 +261,23 @@ pub enum DocumentRequest {
         #[ts(optional)]
         point: Option<ConnectionPoint>,
     },
+    /// Read one optional built-in group without modifying the open file.
+    BuiltinCatalog {
+        id: String,
+        revision: String,
+        circuit: String,
+        library: BuiltinLibrary,
+    },
+    /// The native template and vector picture for a palette-only part.
+    BuiltinTemplate {
+        id: String,
+        revision: String,
+        circuit: String,
+        library: BuiltinLibrary,
+        name: String,
+        #[serde(default)]
+        attributes: BTreeMap<String, String>,
+    },
     Template {
         id: String,
         revision: String,
@@ -249,9 +302,15 @@ pub enum DocumentRequest {
         circuit: String,
     },
     /// Renders the circuit at the given viewport, or fitted to its contents
-    /// when any of the five numbers is missing.
+    /// when any of the five numbers is missing. As in Simulate, Trace and
+    /// LogicRead/Compare/Preview, pin_names optionally binds unlabelled
+    /// Wiring pins by component id for this request alone. A LogicPreview
+    /// includes those labels in the patch shown for explicit approval.
     Render {
         id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        pin_names: Option<BTreeMap<String, String>>,
         revision: String,
         circuit: String,
         #[serde(default)]
@@ -270,15 +329,23 @@ pub enum DocumentRequest {
         #[ts(optional)]
         scale: Option<f64>,
     },
-    /// Runs 1–256 input vectors through a circuit of the given revision in a
+    /// Runs 1–1024 input vectors through a circuit of the given revision in a
     /// separate runtime, each from fresh state, and compares the output pins
     /// named in `expected`. Isolated from the live run: it neither reads nor
     /// changes what the user sees.
     Simulate {
         id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        pin_names: Option<BTreeMap<String, String>>,
         revision: String,
         circuit: String,
         vectors: Vec<TestVector>,
+        // Auto tries the Rust evaluator and falls back as one complete batch.
+        // Omit to retain the original runtime and response shape.
+        #[serde(default)]
+        #[ts(optional)]
+        engine: Option<CheckEngine>,
     },
     /// Runs a circuit of the given revision for a number of clock ticks in a
     /// separate runtime from fresh state, applying the stimulus at its ticks
@@ -286,6 +353,9 @@ pub enum DocumentRequest {
     /// `simulate`.
     Trace {
         id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        pin_names: Option<BTreeMap<String, String>>,
         revision: String,
         circuit: String,
         ticks: u32,
@@ -302,6 +372,50 @@ pub enum DocumentRequest {
         #[ts(optional)]
         program: Option<TraceProgramInput>,
         watches: Vec<TraceWatch>,
+        // Optional fast path. Omit to keep the original trace protocol.
+        #[serde(default)]
+        #[ts(optional)]
+        engine: Option<CheckEngine>,
+    },
+    LogicRead {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        pin_names: Option<BTreeMap<String, String>>,
+        revision: String,
+        circuit: String,
+    },
+    LogicCompare {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        pin_names: Option<BTreeMap<String, String>>,
+        revision: String,
+        circuit: String,
+        draft: crate::LogicDraft,
+    },
+    LogicPreview {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        pin_names: Option<BTreeMap<String, String>>,
+        revision: String,
+        circuit: String,
+        draft: crate::LogicDraft,
+    },
+    LogicRender {
+        id: String,
+        revision: String,
+        circuit: String,
+        preview_id: String,
+        row: usize,
+        before: bool,
+    },
+    LogicApply {
+        id: String,
+        revision: String,
+        circuit: String,
+        preview_id: String,
     },
     InterfaceRead {
         id: String,
@@ -361,10 +475,12 @@ pub enum DocumentRequest {
         circuit: String,
         candidate: bool,
     },
+    /// Replace the entire document with one immutable side of a history
+    /// entry. Uses the current path, keeping relative library references.
     HistoryRestore {
         id: String,
         revision: String,
-        entry: String,
+        entry: HistoryTarget,
     },
 }
 
@@ -391,12 +507,19 @@ impl DocumentRequest {
         "observeEdits",
         "symbols",
         "connections",
+        "builtinCatalog",
+        "builtinTemplate",
         "template",
         "properties",
         "catalog",
         "render",
         "simulate",
         "trace",
+        "logicRead",
+        "logicCompare",
+        "logicPreview",
+        "logicRender",
+        "logicApply",
         "interfaceRead",
         "interfacePreview",
         "interfaceApply",
@@ -432,10 +555,19 @@ impl DocumentRequest {
                 .stage(Stage::Save)
                 .history(Action::document("save", "保存版本", id))
                 .agent(),
-            Self::Edit { id, edit, .. } => Meta::new(AutoSave)
-                .stage(Stage::Edit)
-                .history(Action::edit(id, edit))
-                .agent(),
+            Self::Edit { id, edit, .. } => {
+                let meta = Meta::new(AutoSave)
+                    .stage(Stage::Edit)
+                    .history(Action::edit(id, edit));
+                if matches!(edit, Edit::PlaceBuiltin { .. }) {
+                    meta
+                } else {
+                    meta.agent()
+                }
+            }
+            Self::BuiltinCatalog { .. } | Self::BuiltinTemplate { .. } => {
+                Meta::new(Read).stage(Stage::Library)
+            }
             Self::MovePreview { .. } => Meta::new(Read),
             Self::Undo { id, .. } => Meta::new(AutoSave)
                 .stage(Stage::Edit)
@@ -457,6 +589,14 @@ impl DocumentRequest {
             Self::Simulate { .. } | Self::Trace { .. } => {
                 Meta::new(Read).stage(Stage::Verify).agent()
             }
+            Self::LogicRead { .. } | Self::LogicCompare { .. } | Self::LogicPreview { .. } => {
+                Meta::new(Read).stage(Stage::Verify).agent()
+            }
+            Self::LogicRender { .. } => Meta::new(Read).stage(Stage::Render),
+            Self::LogicApply { id, .. } => Meta::new(AutoSave)
+                .stage(Stage::Edit)
+                .history(Action::document("logic", "生成组合逻辑", id))
+                .agent(),
             Self::InterfaceRead { .. } | Self::InterfacePreview { .. } => Meta::new(Read).agent(),
             Self::InterfaceApply { id, .. } => Meta::new(AutoSave)
                 .stage(Stage::Edit)
@@ -478,6 +618,12 @@ impl DocumentRequest {
 /// Fits the whole definition into a bounded image: the viewport covers the
 /// observed bounds plus a margin, scaled to the pixel budget.
 pub(crate) fn fitted_viewport(observation: &Value) -> Viewport {
+    viewport_fit(observation).0
+}
+
+/// Keep the render limit for large sheets, but let reviewers require a
+/// complete image. The selection bounds of a pin exclude its label.
+pub(crate) fn viewport_fit(observation: &Value) -> (Viewport, bool) {
     // JSON numbers arrive as integers; a float would lose the grid.
     let number = |value: &Value| {
         value
@@ -486,18 +632,42 @@ pub(crate) fn fitted_viewport(observation: &Value) -> Viewport {
             .unwrap_or(0)
     };
     let bounds = &observation["focus"]["bounds"];
-    let margin = 24;
-    let width = (number(&bounds["width"]) + margin * 2).clamp(160, 8000);
-    let height = (number(&bounds["height"]) + margin * 2).clamp(100, 8000);
-    Viewport {
-        x: (number(&bounds["x"]) - margin) as i32,
-        y: (number(&bounds["y"]) - margin) as i32,
-        width: width as u32,
-        height: height as u32,
-        scale: (1400. / width as f64)
-            .min(900. / height as f64)
-            .clamp(0.05, 2.),
+    let mut left = number(&bounds["x"]);
+    let mut top = number(&bounds["y"]);
+    let mut right = left + number(&bounds["width"]);
+    let mut bottom = top + number(&bounds["height"]);
+    for c in observation["focus"]["components"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let label = &c["labelBounds"];
+        if label.is_object() {
+            let x = number(&label["x"]);
+            let y = number(&label["y"]);
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x + number(&label["width"]));
+            bottom = bottom.max(y + number(&label["height"]));
+        }
     }
+    let margin = 24;
+    let full_width = right - left + margin * 2;
+    let full_height = bottom - top + margin * 2;
+    let width = full_width.clamp(160, 8000);
+    let height = full_height.clamp(100, 8000);
+    (
+        Viewport {
+            x: (left - margin) as i32,
+            y: (top - margin) as i32,
+            width: width as u32,
+            height: height as u32,
+            scale: (1400. / width as f64)
+                .min(900. / height as f64)
+                .clamp(0.05, 2.),
+        },
+        full_width <= width && full_height <= height,
+    )
 }
 
 /// Which component records each key: the first of the circuit with exactly
@@ -541,7 +711,7 @@ fn symbol_sources(
 }
 
 /// Attribute name/value pairs of the first serialized `<comp>` in a native reply.
-fn component_attributes(component: &Value) -> Option<BTreeMap<String, String>> {
+pub(crate) fn component_attributes(component: &Value) -> Option<BTreeMap<String, String>> {
     component["children"].as_array().map(|all| {
         all.iter()
             .filter_map(|n| {
@@ -600,11 +770,37 @@ pub(crate) fn view_value(view: DocumentView) -> Result<Value> {
     Ok(view.to_json().map_err(|e| e.to_string())?)
 }
 
-fn serialized_component(reply: &Value) -> Result<&Value> {
+pub(crate) fn serialized_component(reply: &Value) -> Result<&Value> {
     Ok(reply["children"]
         .as_array()
         .and_then(|all| all.iter().find(|n| n["tag"] == "comp"))
         .ok_or("元件序列化失败")?)
+}
+
+fn placed_values(template: &Value) -> Result<(String, BTreeMap<String, String>)> {
+    let component = serialized_component(template)?;
+    let name = component["attributes"]["name"]
+        .as_str()
+        .ok_or("元件名称缺失")?
+        .to_owned();
+    Ok((name, component_attributes(component).unwrap_or_default()))
+}
+
+/// Match both the library descriptor and its unique id. For a missing
+/// library use the document's normal allocator on a private snapshot.
+/// Its separate native cache slot leaves the open revision and run intact.
+fn builtin_palette(
+    doc: Document,
+    circuit: &str,
+    library: BuiltinLibrary,
+) -> Result<(Document, String)> {
+    if let Some(id) = doc.builtin_id(library)? {
+        return Ok((doc, id));
+    }
+    let mut projected = doc.preview(&doc.revision(), circuit, Edit::AddLibrary { library })?;
+    projected.id = format!("{}:palette:{}", doc.id, library.descriptor());
+    let id = projected.builtin_id(library)?.ok_or("无法确定元件库。")?;
+    Ok((projected, id))
 }
 
 impl Host {
@@ -640,6 +836,29 @@ impl Host {
                 .collect()
         });
     }
+    async fn builtin_catalog(
+        &self,
+        doc: Document,
+        circuit: &str,
+        library: BuiltinLibrary,
+    ) -> Result<Value> {
+        let (palette, id) = builtin_palette(doc, circuit, library)?;
+        let revision = palette.snapshot();
+        let palette = self.native.lock().await.catalog(&revision, circuit).await?;
+        let group = palette["children"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|g| {
+                g["attributes"]["id"] == id
+                    && g["children"].as_array().is_some_and(|tools| {
+                        tools.iter().any(|t| t["attributes"]["disabled"].is_null())
+                    })
+            });
+        Ok(group
+            .ok_or_else(|| format!("当前运行时无法提供 {} 元件库。", library.descriptor()))?
+            .clone())
+    }
     /// A place or attributes edit as the native runtime resolves it against
     /// the revision the caller saw: canonical name and attribute values,
     /// checked (placement conflicts, invalid values). A placement also
@@ -652,6 +871,12 @@ impl Host {
         edit: Edit,
     ) -> Result<(Edit, Option<Value>)> {
         match edit {
+            Edit::AddLibrary { library } => {
+                let doc = self.checked_document(id, revision).await?;
+                crate::documents::interfaces::source_ready(&doc)?;
+                self.builtin_catalog(doc, circuit, library).await?;
+                Ok((Edit::AddLibrary { library }, None))
+            }
             Edit::Place {
                 name,
                 library,
@@ -673,17 +898,51 @@ impl Host {
                         attributes,
                     )
                     .await?;
-                let component = serialized_component(&template)?;
-                let resolved = Edit::Place {
-                    name: component["attributes"]["name"]
-                        .as_str()
-                        .ok_or("元件名称缺失")?
-                        .into(),
-                    library,
-                    location,
-                    attributes: component_attributes(component).unwrap_or_default(),
-                };
-                Ok((resolved, Some(template)))
+                let (name, attributes) = placed_values(&template)?;
+                Ok((
+                    Edit::Place {
+                        name,
+                        library,
+                        location,
+                        attributes,
+                    },
+                    Some(template),
+                ))
+            }
+            Edit::PlaceBuiltin {
+                name,
+                library,
+                location,
+                attributes,
+            } => {
+                let doc = self.checked_document(id, revision).await?;
+                crate::documents::interfaces::source_ready(&doc)?;
+                let (palette, lib) = builtin_palette(doc, circuit, library)?;
+                let snapshot = palette.snapshot();
+                let _template = timing::span("edit.template");
+                let template = self
+                    .native
+                    .lock()
+                    .await
+                    .template(
+                        &snapshot,
+                        circuit,
+                        Some(lib),
+                        name,
+                        Some(location),
+                        attributes,
+                    )
+                    .await?;
+                let (name, attributes) = placed_values(&template)?;
+                Ok((
+                    Edit::PlaceBuiltin {
+                        name,
+                        library,
+                        location,
+                        attributes,
+                    },
+                    Some(template),
+                ))
             }
             Edit::Attributes {
                 id: component_id,
@@ -714,7 +973,7 @@ impl Host {
     /// runtime checks each placement against the circuit as it is; the new
     /// parts are checked against each other here, as the runtime would once
     /// they are in: no exclusive port on another's, no two alike on one spot.
-    async fn resolve_batch(
+    pub(crate) async fn resolve_batch(
         &self,
         id: &str,
         revision: &str,
@@ -788,7 +1047,7 @@ impl Host {
         Ok(resolved)
     }
     /// A copy of the document at the revision the caller saw.
-    async fn checked_document(&self, id: &str, revision: &str) -> Result<Document> {
+    pub(crate) async fn checked_document(&self, id: &str, revision: &str) -> Result<Document> {
         let workspace = self.workspace.lock().await;
         let doc = workspace.get(id)?;
         doc.check(revision)?;
@@ -816,7 +1075,7 @@ impl Host {
                 let active = w.active.clone();
                 drop(w);
                 Ok(
-                    json!({"documents":documents,"active":active,"recoveryError":self.recovery_error,"folder":self.folder.lock().await.clone(),"runtime":self.native.lock().await.status()}),
+                    json!({"documents":documents,"autoSaveMode":self.auto_save_mode(),"active":active,"recoveryError":self.recovery_error,"folder":self.folder.lock().await.clone(),"runtime":self.native.lock().await.status()}),
                 )
             }
             DocumentRequest::New { name } => {
@@ -1102,6 +1361,58 @@ impl Host {
                     .await?;
                 return Ok(Reply::Text(text));
             }
+            DocumentRequest::BuiltinCatalog {
+                id,
+                revision,
+                circuit,
+                library,
+            } => {
+                let doc = self.checked_document(&id, &revision).await?;
+                self.builtin_catalog(doc, &circuit, library).await
+            }
+            DocumentRequest::BuiltinTemplate {
+                id,
+                revision,
+                circuit,
+                library,
+                name,
+                attributes,
+            } => {
+                let doc = self.checked_document(&id, &revision).await?;
+                let (palette, lib) = builtin_palette(doc, &circuit, library)?;
+                let snapshot = palette.snapshot();
+                let mut native = self.native.lock().await;
+                let template = native
+                    .template(
+                        &snapshot,
+                        &circuit,
+                        Some(lib.clone()),
+                        name,
+                        None,
+                        attributes,
+                    )
+                    .await?;
+                let (name, attributes) = placed_values(&template)?;
+                let symbol = SymbolSource::Made {
+                    library: Some(lib),
+                    name,
+                    attributes,
+                };
+                let response = native.symbols(&snapshot, &circuit, &[symbol]).await?;
+                let mut drawings: Value =
+                    serde_json::from_str(response.get()).map_err(|e| e.to_string())?;
+                let picture = drawings["symbols"][0].take();
+                if !picture["ops"].is_array() {
+                    return Err(picture["error"]
+                        .as_str()
+                        .unwrap_or("无法绘制元件预览")
+                        .to_string()
+                        .into());
+                }
+                Ok(
+                    json!({"template":template,"picture":picture,"paletteIdentity":palette.palette_identity()}),
+                )
+            }
             DocumentRequest::Template {
                 id,
                 revision,
@@ -1154,6 +1465,7 @@ impl Host {
             }
             DocumentRequest::Render {
                 id,
+                pin_names,
                 revision,
                 circuit,
                 x,
@@ -1162,7 +1474,12 @@ impl Host {
                 height,
                 scale,
             } => {
-                let revision = self.revision_at(&id, &revision).await?;
+                let revision = if let Some(names) = pin_names {
+                    let doc = self.checked_document(&id, &revision).await?;
+                    pin_names::named(&doc, &circuit, &names)?.snapshot()
+                } else {
+                    self.revision_at(&id, &revision).await?
+                };
                 let mut native = self.native.lock().await;
                 let viewport = match (x, y, width, height, scale) {
                     (Some(x), Some(y), Some(width), Some(height), Some(scale)) => Viewport {
@@ -1189,15 +1506,23 @@ impl Host {
             }
             DocumentRequest::Simulate {
                 id,
+                pin_names,
                 revision,
                 circuit,
                 vectors,
+                engine,
             } => {
                 let doc = self.checked_document(&id, &revision).await?;
-                self.verify_vectors_document(&doc, &circuit, vectors).await
+                let named = pin_names::named(&doc, &circuit, &pin_names.unwrap_or_default())?;
+                let mut result = self
+                    .verify_batch(&named, &circuit, vectors, &[], engine)
+                    .await?;
+                result["revision"] = json!(revision);
+                Ok(result)
             }
             DocumentRequest::Trace {
                 id,
+                pin_names,
                 revision,
                 circuit,
                 ticks,
@@ -1207,22 +1532,92 @@ impl Host {
                 reset,
                 program,
                 watches,
+                engine,
             } => {
                 let doc = self.checked_document(&id, &revision).await?;
-                self.trace_document(
-                    &doc,
+                let named = pin_names::named(&doc, &circuit, &pin_names.unwrap_or_default())?;
+                let mut result = self
+                    .trace_document(
+                        &named,
+                        &circuit,
+                        TracePlan {
+                            engine,
+                            ticks,
+                            inputs,
+                            watches,
+                            events,
+                            buttons,
+                            reset,
+                            program: program.map(|p| (p.component, p.words)),
+                        },
+                    )
+                    .await?;
+                result["revision"] = json!(revision);
+                Ok(result)
+            }
+            DocumentRequest::LogicRead {
+                id,
+                pin_names,
+                revision,
+                circuit,
+            } => value(
+                self.read_logic(&id, &revision, &circuit, pin_names.unwrap_or_default())
+                    .await?,
+            ),
+            DocumentRequest::LogicCompare {
+                id,
+                pin_names,
+                revision,
+                circuit,
+                draft,
+            } => value(
+                self.compare_logic(
+                    &id,
+                    &revision,
                     &circuit,
-                    TracePlan {
-                        ticks,
-                        inputs,
-                        watches,
-                        events,
-                        buttons,
-                        reset,
-                        program: program.map(|p| (p.component, p.words)),
-                    },
+                    draft,
+                    pin_names.unwrap_or_default(),
                 )
-                .await
+                .await?,
+            ),
+            DocumentRequest::LogicPreview {
+                id,
+                pin_names,
+                revision,
+                circuit,
+                draft,
+            } => value(
+                self.preview_logic(
+                    &id,
+                    &revision,
+                    &circuit,
+                    draft,
+                    pin_names.unwrap_or_default(),
+                )
+                .await?,
+            ),
+            DocumentRequest::LogicRender {
+                id,
+                revision,
+                circuit,
+                preview_id,
+                row,
+                before,
+            } => value(
+                self.render_logic(&id, &revision, &circuit, &preview_id, row, before)
+                    .await?,
+            ),
+            DocumentRequest::LogicApply {
+                id,
+                revision,
+                circuit,
+                preview_id,
+            } => {
+                let mut result = self
+                    .apply_logic(&id, &revision, &circuit, &preview_id)
+                    .await?;
+                self.add_width_errors(&mut result).await;
+                edit_value(result)
             }
             DocumentRequest::InterfaceRead {
                 id,

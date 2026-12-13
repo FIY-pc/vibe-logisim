@@ -1,5 +1,6 @@
 import { Button, IconButton } from "../design/ui";
 import { CircuitBoard, X } from "lucide-react";
+import { tip } from "../shared/Tooltips";
 import { CircuitList } from "../editor/CircuitList";
 import { useDocuments, useShell, useView } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
@@ -20,6 +21,7 @@ export function DocumentList() {
               variant="ghost"
               color="gray"
               className="document-item"
+              {...tip(d.path || d.name)}
               onClick={() => actions.navigation.activateDocument(view, d)}
             >
               <CircuitBoard size={15} />

@@ -75,6 +75,16 @@ try {
     references: [],
   });
   await edited.promise;
+  const stored = await command({
+    op: "folderHistory",
+    folder_id: folder.id,
+    recorded_only: true,
+  });
+  assert(
+    !stored.some((item: any) =>
+      item.files.some((file: any) => file.path === "note.txt"),
+    ),
+  );
   assert.equal((await agent("status")).busy, true);
   await assert.rejects(
     command({
