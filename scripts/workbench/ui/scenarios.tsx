@@ -690,13 +690,16 @@ const cd = {
   ...doc("A"),
   circuits: [{ ...circuit("main"), components: [component] }],
 };
+let picked: string[] = [];
 const canvas = (d: any) => (
   <Canvas
     doc={d}
     circuit={d.circuits[0]}
     tool="select"
     selection={[]}
-    setSelection={() => {}}
+    setSelection={(ids) => {
+      picked = ids;
+    }}
     place={null}
     placement={noPlacement}
     onPlace={async () => d}
@@ -719,7 +722,7 @@ const canvas = (d: any) => (
 );
 await render(canvas(cd));
 // Points at circuit (x, 100) through the view the canvas shows (600px wide).
-const pointer = async (type: string, x: number) => {
+const pointer = async (type: string, x: number, shiftKey = false) => {
   const [vx, vy, vw] = document
     .querySelector(".canvas svg[viewBox]")!
     .getAttribute("viewBox")!
@@ -731,6 +734,7 @@ const pointer = async (type: string, x: number) => {
       new MouseEvent(type, {
         bubbles: true,
         button: 0,
+        shiftKey,
         clientX: (x - vx) * scale,
         clientY: (100 - vy) * scale,
       }),
@@ -752,6 +756,63 @@ console.log(
   "PASS: revision change cancels in-flight canvas drag instead of editing new revision",
 );
 
+// Exercise a real port from the drawing, independently of component names.
+const portBounds = { x: -20, y: -10, width: 20, height: 20 };
+const portDoc = { ...cd, id: "terminals", paletteIdentity: "pins" };
+(globalThis as any).__command = async (request: any) =>
+  request.op === "symbols"
+    ? {
+        symbols: [
+          {
+            bounds: portBounds,
+            ink: portBounds,
+            ops: [],
+            ports: [{ x: 0, y: 0, width: 1, index: 0, direction: "output" }],
+          },
+        ],
+        widthErrors: [],
+      }
+    : originalHost(request);
+await render(canvas(portDoc));
+await pointer("pointermove", 100);
+assert.ok(document.querySelector(".port-target"));
+await pointer("pointerdown", 100);
+await pointer("pointerup", 100);
+assert.deepEqual(picked, ["c0"]);
+assert.equal(edits.length, 0);
+await pointer("pointerdown", 100);
+await pointer("pointermove", 130);
+await pointer("pointerup", 210);
+assert.deepEqual(edits.pop(), {
+  kind: "wire",
+  points: [
+    { x: 100, y: 100 },
+    { x: 210, y: 100 },
+  ],
+});
+await pointer("pointerdown", 90);
+await pointer("pointermove", 110);
+await pointer("pointerup", 120);
+assert.deepEqual(edits.pop(), {
+  kind: "move",
+  ids: ["c0"],
+  delta: { x: 30, y: 0 },
+});
+await pointer("pointerdown", 100, true);
+await pointer("pointerup", 130, true);
+assert.equal(edits.pop().detach, true);
+await pointer("pointerdown", 100);
+await pointer("pointermove", 140);
+await pointer("pointercancel", 140);
+await pointer("pointerup", 150);
+await pointer("pointerdown", 100);
+await render(canvas({ ...portDoc, revision: "new" }));
+await pointer("pointerup", 150);
+assert.deepEqual(edits, []);
+(globalThis as any).__command = originalHost;
+console.log(
+  "PASS: terminal drag wires, click selects, body and Shift drag move at release, cancel and revision guard prevent stray edits",
+);
 await verifyPinPresets(cd as any);
 
 // Native template requests and placement commits must carry the same facing.
