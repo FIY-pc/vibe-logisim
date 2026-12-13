@@ -564,7 +564,8 @@ export function createSimulationActions(stores: Stores) {
         // pending commands, trace, and the current instance on screen.
         if (
           run.documentName !== event.run.documentName ||
-          run.documentPath !== event.run.documentPath
+          run.documentPath !== event.run.documentPath ||
+          run.revision !== event.run.revision
         ) {
           if (adopting === run) adopting = event.run;
           patch({ run: event.run });

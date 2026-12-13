@@ -396,10 +396,12 @@ export async function verifyExternal() {
           ...metadata,
           documentName: "copy.circ",
           documentPath: "copy.circ",
+          revision: "r2",
         },
       });
     });
     assert.equal(simulation.getState().run?.documentName, "copy.circ");
+    assert.equal(simulation.getState().run?.revision, "r2");
     assert.equal(simulation.getState().frame, liveFrame);
     await click("应用到草稿");
     assert(!calls.some((c) => c.name === "external_apply"));

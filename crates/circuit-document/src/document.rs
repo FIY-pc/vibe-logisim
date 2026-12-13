@@ -277,6 +277,9 @@ pub struct EditOutcome {
 
 /// One revision of a circuit file: its bytes and their span index.
 pub(crate) struct Source {
+    // Only Save As may set this link. Normal edits and undo always
+    // create independent sources, even for byte-identical contents.
+    rebased_from: Option<RevisionIdentity>,
     pub(crate) tree: Tree,
     /// The stored bytes when they are not the index's UTF-8 text.
     encoded: Option<Vec<u8>>,
@@ -290,6 +293,7 @@ impl Source {
         let tree = Tree::index(text)?;
         validate(&tree)?;
         Ok(Self {
+            rebased_from: None,
             tree,
             encoded,
             revision,
@@ -317,6 +321,7 @@ impl Source {
             None => validate(&tree)?,
         }
         Ok(Self {
+            rebased_from: None,
             tree,
             encoded,
             revision,
@@ -395,6 +400,15 @@ pub struct RevisionIdentity(pub(crate) std::sync::Weak<Source>);
 impl RevisionIdentity {
     pub fn matches(&self, doc: &Document) -> bool {
         self.0.ptr_eq(&Arc::downgrade(&doc.source))
+    }
+
+    /// Whether Save As rewrote only the relative library descriptors of
+    /// this source. The caller must still verify what those paths load.
+    pub fn rebased_to(&self, doc: &Document) -> bool {
+        doc.source
+            .rebased_from
+            .as_ref()
+            .is_some_and(|prior| self.0.ptr_eq(&prior.0))
     }
 }
 
@@ -1090,7 +1104,9 @@ impl Document {
             Some(previous) if previous != parent => {
                 let bytes = rebase_libraries(self.bytes(), previous, &parent)?;
                 let source = if bytes != self.bytes() {
-                    Arc::new(Source::new(bytes)?)
+                    let mut rebased = Source::new(bytes)?;
+                    rebased.rebased_from = Some(self.revision_identity());
+                    Arc::new(rebased)
                 } else {
                     self.source.clone()
                 };

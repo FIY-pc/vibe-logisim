@@ -6,6 +6,7 @@ import type { RunInfo } from "./RunInfo.ts";
 /**
  * A subscription starts with the current run and a full frame, or the
  * last ending. A repeated `run` for the same document ID and start time
- * updates its name and path. Keep its frames and trace until `ended`.
+ * updates file metadata after a save or move, including the revision
+ * when relative references changed. Keep frames and trace until `ended`.
  */
 export type SimulationEvent = { "kind": "run", run: RunInfo, } | { "kind": "frame" } & FrameEvent | { "kind": "ended", ended: EndedInfo, };

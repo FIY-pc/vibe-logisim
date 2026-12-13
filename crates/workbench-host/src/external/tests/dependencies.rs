@@ -505,3 +505,88 @@ async fn save_as_retires_the_grant_but_keeps_the_same_running_source() {
     assert_eq!(fs::read_to_string(copy).unwrap(), PAIR);
     host.shutdown().await;
 }
+
+#[tokio::test]
+#[ignore = "starts JVMs"]
+async fn moving_a_running_file_only_follows_a_rebase_to_the_same_libraries() {
+    for fallback in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write_project(root);
+        let original = root.join("root.circ");
+        let copies = root.join("copies");
+        fs::create_dir(&copies).unwrap();
+        let copy = copies.join("copy.circ");
+        if fallback {
+            let xml = fs::read_to_string(&original).unwrap();
+            fs::write(
+                &original,
+                xml.replace("file#parts.circ", "file#missing/parts.circ"),
+            )
+            .unwrap();
+            for name in ["parts.circ", "nested.circ"] {
+                fs::copy(root.join(name), copies.join(name)).unwrap();
+            }
+        }
+        let bytes = fs::read(&original).unwrap();
+        let host = desktop(root);
+        open(&host, &original).await;
+        let shared = connect(&host).await.id;
+        let v = view(&host, 0).await;
+        host.dispatch(crate::SimulationRequest::SimulationStart {
+            document_id: v.id.clone(),
+            revision: v.revision.clone(),
+            circuit: "main".into(),
+            frequency: None,
+        })
+        .await
+        .unwrap();
+        let (run, frame, trace) = host.simulation.frame().unwrap();
+        host.dispatch(DocumentRequest::Save {
+            id: v.id.clone(),
+            revision: v.revision.clone(),
+            path: Some(copy.clone()),
+            target_revision: None,
+        })
+        .await
+        .unwrap();
+        let saved = view(&host, 1).await;
+        assert_ne!(saved.revision, v.revision);
+        assert_eq!(host.external_call(shared, inspect()).await, Err(CLOSED));
+        assert_eq!(fs::read(&original).unwrap(), bytes);
+        let fresh = connect(&host).await.id;
+        let inspected = host.external_call(fresh, inspect()).await.unwrap();
+        let signals = host
+            .external_call(
+                fresh,
+                serde_json::from_value(json!({
+                    "tool":"Signals", "args":{"snapshot":inspected["snapshot"]}
+                }))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(signals["available"], !fallback);
+        if fallback {
+            assert!(host.simulation.frame().is_none());
+        } else {
+            let (new, new_frame, new_trace) = host.simulation.frame().unwrap();
+            assert_eq!(new.document_path, saved.path);
+            assert_eq!(new.revision, saved.revision);
+            assert_eq!(new.started_at, run.started_at);
+            assert_eq!(new_frame, frame);
+            assert_eq!(new_trace, trace);
+            host.dispatch(crate::SimulationRequest::SimulationInputs {
+                document_id: saved.id,
+                revision: saved.revision,
+                circuit: "main".into(),
+                pins: BTreeMap::from([("c100_100".into(), true)]),
+                frequency: None,
+            })
+            .await
+            .unwrap();
+            assert_eq!(host.simulation.run().unwrap().started_at, run.started_at);
+        }
+        host.shutdown().await;
+    }
+}

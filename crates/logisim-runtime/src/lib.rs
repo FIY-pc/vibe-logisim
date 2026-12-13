@@ -385,6 +385,9 @@ struct Known {
 pub struct LibrarySnapshot {
     contents: BTreeMap<PathBuf, String>,
     files: BTreeMap<PathBuf, FileStamp>,
+    // A rebase may change path spelling. Keep each resolved edge in
+    // traversal order, including duplicate references to the same file.
+    resolved: Vec<(PathBuf, String)>,
 }
 impl LibrarySnapshot {
     pub fn read(revision: &Revision) -> Result<Self> {
@@ -426,6 +429,13 @@ impl LibrarySnapshot {
         }
         Ok(())
     }
+    fn same_targets(&self, other: &Self) -> bool {
+        self.complete()
+            && other.complete()
+            && self.files == other.files
+            && self.resolved == other.resolved
+    }
+
     pub fn complete(&self) -> bool {
         !self
             .contents
@@ -503,6 +513,9 @@ impl LibraryCache {
                 let target = path.canonicalize().map_err(|e| e.to_string())?;
                 let known = self.get(&target, circuit)?;
                 snapshot.files.insert(target.clone(), known.stamp.clone());
+                snapshot
+                    .resolved
+                    .push((target.clone(), known.digest.clone()));
                 let fingerprint = if path == target {
                     known.digest.clone()
                 } else {
@@ -1178,6 +1191,35 @@ mod tests {
   </circuit>
 </project>
 "##;
+
+    #[test]
+    fn rebasing_may_change_spelling_but_never_swap_identical_library_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let child = root.join("nested");
+        std::fs::create_dir(&child).unwrap();
+        for file in ["a.circ", "b.circ"] {
+            std::fs::write(root.join(file), CIRCUIT).unwrap();
+        }
+        let scan = |base: &Path, paths: [&str; 2]| {
+            LibraryCache::default()
+                .dependencies(
+                    Some(base),
+                    paths.iter().map(|s| format!("file#{s}")).collect(),
+                )
+                .unwrap()
+        };
+        let original = scan(&root, ["a.circ", "b.circ"]);
+        let moved = scan(&child, ["../a.circ", "../b.circ"]);
+        let switched = scan(&root, ["b.circ", "a.circ"]);
+        assert_ne!(original.contents, moved.contents);
+        assert!(original.same_targets(&moved));
+        assert_eq!(original.files, switched.files);
+        assert_eq!(original.contents, switched.contents);
+        assert!(!original.same_targets(&switched));
+        let missing = scan(&root, ["a.circ", "missing.circ"]);
+        assert!(!missing.same_targets(&missing));
+    }
 
     #[test]
     #[cfg(unix)]

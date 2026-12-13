@@ -543,9 +543,7 @@ impl Host {
         if self.simulation.run().is_none() {
             return;
         }
-        // The active run may change while we wait for the workspace.
-        let workspace = self.workspace.lock().await;
-        self.simulation.reconcile_workspace(&workspace);
+        self.simulation.reconcile_workspace().await;
     }
     async fn revision(&self, id: &str) -> Option<String> {
         Some(self.workspace.lock().await.get(id).ok()?.revision())

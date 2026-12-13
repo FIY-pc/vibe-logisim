@@ -302,12 +302,15 @@ impl Run {
     pub(crate) fn relocate(&self, doc: &vibe_circuit_document::Document) {
         let mut state = self.lock();
         if self.ended.get().is_some()
-            || (state.info.document_name == doc.name() && state.info.document_path == doc.path)
+            || (state.info.document_name == doc.name()
+                && state.info.document_path == doc.path
+                && doc.check(&state.info.revision).is_ok())
         {
             return;
         }
         doc.name().clone_into(&mut state.info.document_name);
         state.info.document_path.clone_from(&doc.path);
+        state.info.revision = doc.revision();
         if state.announced {
             let _ = self.events.send(Arc::new(SimulationEvent::Run {
                 run: state.info.clone(),

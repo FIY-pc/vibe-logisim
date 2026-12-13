@@ -331,7 +331,8 @@ pub struct EndedInfo {
 
 /// A subscription starts with the current run and a full frame, or the
 /// last ending. A repeated `run` for the same document ID and start time
-/// updates its name and path. Keep its frames and trace until `ended`.
+/// updates file metadata after a save or move, including the revision
+/// when relative references changed. Keep frames and trace until `ended`.
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SimulationEvent {

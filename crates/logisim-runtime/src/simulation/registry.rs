@@ -90,6 +90,7 @@ struct Current {
 struct Shared {
     launcher: Launcher,
     workspace: Option<Arc<tokio::sync::Mutex<Workspace>>>,
+    reconciling: tokio::sync::Mutex<()>,
     spawner: Spawner,
     deadlines: Deadlines,
     /// Held by starts only: one process starts at a time.
@@ -249,6 +250,7 @@ impl SimulationRegistry {
         Self(Arc::new(Shared {
             launcher,
             workspace,
+            reconciling: tokio::sync::Mutex::new(()),
             spawner,
             deadlines,
             starts: tokio::sync::Mutex::new(()),
@@ -549,26 +551,68 @@ impl SimulationRegistry {
         run.end(reason, None, None)
     }
 
-    /// Only the same open source can retain a running circuit across
-    /// Save As. Reopening or undoing back to the same bytes is distinct.
-    pub fn reconcile_workspace(&self, workspace: &Workspace) -> bool {
-        let (run, reason) = {
+    /// Follow the same running source across a save or move. A relative
+    /// path rewrite also needs proof that every library still resolves
+    /// to the loaded file. No workspace lock spans that disk check.
+    pub async fn reconcile_workspace(&self) -> bool {
+        let Some(workspace) = &self.0.workspace else {
+            return false;
+        };
+        let _serial = self.0.reconciling.lock().await;
+        let guard = workspace.lock().await;
+        let (run, source) = {
             let current = self.0.lock();
             let (Some(run), Some((source, _))) = (&current.run, &current.source) else {
                 return false;
             };
-            let info = run.info();
-            let reason = match workspace.get(&info.document_id).ok() {
-                None => EndReason::DocumentClosed,
-                Some(doc) if !source.matches(doc) => EndReason::RevisionChanged,
-                Some(doc) => {
-                    run.relocate(doc);
-                    return false;
-                }
-            };
-            (run.clone(), reason)
+            (run.clone(), source.clone())
         };
-        run.end(reason, None, None)
+        let info = run.info();
+        let Ok(doc) = guard.get(&info.document_id) else {
+            return run.end(EndReason::DocumentClosed, None, None);
+        };
+        if source.matches(doc) {
+            run.relocate(doc);
+            return false;
+        }
+        if !source.rebased_to(doc) {
+            return run.end(EndReason::RevisionChanged, None, None);
+        }
+        let revision = doc.snapshot();
+        drop(guard);
+        let checked = tokio::time::timeout(Duration::from_secs(10), fingerprint(&revision))
+            .await
+            .ok()
+            .flatten();
+        let guard = workspace.lock().await;
+        let Ok(doc) = guard.get(&info.document_id) else {
+            return run.end(EndReason::DocumentClosed, None, None);
+        };
+        // A concurrent edit or close has its own reconciliation. Never
+        // apply the old check to the new source or replace a newer run.
+        if !revision.is_current(doc) {
+            return false;
+        }
+        {
+            let mut current = self.0.lock();
+            if !current
+                .run
+                .as_ref()
+                .is_some_and(|active| Arc::ptr_eq(active, &run))
+            {
+                return false;
+            }
+            if let Some((identity, Some(loaded))) = &mut current.source
+                && let Some(new) = checked
+                && loaded.same_targets(&new)
+            {
+                *identity = revision.identity();
+                *loaded = new;
+                run.relocate(doc);
+                return false;
+            }
+        }
+        run.end(EndReason::RevisionChanged, None, None)
     }
 
     /// The run's newest state in Logisim's long form, with its waveform.
@@ -960,6 +1004,9 @@ mod tests {
     #[tokio::test]
     async fn relocation_updates_subscribers_without_restarting_or_losing_a_frame() {
         let mut h = Harness::new(Deadlines::default());
+        let workspace = Arc::new(tokio::sync::Mutex::new(Workspace::default()));
+        workspace.lock().await.insert(h.document.clone()).unwrap();
+        Arc::get_mut(&mut h.registry.0).unwrap().workspace = Some(workspace.clone());
         let _process = h.started("main").await;
         let mut events = h.registry.subscribe();
         let original = started(&next(&mut events).await).clone();
@@ -967,15 +1014,14 @@ mod tests {
         let path = h.document.path.clone().unwrap();
         let copy = path.with_file_name("copy.circ");
         h.document.save(&original.revision, Some(&copy)).unwrap();
-        let mut workspace = Workspace::default();
-        workspace.insert(h.document.clone()).unwrap();
-        assert!(!h.registry.reconcile_workspace(&workspace));
+        workspace.lock().await.insert(h.document.clone()).unwrap();
+        assert!(!h.registry.reconcile_workspace().await);
         let moved = started(&next(&mut events).await).clone();
         assert_eq!(moved.document_path, h.document.path);
         assert_eq!(moved.started_at, original.started_at);
         assert_eq!(moved.revision, original.revision);
         assert_eq!(h.registry.run(), Some(moved.clone()));
-        assert!(!h.registry.reconcile_workspace(&workspace));
+        assert!(!h.registry.reconcile_workspace().await);
         assert!(events.events.is_empty());
         let mut fresh = h.registry.subscribe();
         assert_eq!(started(&next(&mut fresh).await), &moved);
