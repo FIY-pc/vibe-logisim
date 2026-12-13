@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { Files } from "./Files";
+import { absolutePath, Files } from "./Files";
 import { useFiles, useNotices, useView } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 
@@ -10,6 +10,9 @@ export function FilesRegion() {
   const live = useRef(doc);
   live.current = doc;
   const folder = useFiles((state) => state.folder);
+  const reading = useFiles((state) =>
+    state.editorFocus === "material" ? state.preview?.path : null,
+  );
   const version = useFiles((state) => state.treeVersion);
   const onError = useNotices((state) => state.onError);
   const { refreshWorkspace } = stores.documents.getState();
@@ -30,12 +33,19 @@ export function FilesRegion() {
     <Files
       folder={folder}
       version={version}
-      activePath={doc?.path || null}
+      activePath={
+        folder && reading
+          ? absolutePath(folder.path, reading)
+          : doc?.path || null
+      }
       onFolder={actions.workspace.onFolder}
       onCloseFolder={() => void actions.workspace.closeFolder()}
       onRename={() => refreshWorkspace()}
       onOpen={actions.workspace.openDocument}
-      onPreview={stores.files.getState().setPreview}
+      onPreview={(file) => {
+        stores.files.getState().setPreview(file);
+        stores.shell.getState().closeDrawers();
+      }}
       onError={onError}
       onCopyFile={stores.files.getState().setCopiedFile}
       onReference={(paths) => {

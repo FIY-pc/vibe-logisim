@@ -11,12 +11,18 @@ import {
   useShell,
   useView,
 } from "../app/hooks";
+import { readerKey } from "./reader/types";
+import { readingOnly } from "./filesStore";
 import { useWorkbench } from "../app/provider";
 
 /** Document and project commands. */
 export function FileMenu() {
   const { stores, actions } = useWorkbench();
   const view = useView();
+  const reader = useFiles((state) =>
+    state.editorFocus === "material" ? state.preview : null,
+  );
+  const reading = useFiles(readingOnly);
   const { doc } = view;
   const pending = useShell((state) => state.pending);
   const folder = useFiles((state) => state.folder);
@@ -77,47 +83,68 @@ export function FileMenu() {
           </MenuItem>
         )}
       </MenuSub>
-      <MenuItem
-        disabled={!folder || busy}
-        onSelect={() => void workspace.closeFolder()}
-      >
-        关闭文件夹
-      </MenuItem>
-      <MenuSeparator />
-      <MenuItem
-        shortcut={shortcuts.save}
-        disabled={!doc || busy}
-        onSelect={() => save()}
-      >
-        保存
-      </MenuItem>
-      <MenuItem
-        shortcut={bindingLabel("Mod+Shift+S")}
-        disabled={!doc || busy}
-        onSelect={() => save(true)}
-      >
-        {desktop() ? "另存为…" : "下载副本"}
-      </MenuItem>
-      <MenuItem
-        disabled={!doc?.path || busy}
-        onSelect={() => void workspace.requestReload(view).catch(onError)}
-      >
-        重新载入
-      </MenuItem>
-      <MenuItem
-        shortcut={bindingLabel("Mod+W")}
-        disabled={!doc || busy}
-        onSelect={() => doc && requestClose(doc)}
-      >
-        关闭文档
-      </MenuItem>
-      <MenuSeparator />
-      <MenuItem disabled={!doc} onSelect={() => doc && setInfoTarget(doc.id)}>
-        文件信息与导出…
-      </MenuItem>
-      <MenuItem disabled={!doc} onSelect={() => void editing.readSource(view)}>
-        编辑源文件…
-      </MenuItem>
+      {folder && (
+        <MenuItem disabled={busy} onSelect={() => void workspace.closeFolder()}>
+          关闭文件夹
+        </MenuItem>
+      )}
+      {!reading && doc && (
+        <>
+          <MenuSeparator />
+          <MenuItem
+            shortcut={shortcuts.save}
+            disabled={busy}
+            onSelect={() => save()}
+          >
+            保存
+          </MenuItem>
+          <MenuItem
+            shortcut={bindingLabel("Mod+Shift+S")}
+            disabled={busy}
+            onSelect={() => save(true)}
+          >
+            {desktop() ? "另存为…" : "下载副本"}
+          </MenuItem>
+          <MenuItem
+            disabled={!doc.path || busy}
+            onSelect={() => void workspace.requestReload(view).catch(onError)}
+          >
+            重新载入
+          </MenuItem>
+        </>
+      )}
+      {(reader || doc) && (
+        <MenuItem
+          shortcut={bindingLabel("Mod+W")}
+          disabled={busy}
+          onSelect={() =>
+            reader
+              ? stores.files.getState().closeReader(readerKey(reader))
+              : doc && requestClose(doc)
+          }
+        >
+          {reader ? "关闭资料" : "关闭文档"}
+        </MenuItem>
+      )}
+      {doc &&
+        (!reading ? (
+          <>
+            <MenuSeparator />
+            <MenuItem onSelect={() => setInfoTarget(doc.id)}>
+              文件信息与导出…
+            </MenuItem>
+            <MenuItem onSelect={() => void editing.readSource(view)}>
+              编辑源文件…
+            </MenuItem>
+          </>
+        ) : (
+          <>
+            <MenuSeparator />
+            <MenuItem onSelect={() => stores.files.getState().showCircuit()}>
+              返回电路
+            </MenuItem>
+          </>
+        ))}
     </Menu>
   );
 }

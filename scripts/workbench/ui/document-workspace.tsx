@@ -5,6 +5,10 @@ import { createWorkbench } from "../../../apps/workbench/src/app/createWorkbench
 import { WorkbenchProvider } from "../../../apps/workbench/src/app/provider";
 import { resetReview } from "../../../apps/workbench/src/app/router";
 import { handleShortcuts } from "../../../apps/workbench/src/app/keyboard";
+import { readingOnly } from "../../../apps/workbench/src/workspace/filesStore";
+import { FileTitle } from "../../../apps/workbench/src/workspace/FileTitle";
+import { FileMenu } from "../../../apps/workbench/src/workspace/FileMenu";
+import { openMenu } from "./workbench";
 import { DocumentWorkspace } from "../../../apps/workbench/src/workspace/DocumentWorkspace";
 
 export async function verifyDocumentWorkspace() {
@@ -74,13 +78,36 @@ export async function verifyDocumentWorkspace() {
     await act(async () =>
       root.render(
         <WorkbenchProvider value={workbench}>
+          <FileTitle />
+          <FileMenu />
           <DocumentWorkspace>
             <main>circuit content</main>
           </DocumentWorkspace>
         </WorkbenchProvider>,
       ),
     );
-    await act(async () => stores.files.getState().setPreview(material));
+    await act(async () => {
+      stores.shell.getState().setRight("changes");
+      stores.shell.getState().setSide("review", true);
+      stores.files.getState().setPreview(material);
+    });
+    assert.equal(readingOnly(stores.files.getState()), true);
+    assert.equal(stores.shell.getState().visible.review, false);
+    assert.equal(node.querySelector(".file-name")?.textContent, "notes.md");
+    await openMenu("文件", node);
+    const items = () =>
+      [...document.querySelectorAll('[role="menuitem"]')].map(
+        (item) => item.textContent,
+      );
+    assert(!items().some((text) => text?.includes("编辑源文件")));
+    assert(items().some((text) => text?.includes("关闭资料")));
+    const back = [
+      ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ].find((item) => item.textContent?.includes("返回电路"));
+    assert(back);
+    await act(async () => back.click());
+    assert.equal(node.querySelector(".file-name")?.textContent, "logic.circ");
+    await choose("notes.md");
     assert.equal(tab("notes.md").getAttribute("aria-selected"), "true");
     assert.equal(panels().filter((item) => !item.hidden).length, 1);
     const reader = node.querySelector(".document-reader");
@@ -137,6 +164,7 @@ export async function verifyDocumentWorkspace() {
       stores.documents.getState().setDocs([doc]);
     });
     await click("并排查看电路与资料");
+    assert.equal(readingOnly(stores.files.getState()), false);
     assert.equal(panels().filter((item) => !item.hidden).length, 2);
     await act(async () => {
       stores.shell.getState().setSide("rail", false);

@@ -41,6 +41,13 @@ interface Props {
   onZoom: (factor: number) => void;
   onToggleGrid: () => void;
 }
+// Let Space pan immediately after choosing a tool, without reactivating
+// the focused button or placing the part on pointer down.
+const focusCanvas = (button: HTMLElement) =>
+  button
+    .closest(".workspace")
+    ?.querySelector<HTMLElement>(".canvas")
+    ?.focus({ preventScroll: true });
 const actionButton = (
   label: string,
   hint: string,
@@ -103,9 +110,10 @@ export function EditorToolbar({
             {...tip(detail ? `${label}\n${detail}` : label, shortcuts[id])}
             aria-label={label}
             aria-pressed={tool === id && !place}
-            onClick={() => {
+            onClick={(event) => {
               onTool(id);
               onCancelPlace();
+              focusCanvas(event.currentTarget);
             }}
           >
             <Icon size={16} aria-hidden="true" />
@@ -125,7 +133,10 @@ export function EditorToolbar({
             aria-pressed={paletteKey(place) === paletteKey(part)}
             {...tip(part.disabled || `放置${part.label}`)}
             disabled={!!part.disabled}
-            onClick={() => onPart({ ...part, quick: true })}
+            onClick={(event) => {
+              onPart({ ...part, quick: true });
+              focusCanvas(event.currentTarget);
+            }}
           >
             {part.pinRole ? (
               <PinIcon output={part.pinRole === "output"} />

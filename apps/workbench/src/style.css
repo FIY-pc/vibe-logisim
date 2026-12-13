@@ -53,7 +53,7 @@
   font-size: var(--font-size-2);
   min-width: 0;
 }
-.file-title > .file-name.ui-button {
+.file-title > .file-name {
   flex: 0 1 auto;
   display: block;
   min-width: 0;

@@ -4,6 +4,7 @@ import { X } from "lucide-react";
 import { IconButton } from "../design/ui";
 import { useShell, useView, useFiles } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
+import { readingOnly } from "../workspace/filesStore";
 import { ChangesRegion } from "../history/ChangesRegion";
 import { ChatRegion } from "../conversation/ChatRegion";
 import { ConnectionsPanel } from "../editor/ConnectionsPanel";
@@ -22,7 +23,8 @@ export function Aside() {
   const { setRight } = stores.shell.getState();
   const { doc } = useView();
   const folder = useFiles((state) => state.folder);
-  const tabs = doc ? panelTabs : panelTabs.slice(0, 1);
+  const reading = useFiles(readingOnly);
+  const tabs = doc && !reading ? panelTabs : panelTabs.slice(0, 1);
   // Opening a circuit or tracing a connection never starts the assistant.
   // Keep the composer, attachments and active turn alive after the first open.
   const chatVisible =

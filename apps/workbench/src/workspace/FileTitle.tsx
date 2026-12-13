@@ -3,6 +3,7 @@ import { Save } from "lucide-react";
 import { useFiles, useSettings, useShell, useView } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 import { tip } from "../shared/Tooltips";
+import { readingOnly } from "./filesStore";
 import { within } from "./paths";
 
 /** Show whether an edit writes the file before the first change. */
@@ -14,6 +15,18 @@ export function FileTitle() {
   const folder = useFiles((state) => state.folder);
   const locked = useShell((state) => state.pending > 0);
   const shortcut = useSettings((state) => state.labels.save);
+  const reader = useFiles((state) =>
+    readingOnly(state) ? state.preview : null,
+  );
+  if (reader)
+    return (
+      <div className="file-title">
+        <span className="file-name" data-tip={reader.path || reader.name}>
+          {reader.name}
+        </span>
+        <span className="file-mode">只读资料</span>
+      </div>
+    );
   if (!doc) return null;
   const automatic = !!(folder && doc.path && within(folder.path, doc.path));
   const status = doc.dirty

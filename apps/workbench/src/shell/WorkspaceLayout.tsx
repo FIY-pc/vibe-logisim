@@ -188,6 +188,8 @@ export function WorkspaceRail({
   layout,
   hasCircuit,
   hasInspector,
+  reading = false,
+  onReturn,
   pageCount,
   resourceTab,
   onResourceTab,
@@ -201,6 +203,8 @@ export function WorkspaceRail({
   layout: WorkspaceLayout;
   hasCircuit: boolean;
   hasInspector: boolean;
+  reading?: boolean;
+  onReturn?: () => void;
   pageCount: number;
   resourceTab: ResourceTab;
   onResourceTab: (tab: ResourceTab) => void;
@@ -211,18 +215,15 @@ export function WorkspaceRail({
   navigatorActions: ReactNode;
   inspectorActions: ReactNode;
 }) {
-  const {
-    splitNavigation,
-    inspectorHeight,
-    navigationHeight,
-    inspectorCollapsed,
-  } = layout.layout;
-  const split = hasCircuit && splitNavigation;
-  const tab = !hasCircuit
-    ? "files"
-    : split && resourceTab === "circuits"
-      ? "components"
-      : resourceTab;
+  const { splitNavigation, inspectorHeight, navigationHeight } = layout.layout;
+  const inspectorCollapsed = reading || layout.layout.inspectorCollapsed;
+  const split = hasCircuit && splitNavigation && !reading;
+  const tab =
+    !hasCircuit || reading
+      ? "files"
+      : split && resourceTab === "circuits"
+        ? "components"
+        : resourceTab;
   const details = hasCircuit && hasInspector;
   const inspectorPanel = usePanelRef();
   const wasCollapsed = useRef(inspectorCollapsed);
@@ -298,6 +299,7 @@ export function WorkspaceRail({
                 </Tabs.List>
                 <IconButton
                   variant="ghost"
+                  disabled={reading}
                   aria-label="分栏显示电路列表"
                   aria-pressed={split}
                   data-tip={split ? "恢复单栏浏览" : "在下方同时显示电路列表"}
@@ -395,16 +397,19 @@ export function WorkspaceRail({
                   <button
                     className="section-toggle"
                     aria-expanded={!inspectorCollapsed}
-                    onClick={() =>
-                      layout.setLayout((old) => ({
-                        ...old,
-                        inspectorCollapsed: !old.inspectorCollapsed,
-                      }))
+                    onClick={
+                      reading
+                        ? onReturn
+                        : () =>
+                            layout.setLayout((old) => ({
+                              ...old,
+                              inspectorCollapsed: !old.inspectorCollapsed,
+                            }))
                     }
                   >
-                    属性与接口
+                    {reading ? "返回电路查看属性" : "属性与接口"}
                   </button>
-                  {inspectorActions}
+                  {!reading && inspectorActions}
                 </header>
                 <div
                   className="rail-section-content"

@@ -104,7 +104,8 @@ export function createWorkspaceActions(stores: Stores) {
       return void busy(() => command<Document>({ op: "open", path }))
         .then(showDocument)
         .catch(onError);
-    // Reopening would reset the view to the main circuit after a slow parse.
+    // Returning to an open document also dismisses the narrow file drawer.
+    shell.getState().closeDrawers();
     files.getState().showCircuit();
     if (open.id === active) return;
     editor.getState().navigation.next();

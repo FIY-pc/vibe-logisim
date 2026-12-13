@@ -48,6 +48,12 @@ export interface FilesState {
   refreshTree(): void;
 }
 
+/** The selected reader hides the editing surface in a single pane. */
+export const readingOnly = (state: FilesState) =>
+  !!state.preview &&
+  state.editorFocus === "material" &&
+  state.readerMode === "single";
+
 export function createFilesStore() {
   return createStore<FilesState>()((set, get) => ({
     folder: null,

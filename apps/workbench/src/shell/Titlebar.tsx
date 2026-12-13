@@ -9,7 +9,8 @@ import { FileMenu, SettingsMenu } from "../workspace/FileMenu";
 import { FileTitle } from "../workspace/FileTitle";
 import { bindingLabel } from "../shared/shortcuts";
 import { tip } from "../shared/Tooltips";
-import { useSettings, useShell, useView } from "../app/hooks";
+import { readingOnly } from "../workspace/filesStore";
+import { useFiles, useSettings, useShell, useView } from "../app/hooks";
 
 /** The window's title bar: panel toggles, the file title and the menus. */
 export function Titlebar({ feedback }: { feedback: FeedbackController }) {
@@ -17,6 +18,7 @@ export function Titlebar({ feedback }: { feedback: FeedbackController }) {
     useWorkspaceLayout();
   const shortcuts = useSettings((state) => state.labels);
   const { doc } = useView();
+  const reading = useFiles(readingOnly);
   const right = useShell((state) => state.right);
   const setRight = useShell((state) => state.setRight);
   const toggle = (tab: "chat" | "changes") => {
@@ -47,14 +49,14 @@ export function Titlebar({ feedback }: { feedback: FeedbackController }) {
       </div>
       <nav className="main-menus" aria-label="主菜单">
         <FileMenu />
-        <CircuitActions />
-        <SimulationMenuRegion />
+        {!reading && <CircuitActions />}
+        {!reading && <SimulationMenuRegion />}
       </nav>
       <FileTitle />
       <div className="title-actions">
         <UpdatePopover feedback={feedback} />
         <SettingsMenu feedback={feedback} />
-        {doc && (
+        {doc && !reading && (
           <Button
             variant={showRight && right === "changes" ? "soft" : "ghost"}
             color="gray"

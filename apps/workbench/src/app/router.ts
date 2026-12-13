@@ -1,6 +1,7 @@
 import type { SimulationEvent } from "../generated/SimulationEvent";
 import { subscribeEvents } from "../shared/events";
 import type { Actions, Stores } from "./createWorkbench";
+import { readingOnly } from "../workspace/filesStore";
 import { reaction } from "./reaction";
 
 /** Applies host events: simulation frames, resynchronization after a
@@ -61,14 +62,15 @@ export function resetReview({ documents, shell, files, conversation }: Stores) {
       [
         activeId(),
         files.getState().folder?.id,
+        readingOnly(files.getState()),
         ...documents.getState().docs.map((doc) => doc.id),
       ] as const,
-    ([id, folder, ...ids]) => {
+    ([id, folder, reading, ...ids]) => {
       if (conversation.getState().quotations.length)
         conversation.getState().pruneQuotations(folder, ids);
-      if (id) return;
+      if (id && !reading) return;
       const { right, visible, drawer } = shell.getState();
-      if (!folder || right !== "chat")
+      if ((!folder && !id) || right !== "chat")
         shell.setState({
           right: "chat",
           visible: { ...visible, review: false },
