@@ -15,6 +15,7 @@ import "./external.css";
 type Status =
   | { phase: "preparing" }
   | { phase: "waiting" }
+  | { phase: "pairing" }
   | { phase: "pending"; client: string }
   | {
       phase: "connected";
@@ -54,6 +55,7 @@ function Connection() {
   const sequence = useRef(0);
   const current = useRef<string | null>(null);
   const preparing = status.phase === "preparing";
+  const pairing = status.phase === "pairing";
   const pending = status.phase === "pending";
   const connected = status.phase === "connected";
   const active = status.phase !== "closed";
@@ -67,9 +69,11 @@ function Connection() {
       ? "正在核对"
       : pending
         ? "等待确认"
-        : active
-          ? "等待连接"
-          : "外部连接";
+        : pairing
+          ? "正在连接"
+          : active
+            ? "等待连接"
+            : "外部连接";
   const view = () => ({
     id: doc?.id,
     revision: doc?.revision,
@@ -246,6 +250,11 @@ function Connection() {
               {invitation && status.phase === "waiting" && (
                 <Launch invitation={invitation} />
               )}
+              {pairing && (
+                <p role="status">
+                  本次命令已使用，正在等待客户端发出请求。若要换客户端，请取消后重新生成命令。
+                </p>
+              )}
               {pending && (
                 <p role="status">
                   本机客户端 <bdi>{status.client}</bdi>{" "}
@@ -340,8 +349,9 @@ function Connection() {
           {error && <p role="alert">{error}</p>}
           {doc && circuit && !preparing && (
             <p className="external-boundary">
-              外部连接无需启动内置
-              AI。助手的文件权限由客户端控制，断开无法收回已发内容。
+              {status.phase === "closed" && status.reason
+                ? "旧命令已失效。客户端可能仍显示已连接，已发内容无法收回。"
+                : "外部连接无需启动内置 AI。助手的文件权限由客户端控制，断开无法收回已发内容。"}
             </p>
           )}
         </Popover.Content>

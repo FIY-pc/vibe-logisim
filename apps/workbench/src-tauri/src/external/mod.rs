@@ -2,12 +2,9 @@ mod adapter;
 mod ipc;
 use ipc::{Hello, Listener, Reply};
 use serde::Serialize;
-use std::{io, time::Duration};
+use std::io;
 use tauri::ipc::Channel;
-use tokio::{
-    io::AsyncReadExt,
-    time::{sleep_until, timeout},
-};
+use tokio::{io::AsyncReadExt, time::sleep_until};
 use uuid::Uuid;
 use vibe_workbench_host::{
     Host,
@@ -29,7 +26,11 @@ pub struct Invitation {
 
 async fn serve(host: &Host, id: Uuid, invitation: Uuid, listener: Listener) -> io::Result<()> {
     let mut pipe = listener.accept().await?;
-    let hello: Hello = timeout(Duration::from_secs(5), ipc::receive(&mut pipe, 1024)).await??;
+    host.external_pairing(id)
+        .map_err(|_| io::ErrorKind::PermissionDenied)?;
+    // Opening the transport precedes the first client request. The session
+    // deadline and the desktop's disconnect action also cover this wait.
+    let hello: Hello = ipc::receive(&mut pipe, 1024).await?;
     if hello.invitation != invitation || host.external_request(id, &hello.client).is_err() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }

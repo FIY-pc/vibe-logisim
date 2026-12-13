@@ -50,6 +50,7 @@ async fn a_restored_library_cannot_inherit_a_grant_even_with_identical_bytes() {
     for name in ["parts.circ", "nested.circ"] {
         let file = dir.join(name);
         let ticket = host.external_open(view(&host, 0).await).await.unwrap();
+        host.external_pairing(ticket.id).unwrap();
         host.external_request(ticket.id, "reader").unwrap();
         replace_and_restore(&file);
         assert_eq!(

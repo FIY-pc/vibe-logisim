@@ -30,6 +30,7 @@ async fn view(host: &Host, sequence: u64) -> View {
 
 async fn connect(host: &Host) -> Ticket {
     let ticket = host.external_open(view(host, 0).await).await.unwrap();
+    host.external_pairing(ticket.id).unwrap();
     host.external_request(ticket.id, "test").unwrap();
     host.external_approve(ticket.id, view(host, 1).await)
         .await
@@ -63,6 +64,16 @@ async fn user_must_authorize_one_peer_in_one_window() {
             .await
             .is_err()
     );
+    assert!(a.external_request(ticket.id, "early").is_err());
+    a.external_pairing(ticket.id).unwrap();
+    assert!(matches!(*ticket.updates.borrow(), Status::Pairing));
+    assert!(a.external_pairing(ticket.id).is_err());
+    assert!(
+        a.external_approve(ticket.id, view(&a, 1).await)
+            .await
+            .is_err()
+    );
+    assert_eq!(a.external_call(ticket.id, inspect()).await, Err(PENDING));
     a.external_request(ticket.id, "name\nwith\nlinebreaks")
         .unwrap();
     assert!(a.external_request(ticket.id, "other").is_err());
@@ -419,9 +430,12 @@ async fn unapproved_invitation_expires_even_if_the_desktop_timer_is_late() {
     })
     .await
     .unwrap();
-    for paired in [false, true] {
+    for stage in 0..=2 {
         let ticket = host.external_open(view(&host, 0).await).await.unwrap();
-        if paired {
+        if stage >= 1 {
+            host.external_pairing(ticket.id).unwrap();
+        }
+        if stage == 2 {
             host.external_request(ticket.id, "reader").unwrap();
         }
         {
@@ -430,10 +444,10 @@ async fn unapproved_invitation_expires_even_if_the_desktop_timer_is_late() {
             assert_eq!(ticket.deadline, session.deadline);
             session.deadline = Instant::now();
         }
-        let result = if paired {
-            host.external_approve(ticket.id, view(&host, 1).await).await
-        } else {
-            host.external_request(ticket.id, "reader")
+        let result = match stage {
+            0 => host.external_pairing(ticket.id),
+            1 => host.external_request(ticket.id, "reader"),
+            _ => host.external_approve(ticket.id, view(&host, 1).await).await,
         };
         assert_eq!(result, Err(INVITATION_EXPIRED));
         assert!(matches!(

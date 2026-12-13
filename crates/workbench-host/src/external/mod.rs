@@ -64,6 +64,7 @@ pub struct View {
 #[serde(tag = "phase", rename_all = "camelCase")]
 pub enum Status {
     Waiting,
+    Pairing,
     Pending {
         client: String,
     },
@@ -385,14 +386,15 @@ impl Host {
         })
     }
 
+    /// Accepting the single-use pipe consumes the command. Hide it even if
+    /// this client is slow to send its name or never speaks MCP.
+    pub fn external_pairing(&self, id: Uuid) -> Result<()> {
+        self.advance_handshake(id, Status::Pairing)
+    }
+
     /// A name from the client is just a display hint. Only a window action
     /// can promote this particular pending connection.
     pub fn external_request(&self, id: Uuid, client: &str) -> Result<()> {
-        let mut slot = self.external.lock();
-        let session = peer(&mut slot, id)?;
-        if !matches!(*session.status.borrow(), Status::Waiting) {
-            return Err(CLOSED);
-        }
         let name: String = client
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || " ._-".contains(*c))
@@ -403,11 +405,23 @@ impl Host {
         } else {
             name
         };
+        self.advance_handshake(id, Status::Pending { client })
+    }
+
+    fn advance_handshake(&self, id: Uuid, next: Status) -> Result<()> {
+        let mut slot = self.external.lock();
+        let session = peer(&mut slot, id)?;
+        if !matches!(
+            (&*session.status.borrow(), &next),
+            (Status::Waiting, Status::Pairing) | (Status::Pairing, Status::Pending { .. })
+        ) {
+            return Err(CLOSED);
+        }
         if Instant::now() >= session.deadline {
             slot.take().unwrap().close(INVITATION_EXPIRED);
             return Err(INVITATION_EXPIRED);
         }
-        session.status.send_replace(Status::Pending { client });
+        session.status.send_replace(next);
         Ok(())
     }
 
