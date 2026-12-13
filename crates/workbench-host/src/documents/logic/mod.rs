@@ -10,6 +10,8 @@ mod linked;
 mod parents;
 mod spec;
 mod trial;
+pub(crate) use trial::detailed;
+
 pub use binding::LogicRead;
 pub use spec::LogicDraft;
 

@@ -10,13 +10,13 @@ use serde_json::{Value, json, value::RawValue};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStdin},
 };
-use vibe_circuit_document::{Point, Revision, WireEdit, digest};
+use vibe_circuit_document::{FileStamp, Point, Revision, WireEdit, digest};
 use xmltree::{Element, XMLNode};
 #[derive(Clone, Copy)]
 pub struct Viewport {
@@ -106,7 +106,7 @@ struct Worker {
     input: ChildStdin,
     lines: Lines<BufReader<tokio::process::ChildStdout>>,
     runtime: PathBuf,
-    dependencies: BTreeMap<PathBuf, String>,
+    dependencies: LibrarySnapshot,
     /// Set while a reply is owed. A caller dropped mid-request leaves it set, and
     /// the unread reply would be taken by the next request.
     awaiting: bool,
@@ -371,37 +371,79 @@ pub struct Native {
 }
 
 /// A library file as a request last read it. Libraries rarely change, so a
-/// request reads one again only when its size, modification time or (on
-/// Unix) inode or change time differ.
+/// cached scan reads again on a change of file identity or metadata.
 struct Known {
-    stamp: Stamp,
+    stamp: FileStamp,
     digest: String,
     /// The `desc` of each top-level `<lib>` of a circuit file.
     libraries: Option<Vec<String>>,
 }
-#[derive(PartialEq, Eq)]
-struct Stamp {
-    len: u64,
-    modified: Option<SystemTime>,
-    inode: u64,
-    changed: (i64, i64),
+/// Process-local identity of the loaded library graph. Persistent
+/// artifacts keep their portable content fingerprints. A live grant or
+/// worker must also distinguish replacement by a byte-identical file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LibrarySnapshot {
+    contents: BTreeMap<PathBuf, String>,
+    files: BTreeMap<PathBuf, FileStamp>,
+    // A rebase may change path spelling. Keep each resolved edge in
+    // traversal order, including duplicate references to the same file.
+    resolved: Vec<(PathBuf, String)>,
 }
-impl Stamp {
-    fn of(path: &Path) -> Result<Self> {
-        let metadata = std::fs::metadata(path).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        let (inode, changed) = {
-            use std::os::unix::fs::MetadataExt;
-            (metadata.ino(), (metadata.ctime(), metadata.ctime_nsec()))
-        };
-        #[cfg(not(unix))]
-        let (inode, changed) = (0, (0, 0));
-        Ok(Self {
-            len: metadata.len(),
-            modified: metadata.modified().ok(),
-            inode,
-            changed,
-        })
+impl LibrarySnapshot {
+    pub fn read(revision: &Revision) -> Result<Self> {
+        LibraryCache::default().snapshot(revision)
+    }
+    // The target may be unchanged even though an ancestor symlink
+    // briefly pointed to a different library. Track just links, without
+    // invalidating a run on ordinary directory or sibling file changes.
+    fn record_links(&mut self, path: &Path) -> Result<()> {
+        let mut pending = vec![path.to_owned()];
+        let mut visited = BTreeSet::new();
+        while let Some(path) = pending.pop() {
+            for entry in path.ancestors().take_while(|p| p.parent().is_some()) {
+                if !visited.insert(entry.to_owned()) {
+                    break;
+                }
+                let metadata = std::fs::symlink_metadata(entry).map_err(|e| e.to_string())?;
+                #[cfg(unix)]
+                let is_link = metadata.is_symlink();
+                #[cfg(windows)]
+                let is_link = {
+                    use std::os::windows::fs::MetadataExt;
+                    // FILE_ATTRIBUTE_REPARSE_POINT also covers junctions.
+                    metadata.file_attributes() & 0x400 != 0
+                };
+                if is_link {
+                    // Save As can introduce ../ before an unchanged
+                    // link. Resolve its parent, never the link itself.
+                    let parent = entry.parent().unwrap();
+                    let name = entry.file_name().ok_or("无效的组件库链接")?;
+                    let key = parent.canonicalize().map_err(|e| e.to_string())?.join(name);
+                    self.files
+                        .insert(key, FileStamp::entry(entry).map_err(|e| e.to_string())?);
+                    if let Ok(target) = std::fs::read_link(entry) {
+                        pending.push(parent.join(target));
+                    }
+                    if pending.len() > 64 || visited.len() > 4096 {
+                        return Err("外部组件库链接层数超过限制".into());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+    fn same_targets(&self, other: &Self) -> bool {
+        self.complete()
+            && other.complete()
+            && self.files == other.files
+            && self.resolved == other.resolved
+    }
+
+    pub fn complete(&self) -> bool {
+        !self
+            .contents
+            .values()
+            .any(|fingerprint| fingerprint == "missing")
     }
 }
 /// A per-owner cache for repeated scans. For a conditional write use
@@ -410,6 +452,9 @@ impl Stamp {
 pub struct LibraryCache(HashMap<PathBuf, Known>);
 impl LibraryCache {
     pub fn scan(&mut self, revision: &Revision) -> Result<BTreeMap<PathBuf, String>> {
+        Ok(self.snapshot(revision)?.contents)
+    }
+    fn snapshot(&mut self, revision: &Revision) -> Result<LibrarySnapshot> {
         let descs = revision
             .libraries()
             .into_iter()
@@ -419,13 +464,16 @@ impl LibraryCache {
     }
 
     fn get(&mut self, path: &Path, circuit: bool) -> Result<&Known> {
-        let stamp = Stamp::of(path)?;
+        let stamp = FileStamp::at(path).map_err(|e| e.to_string())?;
         if !self
             .0
             .get(path)
             .is_some_and(|known| known.stamp == stamp && (!circuit || known.libraries.is_some()))
         {
             let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+            if stamp != FileStamp::at(path).map_err(|e| e.to_string())? {
+                return Err("读取时组件库已改变，请重试。".into());
+            }
             let known = Known {
                 stamp,
                 digest: digest(&bytes),
@@ -446,8 +494,8 @@ impl LibraryCache {
         &mut self,
         directory: Option<&Path>,
         descs: Vec<String>,
-    ) -> Result<BTreeMap<PathBuf, String>> {
-        let mut dependencies = BTreeMap::new();
+    ) -> Result<LibrarySnapshot> {
+        let mut snapshot = LibrarySnapshot::default();
         let mut visited = BTreeSet::new();
         let mut pending = vec![(directory.map(Path::to_path_buf), descs)];
         while let Some((directory, descs)) = pending.pop() {
@@ -458,7 +506,7 @@ impl LibraryCache {
                 if !path.is_absolute() || !path.is_file() {
                     // Let the native loader resolve runtime-specific plugin
                     // aliases and report missing files with its own context.
-                    dependencies.insert(path, "missing".into());
+                    snapshot.contents.insert(path, "missing".into());
                     continue;
                 }
                 // Logisim resolves the next relative descriptor beside the
@@ -467,16 +515,21 @@ impl LibraryCache {
                 // alone misses two aliases swapping their contents.
                 let target = path.canonicalize().map_err(|e| e.to_string())?;
                 let known = self.get(&target, circuit)?;
+                snapshot.files.insert(target.clone(), known.stamp.clone());
+                snapshot
+                    .resolved
+                    .push((target.clone(), known.digest.clone()));
                 let fingerprint = if path == target {
                     known.digest.clone()
                 } else {
+                    snapshot.record_links(&path)?;
                     format!(
                         "{}@{}",
                         known.digest,
                         digest(target.as_os_str().as_encoded_bytes())
                     )
                 };
-                dependencies.insert(path.clone(), fingerprint);
+                snapshot.contents.insert(path.clone(), fingerprint);
                 if let Some(nested) = &known.libraries
                     && circuit
                     && visited.insert(path.clone())
@@ -488,7 +541,7 @@ impl LibraryCache {
                 }
             }
         }
-        Ok(dependencies)
+        Ok(snapshot)
     }
 }
 impl Native {
@@ -544,7 +597,7 @@ impl Native {
                 input,
                 lines,
                 runtime: runtime.into(),
-                dependencies: BTreeMap::new(),
+                dependencies: LibrarySnapshot::default(),
                 awaiting: false,
                 held: Vec::new(),
             };
@@ -569,8 +622,12 @@ impl Native {
         &mut self,
         revision: &Revision,
     ) -> Result<BTreeMap<PathBuf, String>> {
+        Ok(self.refresh_snapshot(revision)?.contents)
+    }
+    /// Refresh both byte digests and the identities of the files being used.
+    pub fn refresh_snapshot(&mut self, revision: &Revision) -> Result<LibrarySnapshot> {
         self.files = LibraryCache::default();
-        self.files.scan(revision)
+        self.files.snapshot(revision)
     }
     /// Answers `operation` on `revision`. The worker is brought to the
     /// revision on the way, from what it holds or whole, in the same round
@@ -580,7 +637,7 @@ impl Native {
             .facts()
             .runtime_for_version(revision.source_version().as_deref())?;
         let scan = timing::span("native.dependencies");
-        let dependencies = self.files.scan(revision)?;
+        let dependencies = self.files.snapshot(revision)?;
         drop(scan);
         // Logisim's LibraryManager also caches external files globally. Drop the
         // process when dependencies change, so geometry and verification cannot
@@ -1052,7 +1109,7 @@ pub fn library_dependencies(file: &Path) -> Result<BTreeMap<PathBuf, String>> {
         .libraries
         .clone()
         .unwrap_or_default();
-    files.dependencies(path.parent(), descs)
+    Ok(files.dependencies(path.parent(), descs)?.contents)
 }
 
 /// The file a library descriptor read in `directory` names and whether it
@@ -1069,14 +1126,8 @@ fn library_file(directory: Option<&Path>, desc: &str) -> Option<(PathBuf, bool)>
     let Some(directory) = directory else {
         return Some((PathBuf::from(name), circuit));
     };
-    let path = directory.join(name);
-    if path.is_file() {
-        return Some((path, circuit));
-    }
-    // Match the native loader's basename fallback for moved files.
-    let base = name.replace('\\', "/");
     Some((
-        directory.join(base.rsplit('/').next().unwrap_or(name)),
+        vibe_circuit_document::library_file_path(directory, name),
         circuit,
     ))
 }
@@ -1139,6 +1190,62 @@ mod tests {
 "##;
 
     #[test]
+    fn rebasing_may_change_spelling_but_never_swap_identical_library_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let child = root.join("nested");
+        std::fs::create_dir(&child).unwrap();
+        for file in ["a.circ", "b.circ"] {
+            std::fs::write(root.join(file), CIRCUIT).unwrap();
+        }
+        let scan = |base: &Path, paths: [&str; 2]| {
+            LibraryCache::default()
+                .dependencies(
+                    Some(base),
+                    paths.iter().map(|s| format!("file#{s}")).collect(),
+                )
+                .unwrap()
+        };
+        let original = scan(&root, ["a.circ", "b.circ"]);
+        let moved = scan(&child, ["../a.circ", "../b.circ"]);
+        let switched = scan(&root, ["b.circ", "a.circ"]);
+        assert_ne!(original.contents, moved.contents);
+        assert!(original.same_targets(&moved));
+        assert_eq!(original.files, switched.files);
+        assert_eq!(original.contents, switched.contents);
+        assert!(!original.same_targets(&switched));
+        let missing = scan(&root, ["a.circ", "missing.circ"]);
+        assert!(!missing.same_targets(&missing));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn moving_a_running_file_keeps_unchanged_links_but_not_replacements() {
+        use std::{fs, os::unix::fs::symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let child = root.join("copies");
+        fs::create_dir(&child).unwrap();
+        let actual = root.join("actual.circ");
+        let link = root.join("parts.circ");
+        fs::write(&actual, CIRCUIT).unwrap();
+        symlink(&actual, &link).unwrap();
+        let scan = |base: &Path, path: &str| {
+            LibraryCache::default()
+                .dependencies(Some(base), vec![format!("file#{path}")])
+                .unwrap()
+        };
+        let original = scan(&root, "parts.circ");
+        let moved = scan(&child, "../parts.circ");
+        assert!(original.same_targets(&moved));
+        let replacement = root.join("new-link");
+        symlink(&actual, &replacement).unwrap();
+        fs::rename(&replacement, &link).unwrap();
+        let replaced = scan(&child, "../parts.circ");
+        assert!(!original.same_targets(&replaced));
+    }
+
+    #[test]
     #[cfg(unix)]
     fn scans_bind_library_names_to_targets_and_read_beside_aliases() {
         use std::{fs, os::unix::fs::symlink};
@@ -1169,6 +1276,7 @@ mod tests {
                     vec!["file#A.circ".into(), "file#B.circ".into()],
                 )
                 .unwrap()
+                .contents
         };
         let before = scan();
         assert_eq!(before.len(), 3);

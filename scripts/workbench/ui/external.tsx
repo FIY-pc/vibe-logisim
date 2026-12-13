@@ -1,0 +1,518 @@
+import assert from "node:assert/strict";
+import { act } from "react";
+import { createRoot } from "./themed-root";
+import { createWorkbench } from "../../../apps/workbench/src/app/createWorkbench";
+import { WorkbenchProvider } from "../../../apps/workbench/src/app/provider";
+import { ExternalConnection } from "../../../apps/workbench/src/external/ExternalConnection";
+import { launchCommand } from "../../../apps/workbench/src/external/commands";
+
+export async function verifyExternal() {
+  const invitation = {
+    id: "window",
+    invitation: "invitation",
+    executable: "/a b/Vibe's App",
+  };
+  const windows = {
+    ...invitation,
+    executable: "C:\\电路 & 100%\\Vibe’s Logisim\\app.exe",
+  };
+  const raw = JSON.parse(launchCommand(windows, "MCP JSON", true));
+  assert.deepEqual(raw.mcpServers.vibe_logisim, {
+    command: windows.executable,
+    args: ["--mcp", windows.invitation],
+  });
+  for (const client of ["Codex", "Claude Code"] as const) {
+    const posix = launchCommand(invitation, client, false);
+    assert(posix.includes("Vibe'\\''s App"));
+    const command = launchCommand(windows, client, true);
+    assert(!command.includes("window"));
+    const literal = command.split("'")[3];
+    assert(!/[&’%]/.test(literal));
+    const config = literal.replaceAll('\\"', '"');
+    const path =
+      client === "Codex"
+        ? JSON.parse(config.split("command=")[1].split(",args=")[0])
+        : JSON.parse(config).mcpServers.vibe_logisim.command;
+    assert.equal(path, windows.executable);
+  }
+
+  const g = globalThis as any;
+  const previous = { desktop: g.__desktop, invoke: g.__nativeInvoke };
+  const node = document.createElement("div");
+  document.body.append(node);
+  const root = createRoot(node);
+  const workbench = createWorkbench();
+  const { documents, editor, files } = workbench.stores;
+  const doc: any = {
+    id: "file",
+    name: "sample.circ",
+    path: "C:\\course\\lab1\\sample.circ",
+    main: "main",
+    revision: "r1",
+    circuits: [{ name: "main", components: [], wires: [] }],
+  };
+  documents.getState().update(doc);
+  const calls: any[] = [];
+  const channels: any[] = [];
+  let holdOpen: Promise<typeof invitation> | undefined;
+  let holdApproval: Promise<void> | undefined;
+  g.__nativeInvoke = async (name: string, args: any) => {
+    calls.push({ name, ...args });
+    if (name === "external_open") {
+      channels.push(args.channel);
+      return holdOpen || invitation;
+    }
+    if (name === "external_approve") return holdApproval;
+    if (name === "external_review")
+      return {
+        id: args.token,
+        circuit: "main",
+        autoSave: args.token === "project",
+        hadUnsavedChanges: args.token === "project",
+        reason: "<em>local</em>",
+        checks:
+          args.token === "next"
+            ? {
+                before: {
+                  passed: 1,
+                  failed: 1,
+                  rows: [
+                    {
+                      index: 1,
+                      inputs: { A: 0 },
+                      expected: { X: 1, Y: 1 },
+                      outputs: { X: { value: 1 }, Y: { value: 0 } },
+                      status: "failed",
+                    },
+                    {
+                      index: 0,
+                      inputs: { A: 1 },
+                      expected: { X: 1 },
+                      outputs: { X: { value: 1 } },
+                      status: "passed",
+                    },
+                  ],
+                },
+                after: {
+                  passed: 0,
+                  failed: 2,
+                  rows: [
+                    {
+                      index: 0,
+                      inputs: { A: 1 },
+                      expected: { X: 1 },
+                      outputs: { X: { value: 0 } },
+                      status: "failed",
+                      regressedOutputs: ["X"],
+                    },
+                    {
+                      index: 1,
+                      inputs: { A: 0 },
+                      expected: { X: 1, Y: 1 },
+                      outputs: { X: { value: 0 }, Y: { value: 1 } },
+                      status: "failed",
+                      regressedOutputs: ["X"],
+                    },
+                  ],
+                },
+              }
+            : null,
+        timing:
+          args.token === "next"
+            ? {
+                inputs: { A: 1 },
+                events: [{ tick: 2, input: "A", value: 0 }],
+                ports: [
+                  {
+                    component: "c1",
+                    port: 0,
+                    part: "Counter",
+                    at: { x: 50, y: 20 },
+                    beforeAt: { x: 0, y: 40 },
+                    afterAt: { x: 0, y: 20 },
+                  },
+                ],
+                before: {
+                  requestedTicks: 3,
+                  completed: false,
+                  oscillating: true,
+                  throughTick: 1,
+                  passed: 0,
+                  checks: [
+                    {
+                      tick: 1,
+                      component: "c1",
+                      port: 0,
+                      expected: 1,
+                      status: "failed",
+                      value: 1,
+                    },
+                    {
+                      tick: 3,
+                      component: "c1",
+                      port: 0,
+                      expected: 2,
+                      status: "unreached",
+                      value: null,
+                    },
+                  ],
+                },
+                after: {
+                  requestedTicks: 3,
+                  completed: true,
+                  oscillating: false,
+                  throughTick: 3,
+                  passed: 2,
+                  checks: [
+                    {
+                      tick: 1,
+                      component: "c1",
+                      port: 0,
+                      expected: 1,
+                      status: "passed",
+                      value: 1,
+                    },
+                    {
+                      tick: 3,
+                      component: "c1",
+                      port: 0,
+                      expected: 2,
+                      status: "passed",
+                      value: 2,
+                    },
+                  ],
+                },
+              }
+            : null,
+        pictures: {
+          before: "before.png",
+          after: "after.png",
+          beforeAreas: [],
+          areas: [],
+          widthBefore: 0,
+          widthAfter: [],
+        },
+        delta: {
+          added: [{ from: { x: 0, y: 0 }, to: { x: 10, y: 0 } }],
+          removed: [],
+          attributes: [],
+        },
+      };
+    if (name === "external_apply" || name === "external_decline") {
+      if (name === "external_apply")
+        assert(workbench.stores.shell.getState().pending);
+      channels.at(-1).onmessage({
+        phase: "connected",
+        client: "local",
+        proposals: true,
+        preview: null,
+      });
+      return { saved: false, dirty: true };
+    }
+    if (name === "external_disconnect")
+      channels.at(-1).onmessage({ phase: "closed", reason: "已断开" });
+  };
+  const render = () =>
+    act(async () =>
+      root.render(
+        <WorkbenchProvider value={workbench}>
+          <ExternalConnection />
+        </WorkbenchProvider>,
+      ),
+    );
+  const click = async (label: string) => {
+    const button = [
+      ...document.querySelectorAll<HTMLButtonElement>("button"),
+    ].find((e) => e.textContent === label);
+    assert(button, label);
+    await act(async () => button.click());
+  };
+  const notify = async (phase: string, index = channels.length - 1) =>
+    act(async () => channels[index].onmessage({ phase, client: "local" }));
+  try {
+    g.__desktop = false;
+    await render();
+    assert.equal(node.querySelector(".external-trigger"), null);
+    g.__desktop = true;
+    await render();
+    await click("外部连接");
+    assert.equal(calls.length, 0);
+    assert(
+      document
+        .querySelector(".external-panel")
+        ?.textContent?.includes("文件权限由客户端控制"),
+    );
+    assert(
+      document
+        .querySelector(".external-panel")
+        ?.textContent?.includes("外部连接无需启动内置 AI"),
+    );
+    let finishOpening!: (value: typeof invitation) => void;
+    holdOpen = new Promise((resolve) => {
+      finishOpening = resolve;
+    });
+    await click("生成本次连接命令");
+    assert.equal(
+      node.querySelector(".external-trigger")?.textContent,
+      "正在核对",
+    );
+    await click("取消连接");
+    await act(async () => finishOpening({ ...invitation, id: "cancelled" }));
+    assert.equal(calls.at(-1).name, "external_disconnect");
+    assert.equal(calls.at(-1).id, "cancelled");
+    assert.equal(
+      node.querySelector(".external-trigger")?.textContent,
+      "外部连接",
+    );
+    assert.equal(document.querySelector("textarea"), null);
+    calls.length = 0;
+    holdOpen = undefined;
+    await click("生成本次连接命令");
+    assert(
+      document
+        .querySelector(".external-panel")
+        ?.textContent?.includes("Codex 命令行工具"),
+    );
+    await click("MCP JSON");
+    assert(
+      document
+        .querySelector(".external-panel")
+        ?.textContent?.includes("临时会话"),
+    );
+    await click("Codex");
+    assert.equal(calls[0].name, "external_open");
+    assert.equal(calls[0].view.id, doc.id);
+    assert.equal(
+      document.querySelector("textarea")?.value,
+      launchCommand(invitation, "Codex", false),
+    );
+    await notify("pending");
+    assert.equal(
+      document.querySelector(".external-file strong")?.textContent,
+      doc.path,
+    );
+    assert(!calls.some((c) => c.name === "external_approve"));
+    // A previous window check can still be waiting for storage after
+    // the user disconnects. A new invitation must remain usable.
+    let rejectOld!: (reason: Error) => void;
+    holdApproval = new Promise((_, reject) => {
+      rejectOld = reject;
+    });
+    await click("允许只读访问");
+    await click("拒绝并关闭");
+    await click("生成本次连接命令");
+    assert.equal(
+      node.querySelector(".external-trigger")?.textContent,
+      "等待连接",
+    );
+    await notify("pending");
+    let finishApproval!: () => void;
+    holdApproval = new Promise((resolve) => {
+      finishApproval = resolve;
+    });
+    await click("允许只读访问");
+    await act(async () => rejectOld(new Error("old disk failure")));
+    const approving = [
+      ...document.querySelectorAll<HTMLButtonElement>(".external-panel button"),
+    ].find((b) => b.textContent === "允许只读访问");
+    assert(approving?.disabled);
+    assert(
+      !document
+        .querySelector(".external-panel")
+        ?.textContent?.includes("old disk failure"),
+    );
+    await act(async () => finishApproval());
+    assert(!approving.disabled);
+    holdApproval = undefined;
+    assert.equal(calls.at(-1).id, "window");
+    assert.equal(calls.at(-1).name, "external_approve");
+    await notify("connected");
+    await act(async () =>
+      editor.getState().setSelected({ scope: "file:r1:main", ids: ["w0"] }),
+    );
+    assert.deepEqual(calls.at(-1).view.selection, ["w0"]);
+    const permission = document.querySelector<HTMLButtonElement>(
+      ".external-panel [role=checkbox]",
+    )!;
+    assert.equal(permission.getAttribute("aria-checked"), "false");
+    await act(async () => permission.click());
+    assert.equal(calls.at(-1).name, "external_allow_proposals");
+    assert.equal(calls.at(-1).enabled, true);
+    const offer = async (preview: string | null) =>
+      act(async () =>
+        channels.at(-1).onmessage({
+          phase: "connected",
+          client: "local",
+          proposals: true,
+          preview,
+        }),
+      );
+    await offer("candidate");
+    assert.equal(
+      node.querySelector(".external-trigger")?.textContent,
+      "审阅建议",
+    );
+    await click("查看改动");
+    assert(
+      document
+        .querySelector(".external-review")
+        ?.textContent?.includes("<em>local</em>"),
+    );
+    assert(!document.querySelector(".external-review em"));
+    assert(
+      document
+        .querySelector(".external-review")
+        ?.textContent?.includes(doc.path),
+    );
+    assert(
+      document
+        .querySelector(".external-review")
+        ?.textContent?.includes("所有实例"),
+    );
+    assert.equal(
+      document.querySelector(".external-review img")?.getAttribute("src"),
+      "after.png",
+    );
+    await click("改前");
+    assert.equal(
+      document.querySelector(".external-review img")?.getAttribute("src"),
+      "before.png",
+    );
+    const simulation = workbench.stores.simulation;
+    const metadata = {
+      documentId: doc.id,
+      documentName: doc.name,
+      documentPath: doc.path,
+      rootCircuit: doc.main,
+      revision: doc.revision,
+      runtime: "current" as const,
+      startedAt: 17,
+      runId: "live",
+    };
+    const liveFrame = {
+      circuit: doc.main,
+      instancePath: [],
+      commandSequence: 3,
+    } as any;
+    await act(async () => {
+      simulation.setState({ run: metadata, frame: liveFrame });
+      workbench.actions.simulation.onEvent({
+        kind: "run",
+        run: {
+          ...metadata,
+          documentName: "copy.circ",
+          documentPath: "copy.circ",
+          revision: "r2",
+        },
+      });
+    });
+    assert.equal(simulation.getState().run?.documentName, "copy.circ");
+    assert.equal(simulation.getState().run?.revision, "r2");
+    assert.equal(simulation.getState().frame, liveFrame);
+    await click("应用到草稿");
+    assert(!calls.some((c) => c.name === "external_apply"));
+    await act(async () => simulation.setState({ run: null, frame: null }));
+    await offer(null);
+    await click("应用到草稿");
+    assert(!calls.some((c) => c.name === "external_apply"));
+    const dismiss = document.querySelector<HTMLButtonElement>(
+      '.external-review [aria-label="稍后审阅"]',
+    )!;
+    await act(async () => dismiss.click());
+    await offer("next");
+    await click("审阅建议");
+    await click("查看改动");
+    const comparison = document.querySelector(
+      ".external-review .external-checks",
+    )!;
+    for (const message of [
+      "时序核对",
+      "通过 0/2 → 2/2",
+      "端口 0",
+      "采样点已移动 (0, 40) → (0, 20)",
+      "振荡",
+      "未采到",
+      "第 2 步将 A 设为 0",
+    ]) {
+      assert(comparison.textContent?.includes(message), message);
+    }
+    assert(
+      !document
+        .querySelector(".external-review")!
+        .textContent?.includes("尚未核对功能"),
+    );
+    assert.equal(
+      comparison.querySelectorAll('[data-result="passed"]').length,
+      2,
+    );
+    assert(
+      document
+        .querySelector(".external-review .external-regression")
+        ?.textContent?.includes("原本通过的 1 组输入"),
+    );
+    assert.equal(
+      document.querySelectorAll('.external-review [data-regression="true"]')
+        .length,
+      2,
+    );
+    const details = document.querySelector(".external-review")?.textContent;
+    assert(details?.includes("1 组输入原先就未通过"));
+    assert(details.includes("2 项输出从正确变为未通过，1 个采样点已移动"));
+    assert.equal(
+      document.querySelectorAll(".external-checks bdi[data-result=passed]")
+        .length,
+      3,
+    );
+    assert.equal(
+      document.querySelectorAll(".external-checks bdi[data-result=failed]")
+        .length,
+      3,
+    );
+    assert(details.includes("原本正确的输出 X 未通过"));
+    await click("应用到草稿");
+    const apply = calls.filter((c) => c.name === "external_apply");
+    assert.equal(apply.length, 1);
+    assert(!workbench.stores.shell.getState().pending);
+    assert.equal(apply[0].token, "next");
+    assert.equal(apply[0].view.revision, "r1");
+    await offer("project");
+    await click("审阅建议");
+    await click("查看改动");
+    const warning = document.querySelector('.external-review [role="alert"]');
+    assert(warning?.textContent?.includes("还有未保存的改动"));
+    assert(warning.textContent?.includes("原有改动仍保存在磁盘上"));
+    await click("应用并保存整份文件");
+    assert.equal(
+      calls.filter((c) => c.name === "external_apply").at(-1).token,
+      "project",
+    );
+    await offer(null);
+    await click("可提建议");
+    await click("断开连接");
+    await click("生成本次连接命令");
+    await notify("pending", 0);
+    assert.equal(
+      node.querySelector(".external-trigger")?.textContent,
+      "等待连接",
+    );
+    await act(async () =>
+      files
+        .getState()
+        .setPreview({ name: "notes.md", path: "notes.md", text: "notes" }),
+    );
+    assert.equal(calls.at(-1).name, "external_disconnect");
+    assert(
+      !document
+        .querySelector(".external-panel")
+        ?.textContent?.includes("sample.circ"),
+    );
+    console.log(
+      "PASS: local invitations, explicit consent, view isolation and disconnect",
+    );
+  } finally {
+    await act(async () => root.unmount());
+    node.remove();
+    g.__desktop = previous.desktop;
+    g.__nativeInvoke = previous.invoke;
+  }
+}

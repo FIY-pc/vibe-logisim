@@ -7,7 +7,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
 };
-use vibe_circuit_document::{Folder, digest};
+use vibe_circuit_document::{FileReplacement, FileStamp, Folder, digest};
 
 const FILE_LIMIT: u64 = 32 * 1024 * 1024;
 const TREE_LIMIT: u64 = 256 * 1024 * 1024;
@@ -33,7 +33,9 @@ impl PartialEq for Version {
 impl Eq for Version {}
 impl Version {
     fn same_file(&self, other: &Self) -> bool {
-        self.identity.is_none() || self.identity == other.identity
+        // Old journals still support content comparison. They cannot
+        // establish that removing an addition will delete the same file.
+        self.identity.is_some() && self.identity == other.identity
     }
 }
 pub(crate) type Manifest = BTreeMap<String, Version>;
@@ -78,7 +80,9 @@ pub(crate) fn version(path: &Path) -> Result<Option<Version>> {
             digest: String::new(),
             stored: true,
             binding: None,
-            identity: metadata.created().ok().map(|time| format!("{time:?}")),
+            identity: FileStamp::entry(path)
+                .ok()
+                .map(|stamp| stamp.identity_key()),
         }));
     }
     if !metadata.is_file() {
@@ -203,10 +207,24 @@ pub(crate) fn replace_checked(
     expected: Option<&Version>,
     bytes: Option<&[u8]>,
 ) -> Result<()> {
+    // Take the same lock as an open document before reading the version.
+    // An atomic save in another window must not fit between that read and
+    // moving the file. The exclusive publish then protects the vacant path.
+    let lock = if expected.is_some_and(|v| !v.directory) {
+        if !fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
+            return Err("文件在此之后又有改动，未覆盖当前内容".into());
+        }
+        Some(FileReplacement::lock(path).map_err(|_| "文件正在被其他程序修改，请重试")?)
+    } else {
+        None
+    };
     let current = version(path)?;
     // An explicit content replacement compares the reviewed bytes. A
     // save followed by Undo can rewrite those bytes into a fresh file.
     // Deletion must additionally match the original item on disk.
+    if current.as_ref().is_some_and(|v| v.identity.is_none()) {
+        return Err("无法确认当前文件身份，未改动文件".into());
+    }
     if current.as_ref() != expected
         || bytes.is_none()
             && expected
@@ -222,7 +240,13 @@ pub(crate) fn replace_checked(
             .tempdir_in(path.parent().ok_or("无效路径")?)
             .map_err(|e| e.to_string())?;
         let saved = directory.path().join("previous");
+        if let Some(writer) = lock.as_ref() {
+            writer
+                .verify(path)
+                .map_err(|_| "文件正在被其他程序修改，请重试")?;
+        }
         fs::rename(path, &saved).map_err(|e| e.to_string())?;
+        drop(lock);
         let moved = version(&saved).ok().flatten();
         if moved.as_ref() != expected
             || current
@@ -569,10 +593,13 @@ impl History {
             if current.get(&relative) != after {
                 return Err(format!("文件在此之后又有改动，未覆盖当前内容。\n{relative}").into());
             }
-            if before.is_none()
-                && let (Some(expected), Some(actual)) = (after, current.get(&relative))
+            if let (Some(expected), Some(actual)) = (after, current.get(&relative))
+                && before.is_none_or(|old| old.directory != expected.directory)
                 && !expected.same_file(actual)
             {
+                if expected.identity.is_none() || actual.identity.is_none() {
+                    return Err(format!("无法核对文件身份，未移除当前文件。\n{relative}").into());
+                }
                 return Err(format!("已被同名文件替换，未移除当前文件。\n{relative}").into());
             }
             if before.is_some()

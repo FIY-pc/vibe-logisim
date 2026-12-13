@@ -95,7 +95,7 @@ try {
     value: boolean,
     extra: Record<string, unknown> = {},
   ) =>
-    command<{ startedAt: number; commandSequence: number }>({
+    command<{ runId: string; startedAt: number; commandSequence: number }>({
       op: "simulationInputs",
       documentId: document.id,
       revision: document.revision,
@@ -116,6 +116,7 @@ try {
   assert.equal(run.bits(input), "1");
   const active = run.mirror().run!;
   assert.equal(played.startedAt, active.startedAt);
+  assert(played.runId && played.runId === active.runId);
   await assert.rejects(replay(second, false), /另一电路/);
   await assert.rejects(replay(first, false, { circuit: "bank" }), /另一电路/);
   await assert.rejects(
@@ -138,6 +139,35 @@ try {
 
   const main = await run.start(first, "main", 7.5);
   assert.equal(main.rootCircuit, "main");
+  assert.notEqual(main.runId, active.runId);
+  // A three-state input may start unknown. Establish the value to protect.
+  await run.act({ kind: "input", componentId: input, bits: "0" });
+  assert.equal(run.bits(input), "0");
+  const beforeLateOperations = run.mirror().frame!.commandSequence;
+  await assert.rejects(
+    command({
+      op: "simulationCommand",
+      runId: active.runId,
+      command: { kind: "input", componentId: input, bits: "1" },
+    }),
+  );
+  await assert.rejects(
+    command({
+      op: "simulationNavigate",
+      runId: active.runId,
+      instancePath: [],
+    }),
+  );
+  assert.deepEqual(
+    await command({ op: "simulationStop", runId: active.runId }),
+    { stopped: false },
+  );
+  assert.equal(run.mirror().run?.runId, main.runId);
+  assert.equal(run.mirror().frame?.commandSequence, beforeLateOperations);
+  assert.equal(run.bits(input), "0");
+  console.log(
+    "PASS: late input, navigation and stop cannot target a new process for the same file.",
+  );
   assert.equal(clock().automatic, true, "A run starts with propagation on");
   assert.equal(clock().frequency, 7.5, "A run starts at the frequency asked");
   assert.equal(clock().running, false);

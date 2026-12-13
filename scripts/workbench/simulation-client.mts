@@ -40,9 +40,7 @@ export interface Mirror {
 }
 
 export const sameRun = (a: RunInfo | null, b: RunInfo | null) =>
-  Boolean(
-    a && b && a.documentId === b.documentId && a.startedAt === b.startedAt,
-  );
+  Boolean(a && b && a.runId === b.runId);
 
 export function simulationClient(command: Transport, stream: Stream) {
   const mirror: Mirror = {
@@ -69,6 +67,7 @@ export function simulationClient(command: Transport, stream: Stream) {
       if (event.kind === "run") {
         if (!sameRun(mirror.run, event.run))
           Object.assign(mirror, clear(), { run: event.run, ended: null });
+        else mirror.run = event.run;
       } else if (event.kind === "ended")
         Object.assign(mirror, clear(), { run: null, ended: event.ended });
       else if (mirror.run) {
@@ -118,8 +117,13 @@ export function simulationClient(command: Transport, stream: Stream) {
   };
   /** Sends a command; returns its sequence. */
   const send = async (change: Command): Promise<number> =>
-    (await command({ op: "simulationCommand", command: change }))
-      .commandSequence;
+    (
+      await command({
+        op: "simulationCommand",
+        runId: fold().run?.runId,
+        command: change,
+      })
+    ).commandSequence;
   /** The mirror once a frame shows the command numbered `sequence`. */
   const settled = async (sequence: number) => {
     await until(
@@ -135,11 +139,16 @@ export function simulationClient(command: Transport, stream: Stream) {
   /** Shows an instance of the run and waits for its first frame. */
   const navigate = async (instancePath: string[]) =>
     settled(
-      (await command({ op: "simulationNavigate", instancePath }))
-        .commandSequence,
+      (
+        await command({
+          op: "simulationNavigate",
+          runId: fold().run?.runId,
+          instancePath,
+        })
+      ).commandSequence,
     );
   const stop = (): Promise<{ stopped: boolean }> =>
-    command({ op: "simulationStop" });
+    command({ op: "simulationStop", runId: fold().run?.runId });
   /** Waits for the end of the run. */
   const ended = async () => (await until((m) => !m.run, "the run's end")).ended;
   /** Keeps the run's newest frame. */

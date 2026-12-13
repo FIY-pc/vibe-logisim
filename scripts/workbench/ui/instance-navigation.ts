@@ -60,6 +60,7 @@ export async function verifyInstanceNavigation(doc: Document) {
   const shown = () => currentView(stores);
   const active = (id: string) => documents.getState().setActive(id);
   const owner = (d: Document, startedAt = 1): RunInfo => ({
+    runId: `${d.id}:${startedAt}`,
     documentId: d.id,
     documentName: d.name,
     documentPath: d.path,
@@ -119,11 +120,13 @@ export async function verifyInstanceNavigation(doc: Document) {
           return run;
         }
         case "simulationNavigate":
+          assert.equal(request.runId, simulation.getState().run?.runId);
           requests.push(request.instancePath);
           if (fail) throw new Error("navigate unavailable");
           if (early) frame("root", [], sequence + 1);
           return { commandSequence: ++sequence };
         case "simulationCommand":
+          assert.equal(request.runId, simulation.getState().run?.runId);
           inputs.push(request.command.kind);
           return { commandSequence: ++sequence };
         default:
@@ -149,6 +152,7 @@ export async function verifyInstanceNavigation(doc: Document) {
     await flush();
     active(b.id);
     await sim.poke(shown(), pin, { x: 10, y: 10 });
+    assert.match(notices.getState().notice, /正在启动/);
     gate.done();
     await pending;
     await flush();

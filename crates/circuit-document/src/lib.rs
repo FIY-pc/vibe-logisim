@@ -1,6 +1,7 @@
 //! Documents and editing independent of desktop, simulation, and AI runtimes.
 mod document;
 mod editing;
+mod file;
 pub mod history;
 mod journal;
 mod junction;
@@ -11,6 +12,7 @@ mod splice;
 pub mod symbol;
 mod workspace;
 pub use document::*;
+pub use file::{FileReplacement, FileStamp};
 pub use journal::flush as flush_journals;
 pub use revision::{CircuitChange, CircuitIds, Revision, WireEdit};
 use serde::Serialize;

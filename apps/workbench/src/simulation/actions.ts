@@ -31,7 +31,7 @@ const runKey = (documentId: string, revision: string, circuit: string) =>
 const keyOf = (run: RunInfo) =>
   runKey(run.documentId, run.revision, run.rootCircuit);
 const sameRun = (one: RunInfo | null, two: RunInfo) =>
-  !!one && one.startedAt === two.startedAt && keyOf(one) === keyOf(two);
+  !!one && one.runId === two.runId;
 const sameView = (one: View, two: View) =>
   one.scope === two.scope &&
   one.doc?.path === two.doc?.path &&
@@ -135,6 +135,15 @@ export function createSimulationActions(stores: Stores) {
     error instanceof Error ? error.message : String(error);
   let inputKey = 0;
 
+  // Reserve input order at click time, even when a press is awaiting its
+  // first frame. Navigation must still be free to request that frame.
+  let controls: Promise<unknown> = Promise.resolve();
+  const ordered = <T>(action: () => Promise<T>) => {
+    const next = controls.then(action);
+    controls = next.catch(() => undefined);
+    return next;
+  };
+
   let queue: Promise<unknown> = Promise.resolve();
   /** Sends a request after the ones before it. A failure is shown and reads
    * as `null`. */
@@ -161,10 +170,15 @@ export function createSimulationActions(stores: Stores) {
     );
   };
   /** Sends a command to the run; its number, or `null` when it failed. */
-  const send = async (change: Command, silent = false, valid?: () => boolean) =>
+  const send = async (
+    change: Command,
+    owner: RunInfo,
+    silent = false,
+    valid?: () => boolean,
+  ) =>
     (
       await request<{ commandSequence: number }>(
-        { op: "simulationCommand", command: change },
+        { op: "simulationCommand", runId: owner.runId, command: change },
         silent,
         valid,
       )
@@ -188,7 +202,7 @@ export function createSimulationActions(stores: Stores) {
   const sendHere = (view: View, change: Command, owner: RunInfo) => {
     const valid = () =>
       stillHere(view) && sameRun(live(state(), view)?.run ?? null, owner);
-    return send(change, false, valid);
+    return send(change, owner, false, valid);
   };
   let starting: {
     documentId: string;
@@ -229,18 +243,17 @@ export function createSimulationActions(stores: Stores) {
   const ensureRun = (
     view: View,
     replace?: RunInfo,
-  ): Promise<RunInfo | null> => {
+  ): Promise<RunInfo | null> | null => {
     const { doc, root } = view;
-    if (!doc || !root || !stillHere(view)) return Promise.resolve(null);
+    if (!doc || !root || !stillHere(view)) return null;
     const scope = runKey(doc.id, doc.revision, root);
     if (starting) {
       if (starting.scope === scope) return starting.done;
       toast("另一电路正在启动，请稍后再试。");
-      return Promise.resolve(null);
+      return null;
     }
     if (ofView(state(), view)) return Promise.resolve(state().run);
-    if (!canRun(view) || (state().run && state().run !== replace))
-      return Promise.resolve(null);
+    if (!canRun(view) || (state().run && state().run !== replace)) return null;
     const opened = documents.getState().opening(doc.id);
     const done = request<RunInfo>(
       {
@@ -269,9 +282,9 @@ export function createSimulationActions(stores: Stores) {
       !!owner &&
       !!(
         await request<{ stopped: boolean }>(
-          { op: "simulationStop" },
+          { op: "simulationStop", runId: owner.runId },
           false,
-          () => state().run === owner,
+          () => sameRun(state().run, owner),
         )
       )?.stopped
     );
@@ -313,11 +326,15 @@ export function createSimulationActions(stores: Stores) {
       askToReplace(view, action);
       return false;
     }
-    const owner = await ensureRun(view, replace);
-    if (!owner || !(await ready(view, owner))) return false;
-    if (action === "start") return true;
-    if (action === "toggle-propagation" && !had) return true;
-    return (await sendHere(view, { kind: action }, owner)) !== null;
+    const target = ensureRun(view, replace);
+    if (!target) return false;
+    return ordered(async () => {
+      const owner = await target;
+      if (!owner || !(await ready(view, owner))) return false;
+      if (action === "start") return true;
+      if (action === "toggle-propagation" && !had) return true;
+      return (await sendHere(view, { kind: action }, owner)) !== null;
+    });
   };
 
   /** Marks an input as not yet shown by a frame. */
@@ -355,16 +372,20 @@ export function createSimulationActions(stores: Stores) {
       askToReplace(view, "start", true);
       return null;
     }
+    const target = ensureRun(view);
+    if (!target) return null;
     const marker = beginInput(component.id);
-    try {
-      const owner = await ensureRun(view);
-      if (!owner || !(await ready(view, owner))) return null;
-      const sequence = await sendHere(view, change, owner);
-      settle(marker, sequence);
-      return sequence !== null ? owner : null;
-    } finally {
-      settle(marker, null);
-    }
+    return ordered(async () => {
+      try {
+        const owner = await target;
+        if (!owner || !(await ready(view, owner))) return null;
+        const sequence = await sendHere(view, change, owner);
+        settle(marker, sequence);
+        return sequence !== null ? owner : null;
+      } finally {
+        settle(marker, null);
+      }
+    });
   };
 
   /** Clicks a component with the poke tool: memories open their contents,
@@ -413,15 +434,25 @@ export function createSimulationActions(stores: Stores) {
     holding = null;
     if (!record) return;
     if (state().pressed === record.componentId) patch({ pressed: null });
-    void record.pressed.then(async (pressed) => {
+    void ordered(async () => {
+      const pressed = await record.pressed;
       if (!pressed) return;
       const marker = beginInput(record.componentId);
       settle(
         marker,
         await send(
           { kind: "button", componentId: record.componentId, value: "0" },
+          pressed,
           true,
-          () => sameRun(live(state(), record.view)?.run ?? null, pressed),
+          () => {
+            const { run, frame } = state();
+            return (
+              sameRun(run, pressed) &&
+              !!frame &&
+              frame.circuit === record.view.circuit?.name &&
+              samePath(frame.instancePath, record.view.instance)
+            );
+          },
         ),
       );
     });
@@ -573,7 +604,7 @@ export function createSimulationActions(stores: Stores) {
     if (!run) return null;
     const valid = () =>
       live(state(), view)?.run === run && !!live(state(), currentView(stores));
-    const sequence = await send(change, false, valid);
+    const sequence = await send(change, run, false, valid);
     if (sequence === null || !valid()) return null;
     return new Promise((resolve) => {
       const finish = (page: MemoryPage | null) => {
@@ -749,10 +780,22 @@ export function createSimulationActions(stores: Stores) {
   const onEvent = (event: SimulationEvent) => {
     const current = state();
     if (event.kind === "run") {
+      const { run } = current;
+      if (run && sameRun(run, event.run)) {
+        // Save As may change relative references and thus the revision,
+        // but preserves the instance, live inputs, trace and pending work.
+        if (
+          run.documentName !== event.run.documentName ||
+          run.documentPath !== event.run.documentPath ||
+          run.revision !== event.run.revision
+        ) {
+          if (adopting === run) adopting = event.run;
+          patch({ run: event.run });
+        }
+        return;
+      }
       const mine = starting?.scope === keyOf(event.run);
       if (mine) starting = null;
-      const { run } = current;
-      if (sameRun(run, event.run)) return;
       adopting = mine ? null : event.run;
       patch({ ...initialRun(), run: event.run });
       return;
@@ -769,7 +812,8 @@ export function createSimulationActions(stores: Stores) {
         ended.at < run.startedAt
       )
         return;
-      holding = null;
+      // A held button can already be waiting for a replacement run.
+      // Its release stays paired to the ID of the actual press.
       adopting = null;
       patch({ ...initialRun(), ended });
       return;
@@ -812,7 +856,7 @@ export function createSimulationActions(stores: Stores) {
     const view = currentView(stores);
     const current = state();
     const { run, frame } = current;
-    if (moving && moving.run !== run) moving = null;
+    if (moving && !sameRun(run, moving.run)) moving = null;
     if (moving) {
       if (
         moving.sequence === undefined ||
@@ -853,9 +897,13 @@ export function createSimulationActions(stores: Stores) {
     moving = target;
     patch({ navigating: true });
     void request<{ commandSequence: number }>(
-      { op: "simulationNavigate", instancePath: view.instance },
+      {
+        op: "simulationNavigate",
+        runId: run.runId,
+        instancePath: view.instance,
+      },
       false,
-      () => state().run === run && stillHere(view),
+      () => sameRun(state().run, run) && stillHere(view),
     ).then((result) => {
       if (moving !== target) return;
       if (!result) {

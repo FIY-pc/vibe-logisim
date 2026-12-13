@@ -287,6 +287,9 @@ pub struct EditOutcome {
 
 /// One revision of a circuit file: its bytes and their span index.
 pub(crate) struct Source {
+    // Only Save As may set this link. Normal edits and undo always
+    // create independent sources, even for byte-identical contents.
+    rebased_from: Option<RevisionIdentity>,
     pub(crate) tree: Tree,
     /// The stored bytes when they are not the index's UTF-8 text.
     encoded: Option<Vec<u8>>,
@@ -300,6 +303,7 @@ impl Source {
         let tree = Tree::index(text)?;
         validate(&tree)?;
         Ok(Self {
+            rebased_from: None,
             tree,
             encoded,
             revision,
@@ -327,6 +331,7 @@ impl Source {
             None => validate(&tree)?,
         }
         Ok(Self {
+            rebased_from: None,
             tree,
             encoded,
             revision,
@@ -387,24 +392,46 @@ pub(crate) enum Op {
 /// The weak reference rejects reopening or undoing to identical bytes
 /// without keeping either document alive.
 pub struct PreparedEdit {
-    base: std::sync::Weak<Source>,
+    base: RevisionIdentity,
     patch: Vec<u8>,
     result: String,
     outcome: EditOutcome,
 }
 impl PreparedEdit {
     pub fn matches(&self, doc: &Document) -> bool {
-        self.base.ptr_eq(&Arc::downgrade(&doc.source))
+        self.base.matches(doc)
+    }
+}
+
+/// Process-local identity of one occurrence of a revision. Undoing back to
+/// the same bytes still invalidates references into a previous occurrence.
+#[derive(Clone)]
+pub struct RevisionIdentity(pub(crate) std::sync::Weak<Source>);
+impl RevisionIdentity {
+    pub fn matches(&self, doc: &Document) -> bool {
+        self.0.ptr_eq(&Arc::downgrade(&doc.source))
+    }
+
+    /// Whether Save As rewrote only the relative library descriptors of
+    /// this source. The caller must still verify what those paths load.
+    pub fn rebased_to(&self, doc: &Document) -> bool {
+        doc.source
+            .rebased_from
+            .as_ref()
+            .is_some_and(|prior| self.0.ptr_eq(&prior.0))
     }
 }
 
 #[derive(Clone)]
 pub struct Document {
+    pub(crate) instance: uuid::Uuid,
     pub id: String,
     pub path: Option<PathBuf>,
     pub(crate) name: String,
     pub(crate) source: Arc<Source>,
     pub(crate) saved_digest: Option<String>,
+    /// Only writes by this open document, never restored from a journal.
+    pub(crate) last_write: Option<Arc<crate::file::WriteReceipt>>,
     pub(crate) undo: Vec<Step>,
     pub(crate) redo: Vec<Step>,
     /// Changes the session journal has yet to record; `None` when it has to
@@ -467,9 +494,32 @@ fn validate_project(tree: &Tree) -> Result<()> {
     Ok(())
 }
 
-/// Replaces the relative file of every `file#` and `jar#` library with
-/// `rewrite(file)`; `None` when there is none. Only those `desc` values change.
-fn rewrite_libraries(tree: &Tree, rewrite: impl Fn(&Path) -> PathBuf) -> Result<Option<String>> {
+/// Resolve a recorded library name as the native loader does. If the
+/// literal file is missing, try the basename beside the referring file,
+/// including names from a different OS. The fallback may also be missing.
+/// Keep the opened name, since nested references resolve beside it.
+pub fn library_file_path(directory: &Path, name: &str) -> PathBuf {
+    let path = directory.join(name);
+    if path.is_file() {
+        return path;
+    }
+    directory.join(name.rsplit(['/', '\\']).next().unwrap_or(name))
+}
+
+// Resolve each name once across a draft and its undo and redo steps.
+// A change on disk during Save As must not split their library bindings.
+type LibraryRewrites = HashMap<String, Option<PathBuf>>;
+
+/// Rewrite only the file part of external library descriptors. Move
+/// relative references and any resolved fallback, including one used
+/// in place of a stale absolute reference. Leave unresolved names intact
+/// except for making their original base directory explicit.
+fn rewrite_libraries(
+    tree: &Tree,
+    from: &Path,
+    paths: &mut LibraryRewrites,
+    rewrite: impl Fn(&Path) -> PathBuf,
+) -> Result<Option<String>> {
     let mut out = Splices::new(tree);
     for lib in tree.named(tree.root(), "lib") {
         let desc = tree.get(lib, "desc");
@@ -477,13 +527,24 @@ fn rewrite_libraries(tree: &Tree, rewrite: impl Fn(&Path) -> PathBuf) -> Result<
             let Some(rest) = desc.strip_prefix(prefix) else {
                 continue;
             };
-            let (file, suffix) = rest
-                .split_once('#')
-                .map(|(file, suffix)| (file, format!("#{suffix}")))
-                .unwrap_or((rest, String::new()));
-            let file = Path::new(file);
-            if file.is_relative() {
-                let next = rewrite(file);
+            let suffix_start = if prefix == "jar#" {
+                rest.find('#').unwrap_or(rest.len())
+            } else {
+                rest.len()
+            };
+            let (file, suffix) = rest.split_at(suffix_start);
+            let next = paths.entry(file.to_owned()).or_insert_with(|| {
+                let literal = from.join(file);
+                let loaded = library_file_path(from, file);
+                if loaded != literal && loaded.is_file() {
+                    Some(rewrite(&loaded))
+                } else if Path::new(file).is_relative() {
+                    Some(rewrite(&literal))
+                } else {
+                    None
+                }
+            });
+            if let Some(next) = next {
                 out.set(lib, "desc", &format!("{prefix}{}{suffix}", next.display()));
             }
             break;
@@ -498,18 +559,22 @@ fn rewrite_libraries(tree: &Tree, rewrite: impl Fn(&Path) -> PathBuf) -> Result<
 
 // Keep relative library references meaningful when Save As changes the source
 // directory. History uses the same base so undo cannot resurrect broken paths.
-fn rebase_libraries(bytes: &[u8], from: &Path, to: &Path) -> Result<Vec<u8>> {
+fn rebase_libraries(
+    bytes: &[u8],
+    from: &Path,
+    to: &Path,
+    paths: &mut LibraryRewrites,
+) -> Result<Vec<u8>> {
     if from == to {
         return Ok(bytes.to_vec());
     }
     let source = Source::new(bytes.to_vec())?;
-    let rebased = rewrite_libraries(&source.tree, |file| {
-        let absolute = from.join(file);
+    let rebased = rewrite_libraries(&source.tree, from, paths, |absolute| {
         let base: Vec<_> = to.components().collect();
         let target: Vec<_> = absolute.components().collect();
         let common = base.iter().zip(&target).take_while(|(a, b)| a == b).count();
         if common == 0 {
-            return absolute;
+            return absolute.to_path_buf();
         }
         let mut relative = PathBuf::new();
         for _ in common..base.len() {
@@ -524,6 +589,13 @@ fn rebase_libraries(bytes: &[u8], from: &Path, to: &Path) -> Result<Vec<u8>> {
 }
 
 impl Document {
+    /// The open file binding, separate from the persisted history ID.
+    pub fn instance(&self) -> uuid::Uuid {
+        self.instance
+    }
+    pub fn revision_identity(&self) -> RevisionIdentity {
+        RevisionIdentity(Arc::downgrade(&self.source))
+    }
     pub fn new(name: String) -> Self {
         Self::from_bytes(name, None, EMPTY_CIRCUIT.as_bytes().to_vec(), false)
             .expect("valid built-in circuit")
@@ -550,11 +622,13 @@ impl Document {
         let source = Source::new(bytes)?;
         let saved_digest = saved.then(|| source.revision.clone());
         Ok(Self {
+            instance: uuid::Uuid::new_v4(),
             id: uuid::Uuid::new_v4().to_string(),
             path,
             name,
             source: Arc::new(source),
             saved_digest,
+            last_write: None,
             undo: Vec::new(),
             redo: Vec::new(),
             pending: None,
@@ -584,7 +658,12 @@ impl Document {
         let Some(directory) = self.path.as_deref().and_then(Path::parent) else {
             return Ok(Cow::Borrowed(self.bytes()));
         };
-        let rewritten = rewrite_libraries(&self.source.tree, |file| directory.join(file))?;
+        let rewritten = rewrite_libraries(
+            &self.source.tree,
+            directory,
+            &mut LibraryRewrites::new(),
+            Path::to_path_buf,
+        )?;
         Ok(rewritten.map_or(Cow::Borrowed(self.bytes()), |text| {
             Cow::Owned(text.into_bytes())
         }))
@@ -592,19 +671,46 @@ impl Document {
     pub fn saved_revision(&self) -> Option<&str> {
         self.saved_digest.as_deref()
     }
+    /// The most recent in-process save, identified by the handle we
+    /// persisted, even if another writer has since replaced the path.
+    pub fn last_write(&self) -> Option<&crate::FileStamp> {
+        self.last_write.as_ref().map(|receipt| &receipt.written)
+    }
+    /// The file that our most recent save locked and replaced. Comparing
+    /// only the new file can hide a foreign replacement before that save.
+    pub fn replaced_file(&self) -> Option<&crate::FileStamp> {
+        self.last_write.as_ref()?.previous.as_ref()
+    }
     pub fn bytes_at_path(&self, path: Option<&Path>) -> Result<Vec<u8>> {
         match (
             self.path.as_deref().and_then(Path::parent),
             path.and_then(Path::parent),
         ) {
-            (Some(from), Some(to)) => rebase_libraries(self.bytes(), from, to),
+            (Some(from), Some(to)) if from != to => {
+                // Match Save As for existing destinations, including
+                // Windows verbatim paths. History can also refer to a
+                // directory that no longer exists.
+                let target = to.canonicalize().ok();
+                rebase_libraries(
+                    self.bytes(),
+                    from,
+                    target.as_deref().unwrap_or(to),
+                    &mut LibraryRewrites::new(),
+                )
+            }
             _ => Ok(self.bytes().to_vec()),
         }
     }
     /// This revision, for the native side: bytes, ids and the difference to a
     /// later revision without either file being written.
     pub fn snapshot(&self) -> crate::Revision {
-        crate::Revision::new(&self.id, &self.name, self.path.as_deref(), &self.source)
+        crate::Revision::new(
+            self.instance,
+            &self.id,
+            &self.name,
+            self.path.as_deref(),
+            &self.source,
+        )
     }
     /// The content digest: the revision name the window and the AI use.
     pub fn revision(&self) -> String {
@@ -700,6 +806,8 @@ impl Document {
                 ..EditOutcome::default()
             },
         )?;
+        self.instance = uuid::Uuid::new_v4();
+        self.last_write = None;
         self.saved_digest = Some(revision);
         self.record(Op::Saved(self.saved_digest.clone()));
         Ok(changed_circuits(&previous.tree, &self.source.tree))
@@ -823,11 +931,13 @@ impl Document {
         edit: Edit,
     ) -> Result<(Document, EditOutcome)> {
         let mut preview = Document {
+            instance: self.instance,
             id: self.id.clone(),
             path: self.path.clone(),
             name: self.name.clone(),
             source: self.source.clone(),
             saved_digest: self.saved_digest.clone(),
+            last_write: self.last_write.clone(),
             undo: Vec::new(),
             redo: Vec::new(),
             pending: None,
@@ -847,7 +957,7 @@ impl Document {
         let (preview, mut outcome) = self.preview_edit(expected, circuit, edit)?;
         outcome.title = title.to_owned();
         let prepared = PreparedEdit {
-            base: Arc::downgrade(&self.source),
+            base: self.revision_identity(),
             patch: patch::diff(self.bytes(), preview.bytes()),
             result: preview.revision(),
             outcome,
@@ -1038,50 +1148,65 @@ impl Document {
         target: Option<&Path>,
         target_revision: Option<&str>,
     ) -> Result<()> {
+        self.write_checked(expected, target, target_revision, None)
+    }
+    /// For edits approved against a particular source file. Check the
+    /// identity under the same lock as the conditional replacement.
+    pub fn save_to_source(&mut self, expected: &str, source: &crate::FileStamp) -> Result<()> {
+        self.write_checked(expected, None, None, Some(source))
+    }
+    fn write_checked(
+        &mut self,
+        expected: &str,
+        target: Option<&Path>,
+        target_revision: Option<&str>,
+        identity: Option<&crate::FileStamp>,
+    ) -> Result<()> {
         self.check(expected)?;
         let target = target
             .or(self.path.as_deref())
             .ok_or_else(|| Error::InvalidCommand("请先选择保存位置".into()))?;
         let target = save_destination(target)?;
         let parent = target.parent().expect("resolved parent").to_path_buf();
-        if self.path.as_deref() == Some(target.as_path()) {
-            let current = std::fs::read(&target).map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    Error::ExternalChange
-                } else {
-                    e.into()
-                }
-            })?;
-            if self.saved_digest.as_deref() != Some(digest(&current).as_str()) {
-                return Err(Error::ExternalChange);
-            }
-        } else if target.exists() {
-            let current = std::fs::read(&target)?;
-            if target_revision != Some(digest(&current).as_str()) {
+        let in_place = self.path.as_deref() == Some(target.as_path());
+        if identity.is_some() && !in_place {
+            return Err(Error::ExternalChange);
+        }
+        let overwrite = if in_place {
+            Some(self.saved_digest.as_deref().ok_or(Error::ExternalChange)?)
+        } else {
+            if target_revision.is_none() && target.exists() {
                 return Err(Error::InvalidCommand(
                     "目标文件已存在或已经改变，请重新选择保存位置".into(),
                 ));
             }
-        }
-        if target_revision.is_some() && !target.exists() {
-            return Err(Error::ExternalChange);
-        }
+            target_revision
+        };
         // Saving into another directory rewrites relative library paths in
         // the draft and in every undo and redo step.
         let rebased = match self.path.as_ref().and_then(|p| p.parent()) {
             Some(previous) if previous != parent => {
-                let bytes = rebase_libraries(self.bytes(), previous, &parent)?;
+                let mut paths = LibraryRewrites::new();
+                let bytes = rebase_libraries(self.bytes(), previous, &parent, &mut paths)?;
                 let source = if bytes != self.bytes() {
-                    Arc::new(Source::new(bytes)?)
+                    let mut rebased = Source::new(bytes)?;
+                    rebased.rebased_from = Some(self.revision_identity());
+                    Arc::new(rebased)
                 } else {
                     self.source.clone()
                 };
-                let rebase = |steps: &[Step]| {
+                let mut rebase = |steps: &[Step]| {
                     steps
                         .iter()
                         .map(|step| {
                             Ok(Step {
-                                bytes: rebase_libraries(&step.bytes, previous, &parent)?.into(),
+                                bytes: rebase_libraries(
+                                    &step.bytes,
+                                    previous,
+                                    &parent,
+                                    &mut paths,
+                                )?
+                                .into(),
                                 title: step.title.clone(),
                             })
                         })
@@ -1095,23 +1220,32 @@ impl Document {
             .as_ref()
             .map_or(self.bytes(), |(source, _, _)| source.bytes());
         // A new file gets a new file's permissions, not the temporary file's private 0600.
-        let mut builder = tempfile::Builder::new();
-        #[cfg(unix)]
-        builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
-        let mut temp = builder.tempfile_in(&parent)?;
+        let mut temp = match overwrite {
+            #[cfg(unix)]
+            None => tempfile::Builder::new()
+                .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666))
+                .tempfile_in(&parent)?,
+            _ => tempfile::NamedTempFile::new_in(&parent)?,
+        };
         temp.write_all(bytes)?;
         temp.as_file().sync_all()?;
-        if let Ok(meta) = std::fs::metadata(&target) {
-            temp.as_file().set_permissions(meta.permissions())?;
-        }
-        if self.path.as_deref() == Some(target.as_path()) || target_revision.is_some() {
-            temp.persist(&target)
-                .map_err(|e| Error::Io(e.to_string()))?;
+        #[cfg(windows)]
+        let staged = crate::FileStamp::of(temp.as_file()).ok();
+        let (written, previous) = if let Some(expected) = overwrite {
+            crate::file::replace(temp, &target, expected, in_place, identity)?
         } else {
             // A competing writer may create the target after the existence check.
-            temp.persist_noclobber(&target)
+            let new_file = temp
+                .persist_noclobber(&target)
                 .map_err(|e| Error::Io(e.to_string()))?;
-        }
+            (new_file, None)
+        };
+        #[cfg(windows)]
+        let published = staged.and_then(|stamp| stamp.published(written, &target));
+        #[cfg(unix)]
+        let published = crate::FileStamp::of(&written).ok();
+        self.last_write =
+            published.map(|written| Arc::new(crate::file::WriteReceipt { previous, written }));
         if let Some((source, undo, redo)) = rebased {
             self.source = source;
             self.undo = undo;
@@ -1122,6 +1256,7 @@ impl Document {
         if self.path.as_deref() != Some(target.as_path()) || self.name != name {
             self.path = Some(target);
             self.name = name;
+            self.instance = uuid::Uuid::new_v4();
             self.record(Op::Location {
                 path: self.path.clone(),
                 name: self.name.clone(),
@@ -1142,6 +1277,7 @@ impl Document {
                 .to_string_lossy()
                 .into_owned();
             self.path = Some(next);
+            self.instance = uuid::Uuid::new_v4();
             self.record(Op::Location {
                 path: self.path.clone(),
                 name: self.name.clone(),

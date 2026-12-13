@@ -64,7 +64,7 @@ try {
             { filter: /@tauri-apps[\\/]api[\\/]core\.js$/ },
             () => ({
               contents:
-                "export const invoke=(name,args)=>globalThis.__nativeInvoke ? globalThis.__nativeInvoke(name,args) : window.__TAURI_INTERNALS__.invoke(name,args);",
+                "export class Channel{};export const invoke=(name,args)=>globalThis.__nativeInvoke ? globalThis.__nativeInvoke(name,args) : window.__TAURI_INTERNALS__.invoke(name,args);",
             }),
           );
           builder.onLoad(

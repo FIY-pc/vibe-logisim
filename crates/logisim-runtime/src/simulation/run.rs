@@ -224,6 +224,7 @@ impl Latest {
 }
 
 struct State {
+    info: RunInfo,
     waiting: VecDeque<Waiter>,
     last_ack_at: Instant,
     last_frame_at: Instant,
@@ -233,7 +234,6 @@ struct State {
 }
 
 pub(crate) struct Run {
-    pub info: RunInfo,
     circuits: Vec<Circuit>,
     deadlines: Deadlines,
     state: Mutex<State>,
@@ -261,10 +261,10 @@ impl Run {
         let (exit, exited) = watch::channel(false);
         let now = Instant::now();
         let run = Arc::new(Self {
-            info,
             circuits,
             deadlines,
             state: Mutex::new(State {
+                info,
                 waiting: VecDeque::new(),
                 last_ack_at: now,
                 last_frame_at: now,
@@ -292,6 +292,32 @@ impl Run {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    pub(crate) fn info(&self) -> RunInfo {
+        self.lock().info.clone()
+    }
+
+    /// A save or move can change the document's location without
+    /// changing any of the running circuitry. Publish just the new
+    /// identity, leaving the frame, inputs and trace in place.
+    pub(crate) fn relocate(&self, doc: &vibe_circuit_document::Document) {
+        let mut state = self.lock();
+        if self.ended.get().is_some()
+            || (state.info.document_name == doc.name()
+                && state.info.document_path == doc.path
+                && doc.check(&state.info.revision).is_ok())
+        {
+            return;
+        }
+        doc.name().clone_into(&mut state.info.document_name);
+        state.info.document_path.clone_from(&doc.path);
+        state.info.revision = doc.revision();
+        if state.announced {
+            let _ = self.events.send(Arc::new(SimulationEvent::Run {
+                run: state.info.clone(),
+            }));
+        }
+    }
+
     pub(crate) fn ended(&self) -> Option<&Ended> {
         self.ended.get()
     }
@@ -309,10 +335,11 @@ impl Run {
         detail: Option<String>,
     ) -> bool {
         let detail = detail.or_else(|| cause.as_ref().and_then(|c| c.detail().map(str::to_owned)));
+        let info = self.info();
         let ended = Ended {
             info: EndedInfo {
-                document_id: self.info.document_id.clone(),
-                root_circuit: self.info.root_circuit.clone(),
+                document_id: info.document_id,
+                root_circuit: info.root_circuit,
                 reason_code: reason,
                 message: reason.message().map(str::to_owned),
                 at: now_ms(),
@@ -425,7 +452,7 @@ impl Run {
         let clock = state.latest.clock.as_ref()?;
         Some([
             Arc::new(SimulationEvent::Run {
-                run: self.info.clone(),
+                run: state.info.clone(),
             }),
             Arc::new(SimulationEvent::Frame(Box::new(state.latest.whole(clock)))),
         ])
@@ -455,6 +482,52 @@ impl Run {
         let state = self.lock();
         let events = state.announced.then(|| self.whole_events(&state)).flatten();
         (events, then())
+    }
+
+    /// Copy only the requested port values under the frame lock. Format
+    /// them after releasing it so a reader cannot stall a running clock.
+    pub(crate) fn signal_page(
+        &self,
+        ids: Option<&[String]>,
+        offset: usize,
+        limit: usize,
+    ) -> Option<(Frame, usize)> {
+        let ids = ids.map(|v| v.iter().collect::<std::collections::BTreeSet<_>>());
+        let state = self.lock();
+        if self.ended().is_some() {
+            return None;
+        }
+        let latest = &state.latest;
+        let mut frame = Frame {
+            command_sequence: latest.command_sequence,
+            circuit: latest.circuit.clone(),
+            instance_path: latest.instance_path.clone(),
+            clock: latest.clock.clone()?,
+            components: Vec::new(),
+            memory: None,
+            timing: latest.timing,
+            at: latest.at,
+        };
+        let values = &latest.components;
+        let mut selected = Vec::new();
+        let add = |(id, live): (&String, &LiveComponent)| selected.push((id.clone(), live.clone()));
+        let total = if let Some(ids) = ids {
+            let found: Vec<_> = ids
+                .into_iter()
+                .filter_map(|id| values.get_key_value(id))
+                .collect();
+            found.iter().skip(offset).take(limit).copied().for_each(add);
+            found.len()
+        } else {
+            values.iter().skip(offset).take(limit).for_each(add);
+            values.len()
+        };
+        drop(state);
+        frame.components = selected
+            .iter()
+            .map(|(id, live)| ComponentState::of(id, live))
+            .collect();
+        Some((frame, total))
     }
 
     /// The newest state in Logisim's long form and the waveform, for keeping.
@@ -725,6 +798,7 @@ pub(crate) mod tests {
         let ends = Arc::new(AtomicUsize::new(0));
         let counted = ends.clone();
         let info = RunInfo {
+            run_id: uuid::Uuid::new_v4().to_string(),
             document_id: "d1".into(),
             document_name: "test.circ".into(),
             document_path: None,

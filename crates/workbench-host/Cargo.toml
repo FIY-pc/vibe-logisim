@@ -11,6 +11,7 @@ logisim-core = { git = "https://github.com/Zebraine/logisim-rs", rev = "1d9f3dc0
 base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+schemars = "1"
 tokio.workspace = true
 xmltree.workspace = true
 uuid.workspace = true

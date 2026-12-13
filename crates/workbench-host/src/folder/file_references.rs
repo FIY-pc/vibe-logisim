@@ -37,41 +37,10 @@ pub(crate) struct References {
     file: PathBuf,
     journal: Journal,
 }
-#[cfg(unix)]
 pub(super) fn file_key(file: &fs::File) -> Result<String> {
-    use std::os::unix::fs::MetadataExt;
-    let metadata = file.metadata().map_err(|e| e.to_string())?;
-    // Birth time also detects inode reuse after an out-of-app deletion.
-    Ok(format!(
-        "{}:{}:{:?}",
-        metadata.dev(),
-        metadata.ino(),
-        metadata.created().ok()
-    ))
-}
-#[cfg(windows)]
-pub(super) fn file_key(file: &fs::File) -> Result<String> {
-    use std::os::windows::io::AsRawHandle;
-    use windows::Win32::{
-        Foundation::HANDLE,
-        Storage::FileSystem::{FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx},
-    };
-    let mut info = FILE_ID_INFO::default();
-    // The handle remains open throughout this query. Unsupported file systems fail
-    // explicitly; a same-name file must never be accepted as an identity fallback.
-    unsafe {
-        GetFileInformationByHandleEx(
-            HANDLE(file.as_raw_handle()),
-            FileIdInfo,
-            (&mut info as *mut FILE_ID_INFO).cast(),
-            std::mem::size_of::<FILE_ID_INFO>() as u32,
-        )
-    }
-    .map_err(|e| format!("无法确认文件身份：{e}"))?;
-    Ok(format!(
-        "{}:{:?}",
-        info.VolumeSerialNumber, info.FileId.Identifier
-    ))
+    vibe_circuit_document::FileStamp::of(file)
+        .map(|stamp| stamp.identity_key())
+        .map_err(|e| format!("无法确认文件身份：{e}").into())
 }
 fn under(path: &str, parent: &str) -> bool {
     path == parent || path.starts_with(&(parent.to_owned() + "/"))
@@ -204,6 +173,11 @@ impl References {
         limit: u64,
     ) -> Result<(Vec<u8>, Value)> {
         let path = folder.resolve(relative, true).map_err(|e| e.to_string())?;
+        // Opening a directory as a file can report permission denied
+        // on Windows. Check before opening, then check the handle too.
+        if !fs::metadata(&path)?.is_file() {
+            return Err("请选择普通文件".into());
+        }
         let file = fs::File::open(&path).map_err(|e| e.to_string())?;
         let metadata = file.metadata().map_err(|e| e.to_string())?;
         if !metadata.is_file() {
@@ -290,7 +264,11 @@ impl References {
 impl Host {
     /// A successful structural edit remains a success even if writing its source fails.
     /// `result` is the document's view; saving in place changes only `dirty`.
-    pub(crate) async fn auto_save_edit(&self, result: &mut Value) {
+    pub(crate) async fn auto_save_edit(
+        &self,
+        result: &mut Value,
+        source: Option<&vibe_circuit_document::FileStamp>,
+    ) {
         let (Some(id), Some(revision)) = (result["id"].as_str(), result["revision"].as_str())
         else {
             return;
@@ -321,10 +299,12 @@ impl Host {
             Ok(relative)
         });
         let saved = check.and_then(|relative| {
-            workspace
-                .save_in_place(&id, &revision)
-                .map(|()| relative)
-                .map_err(HostError::from)
+            match source {
+                Some(stamp) => workspace.get_mut(&id)?.save_to_source(&revision, stamp),
+                None => workspace.save_in_place(&id, &revision),
+            }
+            .map(|()| relative)
+            .map_err(HostError::from)
         });
         drop(workspace);
         match saved {

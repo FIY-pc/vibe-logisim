@@ -2,6 +2,7 @@ import { Button, IconButton } from "../design/ui";
 import { PanelLeft, MessagesSquare, History } from "lucide-react";
 import type { FeedbackController } from "./Feedback";
 import { UpdatePopover } from "./UpdatePopover";
+import { ExternalConnection } from "../external/ExternalConnection";
 import { useWorkspaceLayout } from "./WorkspaceLayout";
 import { SimulationMenuRegion } from "../simulation/SimulationMenuRegion";
 import { CircuitActions } from "../editor/CircuitActions";
@@ -56,6 +57,7 @@ export function Titlebar({ feedback }: { feedback: FeedbackController }) {
       <div className="title-actions">
         <UpdatePopover feedback={feedback} />
         <SettingsMenu feedback={feedback} />
+        <ExternalConnection />
         {doc && !reading && (
           <Button
             variant={showRight && right === "changes" ? "soft" : "ghost"}

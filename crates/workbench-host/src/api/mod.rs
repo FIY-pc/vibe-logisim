@@ -180,7 +180,7 @@ mod tests {
         let parsed = Request::from_value(serde_json::json!({"op":"simulationStop"})).unwrap();
         assert!(matches!(
             parsed,
-            Request::Simulation(SimulationRequest::SimulationStop)
+            Request::Simulation(SimulationRequest::SimulationStop { run_id: None })
         ));
         let parsed = Request::from_value(
             serde_json::json!({"op":"folderCheckpoint","folder_id":"f","title":"t"}),

@@ -680,7 +680,7 @@ fn symbol_sources(
 }
 
 /// Attribute name/value pairs of the first serialized `<comp>` in a native reply.
-fn component_attributes(component: &Value) -> Option<BTreeMap<String, String>> {
+pub(crate) fn component_attributes(component: &Value) -> Option<BTreeMap<String, String>> {
     component["children"].as_array().map(|all| {
         all.iter()
             .filter_map(|n| {
@@ -739,7 +739,7 @@ pub(crate) fn view_value(view: DocumentView) -> Result<Value> {
     Ok(view.to_json().map_err(|e| e.to_string())?)
 }
 
-fn serialized_component(reply: &Value) -> Result<&Value> {
+pub(crate) fn serialized_component(reply: &Value) -> Result<&Value> {
     Ok(reply["children"]
         .as_array()
         .and_then(|all| all.iter().find(|n| n["tag"] == "comp"))

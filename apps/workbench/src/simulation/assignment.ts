@@ -4,6 +4,7 @@ import type { LiveComponent } from "../generated/LiveComponent";
 import { live } from "./store";
 
 export interface AssignmentReceipt {
+  runId: string;
   startedAt: number;
   commandSequence: number;
 }
@@ -27,7 +28,7 @@ export function observeAssignment(
     const inspect = () => {
       const state = store.getState();
       const current = live(state, view);
-      if (!current || current.run.startedAt !== receipt.startedAt) return;
+      if (!current || current.run.runId !== receipt.runId) return;
       const { run, frame } = current;
       if (frame.commandSequence < receipt.commandSequence) return;
       if (

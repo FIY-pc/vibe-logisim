@@ -52,12 +52,14 @@ const maxZoom = 20;
 export function LogicPicture({
   image,
   alt,
+  focusLabel = "定位新增元件",
   areas = [],
   switches,
   pending,
 }: {
   image: string;
   alt?: string;
+  focusLabel?: string;
   areas?: LogicPreview["highlights"];
   switches?: {
     names: string[];
@@ -170,8 +172,8 @@ export function LogicPicture({
         )}
         {!!areas.length && (
           <IconButton
-            aria-label="定位新增元件"
-            {...tip("定位新增元件")}
+            aria-label={focusLabel}
+            {...tip(focusLabel)}
             onClick={() => focusAreas(areas)}
           >
             <Focus />

@@ -8,6 +8,7 @@ use super::{
     run::{Deadlines, Ended, Events, Io, OnEnd, Process, Run, now_ms},
 };
 use crate::{
+    LibrarySnapshot as Dependencies,
     process::{StderrCapture, java_path},
     runtime::Launcher,
     xml,
@@ -24,7 +25,9 @@ use tokio::{
     process::{Child, ChildStdin, ChildStdout},
     sync::broadcast,
 };
-use vibe_circuit_document::{DocumentView, Revision, digest};
+use vibe_circuit_document::{
+    Document, DocumentView, Revision, RevisionIdentity, Workspace, digest,
+};
 use xmltree::Element;
 
 /// The deepest subcircuit path an instance may have.
@@ -47,6 +50,8 @@ struct Check {
     input: ChildStdin,
     lines: Lines<BufReader<ChildStdout>>,
     runtime: PathBuf,
+    runtime_hash: String,
+    dependencies: Option<Dependencies>,
     /// Held so the pipe keeps draining; the tail goes to diagnostics.
     _stderr: StderrCapture,
 }
@@ -58,14 +63,34 @@ enum Spawner {
     Fake(Box<dyn Fn(&str) -> Io + Send + Sync>),
 }
 
+async fn fingerprint(revision: &Revision) -> Option<Dependencies> {
+    if revision
+        .libraries()
+        .iter()
+        .all(|(_, desc)| desc.starts_with('#'))
+    {
+        return Some(Dependencies::default());
+    }
+    let revision = revision.clone();
+    tokio::task::spawn_blocking(move || Dependencies::read(&revision))
+        .await
+        .ok()?
+        .ok()
+}
+
 #[derive(Default)]
 struct Current {
+    // Only a stable source and library set can identify the values seen
+    // by another request. A failed fingerprint never interrupts the run.
+    source: Option<(RevisionIdentity, Option<Dependencies>)>,
     run: Option<Arc<Run>>,
     last_ended: Option<EndedInfo>,
 }
 
 struct Shared {
     launcher: Launcher,
+    workspace: Option<Arc<tokio::sync::Mutex<Workspace>>>,
+    reconciling: tokio::sync::Mutex<()>,
     spawner: Spawner,
     deadlines: Deadlines,
     /// Held by starts only: one process starts at a time.
@@ -93,6 +118,7 @@ impl Shared {
                 .run
                 .take_if(|current| std::ptr::eq(Arc::as_ptr(current), run));
             if removed.is_some() {
+                current.source = None;
                 current.last_ended = Some(ended.info.clone());
                 let _ = self.events.send(Arc::new(SimulationEvent::Ended {
                     ended: ended.info.clone(),
@@ -174,7 +200,7 @@ fn view_line(run: &Run, instance_path: &[String]) -> Result<String, SimError> {
     }
     let circuits = run.circuits();
     let definition = |name: &str| circuits.iter().find(|circuit| circuit.name == name);
-    let mut circuit = definition(&run.info.root_circuit).ok_or(Code::UnknownCircuit)?;
+    let mut circuit = definition(&run.info().root_circuit).ok_or(Code::UnknownCircuit)?;
     let mut instances = Vec::with_capacity(instance_path.len());
     for id in instance_path {
         let instance = circuit
@@ -198,12 +224,33 @@ pub struct SimulationRegistry(Arc<Shared>);
 
 impl SimulationRegistry {
     pub fn new(launcher: Launcher) -> Self {
-        Self::with(launcher, Spawner::Java, Deadlines::default())
+        Self::with(launcher, Spawner::Java, Deadlines::default(), None)
     }
 
-    fn with(launcher: Launcher, spawner: Spawner, deadlines: Deadlines) -> Self {
+    /// Validate the opening instance again before announcing a first
+    /// frame. No workspace lock is held during runtime startup.
+    pub fn for_workspace(
+        launcher: Launcher,
+        workspace: Arc<tokio::sync::Mutex<Workspace>>,
+    ) -> Self {
+        Self::with(
+            launcher,
+            Spawner::Java,
+            Deadlines::default(),
+            Some(workspace),
+        )
+    }
+
+    fn with(
+        launcher: Launcher,
+        spawner: Spawner,
+        deadlines: Deadlines,
+        workspace: Option<Arc<tokio::sync::Mutex<Workspace>>>,
+    ) -> Self {
         Self(Arc::new(Shared {
             launcher,
+            workspace,
+            reconciling: tokio::sync::Mutex::new(()),
             spawner,
             deadlines,
             starts: tokio::sync::Mutex::new(()),
@@ -214,13 +261,39 @@ impl SimulationRegistry {
     }
 
     /// The run, unless it ended.
+    async fn source_guard(
+        &self,
+        revision: &Revision,
+        path: &Option<PathBuf>,
+    ) -> Result<Option<tokio::sync::MutexGuard<'_, Workspace>>, SimError> {
+        let Some(workspace) = &self.0.workspace else {
+            return Ok(None);
+        };
+        let guard = workspace.lock().await;
+        let matches = guard
+            .get(revision.document())
+            .is_ok_and(|doc| &doc.path == path && revision.is_current(doc));
+        if !matches {
+            return Err(SimError::new(Code::SessionEnded)
+                .with_message("启动仿真时文件已改变，请在当前电路重新启动。"));
+        }
+        Ok(Some(guard))
+    }
+
     fn current(&self) -> Option<Arc<Run>> {
         let current = self.0.lock().run.clone();
         current.filter(|run| run.ended().is_none())
     }
 
+    // Pick the handle and check its identity together. A concurrent
+    // restart can end a command, but must never redirect it to a new run.
+    fn target(&self, id: Option<&str>) -> Option<Arc<Run>> {
+        self.current()
+            .filter(|run| id.is_none_or(|id| run.info().run_id == id))
+    }
+
     pub fn run(&self) -> Option<RunInfo> {
-        self.current().map(|run| run.info.clone())
+        self.current().map(|run| run.info())
     }
 
     /// Starts a run of `circuit` of the document, its clock at `frequency`
@@ -235,8 +308,7 @@ impl SimulationRegistry {
         Ok(self
             .start_run(document, circuit, frequency, false)
             .await?
-            .info
-            .clone())
+            .info())
     }
 
     /// Apply an entire binary assignment to the root of this revision.
@@ -248,6 +320,21 @@ impl SimulationRegistry {
         pins: &std::collections::BTreeMap<String, bool>,
         frequency: Option<f64>,
     ) -> Result<(u64, u64), SimError> {
+        let (run, sequence) = self
+            .set_inputs_with_run(document, circuit, pins, frequency)
+            .await?;
+        Ok((run.started_at, sequence))
+    }
+
+    /// Return the exact run that accepted the assignment so the caller
+    /// can correlate it with asynchronous frames, even across a restart.
+    pub async fn set_inputs_with_run(
+        &self,
+        document: RunDocument,
+        circuit: &str,
+        pins: &std::collections::BTreeMap<String, bool>,
+        frequency: Option<f64>,
+    ) -> Result<(RunInfo, u64), SimError> {
         let line = protocol::input_vector(pins)?;
         let definition = document
             .view
@@ -279,7 +366,7 @@ impl SimulationRegistry {
         let run = self.start_run(document, circuit, frequency, true).await?;
         // A concurrent replacement can end this handle but cannot redirect it.
         let sequence = run.send(line).await?;
-        Ok((run.info.started_at, sequence))
+        Ok((run.info(), sequence))
     }
 
     async fn start_run(
@@ -315,7 +402,7 @@ impl SimulationRegistry {
         let current = self.0.lock().run.clone();
         if let Some(current) = current {
             if reuse {
-                let info = &current.info;
+                let info = current.info();
                 if info.document_id != view.id
                     || info.revision != view.revision
                     || info.document_path != view.path
@@ -324,15 +411,37 @@ impl SimulationRegistry {
                     return Err(SimError::new(Code::InputNotOperable)
                         .with_message("另一电路正在仿真。请先停止它，再重现这组输入。"));
                 }
+                // Do not send a replay to a stale JVM, or stop the
+                // simulation the user may still want to inspect.
+                let dependencies = fingerprint(&revision).await;
+                let _source = self.source_guard(&revision, &view.path).await?;
+                let active = self.0.lock();
+                if !active
+                    .run
+                    .as_ref()
+                    .is_some_and(|run| Arc::ptr_eq(run, &current))
+                    || !active.source.as_ref().is_some_and(|(source, loaded)| {
+                        revision.has_identity(source)
+                            && loaded.as_ref().is_some_and(|deps| deps.complete())
+                            && loaded == &dependencies
+                    })
+                {
+                    return Err(SimError::new(Code::InputNotOperable).with_message(
+                        "电路或组件库与运行中的仿真不一致。请先检查当前现场，再重新启动仿真。",
+                    ));
+                }
                 return Ok(current);
             }
+            let _source = self.source_guard(&revision, &view.path).await?;
             current.end(EndReason::Replaced, None, None);
         }
+        let before = fingerprint(&revision).await;
         let io = self.spawn(&runtime, &init, revision.bytes()).await?;
         let info = RunInfo {
+            run_id: uuid::Uuid::new_v4().to_string(),
             document_id: view.id,
             document_name: view.name,
-            document_path: view.path,
+            document_path: view.path.clone(),
             revision: view.revision,
             root_circuit: circuit.into(),
             runtime: kind,
@@ -358,9 +467,13 @@ impl SimulationRegistry {
             run.end(EndReason::Failed, None, Some(detail));
             return Err(Code::StartTimeout.into());
         }
+        let after = fingerprint(&revision).await;
+        let loaded = before.filter(|deps| Some(deps) == after.as_ref());
         {
+            let _source = self.source_guard(&revision, &view.path).await?;
             let mut current = self.0.lock();
             if run.announce() {
+                current.source = Some((revision.identity(), loaded));
                 current.run = Some(run.clone());
                 return Ok(run);
             }
@@ -414,6 +527,11 @@ impl SimulationRegistry {
     /// Sends a command to the run; returns the run's command sequence after
     /// it. A frame with at least that sequence shows its effect.
     pub async fn command(&self, command: Command) -> Result<u64, SimError> {
+        self.command_for(None, command).await
+    }
+
+    /// When supplied, only the identified run may receive the command.
+    pub async fn command_for(&self, id: Option<&str>, command: Command) -> Result<u64, SimError> {
         if let Command::Configure {
             frequency: Some(frequency),
             ..
@@ -422,7 +540,7 @@ impl SimulationRegistry {
             frequency_in_range(frequency)?;
         }
         let line = protocol::command_line(&command)?;
-        let run = self.current().ok_or(Code::SessionEnded)?;
+        let run = self.target(id).ok_or(Code::SessionEnded)?;
         run.send(line).await
     }
 
@@ -431,14 +549,29 @@ impl SimulationRegistry {
     /// runtime releases held buttons, clears the waveform and the shown memory
     /// page, and its next frame is full. Returns the command sequence after it.
     pub async fn navigate(&self, instance_path: Vec<String>) -> Result<u64, SimError> {
-        let run = self.current().ok_or(Code::SessionEnded)?;
+        self.navigate_for(None, instance_path).await
+    }
+
+    /// Do not navigate a replacement using a path from the previous run.
+    pub async fn navigate_for(
+        &self,
+        id: Option<&str>,
+        instance_path: Vec<String>,
+    ) -> Result<u64, SimError> {
+        let run = self.target(id).ok_or(Code::SessionEnded)?;
         let line = view_line(&run, &instance_path)?;
         run.send(line).await
     }
 
     /// Ends the run because the user stopped it. False when there is none.
     pub fn stop(&self) -> bool {
-        self.end(EndReason::Stopped)
+        self.stop_for(None)
+    }
+
+    /// A late stop for a previous run leaves its replacement running.
+    pub fn stop_for(&self, id: Option<&str>) -> bool {
+        self.target(id)
+            .is_some_and(|run| run.end(EndReason::Stopped, None, None))
     }
 
     pub fn end(&self, reason: EndReason) -> bool {
@@ -446,26 +579,122 @@ impl SimulationRegistry {
             .is_some_and(|run| run.end(reason, None, None))
     }
 
-    /// Ends the run when its document closed (`revision_of` gives None for its
-    /// id) or moved to another revision. Call after every revision change and
-    /// after a start, since a start can finish after the document changed.
+    /// For detached documents with revision-only tracking. A desktop
+    /// workspace uses `reconcile_workspace` to also follow file identity.
     pub fn reconcile(&self, revision_of: impl FnOnce(&str) -> Option<String>) -> bool {
         let Some(run) = self.current() else {
             return false;
         };
-        let reason = match revision_of(&run.info.document_id) {
+        let info = run.info();
+        let reason = match revision_of(&info.document_id) {
             None => EndReason::DocumentClosed,
-            Some(revision) if revision != run.info.revision => EndReason::RevisionChanged,
+            Some(revision) if revision != info.revision => EndReason::RevisionChanged,
             Some(_) => return false,
         };
         run.end(reason, None, None)
+    }
+
+    /// Follow the same running source across a save or move. A relative
+    /// path rewrite also needs proof that every library still resolves
+    /// to the loaded file. No workspace lock spans that disk check.
+    pub async fn reconcile_workspace(&self) -> bool {
+        let Some(workspace) = &self.0.workspace else {
+            return false;
+        };
+        let _serial = self.0.reconciling.lock().await;
+        let guard = workspace.lock().await;
+        let (run, source) = {
+            let current = self.0.lock();
+            let (Some(run), Some((source, _))) = (&current.run, &current.source) else {
+                return false;
+            };
+            (run.clone(), source.clone())
+        };
+        let info = run.info();
+        let Ok(doc) = guard.get(&info.document_id) else {
+            return run.end(EndReason::DocumentClosed, None, None);
+        };
+        if source.matches(doc) {
+            if info.document_path == doc.path {
+                run.relocate(doc);
+                return false;
+            }
+            // Even an unchanged absolute descriptor can fall back to
+            // the basename beside the new file if its target is missing.
+        } else if !source.rebased_to(doc) {
+            return run.end(EndReason::RevisionChanged, None, None);
+        }
+        let revision = doc.snapshot();
+        drop(guard);
+        let checked = tokio::time::timeout(Duration::from_secs(10), fingerprint(&revision))
+            .await
+            .ok()
+            .flatten();
+        let guard = workspace.lock().await;
+        let Ok(doc) = guard.get(&info.document_id) else {
+            return run.end(EndReason::DocumentClosed, None, None);
+        };
+        // A concurrent edit or close has its own reconciliation. Never
+        // apply the old check to the new source or replace a newer run.
+        if !revision.is_current(doc) {
+            return false;
+        }
+        {
+            let mut current = self.0.lock();
+            if !current
+                .run
+                .as_ref()
+                .is_some_and(|active| Arc::ptr_eq(active, &run))
+            {
+                return false;
+            }
+            if let Some((identity, Some(loaded))) = &mut current.source
+                && let Some(new) = checked
+                && loaded.same_targets(&new)
+            {
+                *identity = revision.identity();
+                *loaded = new;
+                run.relocate(doc);
+                return false;
+            }
+        }
+        run.end(EndReason::RevisionChanged, None, None)
     }
 
     /// The run's newest state in Logisim's long form, with its waveform.
     pub fn frame(&self) -> Option<(RunInfo, Frame, TraceDelta)> {
         let run = self.current()?;
         let (frame, trace) = run.record()?;
-        Some((run.info.clone(), frame, trace))
+        Some((run.info(), frame, trace))
+    }
+
+    /// Read only a page of signals, never the waveform or memory. A run
+    /// started with other library content cannot answer for this document.
+    pub fn signal_page(
+        &self,
+        doc: &Document,
+        dependencies: &Dependencies,
+        ids: Option<&[String]>,
+        offset: usize,
+        limit: usize,
+    ) -> Option<(RunInfo, Frame, usize)> {
+        let (run, info) = {
+            let current = self.0.lock();
+            let (source, deps) = current.source.as_ref()?;
+            let run = current.run.as_ref()?;
+            let info = run.info();
+            if !source.matches(doc)
+                || deps.as_ref() != Some(dependencies)
+                || info.document_id != doc.id
+                || info.document_path != doc.path
+                || info.revision != doc.revision()
+            {
+                return None;
+            }
+            (run.clone(), info)
+        };
+        let (frame, total) = run.signal_page(ids, offset, limit)?;
+        Some((info, frame, total))
     }
 
     /// The run's events: its whole state first, then every frame and its end.
@@ -514,16 +743,24 @@ impl SimulationRegistry {
         line.push('\n');
 
         let mut checks = self.0.checks.lock().await;
-        let stale = checks.as_mut().is_some_and(|check| {
-            check.runtime != runtime || check.child.try_wait().ok().flatten().is_some()
+        let dependencies = fingerprint(revision).await;
+        // Own the process until a whole reply has been consumed. Cancellation
+        // while writing or reading drops it, so the next caller cannot
+        // accidentally receive a result belonging to another document.
+        // Logisim also caches external libraries across loads in one JVM.
+        let reusable = checks.as_mut().is_some_and(|cached| {
+            cached.runtime == runtime
+                && cached.runtime_hash == runtime_hash
+                && dependencies.is_some()
+                && cached.dependencies == dependencies
+                && matches!(cached.child.try_wait(), Ok(None))
         });
-        if stale {
+        let mut check = if reusable {
+            checks.take().unwrap()
+        } else {
             *checks = None;
-        }
-        if checks.is_none() {
-            *checks = Some(self.start_check(&runtime, &runtime_hash).await?);
-        }
-        let check = checks.as_mut().expect("the check process was just started");
+            self.start_check(&runtime, &runtime_hash).await?
+        };
         let reply = async {
             check
                 .input
@@ -553,10 +790,15 @@ impl SimulationRegistry {
             Element::parse(payload.as_slice()).map_err(|error| failed(error.to_string()))
         }
         .await;
-        if reply.is_err() {
-            // A rejected circuit leaves the process in an uncertain state; the
-            // next check starts a new one.
-            *checks = None;
+        if reply.is_ok() {
+            if fingerprint(revision).await != dependencies {
+                return Err(SimError::new(Code::TraceChanged)
+                    .with_message("校验期间组件库已改变，请重新核对。"));
+            }
+            if dependencies.is_some() {
+                check.dependencies = dependencies;
+                *checks = Some(check);
+            }
         }
         reply
     }
@@ -586,6 +828,8 @@ impl SimulationRegistry {
             input: stdin,
             lines: BufReader::new(stdout).lines(),
             runtime: runtime.to_owned(),
+            runtime_hash: runtime_hash.to_owned(),
+            dependencies: None,
             _stderr: StderrCapture::start(stderr),
         })
     }
@@ -683,7 +927,7 @@ mod tests {
             )
             .unwrap();
             Self {
-                registry: SimulationRegistry::with(launcher, spawner, deadlines),
+                registry: SimulationRegistry::with(launcher, spawner, deadlines, None),
                 spawned,
                 document,
                 _dir: dir,
@@ -749,6 +993,127 @@ mod tests {
 
     async fn refused(start: JoinHandle<Result<RunInfo, SimError>>) -> SimError {
         timeout(WAIT, start).await.unwrap().unwrap().unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn late_first_frame_cannot_attach_to_a_reopened_or_round_tripped_file() {
+        for close in [true, false] {
+            let mut h = Harness::new(Deadlines::default());
+            let path = h.document.path.clone().unwrap();
+            std::fs::write(&path, CIRCUIT).unwrap();
+            let mut documents = Workspace::default();
+            let opened = documents.open(&path).unwrap();
+            h.document = documents.get(&opened.id).unwrap().clone();
+            let workspace = Arc::new(tokio::sync::Mutex::new(documents));
+            Arc::get_mut(&mut h.registry.0).unwrap().workspace = Some(workspace.clone());
+            let events = h.registry.subscribe();
+            let pending = h.start("main", None);
+            let mut spawned = h.spawned().await;
+            {
+                let mut w = workspace.try_lock().unwrap();
+                if close {
+                    w.close(&opened.id, false).unwrap();
+                    w.open(&path).unwrap();
+                } else {
+                    w.save(
+                        &opened.id,
+                        &opened.revision,
+                        Some(&path.with_file_name("copy.circ")),
+                    )
+                    .unwrap();
+                    let old = std::fs::read(&path).unwrap();
+                    w.save_checked(
+                        &opened.id,
+                        &opened.revision,
+                        Some(&path),
+                        Some(&digest(&old)),
+                    )
+                    .unwrap();
+                }
+                let doc = w.get(&opened.id).unwrap();
+                assert_eq!(doc.path, opened.path);
+                assert_eq!(doc.revision(), opened.revision);
+                assert_ne!(doc.instance(), h.document.instance());
+                assert_eq!(h.document.revision_identity().matches(doc), !close);
+            }
+            assert!(spawned.fake.line(&frame_line(true, 1)).await);
+            assert_eq!(refused(pending).await.code, Code::SessionEnded);
+            timeout(WAIT, &mut spawned.fake.killed)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(h.registry.run().is_none());
+            assert!(events.events.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn relocation_updates_subscribers_without_restarting_or_losing_a_frame() {
+        let mut h = Harness::new(Deadlines::default());
+        let workspace = Arc::new(tokio::sync::Mutex::new(Workspace::default()));
+        workspace.lock().await.insert(h.document.clone()).unwrap();
+        Arc::get_mut(&mut h.registry.0).unwrap().workspace = Some(workspace.clone());
+        let _process = h.started("main").await;
+        let mut events = h.registry.subscribe();
+        let original = started(&next(&mut events).await).clone();
+        let first = frame(&next(&mut events).await).clone();
+        let path = h.document.path.clone().unwrap();
+        let copy = path.with_file_name("copy.circ");
+        h.document.save(&original.revision, Some(&copy)).unwrap();
+        workspace.lock().await.insert(h.document.clone()).unwrap();
+        assert!(!h.registry.reconcile_workspace().await);
+        let moved = started(&next(&mut events).await).clone();
+        assert_eq!(moved.document_path, h.document.path);
+        assert_eq!(moved.started_at, original.started_at);
+        assert_eq!(moved.revision, original.revision);
+        assert_eq!(h.registry.run(), Some(moved.clone()));
+        assert!(!h.registry.reconcile_workspace().await);
+        assert!(events.events.is_empty());
+        let mut fresh = h.registry.subscribe();
+        assert_eq!(started(&next(&mut fresh).await), &moved);
+        assert_eq!(frame(&next(&mut fresh).await), &first);
+    }
+
+    #[tokio::test]
+    async fn signal_pages_require_the_original_source_and_libraries() {
+        let mut h = Harness::new(Deadlines::default());
+        let _process = h.started("main").await;
+        let deps = Dependencies::default();
+        let before = h.registry.frame().unwrap();
+        let (_, page, total) = h
+            .registry
+            .signal_page(&h.document, &deps, None, 1, 1)
+            .unwrap();
+        assert_eq!(total, 2);
+        assert_eq!(page.components, before.1.components[1..]);
+        assert!(page.memory.is_none());
+        let ids = ["b".to_owned(), "b".to_owned()];
+        let (_, page, total) = h
+            .registry
+            .signal_page(&h.document, &deps, Some(&ids), 0, 10)
+            .unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(page.components[0].id, "b");
+        let mut changed = deps.clone();
+        changed
+            .contents
+            .insert(PathBuf::from("part.circ"), "changed".into());
+        assert!(
+            h.registry
+                .signal_page(&h.document, &changed, None, 0, 10)
+                .is_none()
+        );
+        let mut other = Document::from_bytes(
+            "test.circ".into(),
+            h.document.path.clone(),
+            CIRCUIT.into(),
+            true,
+        )
+        .unwrap();
+        other.id = h.document.id.clone();
+        assert_eq!(other.revision(), h.document.revision());
+        assert!(h.registry.signal_page(&other, &deps, None, 0, 10).is_none());
+        assert_eq!(h.registry.frame().unwrap(), before);
     }
 
     #[tokio::test]
@@ -856,6 +1221,36 @@ mod tests {
         assert!(h.registry.run().is_none());
         let quiet = timeout(Duration::from_millis(50), events.next()).await;
         assert!(quiet.is_err());
+    }
+
+    #[tokio::test]
+    async fn queued_controls_never_move_to_a_restart_of_the_same_file() {
+        let mut h = Harness::new(Deadlines::default());
+        let _first = h.started("main").await;
+        let first = h.registry.run().unwrap();
+        let mut replacement = h.started("main").await;
+        let actual = h.registry.run().unwrap();
+        assert_eq!(first.document_id, actual.document_id);
+        assert_eq!(first.revision, actual.revision);
+        assert_ne!(first.run_id, actual.run_id);
+        let old = Some(first.run_id.as_str());
+        let rejected = h
+            .registry
+            .command_for(old, Command::Tick)
+            .await
+            .unwrap_err();
+        assert_eq!(rejected.code, Code::SessionEnded);
+        let rejected = h.registry.navigate_for(old, vec![]).await.unwrap_err();
+        assert_eq!(rejected.code, Code::SessionEnded);
+        assert!(!h.registry.stop_for(old));
+        let registry = h.registry.clone();
+        let id = actual.run_id.clone();
+        let tick =
+            tokio::spawn(async move { registry.command_for(Some(&id), Command::Tick).await });
+        assert_eq!(replacement.command().await, "<tick/>");
+        assert!(replacement.line(&ack(2)).await);
+        assert_eq!(timeout(WAIT, tick).await.unwrap().unwrap().unwrap(), 2);
+        assert!(h.registry.stop_for(Some(&actual.run_id)));
     }
 
     #[tokio::test]
@@ -1001,6 +1396,74 @@ mod tests {
         })
         .await
         .unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "starts JVMs"]
+    async fn cancelled_verification_cannot_answer_for_another_document() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let registry = SimulationRegistry::new(Launcher::new(
+            RuntimeFacts::new(root, None),
+            state.path().into(),
+        ));
+        let source = r##"<project source="2.16.1.4" version="1.0">
+            <lib desc="#Wiring" name="0"/><main name="main"/><circuit name="main">
+            <comp lib="0" loc="(100,100)" name="Pin"><a name="label" val="in"/></comp>
+            <comp lib="0" loc="(200,100)" name="Pin"><a name="facing" val="west"/>
+            <a name="output" val="true"/><a name="label" val="OUT_LABEL"/></comp>
+            <wire from="(100,100)" to="(200,100)"/></circuit></project>"##;
+        let revision = |label: &str| {
+            Document::from_bytes(
+                "check.circ".into(),
+                None,
+                source.replace("OUT_LABEL", label).into(),
+                false,
+            )
+            .unwrap()
+            .snapshot()
+        };
+        let check = |v: &str| {
+            xml(
+                "simulate",
+                &[("circuit", "main".into())],
+                vec![xml(
+                    "vector",
+                    &[],
+                    vec![xml(
+                        "input",
+                        &[("name", "in".into()), ("value", v.into())],
+                        vec![],
+                    )],
+                )],
+            )
+        };
+        let first = revision("left");
+        registry.verify(&first, check("0")).await.unwrap();
+        assert!(registry.0.checks.lock().await.is_some());
+        // The warm process accepts the first write synchronously. Cancel
+        // exactly when the request yields control waiting for its reply.
+        tokio::select! {
+            biased;
+            _ = registry.verify(&first, check("1")) => panic!("expected a pending read"),
+            _ = std::future::ready(()) => {}
+        }
+        assert!(registry.0.checks.lock().await.is_none());
+        let next = registry
+            .verify(&revision("right"), check("0"))
+            .await
+            .unwrap();
+        let out = next
+            .get_child("vector")
+            .unwrap()
+            .get_child("output")
+            .unwrap();
+        assert_eq!(out.attributes["name"], "right");
+        assert_eq!(out.attributes["value"], "0");
+        registry.shutdown().await;
     }
 
     /// Runs the real runtimes: a run starts at 4 Hz, an input drives the
