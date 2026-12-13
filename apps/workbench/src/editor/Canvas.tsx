@@ -41,11 +41,19 @@ import {
 } from "./geometry";
 import { buildScene, program, type Frame, type Live } from "./paint";
 import { observationPicture } from "./observationPicture";
-import { symbolId, templateKey, useSymbols, type SymbolEntry } from "./symbols";
+import {
+  symbolId,
+  componentKey,
+  templateKey,
+  useSymbols,
+  type SymbolEntry,
+} from "./symbols";
 import { useMovePreview } from "./useMovePreview";
 import { useConnections, type ConnectionSeeds } from "./useConnections";
 import type { PlacementState, PlacementTemplate } from "./usePlacement";
 import { usePlacementQueue, type PlaceDrawing } from "./usePlacementQueue";
+import { eventBinding } from "../shared/shortcuts";
+import { type PastePreview, useCanvasClipboard } from "./useCanvasClipboard";
 
 interface Props {
   commands?: ReactNode;
@@ -79,6 +87,7 @@ interface Props {
   onStale?: () => void;
   fitToken: number;
   zoomRequest?: { token: number; factor: number };
+  duplicateRequest?: number;
   /** A deletion asked for outside the canvas (the toolbar); committed here
    * like the Delete key, so the objects leave the picture at once. */
   deleteRequest?: { token: number; ids: string[] };
@@ -139,6 +148,7 @@ export function Canvas({
   onStale,
   fitToken,
   zoomRequest,
+  duplicateRequest,
   deleteRequest,
   onZoomChange,
   onObservation,
@@ -187,18 +197,20 @@ export function Canvas({
     });
 
   // The picture: every kind's recorded drawing, asked for once per document.
+  const [preview, setPreview] = useState<PastePreview | null>(null);
   const ghostKey = place && !template?.preview ? templateKey(template) : null;
   const extra = useMemo(() => {
     const keys = new Map<string, SymbolKey>();
     for (const key of [
       ghostKey,
+      ...(preview?.components.map(componentKey) ?? []),
       ...previews.map((p) =>
         p.template.preview ? null : templateKey(p.template),
       ),
     ])
       if (key) keys.set(symbolId(key), key);
     return [...keys.values()];
-  }, [ghostKey, previews]);
+  }, [ghostKey, previews, preview]);
   const symbols = useSymbols(doc, circuit, extra, onError, stale);
   // A component whose new kind is still being asked for keeps its last picture.
   const lastDrawn = useRef(
@@ -456,6 +468,40 @@ export function Canvas({
     };
   }, []);
 
+  const clipboard = useCanvasClipboard({
+    container,
+    doc,
+    circuit,
+    scene,
+    preview,
+    setPreview,
+    selection,
+    cursor,
+    enabled:
+      !place &&
+      !wire.length &&
+      !wireGesture.current &&
+      tool === "select" &&
+      (!drag || drag.mode === "pan"),
+    duplicateRequest,
+    edit,
+    onError,
+  });
+  // Reuse recorded symbols; renamed pins get their own labels in the ghost.
+  const copyParts = useMemo(
+    () => (preview ? buildScene(preview, symbols.get, new Set()).parts : []),
+    [preview, symbols.version],
+  );
+  const floating =
+    preview && clipboard.delta
+      ? {
+          delta: clipboard.delta,
+          parts: copyParts,
+          wires: preview.wires,
+          copy: true,
+        }
+      : null;
+
   // The frame the canvas paints: the scene, what gestures show changed, ghosts.
   const ghostOf = (node: PlacementTemplate | null) => {
     if (node?.preview) return program(node.preview.picture);
@@ -511,13 +557,14 @@ export function Canvas({
       scene: paintable ? scene : null,
       hidden: new Set(overlay?.hide),
       moved:
-        moved && overlay
+        floating ??
+        (moved && overlay
           ? {
               delta: overlay.delta,
               parts: scene.parts.filter((p) => moved.has(p.id)),
               wires: scene.wires.filter((w) => moved.has(w.id)),
             }
-          : null,
+          : null),
       added: pendingLines,
       ghosts,
       live,
@@ -531,6 +578,7 @@ export function Canvas({
     ghosts,
     live,
     pendingLines,
+    floating,
     accelerateCanvas,
   ]);
 
@@ -795,15 +843,36 @@ export function Canvas({
       ref={container}
       className={
         "canvas tool-" +
-        (heldSpace ? "pan" : terminalHover || wire.length ? "wire" : tool)
+        (heldSpace
+          ? "pan"
+          : preview
+            ? "copy"
+            : terminalHover || wire.length
+              ? "wire"
+              : tool)
       }
       tabIndex={0}
       aria-busy={!!place && placement.loading}
       aria-label="电路画布"
+      onBlur={clipboard.cancel}
+      onCopy={(e) => {
+        if (clipboard.handle("copy")) e.preventDefault();
+      }}
+      onPaste={(e) => {
+        if (clipboard.handle("paste")) e.preventDefault();
+      }}
       aria-description="选择时拖动端口或线头接线，拖动元件主体移动。按住 Shift 拖动可断开原连接。"
       onContextMenu={(e) => {
-        if (!commands || place || wire.length || wireGesture.current || drag) {
+        if (
+          preview ||
+          !commands ||
+          place ||
+          wire.length ||
+          wireGesture.current ||
+          drag
+        ) {
           e.preventDefault();
+          clipboard.cancel();
           wireGesture.current = null;
           setWire([]);
           if (place) onCancelPlace();
@@ -823,6 +892,9 @@ export function Canvas({
           py = e.clientY - b.top;
         // Trackpads can deliver several anchors before React commits the view.
         setView((previous) => zoomAt(previous, factor, px, py));
+      }}
+      onKeyUp={(e) => {
+        if (e.key === "Shift") clipboard.setLock(false);
       }}
       onKeyDown={(e) => {
         if (
@@ -848,6 +920,20 @@ export function Canvas({
           );
           return;
         }
+        if (preview && e.key === "Shift") clipboard.setLock(true);
+        const key = eventBinding(e.nativeEvent);
+        if (
+          (key === "Mod+C" && clipboard.handle("copy")) ||
+          (key === "Mod+V" && clipboard.handle("paste"))
+        ) {
+          e.preventDefault();
+          return;
+        }
+        if (preview && ["Escape", "Delete", "Backspace"].includes(e.key)) {
+          e.preventDefault();
+          clipboard.cancel();
+          return;
+        }
         if (e.key === "Escape") {
           setWire([]);
           wireGesture.current = null;
@@ -870,6 +956,10 @@ export function Canvas({
         e.currentTarget.focus();
         const p = point(e, tool !== "poke");
         setCursor(p);
+        if (preview && e.button === 0 && !spaceHeld.current) {
+          clipboard.drop(p, e.shiftKey);
+          return;
+        }
         const target = hit(p);
         if (e.button === 0 && (e.ctrlKey || e.metaKey) && !spaceHeld.current) {
           e.preventDefault();
@@ -960,9 +1050,10 @@ export function Canvas({
         });
       }}
       onPointerMove={(e) => {
+        if (preview) clipboard.setLock(e.shiftKey);
         const p = point(e);
         setCursor(p);
-        if (tool === "select" && !place) {
+        if (tool === "select" && !place && !preview) {
           setTerminalHover(
             !drag &&
               !e.shiftKey &&
@@ -986,7 +1077,7 @@ export function Canvas({
       }}
       onPointerLeave={() => {
         setTerminalHover(null);
-        if (place && !drag) setCursor(null);
+        if (!drag && (place || preview)) setCursor(null);
       }}
       onPointerUp={(e) => {
         const gesture = wireGesture.current;
@@ -1227,18 +1318,22 @@ export function Canvas({
                 strokeWidth={1 / view.scale}
               />
             ))}
-        {terminalHover && !heldSpace && !place && tool === "select" && (
-          <circle
-            className="port-target"
-            cx={terminalHover.x}
-            cy={terminalHover.y}
-            r={6 / view.scale}
-            stroke="var(--accent)"
-            strokeWidth={1.75 / view.scale}
-            fill="var(--selection-fill)"
-            pointerEvents="none"
-          />
-        )}
+        {terminalHover &&
+          !preview &&
+          !heldSpace &&
+          !place &&
+          tool === "select" && (
+            <circle
+              className="port-target"
+              cx={terminalHover.x}
+              cy={terminalHover.y}
+              r={6 / view.scale}
+              stroke="var(--accent)"
+              strokeWidth={1.75 / view.scale}
+              fill="var(--selection-fill)"
+              pointerEvents="none"
+            />
+          )}
         {pendingWire.length > 0 && (
           <polyline
             points={pendingWire.map((p) => `${p.x},${p.y}`).join(" ")}
@@ -1262,6 +1357,21 @@ export function Canvas({
               ))}
           </g>
         )}
+        {preview && floating && (
+          <rect
+            className="copy-outline"
+            x={preview.bounds.x + floating.delta.x - 4 / view.scale}
+            y={preview.bounds.y + floating.delta.y - 4 / view.scale}
+            width={preview.bounds.width + 8 / view.scale}
+            height={preview.bounds.height + 8 / view.scale}
+            rx={3 / view.scale}
+            fill="var(--selection-fill)"
+            stroke="var(--accent)"
+            strokeWidth={1.5 / view.scale}
+            strokeDasharray={`${5 / view.scale} ${3 / view.scale}`}
+            pointerEvents="none"
+          />
+        )}
         {drag?.mode === "box" && (
           <rect
             x={Math.min(drag.start.x, drag.start.x + delta.x)}
@@ -1274,6 +1384,30 @@ export function Canvas({
           />
         )}
       </svg>
+      {clipboard.hint && (
+        <div
+          className="copy-hint"
+          data-top={
+            floating &&
+            preview &&
+            (preview.bounds.y +
+              preview.bounds.height +
+              floating.delta.y -
+              view.y) *
+              view.scale >
+              size.height - 160
+          }
+          role="status"
+        >
+          <span>{clipboard.hint}</span>
+          {preview && preview.renamed.length > 0 && (
+            <strong>新引脚 {preview.renamed.join("、")}</strong>
+          )}
+          {preview && preview.names.length > 0 && (
+            <strong>沿用信号 {preview.names.join("、")}</strong>
+          )}
+        </div>
+      )}
     </div>
   );
   return commands ? (

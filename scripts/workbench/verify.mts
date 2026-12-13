@@ -25,6 +25,7 @@ import { scriptedProfile, startScriptedModel } from "./scripted-model.mts";
 import { documentViews } from "./document-views.mts";
 import { verifyAtomicConnect } from "./connect-native-scenarios.mts";
 import { verifyToolDiscovery } from "./tool-discovery-scenarios.mts";
+import { verifyTraceClocks } from "./trace-scenarios.mts";
 const root = path.resolve(import.meta.dirname, "../..");
 const state = await mkdtemp(path.join(tmpdir(), "vibe-native-check-"));
 // The sidecar reads its model services at start: point them at a scripted model.
@@ -532,6 +533,7 @@ try {
   await verifyAgentTurn(command, stream!, state);
   await verifyAtomicConnect(post);
   await verifyToolDiscovery(post);
+  await verifyTraceClocks(post);
   await verifyLogic(post);
   if (process.env.VIBE_VERIFY_CWD && process.env.VIBE_WORKBENCH_RESOURCES)
     await verifySourceBridge(process.env.VIBE_WORKBENCH_RESOURCES, saved);

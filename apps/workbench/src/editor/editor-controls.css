@@ -70,6 +70,37 @@
   font-size: var(--font-size-1);
   color: var(--muted);
 }
+.tool-copy {
+  cursor: copy;
+}
+.copy-hint {
+  position: absolute;
+  bottom: 68px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 24px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3);
+  background: var(--surface);
+  box-shadow: var(--shadow-2);
+  font-size: var(--font-size-2);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+.copy-hint[data-top="true"] {
+  bottom: auto;
+  top: 12px;
+}
+.copy-hint strong {
+  color: var(--accent);
+}
 .canvas-zoom {
   text-align: center;
   color: var(--muted);

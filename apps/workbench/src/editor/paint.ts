@@ -921,7 +921,12 @@ export interface Frame {
   /** Components and wires not drawn where they are (moving or deleted). */
   hidden: Set<string>;
   /** What a drag or a committed move shows at its new place. */
-  moved: { delta: Point; parts: Part[]; wires: SceneWire[] } | null;
+  moved: {
+    delta: Point;
+    parts: Part[];
+    wires: { from: Point; to: Point; error?: boolean }[];
+    copy?: boolean;
+  } | null;
   /** Wires a committed wire edit adds, until its answer arrives. */
   added: { from: Point; to: Point }[];
   /** Placement previews and the cursor ghost. */
@@ -1107,8 +1112,9 @@ export function paintFrame(
   }
   // A component the run drew is its ops in the run's state; the conditions
   // of a kind's picture do not apply to them.
-  const drawPart = (part: Part, dx: number, dy: number) => {
-    const ops = live?.components.get(part.id);
+  const drawPart = (part: Part, dx: number, dy: number, copy = false) => {
+    // A copy is a preview of the definition. It has no running state.
+    const ops = copy ? undefined : live?.components.get(part.id);
     replay(
       ctx,
       pen,
@@ -1117,7 +1123,7 @@ export function paintFrame(
       k,
       ox + (part.x + dx) * k,
       oy + (part.y + dy) * k,
-      1,
+      copy ? 0.7 : 1,
       frame.accelerateCanvas !== false,
     );
   };
@@ -1143,7 +1149,8 @@ export function paintFrame(
   if (frame.moved) {
     const { delta, parts, wires } = frame.moved;
     strokeWires(wires, delta.x, delta.y);
-    for (const part of parts) drawPart(part, delta.x, delta.y);
+    for (const part of parts)
+      drawPart(part, delta.x, delta.y, frame.moved.copy);
   }
   if (frame.added.length) strokeWires(frame.added, 0, 0);
   for (const ghost of frame.ghosts)

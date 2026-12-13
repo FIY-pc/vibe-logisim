@@ -42,6 +42,7 @@ Host ops the tools use: status (`summary: true`) read open new edit undo observe
 
 ## Invariants
 
+- `tools/verify.mts` expands input clocks for `trace_circuit` before the host call. Use `firstRiseTick` with `cycles` for a counted sequence. The [clocked checks contract](../../docs/native-workbench.md#clocked-checks) describes legacy windows, same-tick ordering and the distinction between the stimulus receipt and observed signal values.
 - A project uses its folder id as the conversation scope. Without a folder, the bound document gets its own scope; persisted document-id and file-path aliases retain it across Save As and reopening. New, unsaved circuits support AI immediately. Standalone tools edit only the bound live document and leave saving to the user; normal document undo and draft recovery apply. Project file/shell tools and turn checkpoints remain available only with an open folder.
 - A tool never caches a view across revisions: `ToolContext.edit` sends the revision it read and surfaces `StaleRevision` to the model as an error it can retry after re-reading.
 - The tools work on the file as it is: the host checks each open document's file before every document and folder request (`crates/workbench-host/src/documents/files.rs`), so a `write_file` or shell command is visible to the next tool call and to the window without the sidecar doing anything. A document with unsaved changes is never overwritten.

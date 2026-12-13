@@ -19,12 +19,20 @@ The window. React 19 + Zustand, one `Workbench` per mount (`app/createWorkbench.
 
 Any rule about documents, saving, history, simulation lifetime or AI scope. If the window has to check something to stay correct, that check belongs in the host; the window only displays the host's answer.
 
+The Wiring palette offers input and output presets for the same native `Pin`. Search by role or by `Pin`. Inputs initially face east and outputs face west. Placement preferences are separate for each role in a document. Select a placed pin to change its role in the inspector.
+
 ## How data flows
 
 - Read: a component calls `useWorkbench()` → store state. Stores are filled from host results (`status`, `read`…) by the action modules; run state only from `simulation` events. The canvas's own reads (`symbols`, and `connections` while connections are shown) stay in its hooks; what `connections` answered is copied to `editor.store` (`canvasObservation`) for the inspector.
 - Write: an action builds `{op, ...}` → `command()` → host → the result replaces the relevant store slice. Edit, undo and redo results carry `change` (what changed since the revision they were sent for, only the changed circuits), `selection` and `title`; `documents.applyChange` applies it to the open document, or reads the workspace again when that document is no longer at the change's base revision. The canvas shows the host's revision. A committed wire, delete or move draws its own result (the new wire, the objects hidden or displaced, the move's rerouting from `movePreview`) from the next frame until that revision arrives, and placement ghosts stay where they were clicked; nothing else is predicted (wire repair, merged wires and changed kinds come with the answer). A drag moves the selection with the pointer and sends nothing it waits for; release is one `edit` move, which Logisim's move gesture resolves (an end dropped onto a wire connects). Shift while dragging moves without keeping connections, as in Logisim. Where the move would leave an end unconnected, red dots mark the end's old and new place. A picture or connection read the host refuses as stale (`STALE_REVISION`: another revision exists) re-reads the workspace instead of showing an error; only a refused edit reports it.
 - Push: `router.ts` → `simulation` events into `simulation.store` (each subscription, a reloaded page's too, starts with the run's whole state); `resync` → re-read the workspace; `change` → `documents.applyChange` (the AI's edits, undos and redos, a document reloaded from disk, any document another request changed; the window's own change comes in its reply); `source` → `documents.setSourceStatus`; `workspace` → `documents.setWorkspace` (the host opened, closed or activated a document outside a command of this window: it adds and removes those documents and reads only the newly listed one); `warning` → notice. The window polls nothing. `agent` events go to `Chat.tsx`, which owns the sequence gap check: it loads the conversation with `history` when it binds, switches conversation or misses events, replays newer buffered events after it, and otherwise reads the state alone with `status`; the sidecar relays no document changes.
 - Shortcuts: `shared/shortcuts.ts` table (1 选择, 2 布线, 3 操作输入, 4 平移, A 元件库, Ctrl+K 时钟, Ctrl+T 一步, Ctrl+Z 撤销, Ctrl+S 保存, Ctrl+, 快捷键) → `app/keyboard.ts` → actions.
+
+### Copying a selection
+
+With the select tool and canvas focused, use Ctrl+C then Ctrl+V, Ctrl+D or the duplicate button. On macOS use Command. The preview follows the pointer on the grid. Hold Shift to align with the original row or column, click to place, or cancel with Escape or right-click. Each placement is one undo step. Only selected wire segments travel with the components.
+
+The preview lists shared Tunnel signals. Named Wiring pins receive a free suffix such as `_2` if their labels are taken. The copy stays in this circuit view and can be pasted repeatedly without replacing the system clipboard. The canvas and file tree share the macOS Edit menu bridge in `shared/useClipboardMenu.ts`. Text fields keep their native commands.
 
 ## Dependencies
 

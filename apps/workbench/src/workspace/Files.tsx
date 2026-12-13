@@ -37,7 +37,7 @@ import { useFolderPicker } from "./useFolderPicker";
 import type { ImportAction } from "../generated/ImportAction";
 import { Checkbox } from "../shared/Checkbox";
 import { nativeDropPoint, useFileDragHover } from "./useFileDragHover";
-import { useFileClipboardMenu } from "./useFileClipboardMenu";
+import { useClipboardMenu } from "../shared/useClipboardMenu";
 import { DialogBody, DialogFooter, DialogFrame } from "../shared/Dialog";
 import { Button, IconButton } from "../design/ui";
 import { FileHistoryDialog } from "./FileHistoryDialog";
@@ -767,7 +767,7 @@ function FolderFiles({
         !!target.closest('[role="treeitem"]'))
     );
   };
-  useFileClipboardMenu(
+  useClipboardMenu(
     () => ownsClipboardEvent(document.activeElement),
     (action) => {
       if (action === "paste") void pasteFile(selectedParent).catch(onError);
