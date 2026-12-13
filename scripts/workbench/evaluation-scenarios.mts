@@ -138,6 +138,73 @@ export async function verifyEvaluation(
       "compatibility",
     );
     await close(partial);
+    // A 16-pin package with hidden GND and VCC. Logical pin order wraps
+    // around the right side of the part, and need not match bus order.
+    const package16 = (name: string, terminals: string[], outputs: string[]) =>
+      chip(
+        name,
+        terminals
+          .map((label, i) =>
+            pin(
+              i < 7 ? `${230 + 20 * i},190` : `${370 - 20 * (i - 7)},130`,
+              label,
+              outputs.includes(label),
+            ),
+          )
+          .join(""),
+      );
+    const word = (prefix: string, value: number) =>
+      Object.fromEntries(
+        Array.from({ length: 4 }, (_, i) => [prefix + i, (value >> i) & 1]),
+      );
+    const carry = await open(
+      "carry.circ",
+      package16(
+        "74283",
+        "S1 B1 A1 S0 A0 B0 cin cout S3 B3 A3 S2 A2 B2".split(" "),
+        ["S0", "S1", "S2", "S3", "cout"],
+      ),
+    );
+    await compare(
+      carry,
+      [
+        [0, 0, 0],
+        [0, 15, 1],
+        [15, 15, 1],
+        [5, 6, 0],
+        [8, 0, 1],
+      ].map(([a, b, cin]) => ({
+        inputs: { ...word("A", a), ...word("B", b), cin },
+        expected: { ...word("S", a + b + cin), cout: (a + b + cin) >> 4 },
+      })),
+    );
+    await close(carry);
+
+    const cascadedComparator = await open(
+      "cascadedComparator.circ",
+      package16(
+        "7485",
+        "B3 less equal greater GT EQ LT B0 A0 B1 A1 A2 B2 A3".split(" "),
+        ["GT", "EQ", "LT"],
+      ),
+    );
+    // The two strict outputs can both be asserted, or both be off.
+    await compare(
+      cascadedComparator,
+      [
+        [15, 0, 1, 0, 0, 1, 0, 0],
+        [0, 8, 0, 0, 1, 0, 0, 1],
+        [5, 5, 0, 0, 0, 1, 0, 1],
+        [5, 5, 1, 0, 1, 0, 0, 0],
+        [5, 5, 1, 0, 0, 0, 0, 1],
+        [5, 5, 0, 0, 1, 1, 0, 0],
+        [5, 5, 1, 1, 1, 0, 1, 0],
+      ].map(([a, b, less, equal, greater, GT, EQ, LT]) => ({
+        inputs: { ...word("A", a), ...word("B", b), less, equal, greater },
+        expected: { GT, EQ, LT },
+      })),
+    );
+    await close(cascadedComparator);
     // 7402 has different output positions across the bundled runtimes.
     const shifted = await open(
       "nor-pins.circ",
