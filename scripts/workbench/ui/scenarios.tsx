@@ -472,7 +472,7 @@ const latestMutationDocument = {
   }
   return saveTransport(request);
 };
-await openMenu("更多");
+await openMenu("文件");
 await clickMenuItem("保存");
 await act(async () => hostChange(change(latestMutationDocument, "r2")));
 await act(async () => {
@@ -556,12 +556,12 @@ await click(document.querySelector('.find-dialog [aria-label="关闭"]'));
 console.log(
   "PASS: editor keyboard dispatch toggles grid and opens actionable circuit/component search",
 );
-await openMenu("更多");
+await openMenu("设置与帮助");
 await clickMenuItem("帮助与反馈");
 await clickMenuItem("立即检查更新");
 assert.match(document.querySelector(".capture-notice")!.textContent!, /开发版/);
 assert.equal(document.querySelector(".error-bar")?.textContent ?? null, null);
-await openMenu("更多");
+await openMenu("设置与帮助");
 await clickMenuItem("帮助与反馈");
 await clickMenuItem("反馈问题…");
 assert.ok(document.querySelector('[role="dialog"][aria-label="反馈问题"]'));
@@ -635,7 +635,7 @@ const auditSnapshot = () => ({
 };
 const startupSnapshot = auditSnapshot();
 await render(<App />);
-await openMenu("更多");
+await openMenu("文件");
 await clickMenuItem("新建电路");
 assert.match(document.querySelector(".file-title")!.textContent!, /C.circ/);
 auditStatusGate = null;

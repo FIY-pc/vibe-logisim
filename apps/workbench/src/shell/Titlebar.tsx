@@ -4,7 +4,8 @@ import type { FeedbackController } from "./Feedback";
 import { UpdatePopover } from "./UpdatePopover";
 import { useWorkspaceLayout } from "./WorkspaceLayout";
 import { SimulationMenuRegion } from "../simulation/SimulationMenuRegion";
-import { FileMenu } from "../workspace/FileMenu";
+import { CircuitActions } from "../editor/CircuitActions";
+import { FileMenu, SettingsMenu } from "../workspace/FileMenu";
 import { FileTitle } from "../workspace/FileTitle";
 import { bindingLabel } from "../shared/shortcuts";
 import { tip } from "../shared/Tooltips";
@@ -44,11 +45,15 @@ export function Titlebar({ feedback }: { feedback: FeedbackController }) {
         </svg>
         <span>Vibe Logisim</span>
       </div>
+      <nav className="main-menus" aria-label="主菜单">
+        <FileMenu />
+        <CircuitActions />
+        <SimulationMenuRegion />
+      </nav>
       <FileTitle />
       <div className="title-actions">
         <UpdatePopover feedback={feedback} />
-        <SimulationMenuRegion />
-        <FileMenu feedback={feedback} />
+        <SettingsMenu feedback={feedback} />
         {doc && (
           <Button
             variant={showRight && right === "changes" ? "soft" : "ghost"}

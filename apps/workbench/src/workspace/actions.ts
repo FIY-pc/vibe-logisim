@@ -7,19 +7,7 @@ import { chooseFolder, openFolderPath } from "./useFolderPicker";
 import type { Stores } from "../app/createWorkbench";
 import type { View } from "../app/view";
 
-const comparable = (path: string) =>
-  path.replace(/^\\\\\?\\/, "").replaceAll("\\", "/");
-/** Windows paths compare without case; the host may add a verbatim prefix. */
-const samePath = (a: string, b: string) => {
-  const [x, y] = [comparable(a), comparable(b)];
-  return /^[a-z]:\//i.test(x) ? x.toLowerCase() === y.toLowerCase() : x === y;
-};
-/** Whether `file` lies in `folder`, compared like `samePath`. */
-const within = (folder: string, file: string) => {
-  let [f, p] = [comparable(folder).replace(/\/+$/, ""), comparable(file)];
-  if (/^[a-z]:\//i.test(f)) [f, p] = [f.toLowerCase(), p.toLowerCase()];
-  return p.startsWith(f + "/");
-};
+import { within, samePath } from "./paths";
 
 /** Opening, saving, reloading and closing documents, and the project folder. */
 export function createWorkspaceActions(stores: Stores) {
@@ -58,8 +46,9 @@ export function createWorkspaceActions(stores: Stores) {
   const showDocument = (d: Document) => {
     if (!files.getState().folder && !documents.getState().docs.length) {
       shell.getState().setResourceTab("components");
-      shell.getState().revealFiles();
+      if (!shell.getState().narrow) shell.getState().revealFiles();
     }
+    shell.getState().closeDrawers();
     files.getState().showCircuit();
     documents.getState().update(d);
     editor.getState().setCircuitName(d.main);
@@ -275,6 +264,7 @@ export function createWorkspaceActions(stores: Stores) {
   const onFolder = (next: ProjectFolder) => {
     documents.getState().invalidate();
     files.getState().setFolder(next);
+    shell.getState().setResourceTab("files");
     void refreshRecentProjects();
     shell.getState().revealFiles();
     for (const doc of documents.getState().docs)

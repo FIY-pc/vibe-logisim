@@ -682,21 +682,8 @@ export function Canvas({
         (last.size === sized || last.view !== shownView.current))
     )
       return;
-    const viewport = container.current!.getBoundingClientRect();
-    const surface = container.current!.parentElement;
-    const toolbar = surface
-      ?.querySelector(".canvas-tools")
-      ?.getBoundingClientRect();
-    const transport = surface
-      ?.querySelector(".runtime-transport")
-      ?.getBoundingClientRect();
-    const top = transport
-      ? Math.max(0, transport.bottom - viewport.top) + 12
-      : 0;
-    const bottom = toolbar
-      ? Math.max(0, viewport.bottom - toolbar.top) + 12
-      : 0;
-    const next = fitView(scene, size, { top, bottom }) ?? {
+    // The tool and status rows are outside the observed drawing area.
+    const next = fitView(scene, size, { top: 0, bottom: 0 }) ?? {
       x: -40,
       y: -40,
       scale: 1,

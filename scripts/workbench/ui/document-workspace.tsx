@@ -156,8 +156,6 @@ export async function verifyDocumentWorkspace() {
     });
     await click("关闭文档 reference.txt");
     assert.equal(stores.files.getState().preview?.name, "notes.md");
-    await click("关闭文档 notes.md");
-    assert.equal(stores.files.getState().readerMode, "single");
     await click("关闭文档 logic.circ");
     assert.equal(
       stores.notices.getState().decision?.title,
@@ -165,6 +163,14 @@ export async function verifyDocumentWorkspace() {
       "dirty circuit close keeps the existing save decision",
     );
     assert.equal(stores.documents.getState().docs.length, 1);
+    await act(async () => stores.notices.getState().setDecision(null));
+    await click("关闭文档 notes.md");
+    assert.equal(stores.files.getState().readerMode, "single");
+    assert.equal(
+      node.querySelector(".document-header"),
+      null,
+      "one circuit does not duplicate its file heading",
+    );
     console.log(
       "PASS: peer document tabs retain the current subcircuit and reader; explicit split and close respect document state",
     );

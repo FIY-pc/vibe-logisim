@@ -98,7 +98,10 @@ export function createEditorActions(stores: Stores) {
     circuit: string,
     revision: string,
     change: Edit,
+    single = false,
   ) => {
+    const { selected, navigation } = editor.getState();
+    const origin = navigation.current;
     const result = await busy(() =>
       command<EditResult>({
         op: "edit",
@@ -109,6 +112,20 @@ export function createEditorActions(stores: Stores) {
       }),
     );
     documents.getState().applyChange(result.change);
+    const view = currentView(stores);
+    const current = editor.getState();
+    if (
+      single &&
+      !current.place &&
+      current.selected === selected &&
+      current.tool === "select" &&
+      navigation.current === origin &&
+      view.doc?.id === doc.id &&
+      view.doc.revision === result.revision &&
+      view.circuit?.name === circuit &&
+      result.selection.components.length
+    )
+      select(view, result.selection.components);
     return result;
   };
 
@@ -125,19 +142,21 @@ export function createEditorActions(stores: Stores) {
   const select = ({ scope }: View, ids: string[]) =>
     editor.getState().setSelected({ scope, ids });
 
-  /** Selects objects and shows their properties. */
-  const inspect = (view: View, ids: string[]) => {
-    select(view, ids);
-    if (ids.length) shell.getState().revealInspector();
+  /** The parts browser takes focus only on an explicit request. */
+  const browseParts = () => {
+    shell.getState().revealFiles();
+    shell.getState().setResourceTab("components");
+    requestAnimationFrame(() => {
+      const field = editor.getState().searchInput.current;
+      field?.focus();
+      field?.select();
+    });
   };
-
-  /** Starts placing a catalog tool. */
   const startPlacing = (view: View, tool: CatalogTool) => {
     editor.getState().setPlace(tool);
     select(view, []);
-    shell.getState().revealInspector();
     editor.getState().setTool("select");
-    if (shell.getState().narrow) shell.getState().closeDrawers();
+    shell.getState().closeDrawers();
   };
 
   /** Opens the XML source dialog. Only the latest read opens, and only in the
@@ -285,8 +304,8 @@ export function createEditorActions(stores: Stores) {
     placeComponent,
     history,
     select,
-    inspect,
     startPlacing,
+    browseParts,
     readSource,
     applySource,
     watchCatalog,

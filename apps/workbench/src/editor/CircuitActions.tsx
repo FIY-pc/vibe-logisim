@@ -1,42 +1,89 @@
-import { Workflow } from "lucide-react";
-import { Button } from "../design/ui";
-import { useSettings, useView } from "../app/hooks";
+import { ChevronDown, Workflow } from "lucide-react";
+import { useNotices, useSettings, useView } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
-import { tip } from "../shared/Tooltips";
+import { Menu, MenuItem, MenuSeparator } from "../shared/Menu";
 
-/** The shown circuit's interface editor and component search. */
-export function CircuitActions() {
+/** Both triggers act on the current page, never on a background document. */
+export function CircuitActions({ compact = false }: { compact?: boolean }) {
   const { stores, actions } = useWorkbench();
   const view = useView();
   const { doc, circuit } = view;
   const shortcuts = useSettings((state) => state.labels);
+  const onError = useNotices((state) => state.onError);
   if (!doc || !circuit) return null;
-  const { setInterfaceTarget, setFind } = stores.editor.getState();
+  const { setCircuitPrompt, setRenameCircuit, setInterfaceTarget, setFind } =
+    stores.editor.getState();
   return (
-    <div className="circuit-actions">
-      <Button
-        variant="ghost"
-        onClick={() => actions.editor.openLogic(view)}
-        {...tip("用表达式或真值表生成、核对组合逻辑", shortcuts.logic)}
+    <Menu
+      label={compact ? "电路操作" : "电路"}
+      align={compact ? "end" : "start"}
+      trigger={
+        compact ? undefined : (
+          <>
+            电路
+            <ChevronDown aria-hidden />
+          </>
+        )
+      }
+    >
+      {!compact && (
+        <>
+          <MenuItem onSelect={() => setCircuitPrompt(true)}>
+            新建子电路…
+          </MenuItem>
+          <MenuItem
+            shortcut={shortcuts.circuitSearch}
+            onSelect={() => setFind("circuit")}
+          >
+            查找电路…
+          </MenuItem>
+          <MenuItem
+            shortcut={shortcuts.find}
+            onSelect={() => setFind("component")}
+          >
+            查找元件…
+          </MenuItem>
+          <MenuItem
+            onSelect={() => {
+              const shell = stores.shell.getState();
+              shell.setRight("connections");
+              shell.setSide("review", true);
+            }}
+          >
+            查看连接
+          </MenuItem>
+          <MenuSeparator />
+        </>
+      )}
+      <MenuItem
+        icon={<Workflow aria-hidden />}
+        shortcut={shortcuts.logic}
+        onSelect={() => actions.editor.openLogic(view)}
       >
-        <Workflow aria-hidden />
-        生成与核对…
-      </Button>
-      <Button
-        variant="ghost"
-        color="gray"
-        onClick={() => setInterfaceTarget({ doc, circuit: circuit.name })}
+        生成与核对组合逻辑…
+      </MenuItem>
+      <MenuItem
+        onSelect={() => setInterfaceTarget({ doc, circuit: circuit.name })}
       >
         封装与接口…
-      </Button>
-      <Button
-        variant="ghost"
-        color="gray"
-        onClick={() => setFind("component")}
-        {...tip("查找元件", shortcuts.find)}
+      </MenuItem>
+      <MenuSeparator />
+      <MenuItem onSelect={() => setRenameCircuit(true)}>重命名…</MenuItem>
+      <MenuItem
+        disabled={doc.main === circuit.name}
+        onSelect={() =>
+          void actions.editor.edit(view, { kind: "setMain" }).catch(onError)
+        }
       >
-        查找元件…
-      </Button>
-    </div>
+        设为主电路
+      </MenuItem>
+      <MenuItem
+        danger
+        disabled={doc.circuits.length === 1}
+        onSelect={() => actions.navigation.requestDeleteCircuit(view)}
+      >
+        删除电路…
+      </MenuItem>
+    </Menu>
   );
 }

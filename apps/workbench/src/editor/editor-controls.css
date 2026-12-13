@@ -5,46 +5,70 @@
   min-width: 0;
   min-height: 0;
   container-type: inline-size;
+  flex-direction: column;
 }
-/* The toolbar floats at the bottom of the canvas, with toasts stacked above
- * it however many rows it wraps to. */
 .canvas-bottom {
   position: absolute;
-  bottom: 18px;
+  bottom: var(--space-4);
   left: 50%;
   transform: translateX(-50%);
   z-index: 9;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-2);
   width: max-content;
-  max-width: calc(100% - 24px);
+  max-width: calc(100% - var(--space-5));
   pointer-events: none;
 }
 .canvas-bottom > * {
   pointer-events: auto;
 }
 .editor-toolbar.canvas-tools {
-  display: grid;
-  grid-template-columns: repeat(3, max-content);
-  align-items: center;
-  justify-content: center;
-  max-width: 100%;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  white-space: nowrap;
-  gap: var(--space-1) var(--space-2);
-  padding: var(--space-1);
-  border-radius: var(--radius-3);
-  box-shadow: var(--shadow-2);
-}
-.canvas-tool-modes,
-.canvas-tool-actions {
   display: flex;
   align-items: center;
-  flex-shrink: 0;
+  flex: none;
+  gap: var(--space-2);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  padding: var(--space-1) var(--space-3);
+  white-space: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.canvas-tools > div {
+  display: flex;
+  align-items: center;
+  flex: none;
   gap: var(--space-1);
+}
+.canvas-tools > div + div {
+  border-left: 1px solid var(--border);
+  padding-inline-start: var(--space-2);
+}
+.canvas-tools > div:last-child {
+  margin-inline-start: auto;
+}
+.canvas-tools .ui-button.rt-variant-ghost {
+  padding-inline: var(--space-2);
+  gap: var(--space-1);
+}
+.canvas-tools .quick-pin.ui-button svg {
+  width: 22px;
+  height: 22px;
+}
+.canvas-tools .quick-gate.ui-button.rt-variant-ghost {
+  padding-inline: var(--space-1);
+  min-width: var(--control-height);
+}
+.canvas-tools .quick-gate.ui-button img {
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+}
+.canvas-tools kbd {
+  font-size: var(--font-size-1);
+  color: var(--muted);
 }
 .canvas-zoom {
   text-align: center;
@@ -53,23 +77,58 @@
   font-size: var(--font-size-1);
   min-width: var(--control-height);
 }
-@container (max-width: 800px) {
-  .editor-toolbar.canvas-tools {
-    grid-template-columns: repeat(2, max-content);
-    column-gap: var(--space-2);
-    gap: var(--space-1) var(--space-2);
-    padding: var(--space-1);
-    border-radius: var(--radius-3);
-    box-shadow: var(--shadow-2);
+.breadcrumbs .tool-hint {
+  font-size: var(--font-size-1);
+  color: var(--muted);
+  white-space: nowrap;
+}
+@container (max-width: 1190px) {
+  .canvas-tools kbd,
+  .canvas-tool-actions > button span {
+    display: none;
   }
-  .canvas-tool-modes {
-    grid-column: 1 / -1;
-    justify-content: center;
+  .canvas-tools > div {
+    gap: 0;
   }
 }
-@container (max-width: 340px) {
-  .canvas-tools kbd {
+@container (max-width: 970px) {
+  .canvas-tools .canvas-tool-modes span,
+  .canvas-tools .browse-parts span {
     display: none;
+  }
+  .canvas-tools .ui-button.rt-variant-ghost {
+    padding-inline: var(--space-2);
+  }
+}
+@container (max-width: 870px) {
+  .canvas-tools .quick-gate.ui-button,
+  .breadcrumbs .tool-hint {
+    display: none;
+  }
+  .editor-toolbar.canvas-tools {
+    padding-inline: var(--space-2);
+    gap: var(--space-1);
+  }
+  .canvas-tools > div + div {
+    padding-inline-start: var(--space-1);
+  }
+}
+@container (max-width: 685px) {
+  .canvas-tools .quick-pin span {
+    display: none;
+  }
+}
+@container (max-width: 600px) {
+  .editor-toolbar.canvas-tools {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .canvas-tools > div:last-child {
+    margin: 0;
+  }
+  .canvas-tools > div:nth-child(3) {
+    border: 0;
+    padding: 0;
   }
 }
 .simulation-menu-trigger > svg {
@@ -79,18 +138,9 @@
   color: var(--accent);
 }
 .runtime-transport {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-  z-index: 4;
   display: flex;
   align-items: center;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  padding: var(--space-1);
   gap: var(--space-1);
-  box-shadow: var(--shadow-2);
-  border-radius: var(--radius-3);
 }
 .runtime-transport output {
   padding: 0 8px;

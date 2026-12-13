@@ -19,6 +19,8 @@ export interface XmlNode {
 export interface CatalogTool {
   /** Palette preset only. Both roles place an ordinary Pin. */
   pinRole?: "input" | "output";
+  /** A direct toolbar choice places one part unless repetition was requested. */
+  quick?: boolean;
   name: string;
   label: string;
   /** The runtime's own name for the part, when the label translates it. */

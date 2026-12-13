@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { act, useRef, useState } from "react";
 import { createRoot } from "./themed-root";
 import { ComponentPalette } from "../../../apps/workbench/src/editor/ComponentPalette";
-import { catalogGroup } from "../../../apps/workbench/src/editor/palette";
+import {
+  catalogGroup,
+  quickParts,
+} from "../../../apps/workbench/src/editor/palette";
 import { usePlacement } from "../../../apps/workbench/src/editor/usePlacement";
 import type {
   CatalogTool,
@@ -40,6 +43,22 @@ export async function verifyPinPresets(doc: Document) {
     assert.equal(other.tools[0].pinRole, undefined);
   }
 
+  const custom = {
+    id: "8",
+    label: "Gates",
+    tools: [{ name: "AND Gate", label: "AND Gate", library: "8" }],
+  };
+  assert.deepEqual(
+    quickParts(documentLibraries, [custom, wiring]).map((t) => t.pinRole),
+    ["input", "output"],
+  );
+  assert.equal(
+    quickParts(
+      { ...documentLibraries, libraries: [{ id: "8", descriptor: "#Gates" }] },
+      [custom],
+    ).at(0)?.library,
+    "8",
+  );
   const element = document.createElement("div");
   document.body.append(element);
   const root = createRoot(element);

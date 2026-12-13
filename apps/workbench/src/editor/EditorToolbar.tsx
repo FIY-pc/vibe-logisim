@@ -2,6 +2,7 @@ import { Button, IconButton } from "../design/ui";
 import type { ReactNode } from "react";
 import {
   MousePointer2,
+  PlusCircle,
   Waypoints,
   Hand,
   MousePointerClick,
@@ -15,6 +16,8 @@ import {
 } from "lucide-react";
 import type { CatalogTool, Tool } from "../shared/types";
 import { bindingLabel } from "../shared/shortcuts";
+import { PinIcon } from "./ComponentPalette";
+import { paletteKey } from "./palette";
 import { tip } from "../shared/Tooltips";
 
 interface Props {
@@ -27,6 +30,9 @@ interface Props {
   hasSelection: boolean;
   zoom: number;
   showGrid: boolean;
+  parts: CatalogTool[];
+  onPart: (part: CatalogTool) => void;
+  onBrowse: () => void;
   onTool: (tool: Tool) => void;
   onCancelPlace: () => void;
   onHistory: (op: "undo" | "redo") => void;
@@ -63,6 +69,9 @@ export function EditorToolbar({
   hasSelection,
   zoom,
   showGrid,
+  parts,
+  onPart,
+  onBrowse,
   onTool,
   onCancelPlace,
   onHistory,
@@ -100,10 +109,47 @@ export function EditorToolbar({
             }}
           >
             <Icon size={16} aria-hidden="true" />
-            <span>{label}</span>
+            <span>{id === "poke" ? "交互" : label}</span>
             {shortcuts[id] && <kbd aria-hidden="true">{shortcuts[id]}</kbd>}
           </Button>
         ))}
+      </div>
+      <div className="canvas-parts" role="group" aria-label="常用元件">
+        {parts.map((part) => (
+          <Button
+            key={paletteKey(part)}
+            className={part.pinRole ? "quick-pin" : "quick-gate"}
+            variant="ghost"
+            color="gray"
+            aria-label={`放置${part.label}`}
+            aria-pressed={paletteKey(place) === paletteKey(part)}
+            {...tip(part.disabled || `放置${part.label}`)}
+            disabled={!!part.disabled}
+            onClick={() => onPart({ ...part, quick: true })}
+          >
+            {part.pinRole ? (
+              <PinIcon output={part.pinRole === "output"} />
+            ) : part.icon ? (
+              <img src={part.icon} alt="" />
+            ) : (
+              part.label
+            )}
+            {part.pinRole && (
+              <span>{part.pinRole === "input" ? "输入" : "输出"}</span>
+            )}
+          </Button>
+        ))}
+        <Button
+          variant="ghost"
+          color="gray"
+          className="browse-parts"
+          aria-label="添加元件"
+          {...tip("浏览与搜索元件", shortcuts.palette)}
+          onClick={onBrowse}
+        >
+          <PlusCircle aria-hidden />
+          <span>元件</span>
+        </Button>
       </div>
       <div className="canvas-tool-actions" role="group" aria-label="电路编辑">
         {actionButton(
@@ -154,11 +200,12 @@ export function EditorToolbar({
         <Button
           variant="ghost"
           color="gray"
+          aria-label="适合窗口"
           {...tip("适合窗口", shortcuts.fit)}
           onClick={onFit}
         >
           <Maximize size={16} aria-hidden="true" />
-          适合
+          <span>适合</span>
         </Button>
         <IconButton
           aria-label="网格"

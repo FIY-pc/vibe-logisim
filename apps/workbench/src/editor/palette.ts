@@ -49,3 +49,23 @@ export function catalogGroup(
     }),
   };
 }
+
+/** A shortcut must use the catalog's resolved library id, even in imported
+ * files with custom numbering or an identically named external factory. */
+export function quickParts(
+  doc: Pick<Document, "libraries">,
+  groups: CatalogGroup[],
+) {
+  const builtin = (name: string) =>
+    groups.find((group) => libraryDescriptor(doc, group.id) === "#" + name)
+      ?.tools ?? [];
+  const wiring = builtin("Wiring");
+  const gates = builtin("Gates");
+  return [
+    wiring.find((tool) => tool.pinRole === "input"),
+    wiring.find((tool) => tool.pinRole === "output"),
+    ...["NOT Gate", "AND Gate", "OR Gate", "XOR Gate"].map((name) =>
+      gates.find((tool) => tool.name === name),
+    ),
+  ].filter((tool): tool is CatalogTool => !!tool);
+}

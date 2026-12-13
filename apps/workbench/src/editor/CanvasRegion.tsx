@@ -40,7 +40,7 @@ export function CanvasRegion({ placement }: { placement: PlacementState }) {
       circuit={circuit}
       tool={tool}
       selection={selection}
-      setSelection={(s) => editing.inspect(view, s)}
+      setSelection={(s) => editing.select(view, s)}
       place={place}
       edit={(change) => editing.edit(view, change)}
       live={shown ? paint : null}
@@ -62,7 +62,13 @@ export function CanvasRegion({ placement }: { placement: PlacementState }) {
       placement={placement}
       onCancelPlace={() => setPlace(null)}
       onPlace={(revision, change) =>
-        editing.placeComponent(doc, circuit.name, revision, change)
+        editing.placeComponent(
+          doc,
+          circuit.name,
+          revision,
+          change,
+          !placement.repeat,
+        )
       }
       focusTarget={
         focusTarget?.documentId === doc.id &&

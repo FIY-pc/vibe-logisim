@@ -177,7 +177,7 @@ export async function verifyEditorRequestLifetimes() {
     await settle();
   };
   const fromMenu = async (text: string) => {
-    await openMenu("更多", container);
+    await openMenu(text === "查找元件…" ? "电路" : "文件", container);
     await clickMenuItem(text);
   };
   const selectObject = async (label: string) => {
@@ -289,8 +289,8 @@ export async function verifyEditorRequestLifetimes() {
     await settle();
     sourceGate = null;
     assert.equal(
-      document.querySelector('[role="dialog"][aria-label="编辑源文件"]')?.textContent ??
-        null,
+      document.querySelector('[role="dialog"][aria-label="编辑源文件"]')
+        ?.textContent ?? null,
       null,
     );
     assert.match(
@@ -302,7 +302,9 @@ export async function verifyEditorRequestLifetimes() {
       null,
     );
     await fromMenu("编辑源文件…");
-    const dialog = document.querySelector('[role="dialog"][aria-label="编辑源文件"]')!;
+    const dialog = document.querySelector(
+      '[role="dialog"][aria-label="编辑源文件"]',
+    )!;
     assert.ok(dialog);
     assert.match(dialog.querySelector("header")!.textContent!, /B.circ/);
     assert.equal(
@@ -324,8 +326,8 @@ export async function verifyEditorRequestLifetimes() {
     await settle();
     sourceGate = null;
     assert.equal(
-      document.querySelector('[role="dialog"][aria-label="编辑源文件"]')?.textContent ??
-        null,
+      document.querySelector('[role="dialog"][aria-label="编辑源文件"]')
+        ?.textContent ?? null,
       null,
     );
     assert.equal(

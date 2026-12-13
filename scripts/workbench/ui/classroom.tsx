@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { act, useLayoutEffect, StrictMode } from "react";
 import { createRoot } from "./themed-root";
-import { FileMenu } from "../../../apps/workbench/src/workspace/FileMenu";
+import { SettingsMenu } from "../../../apps/workbench/src/workspace/FileMenu";
 import { useFeedback } from "../../../apps/workbench/src/shell/Feedback";
 import { useWorkbench } from "../../../apps/workbench/src/app/provider";
 import { createClassroomServer } from "../../../packages/classroom/src/server.mts";
@@ -225,7 +225,7 @@ export async function verifyClassroomUI() {
       () => {},
       () => {},
     );
-    return <FileMenu feedback={feedback} />;
+    return <SettingsMenu feedback={feedback} />;
   }
   function Fixture() {
     const { stores } = useWorkbench();
@@ -252,7 +252,7 @@ export async function verifyClassroomUI() {
   };
   const click = async (label: string) => {
     if (label === "课堂管理") {
-      await openMenu("更多");
+      await openMenu("设置与帮助");
       await clickMenuItem("课堂管理…");
       return;
     }
@@ -322,7 +322,7 @@ export async function verifyClassroomUI() {
     await act(async () => activate(b));
   };
   const assertSharing = async () => {
-    await openMenu("更多");
+    await openMenu("设置与帮助");
     assert.match(menuItem("课堂管理…").textContent!, /自动同步/);
     await act(async () =>
       document.activeElement?.dispatchEvent(
@@ -402,7 +402,7 @@ export async function verifyClassroomUI() {
     await click("关闭课堂管理");
     // Radix hands focus back to the opener on a later tick of the unmount.
     await wait(
-      () => document.activeElement?.getAttribute("aria-label") === "更多",
+      () => document.activeElement?.getAttribute("aria-label") === "设置与帮助",
     );
     await assertSharing();
     await act(async () => {

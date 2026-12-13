@@ -39,7 +39,7 @@ export function Aside() {
         display: layout.showRight ? undefined : "none",
       }}
     >
-      <div className="panel-heading">
+      <div className="review-heading">
         <div className="panel-tabs" role="tablist" aria-label="工作栏">
           {tabs.map(([id, label], index) => (
             <button

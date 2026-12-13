@@ -22,7 +22,6 @@ import { MemoryRegion } from "./simulation/MemoryRegion";
 import { ObservationsRegion } from "./simulation/ObservationsRegion";
 import { SimulationAlerts } from "./simulation/SimulationAlerts";
 import { SimulationDock } from "./simulation/SimulationDock";
-import { SimulationTransportRegion } from "./simulation/SimulationTransportRegion";
 import { FeedbackDialogRegion } from "./shell/FeedbackDialogRegion";
 import { DocumentWorkspace } from "./workspace/DocumentWorkspace";
 import { FolderPrompt } from "./workspace/FolderPrompt";
@@ -121,13 +120,12 @@ function Shell() {
             {doc && circuit ? (
               <>
                 <SourceNotices />
-                <Breadcrumbs placement={placement} />
                 <div className="canvas-surface">
+                  <EditorToolbarRegion />
+                  <Breadcrumbs placement={placement} />
                   <div className="canvas-bottom">
                     <Toasts />
-                    <EditorToolbarRegion />
                   </div>
-                  <SimulationTransportRegion />
                   <CanvasRegion placement={placement} />
                 </div>
                 <SimulationAlerts />

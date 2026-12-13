@@ -46,7 +46,7 @@ export function usePlacement(
     loading: false,
     error: "",
   });
-  const [repeat, setRepeat] = useState(true);
+  const [repeat, setRepeat] = useState<boolean>();
   const [retryVersion, setRetryVersion] = useState(0);
   const template =
     result?.scope === scope && result.attributes === attributeKey
@@ -121,7 +121,7 @@ export function usePlacement(
       status.scope === scope && status.attributes === attributeKey
         ? status.error
         : "",
-    repeat,
+    repeat: repeat ?? !tool?.quick,
     setRepeat,
     change,
     rotate,

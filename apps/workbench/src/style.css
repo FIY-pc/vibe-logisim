@@ -12,7 +12,21 @@
   background: var(--surface);
   height: calc(var(--control-height) + var(--space-4));
   padding: 0 var(--space-3);
-  gap: var(--space-3);
+  gap: var(--space-2);
+}
+.main-menus {
+  display: flex;
+  align-items: center;
+  flex: none;
+  border-right: 1px solid var(--border);
+  padding-inline-end: var(--space-2);
+}
+.main-menus .ui-button.rt-variant-ghost {
+  padding-inline: var(--space-2);
+  gap: var(--space-1);
+}
+.main-menus button > svg {
+  color: var(--muted);
 }
 .brand {
   display: flex;
@@ -39,14 +53,31 @@
   font-size: var(--font-size-2);
   min-width: 0;
 }
-.file-title > button {
+.file-title > .file-name.ui-button {
+  flex: 0 1 auto;
+  display: block;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  display: block;
+  white-space: nowrap;
+  color: var(--text);
 }
-.file-title > button svg {
-  vertical-align: middle;
-  margin-right: 7px;
+.file-title .file-name span {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.file-title .file-mode {
+  flex: none;
+  font-size: var(--font-size-1);
+  white-space: nowrap;
+}
+.file-title .ui-icon-button {
+  flex: none;
+}
+.file-title .dirty-dot {
+  background: var(--amber-9);
 }
 .dirty-dot {
   display: inline-block;
@@ -61,18 +92,10 @@
   align-items: center;
   margin-left: auto;
   flex-shrink: 0;
-  gap: var(--space-2);
-} /* Every title bar control sits on one 32 px line whatever its text size. */
-.titlebar button {
+  gap: var(--space-1);
 }
 .app[data-workspace="empty"]
-  :is(
-    .workspace-rail,
-    .project-toggle,
-    .review-toggle,
-    .open-folder,
-    .brand > span
-  ) {
+  :is(.workspace-rail, .project-toggle, .review-toggle, .brand > span) {
   display: none;
 }
 @media (max-width: 850px) {
@@ -91,8 +114,18 @@
   .title-actions {
     gap: 3px;
   }
-  .open-folder {
-    padding-inline: 6px;
+  .main-menus button > svg,
+  .brand,
+  .file-title .file-mode {
+    display: none;
+  }
+  .titlebar .title-actions .ui-button {
+    padding-inline: var(--space-2);
+  }
+  .titlebar,
+  .file-title,
+  .title-actions {
+    gap: var(--space-1);
   }
 }
 .icon-button {
@@ -146,6 +179,8 @@
   min-height: var(--control-height);
 }
 .document-item > span:first-of-type {
+  white-space: nowrap;
+  min-width: 0;
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -252,15 +287,6 @@
   flex-direction: column;
   background: var(--surface);
 }
-.editor-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--border);
-  min-height: 44px;
-  flex-wrap: wrap;
-}
 .tool-group {
   display: flex;
   align-items: center;
@@ -314,19 +340,9 @@
 .breadcrumbs-spacer {
   flex: 1;
 }
-.circuit-actions {
-  display: flex;
-  flex-shrink: 0;
-  gap: var(--space-2);
-}
-.circuit-actions button {
-}
 .breadcrumbs {
   flex-wrap: wrap;
-  padding-block: 5px;
-  min-height: var(--section-height);
-  gap: var(--space-2);
-  padding: var(--space-1) var(--space-3);
+  background: var(--surface-subtle);
 }
 .breadcrumbs > .muted {
   font-size: var(--font-size-2);
@@ -375,7 +391,7 @@
   border-left: 1px solid var(--border);
   min-height: 0;
 }
-.panel-heading {
+.review-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -609,9 +625,6 @@
   .tool-group kbd {
     display: none;
   }
-  .editor-toolbar {
-    gap: 5px;
-  }
   .brand span {
     display: none;
   }
@@ -622,9 +635,6 @@
   }
   .right-panel {
     width: 250px;
-  }
-  .editor-toolbar {
-    padding: 5px;
   }
   .simulation-controls {
     margin-left: 0;
@@ -680,6 +690,7 @@
   overflow-x: hidden;
 }
 .palette button span {
+  white-space: nowrap;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -789,6 +800,7 @@
   color: var(--muted);
 }
 .circuit-row > button > span:first-child {
+  white-space: nowrap;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

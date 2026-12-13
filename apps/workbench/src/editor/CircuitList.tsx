@@ -1,8 +1,8 @@
 import { Button } from "../design/ui";
 import { House, Plus } from "lucide-react";
-import { Menu, MenuItem, MenuSeparator } from "../shared/Menu";
+import { CircuitActions } from "./CircuitActions";
 import type { Document } from "../shared/types";
-import { useEditor, useNotices, useView } from "../app/hooks";
+import { useEditor, useView } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 import { fullText } from "../shared/Tooltips";
 
@@ -12,10 +12,8 @@ export function CircuitList({ doc: d }: { doc: Document }) {
   const view = useView();
   const { circuit } = view;
   const circuitSearch = useEditor((state) => state.circuitSearch);
-  const onError = useNotices((state) => state.onError);
-  const { setRenameCircuit, setInterfaceTarget, setCircuitPrompt } =
-    stores.editor.getState();
-  const { editor: editing, navigation } = actions;
+  const { setCircuitPrompt } = stores.editor.getState();
+  const { navigation } = actions;
   return (
     <div className="circuit-list">
       {d.circuits
@@ -43,39 +41,7 @@ export function CircuitList({ doc: d }: { doc: Document }) {
                 </span>
               )}
             </Button>
-            {c.name === circuit?.name && (
-              <Menu label="电路操作">
-                <MenuItem onSelect={() => editing.openLogic(view)}>
-                  生成与核对组合逻辑…
-                </MenuItem>
-                <MenuItem onSelect={() => setRenameCircuit(true)}>
-                  重命名…
-                </MenuItem>
-                <MenuItem
-                  onSelect={() =>
-                    setInterfaceTarget({ doc: d, circuit: c.name })
-                  }
-                >
-                  封装与接口…
-                </MenuItem>
-                <MenuItem
-                  disabled={d.main === c.name}
-                  onSelect={() =>
-                    void editing.edit(view, { kind: "setMain" }).catch(onError)
-                  }
-                >
-                  设为主电路
-                </MenuItem>
-                <MenuSeparator />
-                <MenuItem
-                  danger
-                  disabled={d.circuits.length === 1}
-                  onSelect={() => navigation.requestDeleteCircuit(view)}
-                >
-                  删除电路…
-                </MenuItem>
-              </Menu>
-            )}
+            {c.name === circuit?.name && <CircuitActions compact />}
           </div>
         ))}
       <Button

@@ -110,7 +110,7 @@ export function DocumentWorkspace({ children }: { children: ReactNode }) {
       activationMode="manual"
       data-layout={split ? "split" : "single"}
     >
-      {(docs.length > 0 || readers.length > 0) && (
+      {(docs.length > 1 || readers.length > 0) && (
         <header className="document-header">
           <Tabs.List
             ref={tabList}
