@@ -17,8 +17,16 @@ This process runs a stdio adapter without opening another window or workspace.
 There is no HTTP endpoint or persistent client registration. A single-use
 invitation identifies a local pipe. It grants no access on its own. Each
 window accepts one client. Disconnect in the title bar to end access, then
-generate a fresh command to reconnect. A denied, expired or disconnected
-invitation ends the paired adapter process even when the client is idle.
+generate a fresh command to reconnect. A client can still show cached
+connection status after disconnection. Use the desktop as the authority.
+The adapter opens its local pipe before accepting MCP messages. A stale
+command exits even if the client never sends an initialization request.
+The window hides the command as soon as the pipe is in use, even if the
+client never sends a request. Cancel and generate a new command to start
+over. The window asks for consent on initialization, tool discovery or the
+first direct tool call. A denied, expired or disconnected invitation ends the
+adapter process even when the client is idle.
+
 The adapter serializes requests and accepts up to eight waiting calls.
 Cancelling a queued request discards it. Cancelling an active exchange
 closes the stream to prevent a later request from receiving its reply.

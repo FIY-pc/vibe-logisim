@@ -12,10 +12,10 @@ use rmcp::{
     tool, tool_handler, tool_router,
     transport::{IntoTransport, async_rw::AsyncRwTransport},
 };
-use std::{io, sync::Arc, time::Duration};
+use std::{io, time::Duration};
 use tokio::{
     io::AsyncReadExt,
-    sync::{Notify, OnceCell, mpsc, oneshot},
+    sync::{OnceCell, mpsc, oneshot},
     time::timeout,
 };
 use uuid::Uuid;
@@ -24,9 +24,13 @@ use vibe_workbench_host::external::{
 };
 
 struct Adapter {
-    invitation: Uuid,
+    opening: mpsc::Sender<Introduction>,
     pipe: OnceCell<mpsc::Sender<Job>>,
-    lost: Arc<Notify>,
+}
+
+struct Introduction {
+    client: String,
+    paired: oneshot::Sender<mpsc::Sender<Job>>,
 }
 
 struct Job {
@@ -65,20 +69,37 @@ async fn drive(mut pipe: Client, mut jobs: mpsc::Receiver<Job>) {
     }
 }
 
-async fn pair(invitation: Uuid, client: &str) -> io::Result<Client> {
-    let mut pipe = ipc::connect(invitation).await?;
-    ipc::send(
-        &mut pipe,
-        &Hello {
-            invitation,
-            client: client.chars().take(64).collect(),
-        },
-    )
-    .await?;
-    if !ipc::receive::<bool>(&mut pipe, 16).await? {
+// The pipe is already open when the SDK starts. Only the first handshake,
+// listing or direct call identifies the client to the window. Until then
+// watch for closure even if the client never writes a byte to stdin.
+async fn bridge(
+    invitation: Uuid,
+    mut pipe: Client,
+    mut opening: mpsc::Receiver<Introduction>,
+) -> io::Result<()> {
+    let closed = io::ErrorKind::BrokenPipe;
+    let request = tokio::select! {
+        biased;
+        _ = pipe.read_u8() => return Err(closed.into()),
+        client = opening.recv() => client.ok_or(closed)?,
+    };
+    drop(opening);
+    let hello = Hello {
+        invitation,
+        client: request.client,
+    };
+    let accepted: bool = timeout(Duration::from_secs(4), async {
+        ipc::send(&mut pipe, &hello).await?;
+        ipc::receive(&mut pipe, 16).await
+    })
+    .await??;
+    if !accepted {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    Ok(pipe)
+    let (sender, jobs) = mpsc::channel(8);
+    request.paired.send(sender).map_err(|_| closed)?;
+    drive(pipe, jobs).await;
+    Ok(())
 }
 
 #[tool_handler(
@@ -215,14 +236,17 @@ impl Adapter {
     async fn connect(&self, client: &str) -> io::Result<&mpsc::Sender<Job>> {
         self.pipe
             .get_or_try_init(|| async {
-                let pipe = timeout(Duration::from_secs(4), pair(self.invitation, client)).await??;
-                let (sender, jobs) = mpsc::channel(8);
-                let lost = self.lost.clone();
-                tokio::spawn(async move {
-                    drive(pipe, jobs).await;
-                    lost.notify_one();
-                });
-                Ok(sender)
+                let (paired, connection) = oneshot::channel();
+                self.opening
+                    .send(Introduction {
+                        client: client.chars().take(64).collect(),
+                        paired,
+                    })
+                    .await
+                    .map_err(|_| io::ErrorKind::BrokenPipe)?;
+                connection
+                    .await
+                    .map_err(|_| io::ErrorKind::BrokenPipe.into())
             })
             .await
     }
@@ -264,14 +288,16 @@ where
     T: IntoTransport<RoleServer, E, A>,
     E: std::error::Error + Send + Sync + 'static,
 {
-    let lost = Arc::new(Notify::new());
+    // A client can reconnect with cached metadata and send no initialize
+    // request at all. Reject a stale invitation before starting MCP.
+    let pipe = ipc::connect(invitation).await.map_err(|_| ())?;
+    let (opening, client) = mpsc::channel(1);
     let server = Adapter {
-        invitation,
+        opening,
         pipe: OnceCell::new(),
-        lost: lost.clone(),
     };
     tokio::select! {
-        _ = lost.notified() => Ok(()),
+        result = bridge(invitation, pipe, client) => result.map_err(|_| ()),
         result = async {
             let service = server.serve(transport).await.map_err(|_| ())?;
             service.waiting().await.map_err(|_| ())?;

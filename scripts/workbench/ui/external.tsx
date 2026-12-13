@@ -286,6 +286,16 @@ export async function verifyExternal() {
       document.querySelector("textarea")?.value,
       launchCommand(invitation, "Codex", false),
     );
+    await notify("pairing");
+    const panel = document.querySelector(".external-panel")!;
+    assert.equal(
+      node.querySelector(".external-trigger")?.textContent,
+      "正在连接",
+    );
+    assert(!panel.querySelector("textarea"));
+    assert(!panel.textContent?.includes("允许只读访问"));
+    assert(panel.textContent?.includes("本次命令已使用"));
+    assert(panel.textContent?.includes("取消连接"));
     await notify("pending");
     assert.equal(
       document.querySelector(".external-file strong")?.textContent,
@@ -489,7 +499,18 @@ export async function verifyExternal() {
     await offer(null);
     await click("可提建议");
     await click("断开连接");
+    assert(
+      document
+        .querySelector(".external-panel")
+        ?.textContent?.includes("旧命令已失效"),
+    );
+    assert.equal(document.querySelector("textarea"), null);
     await click("生成本次连接命令");
+    assert(
+      !document
+        .querySelector(".external-panel")
+        ?.textContent?.includes("旧命令已失效"),
+    );
     await notify("pending", 0);
     assert.equal(
       node.querySelector(".external-trigger")?.textContent,

@@ -18,14 +18,7 @@ async fn redirected_desktop_executable_speaks_stdio_until_the_window_disconnects
     timeout(Duration::from_secs(15), async {
         let invitation = Uuid::new_v4();
         let listener = ipc::Listener::bind(invitation).unwrap();
-        let mut process = Command::new(env!("CARGO_BIN_EXE_vibe-logisim-app"))
-            .arg("--mcp")
-            .arg(invitation.to_string())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
+        let mut process = idle_process(invitation);
         let mut input = process.stdin.take().unwrap();
         let mut output = BufReader::new(process.stdout.take().unwrap()).lines();
         let init = json!({
@@ -74,4 +67,45 @@ async fn redirected_desktop_executable_speaks_stdio_until_the_window_disconnects
     })
     .await
     .expect("adapter did not complete the round trip and exit");
+}
+
+fn idle_process(invitation: Uuid) -> tokio::process::Child {
+    Command::new(env!("CARGO_BIN_EXE_vibe-logisim-app"))
+        .arg("--mcp")
+        .arg(invitation.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_expired_invitation_fails_before_any_client_request() {
+    let invitation = Uuid::new_v4();
+    drop(ipc::Listener::bind(invitation).unwrap());
+    let mut process = idle_process(invitation);
+    // Some clients reuse cached server metadata on reconnect. They may
+    // not send initialize or any other message to the replacement process.
+    let _input = process.stdin.take().unwrap();
+    let result = timeout(Duration::from_secs(5), process.wait())
+        .await
+        .expect("a stale command left an idle subprocess running")
+        .unwrap();
+    assert!(!result.success());
+}
+
+#[tokio::test]
+async fn closing_the_window_before_handshake_also_ends_the_adapter() {
+    timeout(Duration::from_secs(5), async {
+        let invitation = Uuid::new_v4();
+        let listener = ipc::Listener::bind(invitation).unwrap();
+        let mut process = idle_process(invitation);
+        let _input = process.stdin.take().unwrap();
+        let window = listener.accept().await.unwrap();
+        drop(window);
+        assert!(!process.wait().await.unwrap().success());
+    })
+    .await
+    .expect("the adapter did not observe closure before the first request");
 }
