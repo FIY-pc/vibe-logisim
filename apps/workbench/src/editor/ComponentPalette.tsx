@@ -1,3 +1,4 @@
+import { isComposing } from "../shared/shortcuts";
 import {
   Children,
   useRef,
@@ -151,7 +152,7 @@ export function ComponentPalette({
           placeholder="搜索元件或型号"
           aria-label="搜索元件"
           onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing) return;
+            if (isComposing(e.nativeEvent)) return;
             if (e.key === "Escape") {
               e.preventDefault();
               if (search) onSearch("");
@@ -186,7 +187,11 @@ export function ComponentPalette({
         className="palette"
         ref={list}
         onKeyDown={(e) => {
-          if (!(e.target instanceof HTMLButtonElement)) return;
+          if (
+            isComposing(e.nativeEvent) ||
+            !(e.target instanceof HTMLButtonElement)
+          )
+            return;
           const rows = buttons();
           const at = rows.indexOf(e.target);
           if (at < 0) return;

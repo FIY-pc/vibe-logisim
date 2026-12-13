@@ -5,11 +5,8 @@ import type { TurnChange } from "./Turn";
 import { Children, isValidElement, useEffect, useRef, useState } from "react";
 import { Callout, Checkbox, Flex, Link, Popover } from "@radix-ui/themes";
 import { Command } from "cmdk";
-import {
-  CommandButton,
-  CommandSearch,
-  preventComposingDismiss,
-} from "../shared/command";
+import { CommandButton, CommandSearch } from "../shared/command";
+import { preventComposingDismiss } from "../shared/shortcuts";
 import Markdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowDown, Check, ChevronDown, Copy } from "lucide-react";

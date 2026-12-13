@@ -1,3 +1,4 @@
+import { isComposing } from "../shared/shortcuts";
 import { useRef } from "react";
 import { useTableCursor } from "./useTableCursor";
 import { tip } from "../shared/Tooltips";
@@ -189,9 +190,9 @@ export function LogicTable({
                               );
                             }}
                             onKeyDown={(event) => {
+                              if (isComposing(event.nativeEvent)) return;
                               if (
                                 !event.altKey &&
-                                !event.nativeEvent.isComposing &&
                                 !event.ctrlKey &&
                                 !event.metaKey &&
                                 /^[01xX]$/.test(event.key)

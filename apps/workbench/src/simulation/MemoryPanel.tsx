@@ -1,3 +1,4 @@
+import { isComposing } from "../shared/shortcuts";
 import { IconButton, Button, TextField } from "../design/ui";
 import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, RefreshCw, X } from "lucide-react";
@@ -372,7 +373,7 @@ function MemoryWord({
           setDraft(current);
         }}
         onKeyDown={(e) => {
-          if (disabled || e.nativeEvent.isComposing) return;
+          if (disabled || isComposing(e.nativeEvent)) return;
           if (e.key === "Escape") e.currentTarget.blur();
           if (e.key === "Enter") {
             e.preventDefault();

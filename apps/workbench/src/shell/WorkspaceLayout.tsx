@@ -1,3 +1,4 @@
+import { isComposing } from "../shared/shortcuts";
 import { X } from "lucide-react";
 import { IconButton } from "../design/ui";
 import { useRailTabs, resourceTitles } from "./useRailTabs";
@@ -151,8 +152,7 @@ export function WorkspacePanels({
               if (
                 event.key !== "Escape" ||
                 event.defaultPrevented ||
-                event.nativeEvent.isComposing ||
-                event.nativeEvent.keyCode === 229 ||
+                isComposing(event.nativeEvent) ||
                 !event.currentTarget.contains(event.target as Node)
               )
                 return;

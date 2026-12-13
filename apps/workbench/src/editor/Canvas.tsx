@@ -57,7 +57,7 @@ import type { PlacementState, PlacementTemplate } from "./usePlacement";
 import { PartPicker } from "./PartPicker";
 import { type PartDrag, overCanvas, usePartDrop } from "./usePartDrop";
 import { usePlacementQueue, type PlaceDrawing } from "./usePlacementQueue";
-import { eventBinding } from "../shared/shortcuts";
+import { eventBinding, isComposing } from "../shared/shortcuts";
 import { type PastePreview, useCanvasClipboard } from "./useCanvasClipboard";
 
 interface Props {
@@ -450,7 +450,7 @@ export function Canvas({
         e.ctrlKey ||
         e.metaKey ||
         e.altKey ||
-        e.isComposing ||
+        isComposing(e) ||
         !(e.target instanceof Element) ||
         e.target.closest(
           'input,textarea,select,button,summary,a,[role="tab"],[role="treeitem"],[role="button"],[contenteditable="true"],.document-reader',
@@ -968,6 +968,7 @@ export function Canvas({
         if (e.key === "Shift") clipboard.setLock(false);
       }}
       onKeyDown={(e) => {
+        if (isComposing(e.nativeEvent)) return;
         if (
           commands &&
           (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))

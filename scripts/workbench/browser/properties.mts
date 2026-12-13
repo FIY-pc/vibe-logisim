@@ -15,6 +15,8 @@ export async function verifyProperties(controls: EditorControls) {
   await key("Escape");
   await list.waitFor({ state: "hidden" });
   await width.and(page.locator(":focus")).waitFor();
+  await controls.composingKey("2", true);
+  assert.equal(await width.textContent(), "1");
   const changed = await commit(() => key("2"));
   assert.equal(changed.components[0].attributes.width, "2");
   assert.equal(

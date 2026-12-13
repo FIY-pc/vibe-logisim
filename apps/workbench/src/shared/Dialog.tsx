@@ -1,3 +1,4 @@
+import { isComposing, preventComposingDismiss } from "./shortcuts";
 import { IconButton } from "../design/ui";
 /* Focus handoff for project commands and dialogs during the Themes migration. */
 import {
@@ -53,6 +54,7 @@ export function useDialogFocus() {
     ref,
     container,
     "aria-modal": true as const,
+    onEscapeKeyDown: preventComposingDismiss,
     onOpenAutoFocus(event: Event) {
       opened.current = ref.current;
       // Editors may focus in a child layout effect before Radix opens its scope.
@@ -129,7 +131,8 @@ export function DialogFrame({
           if (!event.defaultPrevented) focus.onCloseAutoFocus(event);
         }}
         onEscapeKeyDown={(event) => {
-          onEscapeKeyDown?.(event);
+          focus.onEscapeKeyDown(event);
+          if (!event.defaultPrevented) onEscapeKeyDown?.(event);
           if (closeDisabled) event.preventDefault();
         }}
         onPointerDownOutside={(event) => {
@@ -137,7 +140,7 @@ export function DialogFrame({
           if (closeDisabled || !dismissOnOutside) event.preventDefault();
         }}
         onKeyDown={(event) => {
-          onKeyDown?.(event);
+          if (!isComposing(event.nativeEvent)) onKeyDown?.(event);
           event.stopPropagation();
         }}
       >

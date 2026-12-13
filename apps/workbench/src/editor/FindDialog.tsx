@@ -1,11 +1,7 @@
 import { Text } from "../design/ui";
 import { Command } from "cmdk";
 
-import {
-  CommandButton,
-  CommandSearch,
-  preventComposingDismiss,
-} from "../shared/command";
+import { CommandButton, CommandSearch } from "../shared/command";
 import type { Circuit, Document } from "../shared/types";
 import { DialogFrame, DialogBody } from "../shared/Dialog";
 const names: Record<string, string> = {
@@ -64,7 +60,6 @@ export function FindDialog({
       className="find-dialog"
       maxWidth="560px"
       align="start"
-      onEscapeKeyDown={preventComposingDismiss}
     >
       <DialogBody>
         <Command

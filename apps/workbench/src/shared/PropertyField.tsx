@@ -1,3 +1,4 @@
+import { isComposing } from "./shortcuts";
 import { useEffect, useId, useRef, useState } from "react";
 import { optionLabels, propertyLabels } from "../editor/componentLabels";
 import type { XmlNode } from "./types";
@@ -77,6 +78,7 @@ export function PropertyField({
             ? "Ctrl+Enter 提交 · Escape 取消"
             : "Enter 提交 · Escape 取消"),
     onKeyDown: (e: React.KeyboardEvent<HTMLElement>) => {
+      if (isComposing(e.nativeEvent)) return;
       if (multiline && e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         void submit();

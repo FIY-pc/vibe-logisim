@@ -1,3 +1,4 @@
+import { isComposing, preventComposingDismiss } from "./shortcuts";
 import { Select as Radix } from "@radix-ui/themes";
 import { keepKeys, usePortalContainer } from "./layer";
 
@@ -51,6 +52,10 @@ export function Select({
         variant={variant === "plain" ? "ghost" : "surface"}
         placeholder={placeholder}
         onKeyDown={(event) => {
+          if (isComposing(event.nativeEvent)) {
+            event.preventDefault();
+            return;
+          }
           // Radix uses printable keys for typeahead even with the list closed.
           // Keep modified shortcuts such as Undo available to the editor.
           if (
@@ -67,6 +72,7 @@ export function Select({
         position="popper"
         collisionPadding={8}
         style={{ maxWidth: "var(--radix-select-content-available-width)" }}
+        onEscapeKeyDown={preventComposingDismiss}
         onKeyDown={keepKeys}
       >
         {options.map((option) => (

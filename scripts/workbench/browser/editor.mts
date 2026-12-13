@@ -8,6 +8,25 @@ function editorControls(page: Page, read: () => Promise<DocumentView>) {
   const key = (name: string) => page.keyboard.press(name);
   const button = (name: string) =>
     page.getByRole("button", { name, exact: true });
+  // Chromium's composition API creates a live preedit. Dispatch the two
+  // keyboard event shapes sent by webviews while the IME owns the key.
+  async function composingKey(key: string, legacy = false) {
+    await page.evaluate(
+      ({ key, legacy }) => {
+        const event = new KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          key,
+          isComposing: !legacy,
+          keyCode: legacy ? 229 : 0,
+        });
+        if (!event.isComposing && event.keyCode !== 229)
+          throw new Error("Missing composition flag");
+        document.activeElement!.dispatchEvent(event);
+      },
+      { key, legacy },
+    );
+  }
   const revision = async () => (await read()).revision;
   const commit = async (
     action: () => Promise<void>,
@@ -35,7 +54,16 @@ function editorControls(page: Page, read: () => Promise<DocumentView>) {
       );
       return [p.x, p.y];
     }, location);
-  return { page, read, key, button, revision, commit, pointOnCanvas };
+  return {
+    page,
+    read,
+    key,
+    button,
+    revision,
+    commit,
+    pointOnCanvas,
+    composingKey,
+  };
 }
 
 export async function verifyEditor(
@@ -49,7 +77,22 @@ export async function verifyEditor(
   await button("放置输入引脚").waitFor();
   const original = await read();
   await key("a");
-  await page.keyboard.insertText("输出");
+  const search = page.getByLabel("搜索元件", { exact: true });
+  const ime = await page.context().newCDPSession(page);
+  await ime.send("Input.imeSetComposition", {
+    text: "输出",
+    selectionStart: 2,
+    selectionEnd: 2,
+  });
+  await controls.composingKey("Enter");
+  await controls.composingKey("ArrowDown", true);
+  assert(
+    await search.evaluate((el) => el === document.activeElement),
+    "IME must keep component search focused",
+  );
+  await ime.send("Input.insertText", { text: "输出" });
+  await ime.detach();
+  assert.equal(await search.inputValue(), "输出");
   await button("输出引脚").waitFor();
   await key("ArrowDown");
   assert(
@@ -82,6 +125,11 @@ export async function verifyEditor(
   const item = page.getByRole("menuitem", { name: "真值表与时序测试…" });
   await item.click();
   await page.getByRole("dialog", { name: "电路测试" }).waitFor();
+  await controls.composingKey("Escape");
+  assert(
+    await page.getByRole("dialog", { name: "电路测试" }).isVisible(),
+    "IME Escape must not close the dialog",
+  );
   await key("Escape");
   await page.locator(".simulation-menu-trigger:focus").waitFor();
   await key("Enter");
@@ -245,6 +293,10 @@ async function drawers(controls: EditorControls) {
   await key("Control+b");
   const label = rail.getByRole("textbox", { name: "标签", exact: true });
   await label.fill("draft");
+  await controls.composingKey("Escape");
+  await controls.composingKey("Escape", true);
+  assert.equal(await label.inputValue(), "draft");
+  assert(await label.evaluate((el) => el === document.activeElement));
   await page.setViewportSize({ width: 1300, height: 720 });
   await page.locator("#workspace-projects:not(.workspace-drawer)").waitFor();
   await key("2");
@@ -272,6 +324,8 @@ async function drawers(controls: EditorControls) {
   await key("a");
   const field = page.getByLabel("搜索元件", { exact: true });
   await field.fill("输出");
+  await controls.composingKey("Escape", true);
+  assert.equal(await field.inputValue(), "输出");
   await key("Escape");
   assert(await ownsFocus(rail));
   assert.equal(await field.inputValue(), "");

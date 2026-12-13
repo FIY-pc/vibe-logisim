@@ -1,3 +1,4 @@
+import { isComposing } from "../shared/shortcuts";
 import { useEffect, useRef } from "react";
 import { Button } from "../design/ui";
 import { House, Plus } from "lucide-react";
@@ -41,6 +42,7 @@ export function CircuitList({ doc: d }: { doc: Document }) {
       ref={list}
       onKeyDown={(e) => {
         if (
+          isComposing(e.nativeEvent) ||
           !(e.target instanceof HTMLButtonElement) ||
           !e.target.hasAttribute("data-circuit-name")
         )

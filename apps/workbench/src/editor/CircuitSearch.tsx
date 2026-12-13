@@ -1,3 +1,4 @@
+import { isComposing } from "../shared/shortcuts";
 import { Search, X } from "lucide-react";
 import { useEditor, useSettings } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
@@ -18,7 +19,7 @@ export function CircuitSearch() {
         value={filter}
         onChange={(e) => setCircuitSearch(e.target.value)}
         onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing) return;
+          if (isComposing(e.nativeEvent)) return;
           if (e.key === "Escape") {
             e.preventDefault();
             if (filter) setCircuitSearch("");

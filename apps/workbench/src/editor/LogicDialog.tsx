@@ -596,12 +596,7 @@ function LogicDialog({
       onClose={() => onClose(fields)}
       closeDisabled={applying}
       onKeyDown={(e) => {
-        if (
-          checked &&
-          e.altKey &&
-          e.key === "ArrowLeft" &&
-          !e.nativeEvent.isComposing
-        ) {
+        if (checked && e.altKey && e.key === "ArrowLeft") {
           e.preventDefault();
           if (!applying) editAgain();
           return;
@@ -613,7 +608,6 @@ function LogicDialog({
           (e.metaKey || e.ctrlKey) &&
           !e.altKey &&
           !(e.target instanceof HTMLInputElement) &&
-          !e.nativeEvent.isComposing &&
           ["z", "y"].includes(e.key.toLowerCase())
         ) {
           e.preventDefault();
@@ -621,11 +615,7 @@ function LogicDialog({
           else tableEdits.undo?.();
           return;
         }
-        if (
-          e.key === "Enter" &&
-          (e.ctrlKey || e.metaKey) &&
-          !e.nativeEvent.isComposing
-        ) {
+        if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
           e.preventDefault();
           if (!checked) void preview();
         }

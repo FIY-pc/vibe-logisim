@@ -36,7 +36,7 @@ export function useTableCursor(
   }, [problem]);
 
   function navigate(event: KeyboardEvent, r: number, c: number) {
-    if (event.altKey || event.nativeEvent.isComposing) return;
+    if (event.altKey) return;
     const ctrl = event.ctrlKey || event.metaKey;
     if (ctrl && event.key !== "Home" && event.key !== "End") return;
     switch (event.key) {
