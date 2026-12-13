@@ -2,10 +2,7 @@
 import type { RuntimeKind } from "./RuntimeKind.ts";
 
 /**
- * The run: one root circuit of one document revision.
+ * One run of a root circuit at a fixed document revision. `startedAt` is
+ * the start time in milliseconds since the Unix epoch.
  */
-export type RunInfo = { documentId: string, documentName: string, documentPath: string | null, revision: string, rootCircuit: string, runtime: RuntimeKind, 
-/**
- * Milliseconds since the Unix epoch.
- */
-startedAt: number, };
+export type RunInfo = { documentId: string, documentName: string, documentPath: string | null, revision: string, rootCircuit: string, runtime: RuntimeKind, startedAt: number, };

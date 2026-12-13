@@ -100,7 +100,8 @@ VIBE_WORKBENCH_RESOURCES="$PWD" VIBE_VERIFY_HOST="$PWD/target/release/vibe-workb
 - 宿主（`logisim-runtime` 的 `simulation/run.rs`、`paint.rs`）：run 把每帧叠进自己唯一的一份最新状态（元件端口值、画面、波形、存储器页），再把这一帧转成 `frame` 事件广播：导线和交点按颜色分组成坐标数组，变了的元件只发它的指令列表编号。run 的画面给每条指令、每个指令列表编一次号（全量帧从 0 起，之后接着编），事件只带上一个事件之后新编号的，所以同种元件长得一样只发一份列表，元件变回以前的样子（隧道随值变色、寄存器显示的值）只发一个编号。整幅带着所有还记得的编号；编号攒到开始编号时画面的三倍以上，run 把画面从头重编，这一帧作为全量帧发出。订阅（包括页面重载后的新订阅）先拿到由最新状态拼出的整幅（`run` + 全量 `frame`），之后按序拿 Java 的每一帧；落后太多的订阅从整幅重来。
 - 窗口（`simulation/actions.ts` 的 `onEvent`）：每个 `frame` 事件的 `paint` 按顺序叠进 `paint`（导线、交点按坐标的 Map，元件 id 到指令列表，接着编号的指令表和列表表），全量的从头来；同一个编号始终是同一个数组，`paint.ts` 编译过的列表不用重编；`live(state, view)`（run 的文档、修订、电路、实例路径和画布显示的一致）成立时，`CanvasRegion` 把它作为 `Frame.live` 交给 `paintFrame`。画面覆盖整个电路，平移缩放只重画，不发请求，边缘不会露出静态图。`pending`/`pressed` 的标记、操作输入的命中仍在 SVG 层和编辑器的包围盒上。
 - 运行画面是 Logisim 画布的样子，不是打印视图：带形状的门画出全部输入线，引脚、探针、寄存器、显示器画出值。（改之前的 PNG 帧用了 printView=true，`getShowState()` = `!printView && showState`，所以运行帧从来没画出过值：导线全黑、引脚没有数字。）
-- 留存观察（`observationCapture`）带上窗口画布当时的 PNG（`imageData`，就是用户看到的那层，不含 SVG 标记），宿主限 8 MB、校验后存在记录旁边；没带图的记录，`observationImage` 报「这条观察没有留存画面」。
+- 按 F6 留存时先等已发出的手动命令到达画面。窗口用 `observationPrepare {run, circuit, instancePath}` 取得一帧完整的绘图指令和一次性 `token`，宿主同时冻结该帧读数和波形。自动时钟照常运行。每个运行只留一帧待用，30 秒后、切换实例、结束运行或再次准备时失效。
+- 窗口用当时的视口和工程几何重新绘制这一帧，排除 SVG 标记、鼠标预览和未提交的拖动。隐藏画布继承编辑器的文字样式，白底合成后通过 `observationCapture {token, imageData, title}` 存为 PNG，宿主上限 8 MB。失效的标识不会改用最新帧。未传标识的旧调用仍读取最新数据，外部附图没有帧一致性保证。无图记录的 `observationImage` 报「这条观察没有留存画面」。
 
 数字（调试宿主 + Vite 开发构建，Chrome 1600×1000、dpr 1.5，课程工程 713 件的流水线页，Java 25）：
 

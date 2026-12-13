@@ -123,10 +123,24 @@ export function createSimulationActions(stores: Stores) {
   let inputKey = 0;
 
   let queue: Promise<unknown> = Promise.resolve();
+  let acknowledged = 0;
   /** Sends a request after the ones before it. A failure is shown and reads
    * as `null`. */
   const request = <T>(body: Request, silent = false): Promise<T | null> => {
-    const next = queue.then(() => command<T>(body));
+    const next = queue.then(async () => {
+      const run = state().run;
+      const reply = await command<T>(body);
+      if (
+        run &&
+        state().run === run &&
+        reply &&
+        typeof reply === "object" &&
+        "commandSequence" in reply &&
+        typeof reply.commandSequence === "number"
+      )
+        acknowledged = reply.commandSequence;
+      return reply;
+    });
     queue = next.catch(() => undefined);
     return next.then(
       (result) => {
@@ -492,35 +506,67 @@ export function createSimulationActions(stores: Stores) {
 
   const closeMemory = () => patch({ memory: null });
 
-  /** The picture the canvas shows, on white, as a PNG data URL. */
-  const shownPicture = (): string | undefined => {
-    const canvas = document.querySelector<HTMLCanvasElement>(
-      "canvas.canvas-picture",
-    );
-    if (!canvas?.width || !canvas.height) return undefined;
-    const copy = document.createElement("canvas");
-    copy.width = canvas.width;
-    copy.height = canvas.height;
-    const ctx = copy.getContext("2d");
-    if (!ctx) return undefined;
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, copy.width, copy.height);
-    ctx.drawImage(canvas, 0, 0);
-    return copy.toDataURL("image/png");
+  type Recorder = (picture: LivePaint) => string;
+  let recorder: Recorder | null = null;
+  const setRecorder = (draw: Recorder | null) => {
+    recorder = draw;
   };
 
-  /** Keeps the run's newest frame and the picture on the canvas as an
-   * observation, and offers it. */
-  const capture = async (view: View): Promise<ObservationRecord | null> => {
-    if (!live(state(), view)) return null;
-    try {
-      const record = await shell.getState().busy(() =>
-        command<ObservationRecord>({
-          op: "observationCapture",
-          title: "",
-          imageData: shownPicture(),
-        }),
+  /** F6 may follow an input or a tick before its first frame has arrived. */
+  const awaitInput = async (view: View, run: RunInfo) => {
+    await queue;
+    const through = acknowledged;
+    await new Promise<void>((resolve, reject) => {
+      const finish = (error?: string) => {
+        unsubscribe();
+        clearTimeout(timer);
+        if (error) reject(new Error(error));
+        else resolve();
+      };
+      const check = () => {
+        const current = live(state(), view);
+        if (current?.run !== run) finish("仿真实例已切换，请重新留存。");
+        else if (current.frame.commandSequence >= through) finish();
+      };
+      const unsubscribe = simulation.subscribe(check);
+      const timer = setTimeout(
+        () => finish("还没收到仿真画面，请重新留存。"),
+        10_000,
       );
+      check();
+    });
+  };
+
+  /** Freeze values, waveform and the drawing together without pausing the
+   * clock. Never attach a picture read from another frame or instance. */
+  const capture = async (view: View): Promise<ObservationRecord | null> => {
+    const current = live(state(), view);
+    if (!current || shell.getState().pending) return null;
+    const draw = recorder;
+    const { run, frame } = current;
+    try {
+      const record = await shell.getState().busy(async () => {
+        await awaitInput(view, run);
+        const snapshot = await command<{ token: string; paint: PaintEvent }>({
+          op: "observationPrepare",
+          run,
+          circuit: frame.circuit,
+          instancePath: frame.instancePath,
+        });
+        const now = currentView(stores);
+        if (
+          live(state(), now)?.run !== run ||
+          live(state(), view)?.run !== run
+        ) {
+          throw new Error("仿真实例已切换，请重新留存。");
+        }
+        return command<ObservationRecord>({
+          op: "observationCapture",
+          token: snapshot.token,
+          title: "",
+          imageData: draw?.(painted(null, snapshot.paint)),
+        });
+      });
       patch({ lastCapture: record });
       return record;
     } catch (error) {
@@ -563,6 +609,7 @@ export function createSimulationActions(stores: Stores) {
         run.startedAt === event.run.startedAt
       )
         return;
+      acknowledged = 0;
       adopting = mine ? null : event.run;
       patch({
         run: event.run,
@@ -695,6 +742,7 @@ export function createSimulationActions(stores: Stores) {
     readMemory,
     writeMemory,
     capture,
+    setRecorder,
     changeFrequency,
     openMemory,
     closeMemory,

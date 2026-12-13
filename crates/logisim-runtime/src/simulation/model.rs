@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 use ts_rs::TS;
 
-/// The run: one root circuit of one document revision.
+/// One run of a root circuit at a fixed document revision. `startedAt` is
+/// the start time in milliseconds since the Unix epoch.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RunInfo {
@@ -15,7 +16,6 @@ pub struct RunInfo {
     pub revision: String,
     pub root_circuit: String,
     pub runtime: RuntimeKind,
-    /// Milliseconds since the Unix epoch.
     #[ts(type = "number")]
     pub started_at: u64,
 }

@@ -47,6 +47,7 @@ export function CanvasRegion({ placement }: { placement: PlacementState }) {
       place={place}
       edit={(change) => editing.edit(view, change)}
       live={shown ? paint : null}
+      onRecorder={shown ? simulating.setRecorder : undefined}
       pending={shown ? pending.map((item) => item.componentId) : []}
       pressed={shown ? pressed : null}
       onPoke={(component, point) =>

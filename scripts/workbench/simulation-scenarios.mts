@@ -90,6 +90,19 @@ export async function verifySimulation(
     samples.some((sample) => sample.values[pin] === "0") &&
       samples.some((sample) => sample.values[pin] === "1"),
   );
+  const reserve = (circuit: string, instancePath: string[] = []) =>
+    command({ op: "observationPrepare", run, circuit, instancePath });
+  const keep = (token: string) =>
+    command({ op: "observationCapture", token, title: "Frozen" });
+  await assert.rejects(() => reserve("main", ["wrong"]));
+  await assert.rejects(() =>
+    command({
+      op: "observationPrepare",
+      run: { ...run, startedAt: run.startedAt - 1 },
+      circuit: "main",
+      instancePath: [],
+    }),
+  );
   const isolated = await command({
     op: "trace",
     id: doc.id,
@@ -128,6 +141,13 @@ export async function verifySimulation(
     (m) => (m.frame?.clock.ticks ?? 0) > 512,
     "512 ticks at 4096 Hz",
   );
+  const prepared = await reserve("main");
+  assert.equal(typeof prepared.paint.components[clock.id], "number");
+  const newerThan = client.mirror().frame!.clock.ticks;
+  await client.until(
+    (m) => m.frame!.clock.ticks > newerThan + 256,
+    "automatic clock advancing while a picture is drawn",
+  );
   await send({ kind: "pause" });
   const bounded = await capture("Bounded trace");
   assert.equal(
@@ -140,6 +160,11 @@ export async function verifySimulation(
     "Evicted steps must be visible, not silently treated as complete history",
   );
   assert.deepEqual(client.mirror().trace?.samples, bounded.trace!.samples);
+  const frozen = await keep(prepared.token);
+  assert(frozen.frame.clock.running);
+  assert(frozen.frame.clock.ticks < bounded.frame.clock.ticks);
+  assert.equal(frozen.trace.samples.at(-1).tick, frozen.frame.clock.ticks);
+  await assert.rejects(() => keep(prepared.token));
   const pausedAt = client.mirror().frame!.clock.ticks;
   for (let step = 1; step <= 5; step++) {
     const { frame } = await client.act({ kind: "tick" });
@@ -165,7 +190,9 @@ export async function verifySimulation(
   };
   await client.navigate([instances[1].id]);
   const secondOriginal = (await memory()).words[0];
+  const second = await reserve("bank", [instances[1].id]);
   await client.navigate([instances[0].id]);
+  await assert.rejects(() => keep(second.token));
   const original = (await memory()).words[0];
   const changed = original ^ 255;
   await client.act({
@@ -211,6 +238,7 @@ export async function verifySimulation(
     count: 16,
   };
   const stored = await command({ op: "memory", ...romPage });
+  const previousRevision = await reserve("main");
   doc = await command({
     op: "memoryWrite",
     id: doc.id,
@@ -239,6 +267,7 @@ export async function verifySimulation(
     "An edit ends the run of the old revision",
   );
   await assert.rejects(() => client.keep("after the run"));
+  await assert.rejects(() => keep(previousRevision.token));
   doc = await command({ op: "undo", id: doc.id, revision: doc.revision });
   assert.equal(
     doc.revision,

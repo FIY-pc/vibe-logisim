@@ -9,7 +9,7 @@ use super::{
         ClockState, ComponentState, EndReason, EndedInfo, Frame, FrameEvent, LiveComponent,
         MemoryPage, RunInfo, SimulationEvent, Timing, TraceDelta, TraceSample, TraceSignal,
     },
-    paint::Picture,
+    paint::{PaintEvent, Picture},
     protocol::{self, Line, RawFrame},
 };
 use crate::process::{StderrCapture, exit_failure};
@@ -164,6 +164,24 @@ struct Latest {
 }
 
 impl Latest {
+    fn record(&self) -> Option<(Frame, TraceDelta)> {
+        let frame = Frame {
+            command_sequence: self.command_sequence,
+            circuit: self.circuit.clone(),
+            instance_path: self.instance_path.clone(),
+            clock: self.clock.clone()?,
+            components: self
+                .components
+                .iter()
+                .map(|(id, live)| ComponentState::of(id, live))
+                .collect(),
+            memory: self.memory.clone(),
+            timing: self.timing,
+            at: self.at,
+        };
+        Some((frame, self.trace.whole()))
+    }
+
     /// Lays a frame over the state; returns the frame as subscribers get it.
     fn apply(&mut self, raw: RawFrame) -> FrameEvent {
         if raw.full {
@@ -223,7 +241,23 @@ impl Latest {
     }
 }
 
+/// At most one uncommitted observation per run. A new view invalidates
+/// a pending picture, even if the same instance is entered again later.
+struct Prepared {
+    token: String,
+    at: Instant,
+    frame: Frame,
+    trace: TraceDelta,
+}
+
+impl Prepared {
+    fn expired(&self) -> bool {
+        self.at.elapsed() >= Duration::from_secs(30)
+    }
+}
+
 struct State {
+    prepared: Option<Prepared>,
     waiting: VecDeque<Waiter>,
     last_ack_at: Instant,
     last_frame_at: Instant,
@@ -269,6 +303,7 @@ impl Run {
                 last_ack_at: now,
                 last_frame_at: now,
                 announced: false,
+                prepared: None,
                 latest: Latest::default(),
             }),
             commands,
@@ -390,6 +425,9 @@ impl Run {
                 return;
             }
             state.last_frame_at = Instant::now();
+            if raw.full || state.prepared.as_ref().is_some_and(Prepared::expired) {
+                state.prepared = None;
+            }
             let event = state.latest.apply(raw);
             if state.announced {
                 let _ = self
@@ -459,23 +497,40 @@ impl Run {
 
     /// The newest state in Logisim's long form and the waveform, for keeping.
     pub(crate) fn record(&self) -> Option<(Frame, TraceDelta)> {
-        let state = self.lock();
+        self.lock().latest.record()
+    }
+
+    /// Freeze the readings and the picture under the same lock. The renderer
+    /// can finish at its own pace while the live clock and event stream run.
+    pub(crate) fn prepare_picture(
+        &self,
+        circuit: &str,
+        path: &[String],
+        token: String,
+    ) -> Option<PaintEvent> {
+        let mut state = self.lock();
         let latest = &state.latest;
-        let frame = Frame {
-            command_sequence: latest.command_sequence,
-            circuit: latest.circuit.clone(),
-            instance_path: latest.instance_path.clone(),
-            clock: latest.clock.clone()?,
-            components: latest
-                .components
-                .iter()
-                .map(|(id, live)| ComponentState::of(id, live))
-                .collect(),
-            memory: latest.memory.clone(),
-            timing: latest.timing,
-            at: latest.at,
-        };
-        Some((frame, latest.trace.whole()))
+        if latest.circuit != circuit || latest.instance_path != path || self.ended.get().is_some() {
+            return None;
+        }
+        let (frame, trace) = latest.record()?;
+        let picture = latest.picture.event();
+        state.prepared = Some(Prepared {
+            token,
+            frame,
+            trace,
+            at: Instant::now(),
+        });
+        Some(picture)
+    }
+
+    pub(crate) fn take_picture(&self, token: &str) -> Option<(Frame, TraceDelta)> {
+        let mut state = self.lock();
+        if self.ended.get().is_some() || state.prepared.as_ref()?.token != token {
+            return None;
+        }
+        let kept = state.prepared.take()?;
+        (!kept.expired()).then_some((kept.frame, kept.trace))
     }
 
     /// Why the run counts as unresponsive, if it does.
@@ -768,6 +823,47 @@ pub(crate) mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn pictures_bind_one_snapshot_even_when_ticks_or_commands_repeat() {
+        let (run, mut fake, _) = spawn(Deadlines::default());
+        assert!(fake.line(&frame_line(true, 1)).await);
+        sequence(&run, 1).await;
+        assert!(run.prepare_picture("other", &[], "bad".into()).is_none());
+        assert!(
+            run.prepare_picture("main", &["c".into()], "bad".into())
+                .is_none()
+        );
+        let picture = run.prepare_picture("main", &[], "first".into()).unwrap();
+        assert!(picture.wires.contains_key("#00d200"));
+        // Same tick, a later input. The token still names the original values.
+        assert!(fake.line(&frame_line(false, 2)).await);
+        sequence(&run, 2).await;
+        assert!(run.take_picture("wrong").is_none());
+        let (kept, _) = run.take_picture("first").unwrap();
+        let (current, _) = run.record().unwrap();
+        assert_eq!(kept.clock.ticks, current.clock.ticks);
+        assert_ne!(kept.components, current.components);
+        assert_eq!(kept.command_sequence, 1);
+        assert!(run.take_picture("first").is_none());
+        // A later tick can arrive with the same command sequence.
+        run.prepare_picture("main", &[], "old".into()).unwrap();
+        run.prepare_picture("main", &[], "new".into()).unwrap();
+        assert!(run.take_picture("old").is_none());
+        let line = frame_line(false, 2).replace("ticks=\"7\"", "ticks=\"8\"");
+        assert!(fake.line(&line).await);
+        assert!(fake.line(&frame_line(false, 3)).await);
+        sequence(&run, 3).await;
+        assert_eq!(run.take_picture("new").unwrap().0.clock.ticks, 7);
+        run.prepare_picture("main", &[], "expired".into()).unwrap();
+        run.lock().prepared.as_mut().unwrap().at -= Duration::from_secs(31);
+        assert!(run.take_picture("expired").is_none());
+        run.prepare_picture("main", &[], "before-view".into())
+            .unwrap();
+        assert!(fake.line(&frame_line(true, 4)).await);
+        sequence(&run, 4).await;
+        assert!(run.take_picture("before-view").is_none());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -4,6 +4,7 @@
 use super::{
     error::{Code, SimError},
     model::{Command, EndReason, EndedInfo, Frame, RunInfo, SimulationEvent, TraceDelta},
+    paint::PaintEvent,
     protocol,
     run::{Deadlines, Ended, Events, Io, OnEnd, Process, Run, now_ms},
 };
@@ -466,6 +467,29 @@ impl SimulationRegistry {
     pub fn frame(&self) -> Option<(RunInfo, Frame, TraceDelta)> {
         let run = self.current()?;
         let (frame, trace) = run.record()?;
+        Some((run.info.clone(), frame, trace))
+    }
+
+    /// Prepares one image of the expected instance. A token belongs to the
+    /// run that created it. A different document, instance or run cannot
+    /// complete this capture, even if it has the same tick and command count.
+    pub fn prepare_picture(
+        &self,
+        expected: &RunInfo,
+        circuit: &str,
+        path: &[String],
+        token: String,
+    ) -> Option<PaintEvent> {
+        let run = self.current()?;
+        if &run.info != expected {
+            return None;
+        }
+        run.prepare_picture(circuit, path, token)
+    }
+
+    pub fn take_picture(&self, token: &str) -> Option<(RunInfo, Frame, TraceDelta)> {
+        let run = self.current()?;
+        let (frame, trace) = run.take_picture(token)?;
         Some((run.info.clone(), frame, trace))
     }
 

@@ -249,14 +249,24 @@ impl Host {
             B64.encode(bytes)
         )))
     }
-    /// Freezes the run's newest frame, the one on screen. Reads what the run
-    /// already delivered: no runtime round trip.
-    pub(crate) async fn capture(&self, title: String, image_data: Option<String>) -> Result<Value> {
+    /// A stale picture must never be paired with newer readings.
+    pub(crate) async fn capture(
+        &self,
+        title: String,
+        image_data: Option<String>,
+        token: Option<String>,
+    ) -> Result<Value> {
         let image = image_data.as_deref().map(png).transpose()?;
-        let (run, frame, trace) = self
-            .simulation
-            .frame()
-            .ok_or_else(|| HostError::from(SimError::new(Code::SessionEnded)))?;
+        let (run, frame, trace) = match token {
+            Some(token) => self
+                .simulation
+                .take_picture(&token)
+                .ok_or("仿真画面已过期，请重新留存。")?,
+            None => self
+                .simulation
+                .frame()
+                .ok_or_else(|| HostError::from(SimError::new(Code::SessionEnded)))?,
+        };
         let (_, view) = self.revision_view(&run.document_id, &run.revision).await?;
         let circuit = frame.circuit.clone();
         let signals = signals(&view, &circuit, &frame, Some(&trace));

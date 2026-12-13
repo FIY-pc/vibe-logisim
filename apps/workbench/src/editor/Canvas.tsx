@@ -40,6 +40,7 @@ import {
   type View,
 } from "./geometry";
 import { buildScene, program, type Frame, type Live } from "./paint";
+import { observationPicture } from "./observationPicture";
 import { symbolId, templateKey, useSymbols, type SymbolEntry } from "./symbols";
 import { useMovePreview } from "./useMovePreview";
 import { useConnections, type ConnectionSeeds } from "./useConnections";
@@ -58,6 +59,8 @@ interface Props {
   /** The run's picture of the shown instance, as the runtime drew it, when
    * the canvas shows the run rather than the definition. */
   live: Live | null;
+  /** Draw a frozen run using the current viewport and document geometry. */
+  onRecorder?: (draw: ((picture: Live) => string) | null) => void;
   /** Components of the run whose input the user changed, until a frame shows it. */
   pending: string[];
   /** The button held down in the run. */
@@ -129,6 +132,7 @@ export function Canvas({
   place,
   edit,
   live,
+  onRecorder,
   pending,
   pressed,
   onPoke,
@@ -455,6 +459,20 @@ export function Canvas({
     return list.length ? list : none;
   }, [previews, ghostAt, ghostProgram, symbols.version]);
   const paintable = shown.current;
+  useLayoutEffect(() => {
+    const parent = container.current;
+    if (!onRecorder || !paintable || !size.width || !size.height || !parent)
+      return;
+    onRecorder((picture) =>
+      observationPicture(
+        parent,
+        { view, ...size, scene, accelerateCanvas },
+        picture,
+      ),
+    );
+    return () => onRecorder(null);
+  }, [onRecorder, paintable, view, size, scene, accelerateCanvas]);
+
   const pictureFrame = useMemo<Frame>(() => {
     const moved = overlay?.move.length ? new Set(overlay.move) : null;
     return {

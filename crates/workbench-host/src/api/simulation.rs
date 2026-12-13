@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use vibe_circuit_document::Edit;
-use vibe_logisim_runtime::simulation::{Command, MemoryPage, MemoryStorage, RunDocument};
+use vibe_logisim_runtime::simulation::{Command, MemoryPage, MemoryStorage, RunDocument, RunInfo};
 
 /// The interactive run and the frames kept from it.
 ///
@@ -109,11 +109,19 @@ pub enum SimulationRequest {
     ObservationImage {
         record: String,
     },
-    /// Keeps the run's newest frame with its waveform, read from what the run
-    /// already delivered, never from the runtime. `imageData` is the picture
-    /// the window showed, a PNG data URL of at most 8 MB, kept beside the
-    /// record.
+    /// Freezes a frame for the window to draw. Returns a one-use token
+    /// and the whole picture from the same instant as the readings.
+    ObservationPrepare {
+        run: RunInfo,
+        circuit: String,
+        instance_path: Vec<String>,
+    },
+    /// Keeps the prepared readings or, without a token, the newest frame
+    /// already delivered. An optional PNG data URL is limited to 8 MB.
     ObservationCapture {
+        #[serde(default)]
+        #[ts(optional)]
+        token: Option<String>,
         #[serde(default)]
         title: String,
         #[serde(default)]
@@ -157,6 +165,7 @@ impl SimulationRequest {
         "observationList",
         "observationGet",
         "observationImage",
+        "observationPrepare",
         "observationCapture",
         "observationRename",
         "observationDelete",
@@ -171,7 +180,8 @@ impl SimulationRequest {
             Self::ObservationList { .. }
             | Self::ObservationGet { .. }
             | Self::ObservationImage { .. } => Meta::new(Read).agent(),
-            Self::ObservationCapture { .. }
+            Self::ObservationPrepare { .. }
+            | Self::ObservationCapture { .. }
             | Self::ObservationRename { .. }
             | Self::ObservationDelete { .. } => Meta::new(Read),
             Self::Memory { .. } => Meta::new(Read).stage(Stage::Library),
@@ -257,9 +267,23 @@ impl Host {
                 value(record)
             }
             SimulationRequest::ObservationImage { record } => self.observation_image(&record),
-            SimulationRequest::ObservationCapture { title, image_data } => {
-                self.capture(title, image_data).await
+            SimulationRequest::ObservationPrepare {
+                run,
+                circuit,
+                instance_path,
+            } => {
+                let token = uuid::Uuid::new_v4().to_string();
+                let paint = self
+                    .simulation
+                    .prepare_picture(&run, &circuit, &instance_path, token.clone())
+                    .ok_or("仿真实例已切换，请重新留存。")?;
+                Ok(json!({"token":token,"paint":paint}))
             }
+            SimulationRequest::ObservationCapture {
+                title,
+                image_data,
+                token,
+            } => self.capture(title, image_data, token).await,
             SimulationRequest::ObservationRename { record, title } => {
                 self.rename_observation(&record, &title)
             }
