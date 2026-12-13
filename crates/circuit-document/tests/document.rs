@@ -505,3 +505,90 @@ fn a_revision_reports_the_changed_circuits_and_their_new_ids() {
     .unwrap();
     assert!(before.changes(&d.snapshot()).is_none());
 }
+
+#[test]
+fn simultaneous_saves_of_one_original_leave_one_winner_and_the_other_drafts_intact() {
+    use std::{fs, sync::Barrier, thread};
+    use vibe_circuit_document::EMPTY_CIRCUIT;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("shared.circ");
+    let original = EMPTY_CIRCUIT.replace(
+        "</project>",
+        &format!("<!--{}--></project>", " ".repeat(256 * 1024)),
+    );
+    fs::write(&path, original).unwrap();
+    let start = Barrier::new(6);
+    let outcomes = thread::scope(|scope| {
+        let mut workers = Vec::new();
+        for i in 0..6 {
+            let mut doc = Document::open(&path).unwrap();
+            let y = 100 + 10 * i;
+            doc.edit(
+                &doc.revision(),
+                "main",
+                Edit::Wire {
+                    points: vec![Point { x: 10, y }, Point { x: 90, y }],
+                },
+            )
+            .unwrap();
+            let start = &start;
+            workers.push(scope.spawn(move || {
+                let draft = doc.revision();
+                start.wait();
+                let result = doc.save(&draft, None);
+                assert_eq!(doc.dirty(), result.is_err());
+                assert_eq!(doc.revision(), draft);
+                (result, draft)
+            }));
+        }
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    let winners: Vec<_> = outcomes.iter().filter(|(r, _)| r.is_ok()).collect();
+    assert_eq!(winners.len(), 1, "{outcomes:?}");
+    assert_eq!(Document::open(&path).unwrap().revision(), winners[0].1);
+    assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn file_identity_detects_same_size_replacement_with_preserved_time() {
+    use std::fs::{File, rename, write};
+    use vibe_circuit_document::FileStamp;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("lib.circ");
+    let copy = root.path().join("replacement.circ");
+    write(&path, "A").unwrap();
+    let original = File::open(&path).unwrap();
+    let stamp = FileStamp::of(&original).unwrap();
+    let modified = original.metadata().unwrap().modified().unwrap();
+    assert_eq!(stamp, FileStamp::at(&path).unwrap());
+    write(&copy, "A").unwrap();
+    File::options()
+        .write(true)
+        .open(&copy)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    rename(&copy, &path).unwrap();
+    let other = FileStamp::at(&path).unwrap();
+    assert_ne!(stamp.identity_key(), other.identity_key());
+    assert_ne!(stamp, other);
+}
+
+#[cfg(unix)]
+#[test]
+fn replacing_a_private_file_keeps_its_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("draft.circ");
+    let mut doc = Document::new("draft".into());
+    doc.save(&doc.revision(), Some(&path)).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    doc.save(&doc.revision(), None).unwrap();
+    assert_eq!(
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}

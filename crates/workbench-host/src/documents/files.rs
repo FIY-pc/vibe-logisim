@@ -1,6 +1,6 @@
 //! The open documents follow their files. Before every document and folder
 //! request the host looks at the file of each open document: a `stat`, and a
-//! read and digest only when its length or modification time moved. A
+//! read and digest only when its file stamp changed. A
 //! document without unsaved changes whose file changed is read again in place
 //! (the previous content stays in undo history) and the change is broadcast
 //! like any other; anything else (unsaved changes, a missing or unreadable
@@ -12,16 +12,15 @@ use serde::Serialize;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    time::SystemTime,
 };
-use vibe_circuit_document::{DocumentSummary, SourceStatus, Workspace, digest};
+use vibe_circuit_document::{DocumentSummary, FileStamp, SourceStatus, Workspace, digest};
 
 /// What the host last saw of an open document's file.
 #[derive(Clone)]
 pub(crate) struct Stamp {
     path: PathBuf,
-    /// The file's length and modification time when it was looked at.
-    seen: Option<(u64, SystemTime)>,
+    /// Identity and change times when the contents were last checked.
+    seen: Option<FileStamp>,
     /// The document's saved digest at that time.
     saved: Option<String>,
     /// The state last broadcast for the document.
@@ -45,9 +44,8 @@ pub struct WorkspaceChange {
     pub active: Option<String>,
 }
 
-fn seen(path: &Path) -> Option<(u64, SystemTime)> {
-    let metadata = std::fs::metadata(path).ok()?;
-    Some((metadata.len(), metadata.modified().ok()?))
+fn seen(path: &Path) -> Option<FileStamp> {
+    FileStamp::at(path).ok()
 }
 
 impl Host {
@@ -239,11 +237,19 @@ impl Host {
             let Some(revision) = saved.clone() else {
                 continue;
             };
+            // Another window can write after our save but before we
+            // finish recording history. Never stamp their file as ours.
+            let now = seen(path);
+            if now.is_none() || !matches!(document.source_status(), SourceStatus::Unchanged { .. })
+            {
+                self.stamps().remove(&document.id);
+                continue;
+            }
             self.record(
                 &document.id,
                 Stamp {
                     path: path.clone(),
-                    seen: seen(path),
+                    seen: now,
                     saved,
                     status: SourceStatus::Unchanged { revision },
                     problem: None,

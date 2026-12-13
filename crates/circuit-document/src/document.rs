@@ -1035,28 +1035,17 @@ impl Document {
                 .file_name()
                 .ok_or_else(|| Error::InvalidCommand("无效文件名".into()))?,
         );
-        if self.path.as_deref() == Some(target.as_path()) {
-            let current = std::fs::read(&target).map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    Error::ExternalChange
-                } else {
-                    e.into()
-                }
-            })?;
-            if self.saved_digest.as_deref() != Some(digest(&current).as_str()) {
-                return Err(Error::ExternalChange);
-            }
-        } else if target.exists() {
-            let current = std::fs::read(&target)?;
-            if target_revision != Some(digest(&current).as_str()) {
+        let in_place = self.path.as_deref() == Some(target.as_path());
+        let overwrite = if in_place {
+            Some(self.saved_digest.as_deref().ok_or(Error::ExternalChange)?)
+        } else {
+            if target_revision.is_none() && target.exists() {
                 return Err(Error::InvalidCommand(
                     "目标文件已存在或已经改变，请重新选择保存位置".into(),
                 ));
             }
-        }
-        if target_revision.is_some() && !target.exists() {
-            return Err(Error::ExternalChange);
-        }
+            target_revision
+        };
         // Saving into another directory rewrites relative library paths in
         // the draft and in every undo and redo step.
         let rebased = match self.path.as_ref().and_then(|p| p.parent()) {
@@ -1086,18 +1075,17 @@ impl Document {
             .as_ref()
             .map_or(self.bytes(), |(source, _, _)| source.bytes());
         // A new file gets a new file's permissions, not the temporary file's private 0600.
-        let mut builder = tempfile::Builder::new();
-        #[cfg(unix)]
-        builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
-        let mut temp = builder.tempfile_in(&parent)?;
+        let mut temp = match overwrite {
+            #[cfg(unix)]
+            None => tempfile::Builder::new()
+                .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666))
+                .tempfile_in(&parent)?,
+            _ => tempfile::NamedTempFile::new_in(&parent)?,
+        };
         temp.write_all(bytes)?;
         temp.as_file().sync_all()?;
-        if let Ok(meta) = std::fs::metadata(&target) {
-            temp.as_file().set_permissions(meta.permissions())?;
-        }
-        if self.path.as_deref() == Some(target.as_path()) || target_revision.is_some() {
-            temp.persist(&target)
-                .map_err(|e| Error::Io(e.to_string()))?;
+        if let Some(expected) = overwrite {
+            crate::file::replace(temp, &target, expected, in_place)?;
         } else {
             // A competing writer may create the target after the existence check.
             temp.persist_noclobber(&target)

@@ -37,41 +37,10 @@ pub(crate) struct References {
     file: PathBuf,
     journal: Journal,
 }
-#[cfg(unix)]
 fn file_key(file: &fs::File) -> Result<String> {
-    use std::os::unix::fs::MetadataExt;
-    let metadata = file.metadata().map_err(|e| e.to_string())?;
-    // Birth time also detects inode reuse after an out-of-app deletion.
-    Ok(format!(
-        "{}:{}:{:?}",
-        metadata.dev(),
-        metadata.ino(),
-        metadata.created().ok()
-    ))
-}
-#[cfg(windows)]
-fn file_key(file: &fs::File) -> Result<String> {
-    use std::os::windows::io::AsRawHandle;
-    use windows::Win32::{
-        Foundation::HANDLE,
-        Storage::FileSystem::{FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx},
-    };
-    let mut info = FILE_ID_INFO::default();
-    // The handle remains open throughout this query. Unsupported file systems fail
-    // explicitly; a same-name file must never be accepted as an identity fallback.
-    unsafe {
-        GetFileInformationByHandleEx(
-            HANDLE(file.as_raw_handle()),
-            FileIdInfo,
-            (&mut info as *mut FILE_ID_INFO).cast(),
-            std::mem::size_of::<FILE_ID_INFO>() as u32,
-        )
-    }
-    .map_err(|e| format!("无法确认文件身份：{e}"))?;
-    Ok(format!(
-        "{}:{:?}",
-        info.VolumeSerialNumber, info.FileId.Identifier
-    ))
+    vibe_circuit_document::FileStamp::of(file)
+        .map(|stamp| stamp.identity_key())
+        .map_err(|e| format!("无法确认文件身份：{e}").into())
 }
 fn under(path: &str, parent: &str) -> bool {
     path == parent || path.starts_with(&(parent.to_owned() + "/"))
