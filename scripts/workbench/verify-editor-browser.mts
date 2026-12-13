@@ -104,6 +104,9 @@ try {
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto(server.resolvedUrls.local[0]);
   const read = () => command({ op: "read", id: doc.id });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
+    origin: new URL(page.url()).origin,
+  });
   await verifyLogic(page, read);
   await page.reload();
   await verifyEditor(page, read);

@@ -70,10 +70,18 @@ export function useDialogFocus() {
     onCloseAutoFocus(event: Event) {
       const redirected = opened.current && openers.get(opened.current);
       const target = redirected?.isConnected ? redirected : opener.current;
-      if (target?.isConnected) {
-        event.preventDefault();
-        target.focus();
+      if (!target?.isConnected) return;
+      event.preventDefault();
+      // A command may replace this dialog with a sibling. Radix runs the
+      // old scope's close handler after focus has entered its replacement.
+      // Forward the original trigger instead of pulling focus out of it.
+      const next =
+        target.ownerDocument.activeElement?.closest<HTMLElement>(modalSelector);
+      if (next && next !== opened.current && !next.contains(target)) {
+        if (!openers.get(next)?.isConnected) returnFocusTo(next, target);
+        return;
       }
+      target.focus();
     },
   };
 }

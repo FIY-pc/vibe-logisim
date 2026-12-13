@@ -21,9 +21,6 @@ export async function verifyLogic(
     await page.evaluate((text) => navigator.clipboard.writeText(text), text);
     await key("Control+v");
   };
-  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
-    origin: new URL(page.url()).origin,
-  });
   const start = await read();
   await button("放置输入引脚").waitFor();
   await key("l");

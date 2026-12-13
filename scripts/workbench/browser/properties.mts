@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { EditorControls } from "./editor.mts";
+import type { EditorControls } from "./controls.mts";
 
 export async function verifyProperties(controls: EditorControls) {
   const { page, read, key, button, commit, pointOnCanvas } = controls;
@@ -124,6 +124,31 @@ async function rejectedValues({
   await value.fill("bad!");
   await key("Enter");
   await error.waitFor();
+  // Protect the other side of drag handling. A message can still be
+  // selected and copied without routing Ctrl+C to the selected component.
+  const bounds = await error.boundingBox();
+  assert(bounds);
+  const { mouse } = page;
+  await mouse.move(bounds.x + 1, bounds.y + 1);
+  await mouse.down();
+  await mouse.move(bounds.x + bounds.width - 1, bounds.y + bounds.height - 1, {
+    steps: 8,
+  });
+  await mouse.up();
+  const message = (await error.innerText()).trim();
+  assert(message);
+  assert.equal(
+    await page.evaluate(() => getSelection()?.toString().trim()),
+    message,
+  );
+  await key("Control+c");
+  assert.equal(
+    await page.evaluate(async () =>
+      (await navigator.clipboard.readText()).trim(),
+    ),
+    message,
+  );
+  await value.click();
   await key("Escape");
   assert.equal(await value.inputValue(), "0x0");
   await error.waitFor({ state: "hidden" });

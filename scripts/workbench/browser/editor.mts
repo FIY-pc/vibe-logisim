@@ -1,73 +1,8 @@
 import assert from "node:assert/strict";
-import type { Page } from "playwright";
+import type { Page, Request } from "playwright";
 import type { DocumentView } from "../../../apps/workbench/src/generated/DocumentView.ts";
+import { editorControls, type EditorControls } from "./controls.mts";
 import { verifyProperties } from "./properties.mts";
-
-export type EditorControls = ReturnType<typeof editorControls>;
-function editorControls(page: Page, read: () => Promise<DocumentView>) {
-  const key = (name: string) => page.keyboard.press(name);
-  const button = (name: string) =>
-    page.getByRole("button", { name, exact: true });
-  // Chromium's composition API creates a live preedit. Dispatch the two
-  // keyboard event shapes sent by webviews while the IME owns the key.
-  async function composingKey(key: string, legacy = false) {
-    await page.evaluate(
-      ({ key, legacy }) => {
-        const event = new KeyboardEvent("keydown", {
-          bubbles: true,
-          cancelable: true,
-          key,
-          isComposing: !legacy,
-          keyCode: legacy ? 229 : 0,
-        });
-        if (!event.isComposing && event.keyCode !== 229)
-          throw new Error("Missing composition flag");
-        document.activeElement!.dispatchEvent(event);
-      },
-      { key, legacy },
-    );
-  }
-  const revision = async () => (await read()).revision;
-  const commit = async (
-    action: () => Promise<void>,
-    op: "edit" | "undo" | "redo" = "edit",
-  ) => {
-    const before = await revision();
-    const changed = page.waitForResponse(
-      (res) =>
-        res.url().endsWith("/api/command") &&
-        res.request().postDataJSON().op === op,
-    );
-    await action();
-    const result = await changed;
-    assert(result.ok(), await result.text());
-    const historyButton = op === "undo" ? "重做" : "撤销";
-    await page
-      .locator(`.editor-toolbar [aria-label="${historyButton}"]:enabled`)
-      .waitFor();
-    const doc = await read();
-    assert.notEqual(doc.revision, before);
-    return doc.circuits[0];
-  };
-  const surface = page.locator(".canvas > svg");
-  const pointOnCanvas = async (location: { x: number; y: number }) =>
-    await surface.evaluate((svg, point) => {
-      const p = new DOMPoint(point.x, point.y).matrixTransform(
-        (svg as SVGGraphicsElement).getScreenCTM()!,
-      );
-      return [p.x, p.y];
-    }, location);
-  return {
-    page,
-    read,
-    key,
-    button,
-    revision,
-    commit,
-    pointOnCanvas,
-    composingKey,
-  };
-}
 
 export async function verifyEditor(
   page: Page,
@@ -156,6 +91,7 @@ export async function verifyEditor(
   await pointerGestures(controls);
   await drawers(controls);
   await verifyProperties(controls);
+  await compareAndReturn(controls);
 }
 
 async function pointerGestures(controls: EditorControls) {
@@ -164,11 +100,12 @@ async function pointerGestures(controls: EditorControls) {
   const surface = page.locator(".canvas > svg");
   const { key, button, revision, commit, pointOnCanvas } = controls;
   const edits: string[] = [];
-  page.on("request", (req) => {
+  const record = (req: Request) => {
     if (!req.url().endsWith("/api/command")) return;
     const body = req.postDataJSON();
     if (body.op === "edit") edits.push(body.edit.kind);
-  });
+  };
+  page.on("request", record);
   if ((await button("网格").getAttribute("aria-pressed")) === "false")
     await button("网格").click();
   await button("放置输入引脚").click();
@@ -262,7 +199,9 @@ async function pointerGestures(controls: EditorControls) {
   await mouse.move(x + 160, y + 80);
   const wired = await commit(() => key("Enter"));
   assert.equal(wired.wires.length, 2);
+  page.off("request", record);
   assert.deepEqual(edits, ["place", "move", "wire"]);
+  assert.equal(await page.evaluate(() => getSelection()?.toString()), "");
   console.log(
     "Pan preview, release outside and return, Escape, multi-segment wire OK",
   );
@@ -434,5 +373,33 @@ async function dragParts(controls: EditorControls) {
   await page.setViewportSize({ width: 1366, height: 768 });
   console.log(
     "Palette and toolbar presses cancel before and during drag. A valid drop places just one output",
+  );
+}
+
+async function compareAndReturn({
+  page,
+  key,
+  commit,
+  button,
+  revision,
+}: EditorControls) {
+  await button("放置输出引脚").click();
+  await commit(() => page.mouse.click(1100, 320));
+  await key("Escape");
+  const before = await revision();
+  const menu = button("仿真");
+  await menu.click();
+  await page.getByRole("menuitem", { name: "真值表与时序测试…" }).click();
+  await button("核对预期输出…").click();
+  await page.getByRole("dialog", { name: /核对预期输出/ }).waitFor();
+  await key("Escape");
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  await menu.and(page.locator(":focus")).waitFor();
+  await key("Enter");
+  await page.getByRole("menuitem", { name: "真值表与时序测试…" }).waitFor();
+  await key("Escape");
+  assert.equal(await revision(), before);
+  console.log(
+    "Leaving a replacement dialog returns the next key to the original menu",
   );
 }
