@@ -260,6 +260,7 @@ try {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(vite.resolvedUrls!.local[0]);
+  await page.getByRole("button", { name: "AI 助手", exact: true }).click();
   await page
     .locator('[data-segment="q-0-599"]')
     .waitFor()

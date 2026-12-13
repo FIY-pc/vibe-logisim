@@ -29,6 +29,14 @@
   margin: 0 0 16px;
   overflow-wrap: anywhere;
 }
+.chat-empty details {
+  font-size: var(--font-size-2);
+  margin-bottom: var(--space-3);
+  color: var(--muted);
+}
+.chat-empty summary {
+  cursor: pointer;
+}
 .chat-empty > small {
   display: block;
   margin-top: 16px;

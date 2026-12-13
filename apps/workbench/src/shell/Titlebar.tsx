@@ -1,19 +1,27 @@
-import { IconButton } from "../design/ui";
-import { PanelLeft, PanelRight } from "lucide-react";
+import { Button, IconButton } from "../design/ui";
+import { PanelLeft, MessagesSquare, History } from "lucide-react";
 import type { FeedbackController } from "./Feedback";
 import { UpdatePopover } from "./UpdatePopover";
 import { useWorkspaceLayout } from "./WorkspaceLayout";
 import { SimulationMenuRegion } from "../simulation/SimulationMenuRegion";
 import { FileMenu } from "../workspace/FileMenu";
 import { FileTitle } from "../workspace/FileTitle";
+import { bindingLabel } from "../shared/shortcuts";
 import { tip } from "../shared/Tooltips";
-import { useSettings } from "../app/hooks";
+import { useSettings, useShell, useView } from "../app/hooks";
 
 /** The window's title bar: panel toggles, the file title and the menus. */
 export function Titlebar({ feedback }: { feedback: FeedbackController }) {
   const { showExplorer, setShowExplorer, showRight, setShowRight } =
     useWorkspaceLayout();
   const shortcuts = useSettings((state) => state.labels);
+  const { doc } = useView();
+  const right = useShell((state) => state.right);
+  const setRight = useShell((state) => state.setRight);
+  const toggle = (tab: "chat" | "changes") => {
+    setRight(tab);
+    setShowRight(!showRight || right !== tab);
+  };
   return (
     <header className="titlebar">
       <IconButton
@@ -41,16 +49,34 @@ export function Titlebar({ feedback }: { feedback: FeedbackController }) {
         <UpdatePopover feedback={feedback} />
         <SimulationMenuRegion />
         <FileMenu feedback={feedback} />
-        <IconButton
-          className="icon-button review-toggle"
-          {...tip("展开 / 收起工作栏", shortcuts.review)}
-          aria-label="展开 / 收起工作栏"
+        {doc && (
+          <Button
+            variant={showRight && right === "changes" ? "soft" : "ghost"}
+            color="gray"
+            className="review-toggle"
+            aria-label="改动"
+            aria-controls="workspace-review"
+            data-tip="改动与恢复"
+            aria-expanded={showRight && right === "changes"}
+            onClick={() => toggle("changes")}
+          >
+            <History size={16} />
+            <span>改动</span>
+          </Button>
+        )}
+        <Button
+          variant={showRight && right === "chat" ? "soft" : "ghost"}
+          color="gray"
+          className="review-toggle"
+          {...tip("AI 助手 · 新建对话", bindingLabel("Mod+Shift+O"))}
+          aria-label="AI 助手"
           aria-controls="workspace-review"
-          aria-expanded={showRight}
-          onClick={() => setShowRight((shown) => !shown)}
+          aria-expanded={showRight && right === "chat"}
+          onClick={() => toggle("chat")}
         >
-          <PanelRight size={16} />
-        </IconButton>
+          <MessagesSquare size={16} />
+          <span>AI 助手</span>
+        </Button>
       </div>
     </header>
   );

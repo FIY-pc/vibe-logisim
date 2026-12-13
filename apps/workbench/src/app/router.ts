@@ -36,9 +36,7 @@ export function routeEvents(
     if (event.topic === "change") documents.getState().applyChange(event.data);
     // An open document's file changed, could not be loaded, or is gone.
     if (event.topic === "source")
-      documents
-        .getState()
-        .setSourceStatus(event.data.id, event.data.status);
+      documents.getState().setSourceStatus(event.data.id, event.data.status);
     // Documents were opened or closed outside this window's commands.
     if (event.topic === "workspace")
       void documents
@@ -51,17 +49,21 @@ export function routeEvents(
   });
 }
 
-/** Shows the conversation tab whenever no document is open. Returns the stop. */
-export function showChatWithoutDocument({ documents, shell }: Stores) {
+/** Closing the last circuit must never open chat on behalf of the user. */
+export function resetReview({ documents, shell, files }: Stores) {
   const activeId = () => {
     const { docs, active } = documents.getState();
     return docs.find((d) => d.id === active)?.id;
   };
   return reaction(
-    [documents],
-    () => [activeId()],
-    ([id]) => {
-      if (!id) shell.getState().setRight("chat");
+    [documents, files],
+    () => [activeId(), files.getState().folder?.id],
+    ([id, folder]) => {
+      if (id) return;
+      const { right, setRight, setSide, drawer, narrow } = shell.getState();
+      if ((!folder || right !== "chat") && (!narrow || drawer === "review"))
+        setSide("review", false);
+      setRight("chat");
     },
   );
 }

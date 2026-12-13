@@ -30,7 +30,7 @@ import type { JsonValue } from "../generated/serde_json/JsonValue";
 import { subscribeEvents } from "../shared/events";
 import { Menu, MenuItem } from "../shared/Menu";
 import type { Quotation } from "./references";
-import { eventBinding } from "../shared/shortcuts";
+import { useConversation } from "../app/hooks";
 import { command } from "../shared/transport";
 import type { Document } from "../shared/types";
 import { useChatReferences } from "./ChatReferences";
@@ -436,6 +436,7 @@ export function Chat({
   // Binds the current document whenever it or the folder changes. A running
   // turn keeps its folder's conversation: another folder binds after it ends.
   useEffect(() => {
+    if ((!visible && !busy) || (!folder && !doc)) return;
     const wanted = target.current;
     if (
       bound.current?.scope === wanted.scope &&
@@ -461,7 +462,7 @@ export function Chat({
       const next = await refresh().catch(() => null);
       if (!next?.busy) setRuntimeError(errorText(error));
     });
-  }, [doc?.id, doc?.path, folder?.id, busy, connection]);
+  }, [doc?.id, doc?.path, folder?.id, busy, connection, visible]);
   const reconnect = () =>
     runtime("reconnect")
       .then(() => {
@@ -469,7 +470,7 @@ export function Chat({
         bound.current = null;
         setConnection((value) => value + 1);
       })
-      .catch(onError);
+      .catch((error) => setRuntimeError(errorText(error)));
 
   const draftKey = scopeReady
     ? "vibe.draft:" + workspaceKey + ":" + (state?.conversationId || "")
@@ -622,26 +623,17 @@ export function Chat({
       await runtime("markUndone", { changeId: change.id }).catch(onError);
       await onFilesChanged();
     });
-  // The shortcut listener stays registered for the component's lifetime and
-  // reaches the current state through this ref. A listener added again after
-  // every render would be dropped from a key press whenever an earlier window
-  // listener (the workbench shortcuts reveal this panel on the same key)
-  // renders this component before it runs.
-  const startConversation = useRef(switchConversation);
-  startConversation.current = switchConversation;
+  const startRequest = useConversation((state) => state.startRequest);
   useEffect(() => {
-    const listener = (event: KeyboardEvent) => {
-      if (
-        eventBinding(event) !== "Mod+Shift+O" ||
-        document.querySelector('dialog[open],[aria-modal="true"]')
-      )
-        return;
-      event.preventDefault();
-      startConversation.current("new");
-    };
-    window.addEventListener("keydown", listener);
-    return () => window.removeEventListener("keydown", listener);
-  }, []);
+    if (!startRequest) return;
+    const requests = workbench.stores.conversation.getState();
+    if (requests.startRequest !== startRequest) return;
+    const matches =
+      startRequest.document === doc?.id && startRequest.folder === folder?.id;
+    if (matches && visible && !ready && !runtimeError && !busy) return;
+    requests.setStartRequest(null);
+    if (matches && visible && !runtimeError) switchConversation("new");
+  }, [startRequest, visible, ready, runtimeError, busy, doc?.id, folder?.id]);
 
   const modelScope = JSON.stringify([
     scope,
@@ -828,30 +820,31 @@ export function Chat({
             <Settings2 size={16} />
           </IconButton>
         </div>
-        {(runtimeError || state?.detail || state?.modelConfigurationError) && (
-          <div className="error-bar" role="alert">
-            {runtimeError ||
-              state?.modelConfigurationError?.message ||
-              state?.detail}
-            {!runtimeError && state?.modelConfigurationError ? (
-              <Button
-                variant="ghost"
-                color="gray"
-                onClick={() => setConfigure(true)}
-              >
-                {state.services.length ? "选择模型服务" : "添加模型服务"}
-              </Button>
-            ) : (
-              <Button
-                variant="ghost"
-                color="gray"
-                onClick={() => void reconnect()}
-              >
-                重新连接
-              </Button>
-            )}
-          </div>
-        )}
+        {(!runtimeError || turns.length > 0) &&
+          (runtimeError || state?.detail || state?.modelConfigurationError) && (
+            <div className="error-bar" role="alert">
+              {runtimeError ||
+                state?.modelConfigurationError?.message ||
+                state?.detail}
+              {!runtimeError && state?.modelConfigurationError ? (
+                <Button
+                  variant="ghost"
+                  color="gray"
+                  onClick={() => setConfigure(true)}
+                >
+                  {state.services.length ? "选择模型服务" : "添加模型服务"}
+                </Button>
+              ) : (
+                <Button
+                  variant="ghost"
+                  color="gray"
+                  onClick={() => void reconnect()}
+                >
+                  重新连接
+                </Button>
+              )}
+            </div>
+          )}
         {configure && (
           <ProviderSettings
             services={state?.services || []}
@@ -887,6 +880,7 @@ export function Chat({
                         ? "configure"
                         : "ready"
               }
+              error={runtimeError}
               documentName={doc?.name}
               standalone={!folder}
               onStart={onNewCircuit}

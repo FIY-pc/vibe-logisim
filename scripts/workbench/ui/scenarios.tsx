@@ -340,7 +340,17 @@ await act(async () => root.unmount());
 root = createRoot(document.getElementById("root")!);
 subscribers.clear();
 runtimeDoc = "A";
+const agentCalls = () => calls.filter((call) => call.op === "agent");
+const beforeManual = agentCalls().length;
 await render(<App />);
+assert.equal(
+  document
+    .querySelector('[aria-label="AI 助手"]')
+    ?.getAttribute("aria-expanded"),
+  "false",
+);
+await click(document.querySelector('.titlebar [aria-label="改动"]'));
+
 await click(
   [...document.querySelectorAll(".panel-tabs button")].find(
     (n) => n.textContent === "连接",
@@ -352,13 +362,46 @@ await act(async () =>
 assert.ok(document.querySelector(".file-title .dirty-dot"));
 assert.ok(document.querySelector('.editor-toolbar [aria-label="撤销"]'));
 assert.equal(document.querySelector('[aria-label="整理布局"]'), null);
-await click(
-  [...document.querySelectorAll(".panel-tabs button")].find(
-    (n) => n.textContent === "对话",
-  )!,
+assert.equal(
+  agentCalls().length,
+  beforeManual,
+  "Manual work and changes never bind chat",
+);
+assert.equal(document.querySelector('[aria-label="消息"]'), null);
+await act(async () =>
+  document.body.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      bubbles: true,
+      ctrlKey: true,
+      shiftKey: true,
+      key: "o",
+    }),
+  ),
+);
+await settle();
+const firstOpen = agentCalls().slice(beforeManual);
+assert.equal(firstOpen.filter((call) => call.method === "bind").length, 1);
+assert.equal(
+  firstOpen.filter(
+    (call) => call.method === "conversations" && call.args?.action === "new",
+  ).length,
+  1,
+);
+await input("working draft");
+await click(document.querySelector('[aria-label="收起工作栏"]'));
+await click(document.querySelector('[aria-label="AI 助手"]'));
+assert.equal(
+  document.querySelector<HTMLTextAreaElement>('[aria-label="消息"]')?.value,
+  "working draft",
+);
+assert.equal(
+  agentCalls()
+    .slice(beforeManual)
+    .filter((call) => call.method === "bind").length,
+  1,
 );
 console.log(
-  "PASS: App connection tab keeps agent document event subscription alive",
+  "PASS: manual mode keeps host events without agent startup, first shortcut starts one conversation and collapsing preserves drafts",
 );
 const saveTransport = (globalThis as any).__command;
 (globalThis as any).__command = async (request: any) =>

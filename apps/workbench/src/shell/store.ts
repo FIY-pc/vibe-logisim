@@ -105,7 +105,7 @@ export function createShellStore() {
     return {
       layout: savedLayout(),
       narrow: window.innerWidth <= 1000,
-      visible: { rail: true, review: true },
+      visible: { rail: true, review: false },
       drawer: null,
       right: "chat",
       resourceTab: "files",
