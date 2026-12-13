@@ -414,12 +414,15 @@ impl LibrarySnapshot {
                     metadata.file_attributes() & 0x400 != 0
                 };
                 if is_link {
-                    self.files.insert(
-                        entry.to_owned(),
-                        FileStamp::entry(entry).map_err(|e| e.to_string())?,
-                    );
+                    // Save As can introduce ../ before an unchanged
+                    // link. Resolve its parent, never the link itself.
+                    let parent = entry.parent().unwrap();
+                    let name = entry.file_name().ok_or("无效的组件库链接")?;
+                    let key = parent.canonicalize().map_err(|e| e.to_string())?.join(name);
+                    self.files
+                        .insert(key, FileStamp::entry(entry).map_err(|e| e.to_string())?);
                     if let Ok(target) = std::fs::read_link(entry) {
-                        pending.push(entry.parent().unwrap().join(target));
+                        pending.push(parent.join(target));
                     }
                     if pending.len() > 64 || visited.len() > 4096 {
                         return Err("外部组件库链接层数超过限制".into());
@@ -1219,6 +1222,33 @@ mod tests {
         assert!(!original.same_targets(&switched));
         let missing = scan(&root, ["a.circ", "missing.circ"]);
         assert!(!missing.same_targets(&missing));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn moving_a_running_file_keeps_unchanged_links_but_not_replacements() {
+        use std::{fs, os::unix::fs::symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let child = root.join("copies");
+        fs::create_dir(&child).unwrap();
+        let actual = root.join("actual.circ");
+        let link = root.join("parts.circ");
+        fs::write(&actual, CIRCUIT).unwrap();
+        symlink(&actual, &link).unwrap();
+        let scan = |base: &Path, path: &str| {
+            LibraryCache::default()
+                .dependencies(Some(base), vec![format!("file#{path}")])
+                .unwrap()
+        };
+        let original = scan(&root, "parts.circ");
+        let moved = scan(&child, "../parts.circ");
+        assert!(original.same_targets(&moved));
+        let replacement = root.join("new-link");
+        symlink(&actual, &replacement).unwrap();
+        fs::rename(&replacement, &link).unwrap();
+        let replaced = scan(&child, "../parts.circ");
+        assert!(!original.same_targets(&replaced));
     }
 
     #[test]

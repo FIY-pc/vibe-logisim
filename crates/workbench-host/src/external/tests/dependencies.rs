@@ -509,7 +509,7 @@ async fn save_as_retires_the_grant_but_keeps_the_same_running_source() {
 #[tokio::test]
 #[ignore = "starts JVMs"]
 async fn moving_a_running_file_only_follows_a_rebase_to_the_same_libraries() {
-    for fallback in [false, true] {
+    for (absolute, fallback) in [(false, false), (false, true), (true, false), (true, true)] {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         write_project(root);
@@ -517,13 +517,24 @@ async fn moving_a_running_file_only_follows_a_rebase_to_the_same_libraries() {
         let copies = root.join("copies");
         fs::create_dir(&copies).unwrap();
         let copy = copies.join("copy.circ");
+        // A missing absolute reference also falls back to the file next
+        // to each copy. In this case both roots have identical bytes.
+        let mut reference = if absolute {
+            root.to_path_buf()
+        } else {
+            std::path::PathBuf::new()
+        };
         if fallback {
-            let xml = fs::read_to_string(&original).unwrap();
-            fs::write(
-                &original,
-                xml.replace("file#parts.circ", "file#missing/parts.circ"),
-            )
-            .unwrap();
+            reference.push("missing");
+        }
+        reference.push("parts.circ");
+        let xml = fs::read_to_string(&original).unwrap();
+        fs::write(
+            &original,
+            xml.replace("file#parts.circ", &format!("file#{}", reference.display())),
+        )
+        .unwrap();
+        if fallback {
             for name in ["parts.circ", "nested.circ"] {
                 fs::copy(root.join(name), copies.join(name)).unwrap();
             }
@@ -551,7 +562,7 @@ async fn moving_a_running_file_only_follows_a_rebase_to_the_same_libraries() {
         .await
         .unwrap();
         let saved = view(&host, 1).await;
-        assert_ne!(saved.revision, v.revision);
+        assert_eq!(saved.revision == v.revision, absolute);
         assert_eq!(host.external_call(shared, inspect()).await, Err(CLOSED));
         assert_eq!(fs::read(&original).unwrap(), bytes);
         let fresh = connect(&host).await.id;

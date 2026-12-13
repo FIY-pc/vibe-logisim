@@ -572,10 +572,13 @@ impl SimulationRegistry {
             return run.end(EndReason::DocumentClosed, None, None);
         };
         if source.matches(doc) {
-            run.relocate(doc);
-            return false;
-        }
-        if !source.rebased_to(doc) {
+            if info.document_path == doc.path {
+                run.relocate(doc);
+                return false;
+            }
+            // Even an unchanged absolute descriptor can fall back to
+            // the basename beside the new file if its target is missing.
+        } else if !source.rebased_to(doc) {
             return run.end(EndReason::RevisionChanged, None, None);
         }
         let revision = doc.snapshot();
