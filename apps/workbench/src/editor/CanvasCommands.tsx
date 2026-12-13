@@ -1,0 +1,99 @@
+import { useSelection, useView, useSettings, useShell } from "../app/hooks";
+import { useWorkbench } from "../app/provider";
+import { MenuItem, MenuSeparator } from "../shared/Menu";
+import { selectedOutputs } from "./logicEntry";
+import { libraryDescriptor } from "./componentLabels";
+
+export function CanvasCommands() {
+  const { stores, actions } = useWorkbench();
+  const view = useView();
+  const { doc, circuit } = view;
+  const ids = useSelection();
+  const shortcuts = useSettings((s) => s.labels);
+  const busy = useShell((s) => !!s.pending);
+  if (!doc || !circuit) return null;
+  if (!ids.length)
+    return (
+      <>
+        <MenuItem
+          shortcut={shortcuts.palette}
+          onSelect={() => actions.editor.browseParts()}
+        >
+          添加元件…
+        </MenuItem>
+        <MenuItem
+          shortcut={shortcuts.find}
+          onSelect={() => stores.editor.getState().setFind("component")}
+        >
+          查找元件…
+        </MenuItem>
+        <MenuSeparator />
+        <MenuItem
+          shortcut={shortcuts.fit}
+          onSelect={() => stores.editor.getState().requestFit()}
+        >
+          适合窗口
+        </MenuItem>
+      </>
+    );
+  const part =
+    ids.length === 1
+      ? circuit.components.find((c) => c.id === ids[0])
+      : undefined;
+  const labels = selectedOutputs(doc, circuit, ids);
+  const names =
+    labels.length > 2 ? `${labels.length} 个输出` : labels.join("、");
+  return (
+    <>
+      {part &&
+        !part.library &&
+        doc.circuits.some((c) => c.name === part.name) && (
+          <MenuItem
+            onSelect={() =>
+              actions.navigation.enterCircuit(view, part.name, part.id)
+            }
+          >
+            进入 {part.name}
+          </MenuItem>
+        )}
+      {part &&
+        libraryDescriptor(doc, part.library) === "#Memory" &&
+        ["ROM", "RAM"].includes(part.name) && (
+          <MenuItem
+            onSelect={() => actions.simulation.openMemory(view, part.id)}
+          >
+            查看存储器…
+          </MenuItem>
+        )}
+      {labels.length > 0 && (
+        <MenuItem
+          shortcut={shortcuts.logic}
+          onSelect={() => actions.editor.openLogic(view)}
+        >
+          生成或核对 {names}…
+        </MenuItem>
+      )}
+      <MenuItem onSelect={() => stores.shell.getState().revealInspector()}>
+        查看属性
+      </MenuItem>
+      <MenuItem
+        onSelect={() => {
+          const shell = stores.shell.getState();
+          shell.setRight("connections");
+          shell.setSide("review", true);
+        }}
+      >
+        查看连接
+      </MenuItem>
+      <MenuSeparator />
+      <MenuItem
+        danger
+        disabled={busy}
+        shortcut="Delete"
+        onSelect={() => stores.editor.getState().requestDelete(ids)}
+      >
+        删除所选
+      </MenuItem>
+    </>
+  );
+}

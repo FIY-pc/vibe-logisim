@@ -17,6 +17,7 @@ import type {
   Tool,
 } from "../shared/types";
 import type { DocumentRevision } from "../shared/notices";
+import { ContextMenu } from "../shared/ContextMenu";
 import { CanvasPicture } from "./CanvasPicture";
 import { Connections } from "./Connections";
 import { SelectionConnections } from "./SelectionConnections";
@@ -45,6 +46,7 @@ import type { PlacementState, PlacementTemplate } from "./usePlacement";
 import { usePlacementQueue, type PlaceDrawing } from "./usePlacementQueue";
 
 interface Props {
+  commands?: ReactNode;
   doc: Document;
   circuit: Circuit;
   tool: Tool;
@@ -112,6 +114,7 @@ const route = (a: Point, b: Point): Point[] =>
   );
 
 export function Canvas({
+  commands,
   doc,
   circuit,
   tool,
@@ -767,7 +770,7 @@ export function Canvas({
   const onScreen = (p: Point) =>
     p.x >= view.x && p.x <= right && p.y >= view.y && p.y <= bottom;
   const displaced = overlay?.move.length ? new Set(overlay.move) : null;
-  return (
+  const surface = (
     <div
       ref={container}
       className={
@@ -779,10 +782,19 @@ export function Canvas({
       aria-label="电路画布"
       aria-description="选择时拖动端口或线头接线，拖动元件主体移动。按住 Shift 拖动可断开原连接。"
       onContextMenu={(e) => {
-        e.preventDefault();
-        wireGesture.current = null;
-        setWire([]);
-        if (place) onCancelPlace();
+        if (!commands || place || wire.length || wireGesture.current || drag) {
+          e.preventDefault();
+          wireGesture.current = null;
+          setWire([]);
+          if (place) onCancelPlace();
+          return;
+        }
+        e.currentTarget.focus({ preventScroll: true });
+        if (e.button === 2) {
+          const id = hit(point(e));
+          if (!id || !selection.includes(id))
+            selectObjects(id ? (wireGroups.get(id) ?? [id]) : []);
+        }
       }}
       onWheel={(e) => {
         const factor = Math.exp(-e.deltaY * 0.002);
@@ -797,6 +809,29 @@ export function Canvas({
         });
       }}
       onKeyDown={(e) => {
+        if (
+          commands &&
+          (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))
+        ) {
+          e.preventDefault();
+          const box = e.currentTarget.getBoundingClientRect();
+          const item = scene.bounds.get(selection[0]);
+          const x = item
+            ? (item.x + item.width / 2 - view.x) * view.scale
+            : box.width / 2;
+          const y = item
+            ? (item.y + item.height / 2 - view.y) * view.scale
+            : box.height / 2;
+          e.currentTarget.dispatchEvent(
+            new MouseEvent("contextmenu", {
+              bubbles: true,
+              cancelable: true,
+              clientX: box.left + Math.min(box.width, Math.max(0, x)),
+              clientY: box.top + Math.min(box.height, Math.max(0, y)),
+            }),
+          );
+          return;
+        }
         if (e.key === "Escape") {
           setWire([]);
           wireGesture.current = null;
@@ -1224,5 +1259,10 @@ export function Canvas({
         )}
       </svg>
     </div>
+  );
+  return commands ? (
+    <ContextMenu content={commands}>{surface}</ContextMenu>
+  ) : (
+    surface
   );
 }

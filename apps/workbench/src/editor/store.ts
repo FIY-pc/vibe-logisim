@@ -40,6 +40,10 @@ export interface FocusTarget {
 export type FindMode = "component" | "circuit";
 
 export interface LogicTarget {
+  /** Explicit menu request. Shortcuts and the canvas infer it from the pins. */
+  intent?: "generate" | "compare";
+  opening?: symbol;
+  outputs?: string[];
   id: string;
   revision: string;
   circuit: string;

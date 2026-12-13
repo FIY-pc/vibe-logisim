@@ -11,6 +11,11 @@ import type { LogicDraft } from "../generated/LogicDraft";
 import type { LogicPreview } from "../generated/LogicPreview";
 import type { LogicRead } from "../generated/LogicRead";
 import { standardGates } from "../shared/settings";
+import {
+  initialRequirement,
+  canGenerate,
+  type SavedRequirement,
+} from "./logicEntry";
 import { LogicSpecification } from "./LogicSpecification";
 import { DialogBody, DialogFrame } from "../shared/Dialog";
 import { command, desktop } from "../shared/transport";
@@ -37,33 +42,47 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function LogicDialogRegion() {
   const target = useEditor((s) => s.logicTarget);
-  const gates = useSettings((s) => s.gates);
   const { stores } = useWorkbench();
-  const [last, setLast] = useState<{
-    target: LogicTarget;
-    fields: LogicFields;
-    appliedRevision?: string;
-  }>();
+  // A requirement may survive a repair, never a close and reopen. Preview
+  // ids and host receipts do not leave the dialog.
+  const recent = useRef<SavedRequirement[]>([]);
+  useEffect(
+    () =>
+      stores.documents.subscribe((state, previous) => {
+        if (state.docs !== previous.docs)
+          recent.current = recent.current.filter(
+            ({ target }) => target.opening === state.opening(target.id),
+          );
+      }),
+    [stores],
+  );
   if (!target) return null;
-  // Keep the requirement, never the result or token. A finished sheet
-  // can be checked immediately. Undo reopens the original editable draft.
-  let initial: LogicFields = { ...emptyLogic, ...gates };
-  if (
-    last?.target.id === target.id &&
-    last.target.circuit === target.circuit &&
-    last.target.path === target.path
-  ) {
-    if (last.appliedRevision === target.revision)
-      initial = { ...last.fields, compare: true };
-    else if (last.target.revision === target.revision || last.fields.compare)
-      initial = last.fields;
-  }
+  const remember = (fields: LogicFields, appliedRevision?: string) => {
+    if (
+      (!fields.text.trim() && !hasTableDraft(fields)) ||
+      (target.opening &&
+        target.opening !== stores.documents.getState().opening(target.id))
+    )
+      return;
+    recent.current = [
+      { target, fields, appliedRevision },
+      ...recent.current.filter((item) => item.fields !== fields),
+    ].slice(0, 24);
+  };
   return (
     <LogicDialog
+      key={target.intent ?? "auto"}
       target={target}
-      initial={initial}
+      recent={recent.current}
+      onSwitch={(fields, compare) => {
+        remember(fields);
+        stores.editor.getState().setLogicTarget({
+          ...target,
+          intent: compare ? "compare" : "generate",
+        });
+      }}
       onClose={(fields, appliedRevision) => {
-        setLast({ target, fields, appliedRevision });
+        remember(fields, appliedRevision);
         stores.editor.getState().setLogicTarget(null);
       }}
     />
@@ -72,14 +91,17 @@ export function LogicDialogRegion() {
 
 function LogicDialog({
   target,
-  initial,
+  recent,
+  onSwitch,
   onClose,
 }: {
   target: LogicTarget;
-  initial: LogicFields;
+  recent: SavedRequirement[];
+  onSwitch: (fields: LogicFields, compare: boolean) => void;
   onClose: (fields: LogicFields, appliedRevision?: string) => void;
 }) {
   const { stores, actions } = useWorkbench();
+  const gates = useSettings((s) => s.gates);
   const view = useView();
   const { doc, circuit } = view;
   const replayHint = useSimulation((state) => {
@@ -97,13 +119,19 @@ function LogicDialog({
   const base = { id, revision, circuit: target.circuit };
   const active =
     doc?.id === id &&
+    (!target.opening ||
+      stores.documents.getState().opening(id) === target.opening) &&
     doc.revision === revision &&
     circuit?.name === target.circuit &&
     path === doc.path;
   const [sheet, setSheet] = useState<LogicRead>();
   const [picture, setPicture] = useState("");
   const [pictureFailed, setPictureFailed] = useState(false);
-  const [fields, setFields] = useState(initial);
+  const [fields, setFields] = useState<LogicFields>({
+    ...emptyLogic,
+    ...gates,
+    compare: target.intent === "compare",
+  });
   const [review, setReview] = useState<Review>();
   const [comparison, setComparison] = useState<{
     inputs: string[];
@@ -121,16 +149,20 @@ function LogicDialog({
   const hasTable = hasTableDraft(fields);
   const tableEdits = useTableHistory(fields, change);
   const blocked = table && !!pasteError;
-  const generatingAvailable =
-    !sheet?.feedback && (sheet?.blank || !!sheet?.outputs.length);
-  const comparing =
-    !!sheet?.comparable.length &&
-    (!generatingAvailable || fields.compare === true);
-  const open = generatingAvailable || comparing;
+  const generatingAvailable = sheet && canGenerate(sheet);
+  const comparing = !!fields.compare;
+  const open = comparing ? !!sheet?.comparable.length : !!generatingAvailable;
   const inputNames = useRef<HTMLInputElement>(null);
   const editButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (sheet) (input.current ?? inputNames.current)?.focus();
+    if (!sheet) return;
+    (input.current ?? inputNames.current)?.focus();
+    const field = input.current;
+    if (field) {
+      const line = field.value.match(/^[^=\n]+=[ \t]*$/m);
+      const at = line ? (line.index ?? 0) + line[0].length : field.value.length;
+      field.setSelectionRange(at, at);
+    }
   }, [sheet]);
   useEffect(() => {
     if (!checked) return;
@@ -149,6 +181,7 @@ function LogicDialog({
     void command<LogicRead>({ op: "logicRead", ...request })
       .then((info) => {
         if (disposed) return;
+        setFields(initialRequirement(target, info, gates, recent));
         setSheet(info);
         if (!info.blank)
           void command<{ image: string }>({ op: "render", ...request })
@@ -269,9 +302,7 @@ function LogicDialog({
             );
         }
       }
-      const complete =
-        sheet?.blank || sheet?.outputs.length === review.draft.outputs.length;
-      onClose(fields, complete ? result.revision : undefined);
+      onClose(fields, result.revision);
     } catch (e) {
       setError(message(e));
       setPending(undefined);
@@ -409,6 +440,46 @@ function LogicDialog({
         </DialogBody>
       </DialogFrame>
     );
+  if (sheet && !open) {
+    const other = comparing ? generatingAvailable : !!sheet.comparable.length;
+    return (
+      <DialogFrame
+        className="logic-dialog"
+        title={comparing ? "没有可核对的输出" : "暂时无法生成"}
+        maxWidth="480px"
+        onClose={() => onClose(fields)}
+        footer={
+          <>
+            <Button
+              variant={other ? "soft" : "solid"}
+              color={other ? "gray" : undefined}
+              onClick={() => onClose(fields)}
+            >
+              返回电路
+            </Button>
+            {other && (
+              <Button
+                disabled={!active}
+                onClick={() => onSwitch(fields, !comparing)}
+              >
+                {comparing ? "生成组合逻辑…" : "核对已有逻辑…"}
+              </Button>
+            )}
+          </>
+        }
+      >
+        <DialogBody>
+          <div className="logic-read-error" role="status">
+            {comparing
+              ? "请先在画布上放置输出引脚并给它命名，再填写期望结果。"
+              : sheet.feedback
+                ? "可能存在反馈回路。请检查连线。独立核对时，每组输入都会重新开始仿真。"
+                : "没有空输出。已有接线会保留，请先放置并命名一个未接线的输出引脚。"}
+          </div>
+        </DialogBody>
+      </DialogFrame>
+    );
+  }
   return (
     <DialogFrame
       className="logic-dialog"
@@ -535,6 +606,7 @@ function LogicDialog({
               comparing={comparing}
               generatingAvailable={!!generatingAvailable}
               change={change}
+              onSwitch={() => onSwitch(fields, !comparing)}
               onError={setError}
             />
             <section ref={panel} className="logic-panel" aria-label="电路预览">

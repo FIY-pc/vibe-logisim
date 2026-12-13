@@ -24,6 +24,7 @@ export function LogicSpecification({
   comparing,
   generatingAvailable,
   change,
+  onSwitch,
   onError,
 }: {
   sheet: LogicRead;
@@ -35,6 +36,7 @@ export function LogicSpecification({
   comparing: boolean;
   generatingAvailable: boolean;
   change: (patch: Partial<LogicFields>) => void;
+  onSwitch: () => void;
   onError: (message: string) => void;
 }) {
   const table = fields.mode === "table";
@@ -127,17 +129,8 @@ export function LogicSpecification({
             <span className="logic-note">补接未连接的输出</span>
           )}
           {generatingAvailable && !!sheet.comparable.length && (
-            <Button
-              variant="ghost"
-              disabled={applying}
-              onClick={() => {
-                change({ compare: !comparing });
-                requestAnimationFrame(() =>
-                  (input.current ?? inputNames.current)?.focus(),
-                );
-              }}
-            >
-              {comparing ? "返回生成" : "核对已有"}
+            <Button variant="ghost" disabled={applying} onClick={onSwitch}>
+              {comparing ? "生成组合逻辑…" : "核对已有逻辑…"}
             </Button>
           )}
         </div>

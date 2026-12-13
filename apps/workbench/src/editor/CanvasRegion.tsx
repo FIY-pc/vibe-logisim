@@ -1,3 +1,4 @@
+import { CanvasCommands } from "./CanvasCommands";
 import { Canvas } from "./Canvas";
 import type { PlacementState } from "./usePlacement";
 import { live } from "../simulation/store";
@@ -36,6 +37,7 @@ export function CanvasRegion({ placement }: { placement: PlacementState }) {
   return (
     <Canvas
       key={`${doc.id}:${circuit.name}`}
+      commands={<CanvasCommands />}
       doc={doc}
       circuit={circuit}
       tool={tool}

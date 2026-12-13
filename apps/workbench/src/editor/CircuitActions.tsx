@@ -1,4 +1,4 @@
-import { ChevronDown, Workflow } from "lucide-react";
+import { ChevronDown, Workflow, ListChecks } from "lucide-react";
 import { useNotices, useSettings, useView } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 import { Menu, MenuItem, MenuSeparator } from "../shared/Menu";
@@ -75,10 +75,25 @@ export function CircuitActions({ compact = false }: { compact?: boolean }) {
       )}
       <MenuItem
         icon={<Workflow aria-hidden />}
-        shortcut={shortcuts.logic}
-        onSelect={() => actions.editor.openLogic(view)}
+        title={
+          shortcuts.logic
+            ? `按 ${shortcuts.logic} 根据所选输出生成或核对`
+            : undefined
+        }
+        onSelect={() => actions.editor.openLogic(view, "generate")}
       >
-        生成与核对组合逻辑…
+        生成组合逻辑…
+      </MenuItem>
+      <MenuItem
+        icon={<ListChecks aria-hidden />}
+        title={
+          shortcuts.logic
+            ? `按 ${shortcuts.logic} 根据所选输出生成或核对`
+            : undefined
+        }
+        onSelect={() => actions.editor.openLogic(view, "compare")}
+      >
+        核对已有逻辑…
       </MenuItem>
       <MenuItem
         onSelect={() => setInterfaceTarget({ doc, circuit: circuit.name })}

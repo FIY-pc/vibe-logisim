@@ -1,11 +1,12 @@
 import { flushSync } from "react-dom";
 import type { EditResult } from "../generated/EditResult";
 import { keepSymbols } from "./symbols";
+import { selectedOutputs } from "./logicEntry";
 import { catalogGroup } from "./palette";
 import { command } from "../shared/transport";
 import { HostError } from "../shared/host-error";
 import type { CatalogTool, Document, Edit, XmlNode } from "../shared/types";
-import type { SourceDraft } from "./store";
+import type { SourceDraft, LogicTarget } from "./store";
 import type { Stores } from "../app/createWorkbench";
 import { reaction } from "../app/reaction";
 import { currentView, type View } from "../app/view";
@@ -83,14 +84,35 @@ export function createEditorActions(stores: Stores) {
     }
   };
 
-  const openLogic = ({ doc, circuit }: View) => {
-    if (doc && circuit)
-      editor.getState().setLogicTarget({
-        id: doc.id,
-        revision: doc.revision,
-        circuit: circuit.name,
-        path: doc.path,
-      });
+  const openLogic = (view: View, intent?: LogicTarget["intent"]) => {
+    const { doc, circuit, scope } = view;
+    if (shell.getState().pending) {
+      notices
+        .getState()
+        .setNotice("正在处理文件或电路，请完成后再打开组合逻辑。");
+      return;
+    }
+    const active = currentView(stores);
+    if (
+      !doc ||
+      !circuit ||
+      active.scope !== scope ||
+      active.doc?.path !== doc.path
+    )
+      return;
+    const { selected } = editor.getState();
+    editor.getState().setLogicTarget({
+      id: doc.id,
+      revision: doc.revision,
+      circuit: circuit.name,
+      path: doc.path,
+      opening: documents.getState().opening(doc.id),
+      outputs:
+        selected.scope === scope
+          ? selectedOutputs(doc, circuit, selected.ids)
+          : [],
+      intent,
+    });
   };
 
   /** Commits a component or wire placement. Mark the accepted revision

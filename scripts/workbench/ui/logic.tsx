@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { verifyLogicEntry } from "./logic-entry";
 import { act } from "react";
 import { createRoot } from "./themed-root";
 import { createWorkbench } from "../../../apps/workbench/src/app/createWorkbench";
@@ -77,6 +78,7 @@ export async function verifyLogicDialog() {
     libraries: [],
     circuits: [{ name: "main", attributes: {}, components: [], wires: [] }],
   } as Document;
+  verifyLogicEntry(doc);
   const globals = globalThis as any;
   const saved = globals.__command;
   const originalMedia = window.matchMedia;
