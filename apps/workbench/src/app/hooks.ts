@@ -1,4 +1,4 @@
-import { useLayoutEffect, useReducer, useRef } from "react";
+import { useLayoutEffect, useMemo, useReducer, useRef } from "react";
 import type { StoreApi } from "zustand/vanilla";
 import type { ConversationState } from "../conversation/store";
 import type { DocumentsState } from "../workspace/documents";
@@ -83,7 +83,12 @@ export function useView(): View {
   const active = useDocuments((state) => state.active);
   const circuitName = useEditor((state) => state.circuitName);
   const ancestors = useEditor((state) => state.ancestors);
-  return viewOf(docs, active, circuitName, ancestors);
+  // Keep the instance path stable when only a panel's own state changes.
+  // A fresh path would publish another external view during approval.
+  return useMemo(
+    () => viewOf(docs, active, circuitName, ancestors),
+    [docs, active, circuitName, ancestors],
+  );
 }
 
 /** The ids selected in the view of this render. */
