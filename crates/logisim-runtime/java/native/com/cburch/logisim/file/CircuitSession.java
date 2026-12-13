@@ -62,6 +62,9 @@ public final class CircuitSession {
     }
 
     private void reset() {
+        // This session drives its own root. Neither the project's initial
+        // state nor a previous run should keep receiving invalidations.
+        CircuitWorkbench.releaseState(state == null ? project.getCircuitState() : state);
         state = new CircuitState(project, circuit);
         symbols = null;
         ticks = 0;

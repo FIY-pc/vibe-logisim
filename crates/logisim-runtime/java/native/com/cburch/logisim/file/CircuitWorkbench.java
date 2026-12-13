@@ -106,13 +106,13 @@ public final class CircuitWorkbench {
     }
 
     // Each CircuitState installs its own invalidation listener. Creating
-    // another row's child instances can otherwise dirty *all* prior rows,
+    // another root's child instances can otherwise dirty *all* prior states,
     // growing their never-drained queues even with weak listeners. Neither
     // supported runtime exposes a dispose method. Release only the private
-    // listener of a completed vector, including that vector's child states.
-    private static final Field ROW_LISTENER = rowListener();
+    // listener of a discarded root, including its child states.
+    private static final Field STATE_LISTENER = stateListener();
 
-    private static Field rowListener() {
+    private static Field stateListener() {
         try {
             Field field = CircuitState.class.getDeclaredField("myCircuitListener");
             if (CircuitListener.class.isAssignableFrom(field.getType()) && field.trySetAccessible())
@@ -123,14 +123,14 @@ public final class CircuitWorkbench {
         return null;
     }
 
-    private static void releaseRow(CircuitState row) {
-        if (ROW_LISTENER == null || row == null) return;
+    static void releaseState(CircuitState root) {
+        if (STATE_LISTENER == null || root == null) return;
         ArrayDeque<CircuitState> pending = new ArrayDeque<>();
-        pending.add(row);
+        pending.add(root);
         while (!pending.isEmpty()) {
             CircuitState state = pending.remove();
             try {
-                CircuitListener listener = (CircuitListener) ROW_LISTENER.get(state);
+                CircuitListener listener = (CircuitListener) STATE_LISTENER.get(state);
                 if (listener != null) state.getCircuit().removeCircuitListener(listener);
             } catch (IllegalAccessException unavailable) {
                 return;
@@ -147,7 +147,7 @@ public final class CircuitWorkbench {
         Project project = new Project(file);
         try {
             // The verifier never runs the extra default state created by Project.
-            releaseRow(project.getCircuitState());
+            releaseState(project.getCircuitState());
             NodeList vectors = request.getElementsByTagName("vector");
             int offset = request.hasAttribute("vectorOffset") ? Integer.parseInt(request.getAttribute("vectorOffset")) : 0;
             for (int i = 0; i < vectors.getLength(); i++) {
@@ -169,7 +169,7 @@ public final class CircuitWorkbench {
                     appendSignals(state, points, row);
                     result.getDocumentElement().appendChild(row);
                 } finally {
-                    releaseRow(state);
+                    releaseState(state);
                 }
             }
         } finally {
