@@ -661,10 +661,13 @@ export function createSimulationActions(stores: Stores) {
           ? traced(current.trace, event.trace)
           : current.trace,
       page: full ? (event.memory ?? null) : (event.memory ?? current.page),
-      pending: current.pending.filter(
-        (item) =>
-          item.sequence === undefined || item.sequence > event.commandSequence,
-      ),
+      pending: current.pending.length
+        ? current.pending.filter(
+            (item) =>
+              item.sequence === undefined ||
+              item.sequence > event.commandSequence,
+          )
+        : current.pending,
     });
   };
 

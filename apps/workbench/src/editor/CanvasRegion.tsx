@@ -7,7 +7,6 @@ import {
   useSelection,
   useSettings,
   useSimulation,
-  useSimulationState,
   useView,
 } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
@@ -26,8 +25,10 @@ export function CanvasRegion({ placement }: { placement: PlacementState }) {
   const deleteRequest = useEditor((state) => state.deleteRequest);
   const showGrid = useEditor((state) => state.showGrid);
   const focusTarget = useEditor((state) => state.focusTarget);
-  const shown = live(useSimulationState(), view);
-  const paint = useSimulation((state) => state.paint);
+  // An acknowledgement, clock readout or waveform alone needs no canvas update.
+  const paint = useSimulation((state) =>
+    live(state, view) ? state.paint : null,
+  );
   const pending = useSimulation((state) => state.pending);
   const pressed = useSimulation((state) => state.pressed);
   const onError = useNotices((state) => state.onError);
@@ -46,10 +47,10 @@ export function CanvasRegion({ placement }: { placement: PlacementState }) {
       setSelection={(s) => editing.inspect(view, s)}
       place={place}
       edit={(change) => editing.edit(view, change)}
-      live={shown ? paint : null}
-      onRecorder={shown ? simulating.setRecorder : undefined}
-      pending={shown ? pending.map((item) => item.componentId) : []}
-      pressed={shown ? pressed : null}
+      live={paint}
+      onRecorder={paint ? simulating.setRecorder : undefined}
+      pending={paint ? pending.map((item) => item.componentId) : []}
+      pressed={paint ? pressed : null}
       onPoke={(component, point) =>
         void simulating.poke(view, component, point)
       }

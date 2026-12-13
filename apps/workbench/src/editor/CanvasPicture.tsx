@@ -5,8 +5,8 @@ import { onImageLoad, paintFrame, type Frame } from "./paint";
 // half of a 60 Hz frame, leaving time for layout and compositing.
 const immediateBudget = 8;
 
-/** Paint committed frames only. While navigating a static circuit, align the
- * picture with the SVG grid without waiting through an extra refresh. */
+/** Paint committed frames only. Let a light pan, zoom or simulation change
+ * reach the canvas immediately. Coalesce bursts and expensive frames. */
 export function CanvasPicture({ frame }: { frame: Frame }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const latest = useRef(frame);
@@ -40,9 +40,10 @@ export function CanvasPicture({ frame }: { frame: Frame }) {
       frame.scene === previous?.scene &&
       frame.width === previous.width &&
       frame.height === previous.height &&
-      frame.view !== previous.view &&
-      !frame.live &&
-      !previous.live &&
+      (frame.view !== previous.view || frame.live !== previous.live) &&
+      Boolean(frame.live) === Boolean(previous.live) &&
+      !frame.hidden.size &&
+      !frame.added.length &&
       !frame.moved &&
       !frame.ghosts.length
     )
