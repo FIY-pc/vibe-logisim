@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { verifyEditableTable } from "./logic-table";
 import { verifyLogicEntry } from "./logic-entry";
 import { act } from "react";
 import { createRoot } from "./themed-root";
@@ -245,6 +246,7 @@ export async function verifyLogicDialog() {
     await details();
     await click(".logic-panel", "真值表");
     await click(".logic-panel", "用真值表修改");
+    await verifyEditableTable(click, check);
     await click(".logic-panel", "合 在 00 时为 0");
     assert(document.querySelector('[aria-label="合 在 00 时为 x"]'));
     await click(".logic-panel", "将 x 全填 0");

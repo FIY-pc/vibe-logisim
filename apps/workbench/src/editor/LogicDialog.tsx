@@ -25,7 +25,7 @@ import { LogicPicture } from "./LogicPicture";
 import { LogicPreviewPanel } from "./LogicPreviewPanel";
 import { LogicComparePanel } from "./LogicComparePanel";
 import { LogicTable } from "./LogicTable";
-import { tableDiffers, tableValues } from "./logicTableDraft";
+import { tableDiffers, tableHeaderIssue, tableValues } from "./logicTableDraft";
 import { useTableHistory } from "./useTableHistory";
 import {
   emptyLogic,
@@ -158,6 +158,9 @@ function LogicDialog({
   const comparing = !!fields.compare;
   const open = comparing ? !!sheet?.comparable.length : !!generatingAvailable;
   const inputNames = useRef<HTMLInputElement>(null);
+  const outputNames = useRef<HTMLInputElement>(null);
+  const headerIssue = table && tableHeaderIssue(fields);
+  const [problemColumn, setProblemColumn] = useState<{ column: number }>();
   const editButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!sheet) return;
@@ -205,6 +208,7 @@ function LogicDialog({
     setPending(undefined);
     setReview(undefined);
     setComparison(undefined);
+    setProblemColumn(undefined);
     setError("");
     if (
       patch.columns ||
@@ -216,6 +220,30 @@ function LogicDialog({
   }
   async function preview(click?: MouseEvent) {
     if (pending || !active || !open || blocked) return;
+    if (headerIssue) {
+      const { field, start, end } = headerIssue;
+      const control = (field === "inputs" ? inputNames : outputNames).current;
+      control?.focus();
+      control?.setSelectionRange(start, end);
+      return;
+    }
+    if (table) {
+      if (!grid.outputs.length) {
+        outputNames.current?.focus();
+        setError("请填写至少一个输出名称。");
+        return;
+      }
+      const column = grid.outputs.findIndex(
+        (o) => !/[01]/.test(o.column ?? ""),
+      );
+      if (column !== -1) {
+        setProblemColumn({ column });
+        setError(
+          "输出「" + grid.outputs[column].name + "」至少要指定一行 0 或 1。",
+        );
+        return;
+      }
+    }
     const serial = ++sequence.current;
     setError("");
     setReview(undefined);
@@ -404,7 +432,7 @@ function LogicDialog({
     requestAnimationFrame(() => {
       if (table) {
         panel.current
-          ?.querySelector<HTMLElement>(".logic-output button")
+          ?.querySelector<HTMLElement>("td.logic-output button")
           ?.focus();
       } else input.current?.focus();
     });
@@ -424,7 +452,7 @@ function LogicDialog({
     });
     requestAnimationFrame(() =>
       panel.current
-        ?.querySelector<HTMLElement>(".logic-output button")
+        ?.querySelector<HTMLElement>("td.logic-output button")
         ?.focus(),
     );
   }
@@ -599,7 +627,11 @@ function LogicDialog({
               onClick={(event) => void preview(event)}
               disabled={!active || !!pending || !open}
               {...tip(
-                comparing ? "按输入逐行核对已有电路" : "生成并逐行核对",
+                headerIssue
+                  ? "定位需要修改的名称"
+                  : comparing
+                    ? "按输入逐行核对已有电路"
+                    : "生成并逐行核对",
                 bindingLabel("Mod+Enter"),
               )}
             >
@@ -608,6 +640,8 @@ function LogicDialog({
                   <LoaderCircle className="logic-spinner" />
                   正在验证…
                 </>
+              ) : headerIssue ? (
+                "定位名称"
               ) : comparing ? (
                 "开始核对"
               ) : (
@@ -653,6 +687,8 @@ function LogicDialog({
                 fields={fields}
                 input={input}
                 inputNames={inputNames}
+                outputNames={outputNames}
+                invalidHeader={headerIssue ? headerIssue.field : undefined}
                 applying={applying}
                 comparing={comparing}
                 generatingAvailable={!!generatingAvailable}
@@ -688,9 +724,15 @@ function LogicDialog({
                   applying={applying}
                   table={table}
                 />
+              ) : headerIssue ? (
+                <div className="logic-wait">
+                  <strong role="alert">{headerIssue.message}</strong>
+                  <span>修正名称后可继续填写。原表中的值仍按名称保留。</span>
+                </div>
               ) : table ? (
                 <LogicTable
                   draft={grid}
+                  problem={problemColumn}
                   onError={(message) => {
                     change({});
                     setPasteError(message);

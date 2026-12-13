@@ -199,7 +199,39 @@
 .logic-caution button {
   margin-inline-start: var(--space-2);
 }
+.logic-table-toolbar {
+  flex: none;
+}
+.logic-table-pages {
+  flex: 1 1 400px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.logic-cursor {
+  display: flex;
+  flex: 1;
+  justify-content: flex-end;
+  min-width: 0;
+  gap: var(--space-2);
+  align-items: center;
+  white-space: nowrap;
+  font-size: var(--font-size-1);
+  color: var(--muted);
+}
+.logic-cursor code {
+  color: var(--text);
+  font-family: var(--code-font-family, monospace);
+  font-size: var(--font-size-2);
+}
+.logic-cursor code:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.logic-dialog .logic-wait strong[role="alert"] {
+  color: var(--danger);
+}
 .logic-table-scroll {
+  scroll-padding-top: 44px;
   min-height: 120px;
   overflow: auto;
   border: 1px solid var(--border);
@@ -229,6 +261,18 @@
 }
 .logic-table .logic-output {
   background: var(--accent-soft);
+}
+.logic-table th.logic-output .ui-button {
+  margin-block: 0;
+  font-family: inherit;
+  font-weight: 600;
+}
+.logic-table td.logic-output .ui-button {
+  font-family: inherit;
+  min-width: 28px;
+}
+.logic-table tbody tr:focus-within td:not(.logic-output) {
+  background: var(--gray-3);
 }
 .logic-table-scroll:focus-visible {
   outline: 2px solid var(--accent);

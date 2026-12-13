@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { useRef } from "react";
+import { useTableCursor } from "./useTableCursor";
+import { tip } from "../shared/Tooltips";
 import { Button, IconButton } from "../design/ui";
 import { ChevronLeft, ChevronRight, Undo2, Redo2 } from "lucide-react";
 import type { LogicDraft } from "../generated/LogicDraft";
@@ -6,7 +8,6 @@ import type { LogicDraft } from "../generated/LogicDraft";
 import { coverage, pastedColumns, type ColumnEdit } from "./logicTableDraft";
 
 type Column = { name: string; column?: string };
-const pageSize = 16;
 
 export function LogicTable({
   draft,
@@ -14,6 +15,7 @@ export function LogicTable({
   redo,
   onChange,
   onError,
+  problem,
   review,
 }: {
   draft: LogicDraft;
@@ -21,29 +23,35 @@ export function LogicTable({
   redo?: () => void;
   onChange?: (edits: ColumnEdit[]) => void;
   onError?: (message: string) => void;
+  problem?: { column: number };
   review?: {
     specified: Column[];
     selectedRows: number[];
     show: (externalRow: number) => void;
   };
 }) {
-  const [page, setPage] = useState(0);
   const { inputs, outputs } = draft;
+  const rows = 2 ** Math.min(inputs.length, 10);
+  const cursor = useTableCursor(rows, outputs.length, problem);
+  const { first, last } = cursor;
+  const frame = useRef<HTMLDivElement>(null);
+  function page(delta: number) {
+    cursor.page(delta);
+    if (frame.current) frame.current.scrollTop = 0;
+  }
   const { total, free, specified } = coverage(draft);
   if (inputs.length > 10 || outputs.length > 8)
     return <p role="alert">支持至多 10 个输入和 8 个输出。</p>;
   if (!outputs.length)
     return <p className="muted">先填写输入和输出名称，再逐行指定真值。</p>;
-  const rows = 2 ** inputs.length;
-  const first = Math.min(page * pageSize, Math.max(0, rows - pageSize));
-  const last = Math.min(first + pageSize, rows);
   function put(out: Column, i: number, value: string) {
     const text = out.column!;
+    if (text[i] === value) return;
     onChange?.([[out.name, text.slice(0, i) + value + text.slice(i + 1)]]);
   }
   return (
     <>
-      <div className="logic-row">
+      <div className="logic-row logic-table-toolbar">
         {onChange ? (
           <div className="logic-row">
             <span>
@@ -63,9 +71,10 @@ export function LogicTable({
             >
               <Redo2 />
             </IconButton>
-            {!!free && (
+            {(!!free || rows > 16) && (
               <Button
                 variant="soft"
+                disabled={!free}
                 onClick={() =>
                   onChange(
                     outputs.map((out) => [
@@ -82,31 +91,44 @@ export function LogicTable({
         ) : (
           <span>综合后的真值（x 表示无关项）</span>
         )}
-        {rows > pageSize && (
-          <div className="logic-row">
-            <IconButton
-              aria-label="上一页真值"
-              disabled={first === 0}
-              onClick={() => setPage(first / pageSize - 1)}
-            >
-              <ChevronLeft />
-            </IconButton>
-            <span>
-              {first + 1}–{last} / {rows}
-            </span>
-            <IconButton
-              aria-label="下一页真值"
-              disabled={last === rows}
-              onClick={() => setPage(first / pageSize + 1)}
-            >
-              <ChevronRight />
-            </IconButton>
+        {(first > 0 || last < rows) && (
+          <div className="logic-row logic-table-pages">
+            <div className="logic-chips">
+              <IconButton
+                aria-label="上一页真值"
+                disabled={first === 0}
+                onClick={() => page(-1)}
+              >
+                <ChevronLeft />
+              </IconButton>
+              <span>
+                {first + 1}–{last} / {rows}
+              </span>
+              <IconButton
+                aria-label="下一页真值"
+                disabled={last === rows}
+                onClick={() => page(1)}
+              >
+                <ChevronRight />
+              </IconButton>
+            </div>
+            {onChange && (
+              <span className="logic-cursor" aria-hidden>
+                <span>第 {cursor.row + 1} 行</span>
+                <code>
+                  {cursor.row.toString(2).padStart(inputs.length, "0")}
+                </code>
+                <span>→</span>
+                <code>{outputs[cursor.column].name}</code>
+              </span>
+            )}
           </div>
         )}
       </div>
       <div
+        ref={frame}
         className="logic-table-scroll"
-        tabIndex={0}
+        tabIndex={onChange ? -1 : 0}
         role="region"
         aria-label="真值表数据"
       >
@@ -119,7 +141,18 @@ export function LogicTable({
                   scope="col"
                   className={i >= inputs.length ? "logic-output" : ""}
                 >
-                  {label}
+                  {onChange && i >= inputs.length ? (
+                    <Button
+                      variant="ghost"
+                      aria-label={"选择 " + label + " 列"}
+                      {...tip("定位到 " + label + " 第一行，可粘贴整列")}
+                      onClick={() => cursor.go(0, i - inputs.length)}
+                    >
+                      {label}
+                    </Button>
+                  ) : (
+                    label
+                  )}
                 </th>
               ))}
               {review && <th scope="col">输入引脚</th>}
@@ -143,6 +176,7 @@ export function LogicTable({
                       <td className="logic-output" key={i}>
                         {onChange ? (
                           <Button
+                            {...cursor.cell(row, i)}
                             variant={value === "1" ? "soft" : "ghost"}
                             color={value === "1" ? undefined : "gray"}
                             aria-label={`${out.name} 在 ${bits || "常量"} 时为 ${value}`}
@@ -155,13 +189,15 @@ export function LogicTable({
                             }
                             onKeyDown={(event) => {
                               if (
+                                !event.altKey &&
+                                !event.nativeEvent.isComposing &&
                                 !event.ctrlKey &&
                                 !event.metaKey &&
                                 /^[01xX]$/.test(event.key)
                               ) {
                                 event.preventDefault();
                                 put(out, row, event.key.toLowerCase());
-                              }
+                              } else cursor.navigate(event, row, i);
                             }}
                             onPaste={(event) => {
                               event.preventDefault();
@@ -217,8 +253,8 @@ export function LogicTable({
       </div>
       {onChange && (
         <span className="logic-note">
-          首个输入为高位。点击或按 0、1、x 修改，x 允许取 0 或 1。
-          可粘贴完整一列，或从首列粘贴全部输出列（用制表符分隔，不含标题和输入）。
+          方向键移格，按 0、1、x 或点击修改。x 可取 0 或 1，首个输入为高位。
+          点输出列名可定位，再粘贴整列。首列可粘贴全部输出，用制表符分隔，不含标题。
         </span>
       )}
     </>

@@ -18,6 +18,8 @@ export function LogicSpecification({
   fields,
   input,
   inputNames,
+  outputNames,
+  invalidHeader,
   applying,
   comparing,
   generatingAvailable,
@@ -29,6 +31,8 @@ export function LogicSpecification({
   fields: LogicFields;
   input: RefObject<HTMLTextAreaElement | null>;
   inputNames: RefObject<HTMLInputElement | null>;
+  outputNames: RefObject<HTMLInputElement | null>;
+  invalidHeader?: "inputs" | "outputs";
   applying: boolean;
   comparing: boolean;
   generatingAvailable: boolean;
@@ -189,6 +193,8 @@ export function LogicSpecification({
                 输入顺序
                 <TextField.Root
                   ref={inputNames}
+                  aria-label="输入顺序"
+                  aria-invalid={invalidHeader === "inputs"}
                   value={fields.inputs}
                   maxLength={400}
                   readOnly={applying}
@@ -199,6 +205,9 @@ export function LogicSpecification({
               <label className="logic-group">
                 输出名称
                 <TextField.Root
+                  ref={outputNames}
+                  aria-label="输出名称"
+                  aria-invalid={invalidHeader === "outputs"}
                   value={fields.outputs}
                   maxLength={320}
                   readOnly={applying}
