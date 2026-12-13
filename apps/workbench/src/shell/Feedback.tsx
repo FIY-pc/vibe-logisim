@@ -1,3 +1,4 @@
+import { brandName } from "../../brand";
 import { Button, TextArea } from "../design/ui";
 
 import { useEffect, useRef, useState } from "react";
@@ -188,7 +189,7 @@ export function FeedbackMenu({ feedback }: { feedback: FeedbackController }) {
         trailing={<ExternalLink size={16} aria-hidden="true" />}
         onSelect={() => void feedback.openRelease()}
       >
-        关于 Vibe Logisim {status?.current || ""}
+        关于 {brandName} {status?.current || ""}
       </MenuItem>
     </>
   );

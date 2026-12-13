@@ -2,6 +2,12 @@
 
 The window. React 19 + Zustand, one `Workbench` per mount (`app/createWorkbench.ts`): eight stores, four action groups, one host subscription. Every mutation of circuit state goes to the host; the window keeps only view state (selection, tool, viewport, open panels, drafts) and the last snapshot it was given.
 
+## Workbench identity
+
+The application name comes from `productName` in `src-tauri/tauri.conf.json`. [brand.ts](brand.ts) selects the [brand kit](brand/README.md) assets for the 22 px title bar, welcome screen, browser tab and native icons.
+
+After updating the kit, run `npm run icons` in this directory. The script preserves the supplied Windows ICO and matching PNGs, then uses the 1024 px application tile for other formats and sizes. Commit the results in `src-tauri/icons` for direct Cargo builds. The frontend build checks the bundled icons against the selected kit.
+
 ## Owns
 
 - `app/`: composition and lifecycle. `createWorkbench` builds `Stores{notices, settings, shell, conversation, documents, files, editor, simulation}` and `Actions{workspace, editor, simulation, navigation}`; `start.ts` subscribes; `router.ts` applies host events (`simulation`, `resync`, `warning`, connection loss); `keyboard.ts` the shortcut dispatcher; `view.ts` the `View{doc, circuit, instance, scope}` every component reads (`instance`: the subcircuit instance path shown, empty for the circuit itself); `provider.tsx` the React context; `hooks.ts` selectors; `reaction.ts` store-to-store reactions.

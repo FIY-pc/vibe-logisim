@@ -2,6 +2,7 @@ import { DropdownMenu } from "@radix-ui/themes";
 import type { AutoSaveMode } from "../generated/AutoSaveMode";
 import { ChevronDown, Settings } from "lucide-react";
 import { useClassroom } from "../classroom/Classroom";
+import { showExplorer } from "../shell/store";
 import { FeedbackMenu, type FeedbackController } from "../shell/Feedback";
 import {
   Menu,
@@ -209,7 +210,8 @@ export function SettingsMenu({ feedback }: { feedback: FeedbackController }) {
   const accelerateCanvas = useSettings((state) => state.accelerateCanvas);
   const { stores } = useWorkbench();
   const classroom = useClassroom();
-  const shortcut = useSettings((state) => state.labels.review);
+  const shortcuts = useSettings((state) => state.labels);
+  const rail = useShell(showExplorer);
   const split = useShell((state) => state.layout.splitNavigation);
   const right = useShell((state) => state.right);
   const { doc } = useView();
@@ -223,20 +225,31 @@ export function SettingsMenu({ feedback }: { feedback: FeedbackController }) {
       >
         <AutoSaveMenu />
         {(doc || folder) && (
-          <MenuItem
-            shortcut={shortcut}
-            onSelect={() =>
-              stores.shell.getState().setSide("review", (shown) => !shown)
-            }
-          >
-            显示 / 隐藏工作栏（
-            {right === "chat"
-              ? "AI 助手"
-              : right === "changes"
-                ? "改动"
-                : "信号追踪"}
-            ）
-          </MenuItem>
+          <>
+            <MenuCheckboxItem
+              checked={rail}
+              shortcut={shortcuts.rail}
+              onCheckedChange={(shown) =>
+                stores.shell.getState().setSide("rail", shown)
+              }
+            >
+              显示项目栏
+            </MenuCheckboxItem>
+            <MenuItem
+              shortcut={shortcuts.review}
+              onSelect={() =>
+                stores.shell.getState().setSide("review", (shown) => !shown)
+              }
+            >
+              显示 / 隐藏工作栏（
+              {right === "chat"
+                ? "AI 助手"
+                : right === "changes"
+                  ? "改动"
+                  : "信号追踪"}
+              ）
+            </MenuItem>
+          </>
         )}
         <MenuCheckboxItem
           checked={split}

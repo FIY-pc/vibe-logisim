@@ -26,6 +26,13 @@
   margin: 0 0 12px;
   overflow-wrap: anywhere;
 }
+.welcome-heading h1 img {
+  display: block;
+  height: 1.35em;
+  width: auto;
+  max-width: 100%;
+  margin-inline-start: -0.23em;
+}
 .welcome-heading > p:last-child {
   color: var(--muted);
   font-size: var(--font-size-3);
