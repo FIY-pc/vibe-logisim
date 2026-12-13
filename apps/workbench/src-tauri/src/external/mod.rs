@@ -11,7 +11,7 @@ use tokio::{
 use uuid::Uuid;
 use vibe_workbench_host::{
     Host,
-    external::{Call, Status, Ticket, View},
+    external::{Applied, Call, Review, Status, Ticket, View},
 };
 
 pub fn adapter_mode() {
@@ -78,6 +78,14 @@ async fn session(
     let _ = channel.send(Status::Closed { reason });
 }
 
+fn require_main(window: &tauri::Window) -> Result<(), &'static str> {
+    if window.label() == "main" {
+        Ok(())
+    } else {
+        Err("请在工作台主窗口操作。")
+    }
+}
+
 #[tauri::command]
 pub async fn external_open(
     window: tauri::Window,
@@ -85,9 +93,7 @@ pub async fn external_open(
     view: View,
     channel: Channel<Status>,
 ) -> Result<Invitation, &'static str> {
-    if window.label() != "main" {
-        return Err("请在工作台主窗口连接。");
-    }
+    require_main(&window)?;
     let executable = std::env::current_exe()
         .ok()
         .and_then(|p| p.into_os_string().into_string().ok())
@@ -118,22 +124,75 @@ pub async fn external_approve(
     id: Uuid,
     view: View,
 ) -> Result<(), &'static str> {
-    if window.label() != "main" {
-        return Err("请在工作台主窗口确认。");
-    }
+    require_main(&window)?;
     host.external_approve(id, view).await
 }
 
 #[tauri::command]
 pub fn external_view(
+    window: tauri::Window,
     host: tauri::State<'_, Host>,
     id: Uuid,
     view: View,
 ) -> Result<(), &'static str> {
+    require_main(&window)?;
     host.external_view(id, view)
 }
 
 #[tauri::command]
-pub fn external_disconnect(host: tauri::State<'_, Host>, id: Uuid) {
+pub fn external_disconnect(
+    window: tauri::Window,
+    host: tauri::State<'_, Host>,
+    id: Uuid,
+) -> Result<(), &'static str> {
+    require_main(&window)?;
     host.external_disconnect(id, "已关闭连接");
+    Ok(())
+}
+
+#[tauri::command]
+pub fn external_allow_proposals(
+    window: tauri::Window,
+    host: tauri::State<'_, Host>,
+    id: Uuid,
+    enabled: bool,
+) -> Result<(), &'static str> {
+    require_main(&window)?;
+    host.external_allow_proposals(id, enabled)
+}
+
+#[tauri::command]
+pub async fn external_review(
+    window: tauri::Window,
+    host: tauri::State<'_, Host>,
+    id: Uuid,
+    token: Uuid,
+) -> Result<std::sync::Arc<Review>, &'static str> {
+    require_main(&window)?;
+    host.external_review(id, token).await
+}
+
+#[tauri::command]
+pub fn external_decline(
+    window: tauri::Window,
+    host: tauri::State<'_, Host>,
+    id: Uuid,
+    token: Uuid,
+) -> Result<(), &'static str> {
+    require_main(&window)?;
+    host.external_decline(id, token)
+}
+
+#[tauri::command]
+pub async fn external_apply(
+    window: tauri::Window,
+    host: tauri::State<'_, Host>,
+    id: Uuid,
+    token: Uuid,
+    view: View,
+) -> Result<Applied, String> {
+    require_main(&window)?;
+    host.external_apply(id, token, view)
+        .await
+        .map_err(|e| e.message)
 }

@@ -51,11 +51,15 @@ function switchStyle(r: LogicArea, pins: LogicArea[]) {
 const maxZoom = 20;
 export function LogicPicture({
   image,
+  alt,
+  focusLabel = "定位新增元件",
   areas = [],
   switches,
   pending,
 }: {
   image: string;
+  alt?: string;
+  focusLabel?: string;
   areas?: LogicPreview["highlights"];
   switches?: {
     names: string[];
@@ -125,11 +129,12 @@ export function LogicPicture({
         <img
           src={image}
           alt={
-            switches
+            alt ??
+            (switches
               ? areas.length
                 ? "生成后的电路，已框出新增元件"
                 : "相同输入下的原电路"
-              : "原电路的静态图"
+              : "原电路的静态图")
           }
           onLoad={({ currentTarget: img }) =>
             setRatio(img.naturalWidth / img.naturalHeight)
@@ -169,8 +174,8 @@ export function LogicPicture({
         )}
         {!!areas.length && (
           <IconButton
-            aria-label="定位新增元件"
-            {...tip("定位新增元件")}
+            aria-label={focusLabel}
+            {...tip(focusLabel)}
             onClick={() => focusAreas(areas)}
           >
             <Focus />

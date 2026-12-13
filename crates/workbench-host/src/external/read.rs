@@ -117,6 +117,7 @@ impl Context {
         Ok(json!({
             "snapshot":snapshot, "revision":self.doc.revision(),"dirty":self.doc.dirty(),
             "main":summary.main, "circuits":summary.circuits,
+            "proposals": self.proposals,
             "view":{"circuit":self.view.circuit,"instance":self.view.instance,
                 "selection":selected.iter().take(LIMIT).collect::<Vec<_>>(),"selectionCount":selected.len()},
             "circuit":name,"components":circuit.components.len(),"wires":circuit.wires.len(),

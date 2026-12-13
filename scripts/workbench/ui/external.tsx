@@ -46,7 +46,7 @@ export async function verifyExternal() {
   const doc: any = {
     id: "file",
     name: "sample.circ",
-    path: null,
+    path: "C:\\course\\lab1\\sample.circ",
     main: "main",
     revision: "r1",
     circuits: [{ name: "main", components: [], wires: [] }],
@@ -59,6 +59,36 @@ export async function verifyExternal() {
     if (name === "external_open") {
       channels.push(args.channel);
       return invitation;
+    }
+    if (name === "external_review")
+      return {
+        id: args.token,
+        circuit: "main",
+        autoSave: false,
+        reason: "<em>local</em>",
+        pictures: {
+          before: "before.png",
+          after: "after.png",
+          areas: [],
+          widthBefore: 0,
+          widthAfter: [],
+        },
+        delta: {
+          added: [{ from: { x: 0, y: 0 }, to: { x: 10, y: 0 } }],
+          removed: [],
+          attributes: [],
+        },
+      };
+    if (name === "external_apply" || name === "external_decline") {
+      if (name === "external_apply")
+        assert(workbench.stores.shell.getState().pending);
+      channels.at(-1).onmessage({
+        phase: "connected",
+        client: "local",
+        proposals: true,
+        preview: null,
+      });
+      return { saved: false, dirty: true };
     }
     if (name === "external_disconnect")
       channels.at(-1).onmessage({ phase: "closed", reason: "已断开" });
@@ -96,6 +126,10 @@ export async function verifyExternal() {
       launchCommand(invitation, "Codex", false),
     );
     await notify("pending");
+    assert.equal(
+      document.querySelector(".external-file strong")?.textContent,
+      doc.path,
+    );
     assert(!calls.some((c) => c.name === "external_approve"));
     await click("允许只读访问");
     assert.equal(calls.at(-1).id, "window");
@@ -105,6 +139,77 @@ export async function verifyExternal() {
       editor.getState().setSelected({ scope: "file:r1:main", ids: ["w0"] }),
     );
     assert.deepEqual(calls.at(-1).view.selection, ["w0"]);
+    const permission = document.querySelector<HTMLButtonElement>(
+      ".external-panel [role=checkbox]",
+    )!;
+    assert.equal(permission.getAttribute("aria-checked"), "false");
+    await act(async () => permission.click());
+    assert.equal(calls.at(-1).name, "external_allow_proposals");
+    assert.equal(calls.at(-1).enabled, true);
+    const offer = async (preview: string | null) =>
+      act(async () =>
+        channels.at(-1).onmessage({
+          phase: "connected",
+          client: "local",
+          proposals: true,
+          preview,
+        }),
+      );
+    await offer("candidate");
+    assert.equal(
+      node.querySelector(".external-trigger")?.textContent,
+      "审阅建议",
+    );
+    await click("查看改动");
+    assert(
+      document
+        .querySelector(".external-review")
+        ?.textContent?.includes("<em>local</em>"),
+    );
+    assert(!document.querySelector(".external-review em"));
+    assert(
+      document
+        .querySelector(".external-review")
+        ?.textContent?.includes(doc.path),
+    );
+    assert(
+      document
+        .querySelector(".external-review")
+        ?.textContent?.includes("所有实例"),
+    );
+    assert.equal(
+      document.querySelector(".external-review img")?.getAttribute("src"),
+      "after.png",
+    );
+    await click("改前");
+    assert.equal(
+      document.querySelector(".external-review img")?.getAttribute("src"),
+      "before.png",
+    );
+    const simulation = workbench.stores.simulation;
+    await act(async () =>
+      simulation.setState({ run: { documentId: doc.id } as any }),
+    );
+    await click("应用到草稿");
+    assert(!calls.some((c) => c.name === "external_apply"));
+    await act(async () => simulation.setState({ run: null }));
+    await offer(null);
+    await click("应用到草稿");
+    assert(!calls.some((c) => c.name === "external_apply"));
+    const dismiss = document.querySelector<HTMLButtonElement>(
+      '.external-review [aria-label="稍后审阅"]',
+    )!;
+    await act(async () => dismiss.click());
+    await offer("next");
+    await click("审阅建议");
+    await click("查看改动");
+    await click("应用到草稿");
+    const apply = calls.filter((c) => c.name === "external_apply");
+    assert.equal(apply.length, 1);
+    assert(!workbench.stores.shell.getState().pending);
+    assert.equal(apply[0].token, "next");
+    assert.equal(apply[0].view.revision, "r1");
+    await click("可提建议");
     await click("断开连接");
     await click("生成本次连接命令");
     await notify("pending", 0);

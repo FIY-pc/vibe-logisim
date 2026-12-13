@@ -19,7 +19,7 @@ pub struct Vectors {
     pub vectors: Vec<Vector>,
 }
 
-#[derive(Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Vector {
     /// All input pin labels mapped to unsigned values fitting their widths.
@@ -88,39 +88,50 @@ fn validate(circuit: &Circuit, rows: &[Vector]) -> Result<()> {
 impl Context {
     pub(super) async fn vectors(&self, host: &Host, query: Vectors) -> Result<Value> {
         let (name, circuit) = self.definition(query.circuit.as_deref(), &query.snapshot)?;
-        validate(&circuit, &query.vectors)?;
-        let vectors = query
-            .vectors
-            .into_iter()
-            .map(|row| TestVector {
-                inputs: row.inputs,
-                expected: row.expected,
-            })
-            .collect();
-        let mut report = host
-            .verify_vectors_document(&self.doc, name, vectors)
-            .await
-            .map_err(|_| FAILED)?;
-        // Never forward the host document ID, native runtime metadata or
-        // native error strings. Include counterexamples before passing rows.
-        let rows = report["rows"].as_array_mut().ok_or(FAILED)?;
-        let count = rows.len();
-        rows.sort_by_key(|row| row["status"] != "failed");
-        let mut budget = 48 * 1024usize;
-        let mut samples = Vec::new();
-        for row in rows {
-            let Some(left) = budget.checked_sub(row.to_string().len()) else {
-                break;
-            };
-            budget = left;
-            samples.push(row.take());
-        }
-        Ok(json!({
-            "snapshot":query.snapshot,"circuit":name,"isolated":true,
-            "passed":report["passed"],"failed":report["failed"],"unchecked":report["unchecked"],
-            "omitted":count-samples.len(),"rows":samples
-        }))
+        let mut report = check(host, &self.doc, &circuit, query.vectors).await?;
+        report["snapshot"] = json!(query.snapshot);
+        report["circuit"] = json!(name);
+        Ok(report)
     }
+}
+
+pub(super) async fn check(
+    host: &Host,
+    doc: &vibe_circuit_document::Document,
+    circuit: &Circuit,
+    rows: Vec<Vector>,
+) -> Result<Value> {
+    validate(circuit, &rows)?;
+    let vectors = rows
+        .into_iter()
+        .map(|row| TestVector {
+            inputs: row.inputs,
+            expected: row.expected,
+        })
+        .collect();
+    let mut report = host
+        .verify_vectors_document(doc, &circuit.name, vectors)
+        .await
+        .map_err(|_| FAILED)?;
+    // Never forward the host document ID, native runtime metadata or
+    // native error strings. Include counterexamples before passing rows.
+    let rows = report["rows"].as_array_mut().ok_or(FAILED)?;
+    let count = rows.len();
+    rows.sort_by_key(|row| row["status"] != "failed");
+    let mut budget = 48 * 1024usize;
+    let mut samples = Vec::new();
+    for row in rows {
+        let Some(left) = budget.checked_sub(row.to_string().len()) else {
+            break;
+        };
+        budget = left;
+        samples.push(row.take());
+    }
+    Ok(json!({
+        "isolated":true,
+        "passed":report["passed"],"failed":report["failed"],"unchecked":report["unchecked"],
+        "omitted":count-samples.len(),"rows":samples
+    }))
 }
 
 #[cfg(test)]

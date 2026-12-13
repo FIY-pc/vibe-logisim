@@ -47,6 +47,9 @@ pub struct Host {
     /// Folder/session transitions are serialized outside history and document locks.
     lifecycle: Arc<Mutex<()>>,
     external: Arc<external::Access>,
+    // Covers the gap between selecting a revision and publishing the
+    // first simulation frame. It never holds up clock or input commands.
+    simulation_start: Arc<Mutex<()>>,
     history_gate: Arc<Mutex<()>>,
     pub workspace: Arc<Mutex<Workspace>>,
     pub native: Arc<Mutex<Native>>,
@@ -125,6 +128,9 @@ impl Host {
         if let Some(agent) = self.agent.lock().await.take() {
             agent.shutdown().await;
         }
+        // Wait for any approved edit that passed its final grant check
+        // to reach the journal before shutting down and flushing it.
+        drop(self.history_gate.lock().await);
         self.simulation.shutdown().await;
         self.native.lock().await.shutdown().await;
         // Edits reach the session journal before they return; wait for the
@@ -163,6 +169,7 @@ impl Host {
         Ok(Self {
             _lease: Arc::new(lease),
             external: Arc::default(),
+            simulation_start: Arc::default(),
             simulation: SimulationRegistry::new(launcher.clone()),
             feedback: Arc::new(Mutex::new(feedback::Feedback::new(&state))),
             failures: Arc::new(Mutex::new(diagnostics::FailureLog::default())),
@@ -355,9 +362,6 @@ impl Host {
         let writes = meta.effect != Effect::Read;
         let closing_workspace =
             matches!(&request, Request::Folder(FolderRequest::FolderClose { .. }));
-        if writes && let Some(error) = &self.recovery_error {
-            return Err(HostError::new(ErrorCode::RecoveryFailed, error.clone()));
-        }
         // Opening a folder changes the scope of auto-save. Do not let it
         // slip between checking a proposal's scope and writing its changes.
         let _history_guard =
@@ -366,6 +370,30 @@ impl Host {
             } else {
                 None
             };
+        self.run_gated(meta, closing_workspace, async {
+            match request {
+                Request::Document(r) => self.document_request(r).await,
+                Request::Folder(r) => self.folder_request(r).await.map(Reply::Value),
+                Request::Simulation(r) => self.simulation_request(r).await.map(Reply::Value),
+                Request::Agent(r) => self.agent_request(r).await.map(Reply::Value),
+                Request::App(r) => self.app_request(r).await.map(Reply::Value),
+            }
+        })
+        .await
+    }
+
+    /// The caller holds history_gate for writes. Local window confirmations
+    /// use this same path without making them a general host request.
+    async fn run_gated(
+        &self,
+        meta: &api::Meta,
+        closing_workspace: bool,
+        operation: impl std::future::Future<Output = Result<Reply>>,
+    ) -> Result<Reply> {
+        let writes = meta.effect != Effect::Read;
+        if writes && let Some(error) = &self.recovery_error {
+            return Err(HostError::new(ErrorCode::RecoveryFailed, error.clone()));
+        }
         let history_before = if let Some(action) = &meta.history {
             let _history = timing::span("history.before");
             self.history_before(action).await?
@@ -384,13 +412,7 @@ impl Host {
         } else {
             None
         };
-        let mut result = match request {
-            Request::Document(r) => self.document_request(r).await,
-            Request::Folder(r) => self.folder_request(r).await.map(Reply::Value),
-            Request::Simulation(r) => self.simulation_request(r).await.map(Reply::Value),
-            Request::Agent(r) => self.agent_request(r).await.map(Reply::Value),
-            Request::App(r) => self.app_request(r).await.map(Reply::Value),
-        };
+        let mut result = operation.await;
         // Only reads answer with text.
         let Ok(Reply::Value(document)) = &mut result else {
             return result;
@@ -516,15 +538,13 @@ impl Host {
     /// Ends the run when its document closed or moved to another revision. Runs
     /// after every request, so no path can leave a run of a document that changed.
     async fn reconcile(&self) {
-        let Some(id) = self.simulation.run().map(|run| run.document_id) else {
+        if self.simulation.run().is_none() {
             return;
-        };
-        let revision = {
-            let workspace = self.workspace.lock().await;
-            workspace.get(&id).ok().map(|document| document.revision())
-        };
+        }
+        // The active run may change while we wait for the workspace.
+        let workspace = self.workspace.lock().await;
         self.simulation
-            .reconcile(|candidate| (candidate == id).then(|| revision.clone()).flatten());
+            .reconcile(|id| workspace.get(id).ok().map(|doc| doc.revision()));
     }
     async fn revision(&self, id: &str) -> Option<String> {
         Some(self.workspace.lock().await.get(id).ok()?.revision())

@@ -15,7 +15,7 @@ use tokio::{
     time::timeout,
 };
 use uuid::Uuid;
-use vibe_workbench_host::external::{Call, Connections, Inspect, Signals, Vectors};
+use vibe_workbench_host::external::{Call, Connections, Inspect, Propose, Signals, Vectors};
 
 struct Adapter {
     invitation: Uuid,
@@ -96,6 +96,22 @@ impl Adapter {
         context: RequestContext<RoleServer>,
     ) -> CallToolResult {
         self.request(context, Call::Vectors(query)).await
+    }
+
+    /// Offer one preview on the visible page after the desktop user enables suggestions.
+    /// No files or documents change. The user reviews and may apply or decline it in the
+    /// originating window. Look in inspect_circuit.proposals for the pending ID or last decision.
+    #[tool(annotations(
+        read_only_hint = false,
+        destructive_hint = false,
+        open_world_hint = false
+    ))]
+    async fn propose_edits(
+        &self,
+        Parameters(query): Parameters<Propose>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        self.request(context, Call::Propose(query)).await
     }
 
     /// Read one frame of port signals from the visible simulation instance without changing inputs, advancing time or starting a run. x is unknown, E is error, - is no width.

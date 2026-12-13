@@ -74,3 +74,53 @@ The counts cover the batch. Row indices start at zero. Failures are listed
 first, then the other samples in input order. `omitted` counts results beyond
 the reply budget. Unchecked rows have no expectations. Oscillation counts as
 failure. Undefined outputs have a null numeric value and retain their bit text.
+
+## Optional edit suggestions
+
+Read access starts with suggestions disabled. The user can enable them in the
+connection menu. Check `proposals.enabled` and `proposals.pending` in the
+inspection result before offering a change. Only one suggestion may be pending.
+`propose_edits` stages a review for the visible definition. It does not edit the
+open file or write to disk. The desktop displays matching static views, the
+actual changed segments and properties, width conflicts and any supplied
+checks. The change affects all instances of that definition.
+
+```json
+{
+  "snapshot": "<from inspect_circuit>",
+  "reason": "Extend the open input wire to the gate port.",
+  "removeWires": ["w0"],
+  "wires": [[[100, 100], [180, 100]]],
+  "vectors": [
+    {"inputs": {"A": 0}, "expected": {"Y": 1}},
+    {"inputs": {"A": 1}, "expected": {"Y": 0}}
+  ]
+}
+```
+
+Use the actual IDs, labels and coordinates from the inspected definition and
+port trace. The single-line reason is limited to 180 characters. At most 32
+existing wire segments are removed before adding up to 64 horizontal or
+vertical segments on the 10-unit grid. Coordinates range from -100000 to
+100000. To adjust properties, use `attributes` with entries like
+`{"component":"c100_100","values":{"label":"A"}}`. Up to 12 existing,
+unambiguously located built-in components are supported. Use `label`,
+`facing`, Pin `threeState`, gate `inputs` or Constant `value` where applicable.
+Each of up to 16 optional comparison vectors needs an expected output. A
+passing comparison only covers those expectations.
+
+The pending ID is a receipt. Only a user action in the same desktop window
+can apply or decline the reviewed change. Check `proposals.last` on the
+next inspection for `applied`, `declined` or `expired`. An applied receipt records
+the resulting revision and whether the project file was written. Compare
+the revision with the current inspection to detect later changes or undo.
+Standalone files keep the change in the draft. Files inside an open project
+are saved automatically on apply and undo. A failed write leaves the change
+in the draft with a desktop warning.
+
+The desktop blocks application while the file is being simulated. Stopping a
+run inside a nested instance exits that instance, invalidating the suggestion.
+Inspect the definition again before resubmitting. Editing, undoing, changing
+pages or withdrawing suggestion permission also invalidates a pending review.
+Disconnecting discards it. The client cannot stop a simulation, approve, save
+or undo changes.

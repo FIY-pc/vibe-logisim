@@ -191,6 +191,7 @@ impl Host {
                 circuit,
                 frequency,
             } => {
+                let _starting = self.simulation_start.lock().await;
                 let (revision, view) = self.revision_view(&document_id, &revision).await?;
                 let document = RunDocument { revision, view };
                 value(self.simulation.start(document, &circuit, frequency).await?)
@@ -202,6 +203,7 @@ impl Host {
                 pins,
                 frequency,
             } => {
+                let _starting = self.simulation_start.lock().await;
                 let (revision, view) = self.revision_view(&document_id, &revision).await?;
                 let (started_at, sequence) = self
                     .simulation

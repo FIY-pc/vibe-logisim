@@ -88,7 +88,7 @@ impl Trial {
 
 /// Give zoomed views real detail. Reserve headroom for ceil(width * scale)
 /// and ceil(height * scale) in the native 8-megapixel, 4096-per-side cap.
-pub(super) fn detailed(mut view: Viewport) -> Viewport {
+pub(crate) fn detailed(mut view: Viewport) -> Viewport {
     let (w, h) = (f64::from(view.width), f64::from(view.height));
     view.scale = 2.0f64
         .min(4000.0 / w.max(h))

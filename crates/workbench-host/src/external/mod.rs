@@ -2,7 +2,10 @@
 //! outside Request: neither the development server nor the built-in assistant
 //! can grant access, and a peer cannot issue arbitrary host operations.
 mod connections;
+mod proposals;
 mod read;
+pub use proposals::{Applied, Propose, Review};
+use proposals::{Progress, Suggestions};
 mod vectors;
 use crate::{Host, documents::interfaces::source_ready};
 pub use connections::Connections;
@@ -35,6 +38,7 @@ pub enum Call {
     Signals(Signals),
     Connections(Connections),
     Vectors(Vectors),
+    Propose(Propose),
 }
 
 /// Supplied by the window only. Never serialized to a peer.
@@ -55,9 +59,17 @@ pub struct View {
 #[serde(tag = "phase", rename_all = "camelCase")]
 pub enum Status {
     Waiting,
-    Pending { client: String },
-    Connected { client: String },
-    Closed { reason: &'static str },
+    Pending {
+        client: String,
+    },
+    Connected {
+        client: String,
+        proposals: bool,
+        preview: Option<Uuid>,
+    },
+    Closed {
+        reason: &'static str,
+    },
 }
 
 pub struct Ticket {
@@ -73,6 +85,8 @@ struct Session {
     snapshot: Uuid,
     source: RevisionIdentity,
     status: watch::Sender<Status>,
+    auto_save: bool,
+    suggestions: Suggestions,
 }
 
 impl Session {
@@ -84,9 +98,28 @@ impl Session {
             .then_some(doc)
     }
 
+    fn refresh(&self) {
+        let client = match &*self.status.borrow() {
+            Status::Connected { client, .. } => client.clone(),
+            _ => return,
+        };
+        self.status.send_replace(Status::Connected {
+            client,
+            proposals: self.suggestions.allowed,
+            preview: self.suggestions.id(),
+        });
+    }
+
+    fn invalidate(&mut self) {
+        self.snapshot = Uuid::new_v4();
+        if self.suggestions.expire() {
+            self.refresh();
+        }
+    }
+
     fn update_view(&mut self, view: View) {
         if view.circuit != self.view.circuit || view.instance != self.view.instance {
-            self.snapshot = Uuid::new_v4();
+            self.invalidate();
         }
         self.view = view;
     }
@@ -120,9 +153,9 @@ impl Access {
             slot.take().unwrap().close(CHANGED);
             return;
         };
-        if !peer.source.matches(doc) {
+        if !peer.source.matches(doc) || peer.suggestions.save_changed(doc) {
             peer.source = doc.revision_identity();
-            peer.snapshot = Uuid::new_v4();
+            peer.invalidate();
         }
     }
 }
@@ -147,6 +180,8 @@ struct Context {
     view: View,
     snapshot: Uuid,
     dependencies: Dependencies,
+    proposals: Progress,
+    auto_save: bool,
 }
 
 impl Context {
@@ -190,6 +225,11 @@ impl Host {
             }
             doc.clone()
         };
+        let auto_save = folder.as_ref().is_some_and(|folder| {
+            doc.path
+                .as_ref()
+                .is_some_and(|path| path.starts_with(&folder.path))
+        });
         let document = doc.instance();
         let source = doc.revision_identity();
         let dependencies = tokio::task::spawn_blocking(move || dependencies(&doc))
@@ -205,6 +245,8 @@ impl Host {
             source,
             snapshot: Uuid::new_v4(),
             status,
+            suggestions: Suggestions::default(),
+            auto_save,
         };
         if let Some(previous) = self.external.lock().replace(session) {
             previous.close(CLOSED);
@@ -255,7 +297,11 @@ impl Host {
         if view.sequence >= session.view.sequence {
             session.update_view(view);
         }
-        session.status.send_replace(Status::Connected { client });
+        session.status.send_replace(Status::Connected {
+            client,
+            proposals: false,
+            preview: None,
+        });
         Ok(())
     }
 
@@ -305,10 +351,21 @@ impl Host {
             view: session.view.clone(),
             snapshot: session.snapshot,
             dependencies: session.dependencies.clone(),
+            proposals: session.suggestions.progress(),
+            auto_save: session.auto_save,
         })
     }
 
     async fn external_validate(&self, id: Uuid, context: &Context) -> Result<()> {
+        self.external_checked(id, context, |_| Ok(())).await
+    }
+
+    async fn external_checked<T>(
+        &self,
+        id: Uuid,
+        context: &Context,
+        action: impl FnOnce(&mut Session) -> Result<T>,
+    ) -> Result<T> {
         let doc = context.doc.clone();
         let checked = tokio::task::spawn_blocking(move || dependencies(&doc))
             .await
@@ -329,7 +386,7 @@ impl Host {
             slot.take().unwrap().close(CHANGED);
             return Err(CHANGED);
         }
-        Ok(())
+        action(session)
     }
 
     pub async fn external_call(&self, id: Uuid, call: Call) -> Result<Value> {
@@ -342,6 +399,7 @@ impl Host {
             Call::Signals(query) => context.signals(&self.simulation, query),
             Call::Connections(query) => context.connections(self, query).await,
             Call::Vectors(query) => context.vectors(self, query).await,
+            Call::Propose(query) => return self.external_propose(id, &context, query).await,
         };
         if matches!(&result, Err(reason) if *reason == CHANGED) {
             self.external_disconnect(id, CHANGED);
