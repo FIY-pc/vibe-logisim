@@ -69,7 +69,18 @@ export async function verifySimulationPaint(
   const client = simulationClient(command, stream);
   const pin = (x: number, y: number, output = false) =>
     `<comp lib="0" name="Pin" loc="(${x},${y})">${output ? '<a name="facing" val="west"/><a name="output" val="true"/>' : ""}</comp>`;
-  const xml = `<project source="2.7.1" version="1.0"><lib desc="#Wiring" name="0"/><main name="main"/><options/><mappings/><toolbar/><circuit name="main"><wire from="(100,100)" to="(200,100)"/>${pin(100, 100)}${pin(200, 100, true)}</circuit><circuit name="empty"/><circuit name="far">${pin(120000, 90000)}</circuit><circuit name="outside">${pin(20000000, 20000000)}</circuit></project>`;
+  const phases = `<circuit name="phases">
+    <comp lib="0" name="Clock" loc="(100,100)"/>
+    <wire from="(100,100)" to="(140,100)"/>
+    <wire from="(140,100)" to="(170,100)"/>
+    <wire from="(140,100)" to="(140,180)"/>
+    <comp lib="0" name="Pin" loc="(140,180)">
+      <a name="tristate" val="true"/><a name="facing" val="north"/>
+    </comp>
+    <comp lib="1" name="NOT Gate" loc="(200,100)"><a name="size" val="30"/></comp>
+    <wire from="(200,100)" to="(280,100)"/>${pin(280, 100, true)}
+  </circuit>`;
+  const xml = `<project source="2.7.1" version="1.0"><lib desc="#Wiring" name="0"/><lib desc="#Gates" name="1"/><main name="main"/><options/><mappings/><toolbar/><circuit name="main"><wire from="(100,100)" to="(200,100)"/>${pin(100, 100)}${pin(200, 100, true)}</circuit><circuit name="empty"/><circuit name="far">${pin(120000, 90000)}</circuit><circuit name="outside">${pin(20000000, 20000000)}</circuit>${phases}</project>`;
   const doc: Document = await command({
     op: "import",
     name: "paint.circ",
@@ -143,6 +154,45 @@ export async function verifySimulationPaint(
   } finally {
     await again.close();
   }
+
+  // The same wire can carry E for different internal clock phases.
+  // Re-entering an earlier phase must restore every op and junction.
+  const timed = await client.start(doc, "phases");
+  const byX = (x: number) =>
+    doc.circuits
+      .find((c) => c.name === "phases")!
+      .components.find((c) => c.location.x === x)!.id;
+  const clock = byX(100),
+    driver = byX(140),
+    gate = byX(200);
+  const setDriver = (bits: string) =>
+    client.act({ kind: "input", componentId: driver, bits });
+  const current = () => picture(framesOf(stream.events, timed));
+  const idle = await setDriver("x");
+  const low = idle.components[clock].ports[0];
+  assert.match(low, /^[01]$/);
+  const firstPhase = current();
+  assert(firstPhase.dots.size && firstPhase.components.get(gate)?.length);
+  const opposite = await client.act({ kind: "tick" });
+  const high = opposite.components[clock].ports[0];
+  assert.equal(high, low === "0" ? "1" : "0");
+  assert.notDeepEqual(
+    current().components.get(gate),
+    firstPhase.components.get(gate),
+  );
+  await client.act({ kind: "tick" });
+  assert.deepEqual(current(), firstPhase);
+  assert.equal((await setDriver(high)).components[clock].ports[0], "E");
+  const conflict = current();
+  await client.act({ kind: "tick" });
+  assert.equal((await setDriver(low)).components[clock].ports[0], "E");
+  assert.notDeepEqual(
+    current().components.get(clock),
+    conflict.components.get(clock),
+  );
+  await setDriver("x");
+  await client.act({ kind: "tick" });
+  assert.deepEqual(current(), firstPhase);
 
   const empty = await client.start(doc, "empty");
   assert(!sameRun(empty, run), "Another circuit starts another run");

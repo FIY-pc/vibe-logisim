@@ -72,6 +72,7 @@ final class CircuitPaint {
      * this beside its project load instead.
      */
     static void warmUp(byte[] project) {
+        SymbolCache.warmUp();
         Set<Font> fonts = new LinkedHashSet<>();
         fonts.add(new Font("SansSerif", Font.PLAIN, 12));
         fonts.add(new Font("SansSerif", Font.BOLD, 12));
@@ -108,6 +109,11 @@ final class CircuitPaint {
 
     /** Records the view as the canvas paints it in `state`. */
     static Recorded record(CircuitSessionView view, CircuitState state) {
+        return record(view, state, null, null);
+    }
+
+    static Recorded record(CircuitSessionView view, CircuitState state, SymbolCache symbols,
+                           Map<String, String> values) {
         RecordingGraphics2D.Recording wires = new RecordingGraphics2D.Recording();
         RecordingGraphics2D g = graphics(wires);
         WirePaint.draw(view.circuit, context(view, state, g));
@@ -116,18 +122,24 @@ final class CircuitPaint {
         int i = 0;
         for (Map.Entry<String, Component> entry : view.components.entrySet()) {
             Component component = entry.getValue();
+            ids[i] = entry.getKey();
+            SymbolCache.Key key = symbols == null ? null : symbols.key(component, state, ids[i], values);
+            if (key != null && (ops[i] = symbols.get(key)) != null) {
+                i++;
+                continue;
+            }
             Location at = component.getLocation();
             RecordingGraphics2D.Recording recording = new RecordingGraphics2D.Recording();
             RecordingGraphics2D root = graphics(recording);
             root.translate(-at.getX(), -at.getY());
             // Circuit.draw paints each component on its own copy of the base graphics.
             Graphics own = root.create();
-            ids[i] = entry.getKey();
             try {
                 ComponentDrawContext context = context(view, state, root);
                 context.setGraphics(own);
                 component.draw(context);
                 ops[i] = recording.ops.toString();
+                if (key != null) symbols.remember(key, ops[i]);
             } catch (RuntimeException | LinkageError error) {
                 // One component that cannot paint its state does not stop the run's picture.
                 ops[i] = null;

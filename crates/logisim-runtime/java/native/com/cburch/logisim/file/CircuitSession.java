@@ -40,6 +40,7 @@ public final class CircuitSession {
     // Only the frame thread reads and writes these, under the session lock.
     private long sentGeneration = -1;
     private final Map<String, String> sent = new HashMap<>();
+    private SymbolCache symbols;
 
     private CircuitSession(LogisimFile file, Element init) {
         circuit = file.getCircuit(init.getAttribute("circuit"));
@@ -62,6 +63,7 @@ public final class CircuitSession {
 
     private void reset() {
         state = new CircuitState(project, circuit);
+        symbols = null;
         ticks = 0;
         // Floating inputs are not invented as zeros. All stimuli are explicit.
         state.getPropagator().propagate();
@@ -238,6 +240,8 @@ public final class CircuitSession {
 
     /** A value as the frames carry it: binary digits, most significant first; `-` without width. */
     private static String bits(Value value) {
+        if (value == Value.TRUE) return "1";
+        if (value == Value.FALSE) return "0";
         return value.getWidth() == 0 ? "-" : value.toDisplayString(2).replace(" ", "");
     }
 
@@ -250,7 +254,7 @@ public final class CircuitSession {
         Element root = result.getDocumentElement();
         metadata(root);
         boolean full = view.generation != sentGeneration;
-        if (full) { sentGeneration = view.generation; sent.clear(); }
+        if (full) { sentGeneration = view.generation; sent.clear(); symbols = null; }
         root.setAttribute("full", String.valueOf(full));
         for (String id : view.ids) {
             Element instance = result.createElement("instance");
@@ -274,7 +278,7 @@ public final class CircuitSession {
                 if (i > 0) ports.append('|');
                 ports.append(bits(state.getValue(c.getEnd(i).getLocation())));
             }
-            String text = ports.toString(), key = control + "\n" + input + "\n" + text;
+            String text = ports.toString(), key = control == null ? text : control + "\n" + input + "\n" + text;
             if (key.equals(sent.put(entry.getKey(), key))) continue;
             Element item = result.createElement("component");
             item.setAttribute("id", entry.getKey());
@@ -286,7 +290,12 @@ public final class CircuitSession {
         if (memoryRequest != null) root.appendChild(StudioMemory.page(components.get(memoryRequest.getAttribute("componentId")), state, memoryRequest, result));
         Element waveform = trace.element(result, full);
         if (waveform != null) root.appendChild(waveform);
-        return CircuitPaint.record(view, state);
+        if (!automatic || pending || state.getPropagator().isOscillating()) {
+            symbols = null;
+            return CircuitPaint.record(view, state);
+        }
+        if (symbols == null) symbols = new SymbolCache();
+        return CircuitPaint.record(view, state, symbols, sent);
     }
 
     private static final ThreadLocal<Transformer> XML = ThreadLocal.withInitial(() -> {
@@ -457,11 +466,13 @@ public final class CircuitSession {
         }
     }
 
-    private static String digest(Path path) throws Exception {
-        byte[] bytes = MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path));
-        StringBuilder hex = new StringBuilder();
-        for (byte b : bytes) hex.append(String.format("%02x", b & 255));
-        return hex.toString();
+    static String digest(Path path) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        try (InputStream in = Files.newInputStream(path)) {
+            byte[] block = new byte[65536];
+            for (int n; (n = in.read(block)) >= 0;) digest.update(block, 0, n);
+        }
+        return HexFormat.of().formatHex(digest.digest());
     }
 
     public static void main(String[] args) throws Exception {
