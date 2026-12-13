@@ -296,22 +296,30 @@ impl Context {
             .map_err(|_| INVALID)?
             .ok_or(INVALID)?;
         wire_delta(&before, &after, &mut delta)?;
-        let pictures = picture::render(host, self, &candidate, &delta).await?;
+        let (pictures, ports) =
+            picture::render(host, self, &candidate, &delta, request.sequence.as_ref()).await?;
         let checks = if request.vectors.is_empty() {
             None
         } else {
             let before =
                 vectors::compare(host, &self.doc, &before, request.vectors.clone()).await?;
-            let after = vectors::compare(host, &candidate, &after, request.vectors).await?;
+            let mut after = vectors::compare(host, &candidate, &after, request.vectors).await?;
             if before["omitted"] != 0 || after["omitted"] != 0 {
                 return Err("无法展示全部输入和核对结果，请减少向量数量。");
             }
+            vectors::mark_regressions(&before, &mut after)?;
             Some(json!({"before":before,"after":after}))
         };
         let timing = match request.sequence {
             Some(sequence) => Some(
-                timing::compare(host, (&self.doc, &before), (&candidate, &after), &sequence)
-                    .await?,
+                timing::compare(
+                    host,
+                    (&self.doc, &before),
+                    (&candidate, &after),
+                    &sequence,
+                    ports,
+                )
+                .await?,
             ),
             None => None,
         };

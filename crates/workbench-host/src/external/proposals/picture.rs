@@ -1,6 +1,7 @@
 //! Matched static views of both revisions. They never use the live
 //! simulation, and only the desktop receives the images.
 use super::{Context, Result, change::Delta};
+use crate::external::timing::Sequence;
 use crate::{Host, api::document::viewport_fit, documents::logic::detailed, external::CHANGED};
 use serde::Serialize;
 use serde_json::Value;
@@ -32,6 +33,7 @@ pub(super) struct Pictures {
 
 struct Layout {
     view: Viewport,
+    ports: Vec<Point>,
     conflicts: Vec<[i32; 2]>,
     changed: BTreeSet<(i32, i32, i32, i32)>,
 }
@@ -57,6 +59,7 @@ async fn layout(
     revision: &Revision,
     name: &str,
     delta: &Delta,
+    sequence: Option<&Sequence>,
 ) -> Result<Layout> {
     let observation = native
         .observe(revision, name)
@@ -94,6 +97,10 @@ async fn layout(
         .ok_or(UNAVAILABLE)?;
     Ok(Layout {
         view,
+        ports: sequence
+            .map(|s| s.locations(&observation))
+            .transpose()?
+            .unwrap_or_default(),
         conflicts,
         changed,
     })
@@ -193,7 +200,8 @@ pub(super) async fn render(
     ctx: &Context,
     candidate: &Document,
     delta: &Delta,
-) -> Result<Pictures> {
+    sequence: Option<&Sequence>,
+) -> Result<(Pictures, Vec<(Point, Point)>)> {
     let name = &ctx.view.circuit;
     let original = ctx.doc.snapshot();
     let proposed = candidate.snapshot();
@@ -201,8 +209,8 @@ pub(super) async fn render(
     if native.refresh_snapshot(&original).map_err(|_| CHANGED)? != ctx.dependencies.libraries {
         return Err(CHANGED);
     }
-    let a = layout(&mut native, &original, name, delta).await?;
-    let b = layout(&mut native, &proposed, name, delta).await?;
+    let a = layout(&mut native, &original, name, delta, sequence).await?;
+    let b = layout(&mut native, &proposed, name, delta, sequence).await?;
     let view = shared(a.view, b.view)?;
     let wires = wire_areas(view, delta)?;
     let marks = |layout: &Layout| -> Result<Vec<Area>> {
@@ -230,14 +238,17 @@ pub(super) async fn render(
         .render(&proposed, name, view)
         .await
         .map_err(|_| UNAVAILABLE)?;
-    Ok(Pictures {
-        before,
-        after,
-        before_areas,
-        areas,
-        width_before: a.conflicts.len(),
-        width_after: b.conflicts,
-    })
+    Ok((
+        Pictures {
+            before,
+            after,
+            before_areas,
+            areas,
+            width_before: a.conflicts.len(),
+            width_after: b.conflicts,
+        },
+        a.ports.into_iter().zip(b.ports).collect(),
+    ))
 }
 
 #[test]

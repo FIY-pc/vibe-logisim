@@ -167,7 +167,12 @@ output. Only the requested outputs are included in the review. A timing
 16 input events and 16 assertions in total. Each port needs an expectation.
 Both kinds of comparison may accompany the same suggestion. Inputs and
 watches must be valid on both versions. The desktop and MCP receipt show
-all assertions with observations before and after. A passing comparison
+all assertions with observations before and after. Each proposed vector
+result in `checks.after.rows` lists `regressedOutputs`, the previously
+correct outputs that no longer pass for that input, even if the original
+row failed overall. Each entry in `timing.ports` includes `beforeAt` and
+`afterAt` for the physical endpoint. An unchanged port index on a resized
+or rotated gate can now sample a different wire. A passing comparison
 only covers those expectations. The user may reject a change that breaks
 previously passing checks or does not meet their goals.
 

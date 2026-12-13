@@ -172,10 +172,61 @@ async fn check(
     }))
 }
 
+/// Failed rows sort first in each report. Match the original input
+/// index and compare individual assertions even when both rows failed.
+pub(super) fn mark_regressions(before: &Value, after: &mut Value) -> Result<()> {
+    let original = before["rows"].as_array().ok_or(FAILED)?;
+    for row in after["rows"].as_array_mut().ok_or(FAILED)? {
+        let old = original
+            .iter()
+            .find(|r| r["index"] == row["index"])
+            .ok_or(FAILED)?;
+        let mut lost = Vec::new();
+        if old["oscillating"] == false {
+            for (label, expected) in row["expected"].as_object().ok_or(FAILED)? {
+                if old["outputs"][label]["value"] == *expected
+                    && (row["oscillating"] != false || row["outputs"][label]["value"] != *expected)
+                {
+                    lost.push(label.clone());
+                }
+            }
+        }
+        row["regressedOutputs"] = json!(lost);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use vibe_circuit_document::{Component, Point};
+
+    #[test]
+    fn compare_by_input_index_and_do_not_trust_an_oscillating_value() {
+        let row = |index: usize, value: Option<u32>, oscillating: bool| {
+            json!({
+                "index":index, "expected":{"X":1}, "outputs":{"X":{"value":value}},
+                "oscillating":oscillating
+            })
+        };
+        let before = json!({"rows":[
+            row(1,Some(1),true),row(2,Some(0),false),
+            row(0,Some(1),false),row(3,Some(1),false)
+        ]});
+        let mut after = json!({"rows":[
+            row(0,Some(1),true),row(1,Some(0),false),
+            row(3,None,false),row(2,Some(1),false)
+        ]});
+        mark_regressions(&before, &mut after).unwrap();
+        for (i, row) in after["rows"].as_array().unwrap().iter().enumerate() {
+            let lost = if i == 0 || i == 2 {
+                json!(["X"])
+            } else {
+                json!([])
+            };
+            assert_eq!(row["regressedOutputs"], lost);
+        }
+    }
 
     fn pin(label: &str, output: bool, width: usize) -> Component {
         Component {

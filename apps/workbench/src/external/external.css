@@ -143,6 +143,20 @@
   margin: var(--space-2) 0;
   color: var(--muted);
 }
+.external-review-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin: var(--space-2) 0;
+  padding: var(--space-2) var(--space-3);
+  border-left: 2px solid currentColor;
+  background: var(--surface-subtle);
+  color: var(--warning);
+}
+.external-review-notice button {
+  flex-shrink: 0;
+}
 .external-checks + .external-checks {
   margin-top: var(--space-4);
 }

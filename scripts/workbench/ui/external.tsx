@@ -73,8 +73,15 @@ export async function verifyExternal() {
             ? {
                 before: {
                   passed: 1,
-                  failed: 0,
+                  failed: 1,
                   rows: [
+                    {
+                      index: 1,
+                      inputs: { A: 0 },
+                      expected: { X: 1, Y: 1 },
+                      outputs: { X: { value: 1 }, Y: { value: 0 } },
+                      status: "failed",
+                    },
                     {
                       index: 0,
                       inputs: { A: 1 },
@@ -86,7 +93,7 @@ export async function verifyExternal() {
                 },
                 after: {
                   passed: 0,
-                  failed: 1,
+                  failed: 2,
                   rows: [
                     {
                       index: 0,
@@ -94,6 +101,15 @@ export async function verifyExternal() {
                       expected: { X: 1 },
                       outputs: { X: { value: 0 } },
                       status: "failed",
+                      regressedOutputs: ["X"],
+                    },
+                    {
+                      index: 1,
+                      inputs: { A: 0 },
+                      expected: { X: 1, Y: 1 },
+                      outputs: { X: { value: 0 }, Y: { value: 1 } },
+                      status: "failed",
+                      regressedOutputs: ["X"],
                     },
                   ],
                 },
@@ -110,6 +126,8 @@ export async function verifyExternal() {
                     port: 0,
                     part: "Counter",
                     at: { x: 50, y: 20 },
+                    beforeAt: { x: 0, y: 40 },
+                    afterAt: { x: 0, y: 20 },
                   },
                 ],
                 before: {
@@ -346,6 +364,7 @@ export async function verifyExternal() {
       "时序核对",
       "通过 0/2 → 2/2",
       "端口 0",
+      "采样点已移动 (0, 40) → (0, 20)",
       "振荡",
       "未采到",
       "第 2 步将 A 设为 0",
@@ -369,8 +388,22 @@ export async function verifyExternal() {
     assert.equal(
       document.querySelectorAll('.external-review [data-regression="true"]')
         .length,
-      1,
+      2,
     );
+    const details = document.querySelector(".external-review")?.textContent;
+    assert(details?.includes("1 组输入原先就未通过"));
+    assert(details.includes("2 项输出从正确变为未通过，1 个采样点已移动"));
+    assert.equal(
+      document.querySelectorAll(".external-checks bdi[data-result=passed]")
+        .length,
+      3,
+    );
+    assert.equal(
+      document.querySelectorAll(".external-checks bdi[data-result=failed]")
+        .length,
+      3,
+    );
+    assert(details.includes("原本正确的输出 X 未通过"));
     await click("应用到草稿");
     const apply = calls.filter((c) => c.name === "external_apply");
     assert.equal(apply.length, 1);

@@ -239,3 +239,81 @@ async fn a_later_event_must_not_mask_an_oscillation_during_the_same_tick() {
         host.shutdown().await;
     }
 }
+
+#[tokio::test]
+#[ignore = "starts JVMs"]
+async fn a_failed_vector_can_lose_one_correct_output_and_a_watch_can_move() {
+    const CIRCUIT: &str = r##"<project source="2.16.1.4" version="1.0">
+<lib desc="#Wiring" name="0"/><lib desc="#Gates" name="1"/>
+<main name="main"/><circuit name="main">
+<comp lib="0" name="Pin" loc="(50,50)"><a name="label" val="A"/></comp>
+<comp lib="1" name="AND Gate" loc="(200,100)"><a name="size" val="50"/><a name="inputs" val="2"/></comp>
+<comp lib="0" name="Constant" loc="(100,120)"><a name="value" val="0x1"/></comp>
+<comp lib="0" name="Constant" loc="(100,100)"><a name="value" val="0x0"/></comp>
+<comp lib="0" name="Constant" loc="(100,200)"><a name="value" val="0x1"/></comp>
+<comp lib="0" name="Constant" loc="(100,250)"><a name="value" val="0x0"/></comp>
+<comp lib="0" name="Pin" loc="(200,200)"><a name="output" val="true"/>
+<a name="facing" val="west"/><a name="label" val="X"/></comp>
+<comp lib="0" name="Pin" loc="(200,250)"><a name="output" val="true"/>
+<a name="facing" val="west"/><a name="label" val="Y"/></comp>
+<wire from="(100,120)" to="(150,120)"/><wire from="(100,100)" to="(150,100)"/>
+<wire from="(100,200)" to="(200,200)"/><wire from="(100,250)" to="(200,250)"/>
+</circuit></project>"##;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("gate.circ");
+    fs::write(&file, CIRCUIT).unwrap();
+    let host = desktop(dir.path());
+    open(&host, &file).await;
+    let id = connect(&host).await.id;
+    host.external_allow_proposals(id, true).unwrap();
+    let inspected = host.external_call(id, inspect()).await.unwrap();
+    let ports = host
+        .external_call(
+            id,
+            serde_json::from_value(json!({"tool":"Connections","args":{
+        "snapshot":inspected["snapshot"],"ids":["c200_100"]}}))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let old_port = ports["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["kind"] == "port" && p["component"] == "c200_100" && p["port"] == 2)
+        .unwrap();
+    let edit = patch(
+        inspected["snapshot"].as_str().unwrap(),
+        json!({
+            "reason":"Adjust two outputs and the number of gate inputs.",
+            "attributes":[{"component":"c200_100","values":{"inputs":"3"}},
+                {"component":"c100_200","values":{"value":"0x0"}},
+                {"component":"c100_250","values":{"value":"0x1"}}],
+            "sequence":{"inputs":{"A":0},"ticks":1,
+                "watches":[{"component":"c200_100","port":2,"expected":[{"tick":0,"value":0}]}]},
+            "vectors":[{"inputs":{"A":0},"expected":{"X":1,"Y":1}},
+                {"inputs":{"A":1},"expected":{"X":1}}]
+        }),
+    );
+    let reply = host.external_call(id, edit).await.unwrap();
+    let timing = &reply["timing"];
+    assert_eq!(timing["before"]["checks"][0]["value"], 1, "{timing}");
+    assert_eq!(timing["after"]["checks"][0]["value"], 0, "{timing}");
+    let port = &timing["ports"][0];
+    assert_eq!(port["beforeAt"], old_port["location"]);
+    assert_eq!(port["beforeAt"], json!({"x":150,"y":120}));
+    assert_eq!(port["afterAt"], json!({"x":150,"y":100}));
+    let checks = &reply["checks"];
+    assert_eq!(checks["before"]["failed"], 1);
+    assert_eq!(checks["after"]["failed"], 2);
+    for row in checks["after"]["rows"].as_array().unwrap() {
+        assert_eq!(row["regressedOutputs"], json!(["X"]));
+    }
+    let token = serde_json::from_value(reply["id"].clone()).unwrap();
+    let review = json!(host.external_review(id, token).await.unwrap());
+    assert_eq!(review["timing"], reply["timing"]);
+    assert_eq!(review["checks"], reply["checks"]);
+    host.external_decline(id, token).unwrap();
+    assert_eq!(fs::read_to_string(file).unwrap(), CIRCUIT);
+    host.shutdown().await;
+}

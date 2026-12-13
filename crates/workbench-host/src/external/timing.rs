@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use vibe_circuit_document::{Circuit, Document};
+use vibe_circuit_document::{Circuit, Document, Point};
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -130,6 +130,29 @@ impl Sequence {
             );
         }
         Ok(())
+    }
+
+    /// Read the actual port endpoints from the same native observations
+    /// used to draw the review. A gate can keep its ID and port index
+    /// while the port moves to another wire.
+    pub(super) fn locations(&self, observation: &Value) -> Result<Vec<Point>> {
+        let parts = observation["focus"]["components"].as_array().ok_or(PORT)?;
+        self.watches
+            .iter()
+            .map(|watch| {
+                let part = parts
+                    .iter()
+                    .find(|part| part["componentId"] == watch.component)
+                    .ok_or(PORT)?;
+                let end = part["ends"]
+                    .as_array()
+                    .ok_or(PORT)?
+                    .iter()
+                    .find(|end| end["index"] == watch.port)
+                    .ok_or(PORT)?;
+                serde_json::from_value(end["location"].clone()).map_err(|_| PORT)
+            })
+            .collect()
     }
 
     fn plan(&self) -> TracePlan {
@@ -263,9 +286,13 @@ pub(super) async fn compare(
     original: (&Document, &Circuit),
     proposed: (&Document, &Circuit),
     sequence: &Sequence,
+    locations: Vec<(Point, Point)>,
 ) -> Result<Value> {
+    if locations.len() != sequence.watches.len() {
+        return Err(PORT);
+    }
     let mut ports = Vec::new();
-    for watch in &sequence.watches {
+    for (watch, (before, after)) in sequence.watches.iter().zip(locations) {
         let old = original
             .1
             .components
@@ -281,7 +308,10 @@ pub(super) async fn compare(
         if old.location != new.location || old.name != new.name || old.library != new.library {
             return Err(PORT);
         }
-        ports.push(json!({"component":old.id,"part":old.name,"at":old.location,"port":watch.port}));
+        ports.push(json!({
+            "component":old.id,"part":old.name,"at":old.location,"port":watch.port,
+            "beforeAt":before,"afterAt":after
+        }));
     }
     let (before, _) = check(host, original.0, original.1, sequence).await?;
     let (after, _) = check(host, proposed.0, proposed.1, sequence).await?;

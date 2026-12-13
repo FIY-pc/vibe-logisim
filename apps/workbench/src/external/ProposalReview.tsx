@@ -1,5 +1,9 @@
-import { useState } from "react";
-import { ReviewChecks, type CheckResults } from "./ReviewChecks";
+import { useRef, useState } from "react";
+import {
+  ReviewChecks,
+  reviewWarnings,
+  type CheckResults,
+} from "./ReviewChecks";
 import { invoke } from "@tauri-apps/api/core";
 import { useSimulation } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
@@ -77,6 +81,8 @@ export function ProposalReview({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const { pictures, delta, autoSave } = review;
+  const checks = useRef<HTMLDivElement>(null);
+  const warning = reviewWarnings(review);
   const savesDraft = autoSave && review.hadUnsavedChanges;
   async function decide(apply: boolean) {
     if (!current || busy || (apply && running)) return;
@@ -209,6 +215,20 @@ export function ProposalReview({
             <bdi>{file}</bdi> · <bdi>{review.circuit}</bdi>
           </h3>
           <p>{path ? <bdi dir="ltr">{path}</bdi> : "尚未保存的电路"}</p>
+          {warning && (
+            <div className="external-review-notice" role="status">
+              <span>{warning}</span>
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  checks.current?.focus({ preventScroll: true });
+                  checks.current?.scrollIntoView({ block: "start" });
+                }}
+              >
+                查看核对
+              </Button>
+            </div>
+          )}
           <p>修改电路定义会影响它的所有实例。</p>
           <p>
             <bdi>{client}</bdi> 的说明
@@ -246,7 +266,9 @@ export function ProposalReview({
               位宽冲突点 {pictures.widthBefore} → {pictures.widthAfter.length}
             </p>
           )}
-          <ReviewChecks checks={review.checks} timing={review.timing} />
+          <div ref={checks} tabIndex={-1}>
+            <ReviewChecks checks={review.checks} timing={review.timing} />
+          </div>
         </aside>
       </DialogBody>
     </DialogFrame>
