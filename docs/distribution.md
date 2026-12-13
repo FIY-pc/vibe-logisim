@@ -63,7 +63,7 @@ Java 桥接以 JAR 分发，避免“完整运行时摘要 + Java 包目录”�
 
 `test:product` 将资源与宿主复制到仓库外的临时目录，清除子进程 `PATH` 中的系统运行时，检查包内 Node、Java、编辑和仿真。先验证两版预编译桥，再用不含预编译桥的临时副本，验证包内编译器能重建两版桥接。分别检查运行文件摘要、原版和 Rust 的计算结果。
 
-`test:desktop` 解压便携包到含空格与非 ASCII 字符的路径，在独立状态中启动实际 Tauri 窗口。它检查前端挂载、IPC、原生逻辑门测试、内置运行时启动和关闭重开后的草稿身份。Linux 需要显示服务，CI 使用 Xvfb。这些检查不发送远端模型请求，也不代替交互体验检查。
+`test:desktop` 解压便携包到含空格与非 ASCII 字符的路径，在独立状态中启动实际 Tauri 窗口。它检查前端挂载、IPC、原生逻辑门测试、内置运行时启动和关闭重开后的草稿身份。Linux 需要显示服务，CI 使用 Xvfb。`npm run test:desktop -- --deb` 另用 `dpkg-deb -x` 解出 Debian 包，从包内 `usr/bin` 启动，不设置资源路径覆盖，检查 `usr/lib/Vibe Logisim/workbench` 定位和重启恢复。该检查不安装系统包，也不执行维护脚本。这些检查不发送远端模型请求，也不代替交互体验检查。
 
 macOS 检查从 ZIP 解压 `.app`，验证签名，并在不设置资源路径覆盖的情况下启动真正的包内程序，验证 `Contents/Resources/workbench` 定位。`npm run test:desktop -- --dmg` 另将实际 DMG 只读挂载、复制应用、卸载镜像，再验证启动和恢复。`node scripts/workbench/macos-command-check.mts` 检查真实 bash、中文路径、脚本修改、输出保存和取消/超时；资源构建也会用包内 Node/Java 再运行此检查。
 
