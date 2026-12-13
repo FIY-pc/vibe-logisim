@@ -22,12 +22,12 @@ const tar = windows
 const target = `${process.platform}-${process.arch}`;
 if (!["linux-x64", "win32-x64", "darwin-arm64", "darwin-x64"].includes(target))
   throw new Error("Unsupported package target: " + target);
-const version: string = JSON.parse(
+const { version, productName } = JSON.parse(
   await readFile(
     path.join(root, "apps/workbench/src-tauri/tauri.conf.json"),
     "utf8",
   ),
-).version;
+);
 if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version))
   throw new Error("Invalid desktop package version");
 if (
@@ -77,12 +77,6 @@ await writeFile(
       bundle: {
         active: true,
         targets: mac ? ["app", "dmg"] : [windows ? "nsis" : "deb"],
-        icon: [
-          "icons/32x32.png",
-          "icons/128x128.png",
-          "icons/icon.ico",
-          "icons/icon.icns",
-        ],
         macOS: {
           minimumSystemVersion: "13.5",
           signingIdentity: process.env.APPLE_SIGNING_IDENTITY || "-",
@@ -156,7 +150,7 @@ if (mac) {
     "-k",
     "--sequesterRsrc",
     "--keepParent",
-    path.join(root, "target/release/bundle/macos/Vibe Logisim.app"),
+    path.join(root, "target/release/bundle/macos", `${productName}.app`),
     portable + ".zip",
   ]);
 } else {

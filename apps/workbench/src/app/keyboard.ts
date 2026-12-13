@@ -82,7 +82,7 @@ export function handleShortcuts(stores: Stores, actions: Actions): () => void {
       } else if (shortcut === "fit") editor.getState().requestFit();
       else if (shortcut === "grid")
         editor.getState().setShowGrid((shown) => !shown);
-      else if (shortcut === "rail")
+      else if (shortcut === "rail" && (doc || files.folder) && !e.repeat)
         shell.getState().setSide("rail", (shown) => !shown);
       else if (shortcut === "review" && (doc || files.folder))
         shell.getState().setSide("review", (shown) => !shown);

@@ -5,6 +5,7 @@ import {
   RefreshCw,
   X,
 } from "lucide-react";
+import { brandName } from "../../brand";
 import { useFiles, useNotices, useShell } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 import { bindingLabel } from "../shared/shortcuts";
@@ -26,7 +27,7 @@ export function Welcome() {
           <p className="welcome-eyebrow">
             {folder ? "当前项目" : "电路设计与仿真"}
           </p>
-          <h1>{folder ? folder.name : "Vibe Logisim"}</h1>
+          <h1>{folder ? folder.name : brandName}</h1>
           <p>
             {folder
               ? "从左侧选择电路，或在项目中创建一个新电路。"

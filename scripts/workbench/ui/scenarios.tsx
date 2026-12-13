@@ -617,6 +617,23 @@ const appKey = async (key: string, extra: KeyboardEventInit = {}) =>
       new KeyboardEvent("keydown", { key, bubbles: true, ...extra }),
     ),
   );
+const brand = document.querySelector<HTMLImageElement>(
+  ".titlebar > img.brand:first-child",
+);
+assert(brand?.alt && brand.src && !brand.draggable);
+assert(!document.querySelector(".titlebar .project-toggle"));
+const railVisible = () =>
+  document.querySelector<HTMLElement>("#workspace-projects")!.style.display !==
+  "none";
+assert(railVisible());
+await appKey("b", { ctrlKey: true });
+await appKey("b", { ctrlKey: true, repeat: true });
+assert(!railVisible());
+await openMenu("设置与帮助");
+assert.equal(menuItem("显示项目栏").getAttribute("aria-checked"), "false");
+assert.match(menuItem("显示项目栏").textContent!, /Ctrl\+B/);
+await clickMenuItem("显示项目栏");
+assert(railVisible());
 await appKey("g");
 const grid = document.querySelector(".canvas-grid pattern")!;
 assert(

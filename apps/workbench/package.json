@@ -5,8 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5173 --strictPort",
-    "build": "tsc -b && vite build",
+    "build": "node icons.mts --check && tsc -b && vite build",
     "check": "tsc -b",
+    "icons": "node icons.mts",
     "desktop": "tauri dev",
     "host": "cargo run -p vibe-workbench-host --manifest-path ../../Cargo.toml"
   },
