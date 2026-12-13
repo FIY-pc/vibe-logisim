@@ -128,7 +128,7 @@ export function LogicTable({
       <div
         ref={frame}
         className="logic-table-scroll"
-        tabIndex={onChange ? -1 : 0}
+        tabIndex={onChange ? undefined : 0}
         role="region"
         aria-label="真值表数据"
       >
@@ -177,16 +177,17 @@ export function LogicTable({
                         {onChange ? (
                           <Button
                             {...cursor.cell(row, i)}
-                            variant={value === "1" ? "soft" : "ghost"}
+                            variant="ghost"
                             color={value === "1" ? undefined : "gray"}
                             aria-label={`${out.name} 在 ${bits || "常量"} 时为 ${value}`}
-                            onClick={() =>
+                            onClick={() => {
+                              cursor.go(row, i);
                               put(
                                 out,
                                 row,
                                 value === "1" ? "0" : value === "0" ? "x" : "1",
-                              )
-                            }
+                              );
+                            }}
                             onKeyDown={(event) => {
                               if (
                                 !event.altKey &&
