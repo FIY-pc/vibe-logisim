@@ -212,16 +212,14 @@ export function createEditorActions(stores: Stores) {
   // Choosing a tool commits the next gesture to this view. In particular,
   // Space must pan instead of activating the button that launched the tool.
   const focusCanvas = () => {
-    const canvas = editor.getState().canvas.current;
+    const canvas = editor.getState().canvas;
     const { closeDrawers, drawer } = shell.getState();
     // A drag may have only one move. Both focus and elementFromPoint
     // must already see the uncovered canvas in that pointer event.
     if (drawer) flushSync(closeDrawers);
-    if (!canvas) return;
-    const dialog =
-      canvas.ownerDocument.activeElement?.closest<HTMLElement>(modalSelector);
+    const dialog = document.activeElement?.closest<HTMLElement>(modalSelector);
     if (dialog) returnFocusTo(dialog, canvas);
-    else canvas.focus({ preventScroll: true });
+    else canvas.current?.focus({ preventScroll: true });
   };
   const chooseTool = (tool: Tool) => {
     editor.getState().setTool(tool);

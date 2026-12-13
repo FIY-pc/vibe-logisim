@@ -12,6 +12,7 @@ import { pathToFileURL } from "node:url";
 import { chromium, type Browser } from "playwright";
 import type { DocumentView } from "../../apps/workbench/src/generated/DocumentView.ts";
 import type { DocumentRequest } from "../../apps/workbench/src/generated/DocumentRequest.ts";
+import { verifyFiles } from "./browser/files.mts";
 import { verifyLogic } from "./browser/logic.mts";
 import { verifyEditor } from "./browser/editor.mts";
 
@@ -42,7 +43,7 @@ const child = spawn(
     stdio: ["ignore", "ignore", "pipe"],
     env: {
       ...process.env,
-      VIBE_WORKBENCH_STATE: state,
+      VIBE_WORKBENCH_STATE: path.join(state, "profile"),
       VIBE_WORKBENCH_PORT: "0",
       VIBE_WORKBENCH_DEV_PORT: String(port),
       VIBE_LOGISIM_NO_UPDATE_CHECK: "1",
@@ -110,6 +111,7 @@ try {
   await verifyLogic(page, read);
   await page.reload();
   await verifyEditor(page, read);
+  await verifyFiles(page, path.join(state, "project"));
   assert.deepEqual(errors, []);
 } finally {
   await browser?.close();

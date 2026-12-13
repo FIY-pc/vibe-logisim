@@ -7,15 +7,23 @@ import {
   useState,
   type ComponentPropsWithoutRef,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { X } from "lucide-react";
 import { Dialog as ThemesDialog } from "@radix-ui/themes";
 
-const openers = new WeakMap<HTMLElement, HTMLElement>();
+type FocusTarget = HTMLElement | RefObject<HTMLElement | null>;
+const openers = new WeakMap<HTMLElement, FocusTarget>();
+function returnTarget(layer: HTMLElement) {
+  const target = openers.get(layer);
+  return target instanceof HTMLElement ? target : target?.current;
+}
+
 export const modalSelector = 'dialog[open],[aria-modal="true"]';
 
-/** Records the persistent control behind a menu or dialog. */
-export function returnFocusTo(layer: HTMLElement, opener: HTMLElement) {
+/** A document switch remounts the canvas. Resolve its ref when the
+ * dialog finishes closing, after the new circuit has committed. */
+export function returnFocusTo(layer: HTMLElement, opener: FocusTarget) {
   openers.set(layer, opener);
 }
 
@@ -30,7 +38,7 @@ export function focusOrigin(element: Element | null): HTMLElement | null {
     if (!menu) break;
     const id = menu.getAttribute("aria-labelledby");
     const origin =
-      openers.get(menu) ?? (id ? menu.ownerDocument.getElementById(id) : null);
+      returnTarget(menu) ?? (id ? menu.ownerDocument.getElementById(id) : null);
     if (!(origin instanceof HTMLElement)) break;
     target = origin;
   }
@@ -68,7 +76,7 @@ export function useDialogFocus() {
       }
     },
     onCloseAutoFocus(event: Event) {
-      const redirected = opened.current && openers.get(opened.current);
+      const redirected = opened.current && returnTarget(opened.current);
       const target = redirected?.isConnected ? redirected : opener.current;
       if (!target?.isConnected) return;
       event.preventDefault();
@@ -78,7 +86,7 @@ export function useDialogFocus() {
       const next =
         target.ownerDocument.activeElement?.closest<HTMLElement>(modalSelector);
       if (next && next !== opened.current && !next.contains(target)) {
-        if (!openers.get(next)?.isConnected) returnFocusTo(next, target);
+        if (!returnTarget(next)?.isConnected) returnFocusTo(next, target);
         return;
       }
       target.focus();
@@ -212,7 +220,7 @@ export function useModal() {
       node.focus();
     }
     return () => {
-      const redirected = openers.get(node);
+      const redirected = returnTarget(node);
       const target = redirected?.isConnected ? redirected : opener;
       node.close();
       const now = document.activeElement;
