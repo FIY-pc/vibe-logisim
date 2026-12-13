@@ -1,6 +1,6 @@
 import { fieldHistory } from "./fieldHistory";
 import { isComposing } from "./shortcuts";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { optionLabels, propertyLabels } from "../editor/componentLabels";
 import type { XmlNode } from "./types";
 import { Select } from "./Select";
@@ -14,6 +14,19 @@ interface Props {
   title?: string;
   onCommit: (value: string) => Promise<void> | void;
   onCancel?: () => void;
+}
+
+function editTarget(field: HTMLElement) {
+  return (
+    field.closest<HTMLElement>(".workspace-drawer") ??
+    field.closest(".workspace")?.querySelector<HTMLElement>(".canvas")
+  );
+}
+
+function finishEditing(field: HTMLElement) {
+  const target = editTarget(field);
+  if (target) target.focus({ preventScroll: true });
+  else field.blur();
 }
 
 /** Text commits with Enter; choices commit immediately. Escape restores the native value. */
@@ -34,15 +47,22 @@ export function PropertyField({
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
   const live = useRef(true);
+  const form = useRef<HTMLFormElement>(null);
   const errorId = useId();
   useEffect(() => {
     setValue(committed);
     setError("");
   }, [committed]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     live.current = true;
+    const node = form.current;
     return () => {
       live.current = false;
+      // A confirmed native value replaces its field. Hand off before removal
+      // only if the user hasn't already moved on to a different control.
+      const active = node?.ownerDocument.activeElement;
+      if (active instanceof HTMLElement && node?.contains(active))
+        finishEditing(active);
     };
   }, []);
   const readOnly = field.attributes.editable !== "true";
@@ -103,15 +123,13 @@ export function PropertyField({
         setValue(committed);
         setError("");
         onCancel?.();
-        const drawer =
-          e.currentTarget.closest<HTMLElement>(".workspace-drawer");
-        if (drawer) drawer.focus({ preventScroll: true });
-        else e.currentTarget.blur();
+        finishEditing(e.currentTarget);
       }
     },
   };
   return (
     <form
+      ref={form}
       className="property-field"
       onSubmit={(e) => {
         e.preventDefault();
@@ -126,6 +144,7 @@ export function PropertyField({
             label={label}
             title={common["data-tip"]}
             disabled={common.disabled || common.readOnly}
+            focusAfterChange={editTarget}
             value={value}
             options={options.map((option) => ({
               value: option.attributes.value,

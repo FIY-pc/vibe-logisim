@@ -28,10 +28,21 @@ export async function verifyProperties(controls: EditorControls) {
   await label.click();
   await key("Escape");
   assert.equal(await label.inputValue(), "");
+  const canvas = page.locator(".canvas");
+  assert(
+    await canvas.evaluate((el) => document.activeElement === el),
+    "Cancelling the label must return the next key to the selection",
+  );
   await label.fill("DATA");
   const renamed = await commit(() => key("Enter"));
   assert.equal(renamed.components[0].attributes.label, "DATA");
   await rail.locator('input[aria-label="标签"][value="DATA"]').waitFor();
+  await canvas.and(page.locator(":focus")).waitFor();
+  await key("Control+c");
+  await key("Control+v");
+  await page.mouse.move(980, 462);
+  await canvas.locator(".copy-outline").waitFor();
+  await key("Escape");
   const reverted = await commit(() => key("Control+z"), "undo");
   assert.deepEqual(reverted.components[0].attributes, original.attributes);
   await page.mouse.click(x - 12, y);
@@ -46,6 +57,7 @@ export async function verifyProperties(controls: EditorControls) {
   assert.equal(await width.textContent(), "1");
   const changed = await commit(() => key("2"));
   assert.equal(changed.components[0].attributes.width, "2");
+  await canvas.and(page.locator(":focus")).waitFor();
   assert.equal(
     await button("选择").getAttribute("aria-pressed"),
     "true",
@@ -56,8 +68,61 @@ export async function verifyProperties(controls: EditorControls) {
   console.log(
     "Closed select typeahead changes the width once and leaves Select active",
   );
+  await narrowConfirmation(controls);
   await rejectedValues(controls);
   await switchDuringCommit(controls);
+}
+
+async function narrowConfirmation({
+  page,
+  key,
+  read,
+  commit,
+  pointOnCanvas,
+}: EditorControls) {
+  const original = (await read()).circuits[0].components[0];
+  const rail = page.locator("#workspace-projects");
+  await page.setViewportSize({ width: 900, height: 640 });
+  await rail.waitFor({ state: "hidden" });
+  const [x, y] = await pointOnCanvas(original.location);
+  await page.mouse.click(x - 12, y);
+  await key("Control+b");
+  const label = rail.getByRole("textbox", { name: "标签", exact: true });
+  await label.fill("ENABLE");
+  const changed = await commit(() => key("Enter"));
+  assert.equal(changed.components[0].attributes.label, "ENABLE");
+  await rail
+    .locator('input[aria-label="标签"][value="ENABLE"]:not([readonly])')
+    .waitFor();
+  assert(
+    await rail.evaluate((el) => el.contains(document.activeElement)),
+    "A completed field must not leave Esc outside the drawer",
+  );
+  await key("Escape");
+  await rail.waitFor({ state: "hidden" });
+  await page.locator(".canvas:focus").waitFor();
+  await key("Control+b");
+  const width = rail.getByRole("combobox", { name: "数据位宽" });
+  await width.click();
+  const choice = page.getByRole("option", { name: "2", exact: true });
+  const updated = await commit(() => choice.click());
+  assert.equal(updated.components[0].attributes.width, "2");
+  await width.and(page.locator(":enabled")).waitFor();
+  assert(
+    await rail.evaluate((el) => el.contains(document.activeElement)),
+    "A confirmed choice must leave Escape in the drawer",
+  );
+  await key("Escape");
+  await rail.waitFor({ state: "hidden" });
+  await page.locator(".canvas:focus").waitFor();
+  await commit(() => key("Control+z"), "undo");
+  const undone = await commit(() => key("Control+z"), "undo");
+  assert.deepEqual(undone.components[0].attributes, original.attributes);
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await rail.waitFor();
+  console.log(
+    "After confirmation, copy belongs to the selection and Escape closes the visible drawer",
+  );
 }
 
 async function rejectedValues({
