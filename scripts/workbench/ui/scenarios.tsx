@@ -129,6 +129,7 @@ const state = () => ({
 };
 (globalThis as any).__command = async (request: any) => {
   if (request.op === "folderRecent") return [];
+  if (request.op === "setAutoSave") return request.mode;
   calls.push(request);
   if (request.op === "agent") {
     if (request.method === "bind") runtimeDoc = request.args.documentId;
@@ -390,11 +391,13 @@ assert.equal(
 );
 await click(document.querySelector('.titlebar [aria-label="改动"]'));
 
-await click(
-  [...document.querySelectorAll(".panel-tabs button")].find(
-    (n) => n.textContent === "连接",
-  )!,
+assert(
+  document.querySelector('[aria-label="改动面板"] [aria-label="收起工作栏"]'),
 );
+assert.equal(document.querySelector(".panel-tabs"), null);
+await openMenu("电路", document.querySelector(".titlebar")!);
+await clickMenuItem("查看连接");
+assert(document.querySelector('[aria-label="信号追踪面板"] .trace-heading'));
 await act(async () =>
   hostChange(change({ ...doc("A"), revision: "r2", dirty: true }, "r1")),
 );
@@ -521,6 +524,37 @@ const latestMutationDocument = {
   }
   return saveTransport(request);
 };
+// Layout preferences live in Settings. The resource strip only changes pages.
+assert.equal(document.querySelector(".rail-heading .ui-icon-button"), null);
+for (const enabled of [false, true]) {
+  await openMenu("设置与帮助");
+  const split = "在左栏下方固定电路列表";
+  assert.equal(menuItem(split).getAttribute("aria-checked"), String(enabled));
+  await clickMenuItem(split);
+  assert.equal(
+    document.querySelectorAll(".resource-tabs button").length,
+    enabled ? 3 : 2,
+  );
+  if (!enabled)
+    assert.match(
+      document.querySelector(".rail-navigation")!.textContent!,
+      /main/,
+    );
+}
+for (const [from, to] of [
+  ["仅项目文件夹", "所有已有文件"],
+  ["所有已有文件", "关闭"],
+  ["关闭", "仅项目文件夹"],
+]) {
+  await openMenu("设置与帮助");
+  await clickMenuItem("自动保存");
+  assert.equal(menuItem(from).getAttribute("aria-checked"), "true");
+  await clickMenuItem(to);
+  assert.equal(
+    document.querySelector(".file-title .file-mode")?.textContent,
+    to === "所有已有文件" ? "自动保存" : "手动保存",
+  );
+}
 for (const enabled of [true, false]) {
   await openMenu("设置与帮助");
   assert.equal(
@@ -584,6 +618,11 @@ const appKey = async (key: string, extra: KeyboardEventInit = {}) =>
     ),
   );
 await appKey("g");
+const grid = document.querySelector(".canvas-grid pattern")!;
+assert(
+  Number(grid.querySelector("circle")!.getAttribute("cx")) > 0,
+  "the dot must not be clipped to the upper left corner",
+);
 assert.equal(
   document.querySelector(".canvas svg > rect")!.getAttribute("fill"),
   "url(#grid)",

@@ -388,14 +388,10 @@ export async function verifyRestoredInteractions() {
       )!.hidden,
     );
     assert.equal(document.activeElement, tabs[1]);
-    await click('[aria-label="分栏显示电路列表"]');
-    assert.equal(container.querySelectorAll(".resource-tabs button").length, 2);
-    assert.match(
-      container.querySelector(".rail-navigation")!.textContent!,
-      /当前图/,
+    assert.equal(
+      container.querySelector('[aria-label="分栏显示电路列表"]'),
+      null,
     );
-    await click('[aria-label="分栏显示电路列表"]');
-    assert.equal(container.querySelectorAll(".resource-tabs button").length, 3);
     Object.defineProperty(window, "innerWidth", {
       configurable: true,
       value: 720,

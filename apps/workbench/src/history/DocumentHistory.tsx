@@ -1,3 +1,4 @@
+import { ReviewClose } from "../shell/ReviewClose";
 import { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import type { HistoryEntry } from "../generated/HistoryEntry";
@@ -5,8 +6,8 @@ import type { HistoryList } from "../generated/HistoryList";
 import { subscribeEvents } from "../shared/events";
 import { command } from "../shared/transport";
 import type { Document } from "../shared/types";
-import { useDocuments, useFiles } from "../app/hooks";
-import { within } from "../workspace/paths";
+import { useDocuments } from "../app/hooks";
+import { useAutoSave } from "../workspace/useAutoSave";
 import { HistoryReview } from "./HistoryReview";
 
 /** The active document's history; an entry opens its review. */
@@ -22,9 +23,7 @@ export function DocumentHistory({
   onDocument: (doc: Document, expectedBaseRevision?: string) => void;
 }) {
   const opening = useDocuments((state) => doc && state.opening(doc.id));
-  const automatic = useFiles(
-    ({ folder }) => !!(doc?.path && folder && within(folder.path, doc.path)),
-  );
+  const automatic = useAutoSave(doc?.path);
   const [connection, setConnection] = useState(0);
   const [history, setHistory] = useState<{
       documentId: string;
@@ -98,6 +97,7 @@ export function DocumentHistory({
         >
           <RefreshCw size={14} />
         </button>
+        {visible && <ReviewClose />}
       </nav>
       {!doc ? (
         <p className="quiet-empty">打开电路后查看修改历史。</p>

@@ -1,3 +1,4 @@
+import { ReviewClose } from "../shell/ReviewClose";
 import {
   ActionRow,
   Button,
@@ -858,6 +859,7 @@ export function Chat({
           >
             <Settings2 size={16} />
           </IconButton>
+          {visible && <ReviewClose />}
         </div>
         {(!runtimeError || turns.length > 0) &&
           (runtimeError || state?.detail || state?.modelConfigurationError) && (

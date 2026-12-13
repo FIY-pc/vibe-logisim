@@ -157,7 +157,7 @@ export function MenuItem({
       onSelect={onSelect}
     >
       {icon && (
-        <Flex flexShrink="0" aria-hidden="true">
+        <Flex className="menu-icon" flexShrink="0" aria-hidden="true">
           {icon}
         </Flex>
       )}
@@ -241,7 +241,7 @@ export function MenuSub({
     <Components.Sub>
       <Components.SubTrigger disabled={disabled} textValue={label}>
         {icon && (
-          <Flex flexShrink="0" aria-hidden="true">
+          <Flex className="menu-icon" flexShrink="0" aria-hidden="true">
             {icon}
           </Flex>
         )}

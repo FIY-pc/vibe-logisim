@@ -1,4 +1,4 @@
-import { ChevronDown, Workflow, ListChecks } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { useNotices, useSettings, useView } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 import { Menu, MenuItem, MenuSeparator } from "../shared/Menu";
@@ -74,7 +74,6 @@ export function CircuitActions({ compact = false }: { compact?: boolean }) {
         </>
       )}
       <MenuItem
-        icon={<Workflow aria-hidden />}
         title={
           shortcuts.logic
             ? `按 ${shortcuts.logic} 根据所选输出生成或核对`
@@ -85,7 +84,6 @@ export function CircuitActions({ compact = false }: { compact?: boolean }) {
         生成组合逻辑…
       </MenuItem>
       <MenuItem
-        icon={<ListChecks aria-hidden />}
         title={
           shortcuts.logic
             ? `按 ${shortcuts.logic} 根据所选输出生成或核对`

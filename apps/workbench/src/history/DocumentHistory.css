@@ -12,9 +12,6 @@
   border-bottom: 1px solid var(--border);
   font-size: var(--font-size-1);
 }
-.document-history > nav > :last-child {
-  margin-left: auto;
-}
 .document-history-list {
   flex: 1;
   min-height: 0;

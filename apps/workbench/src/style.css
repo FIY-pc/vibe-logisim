@@ -4,6 +4,29 @@
   flex-direction: column;
   overflow: hidden;
 }
+/* Desktop controls and the drawing surface are not text documents. Keep
+   editing, copy from reports and conversation text browser-native. */
+.titlebar,
+.workspace-rail,
+.canvas-surface,
+.chat-header,
+.trace-heading,
+.document-history > nav,
+.app button {
+  -webkit-user-select: none;
+  user-select: none;
+}
+.app :is(input, textarea, [contenteditable="true"], pre, code, [role="alert"]) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+.trace-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
 .titlebar {
   flex: none;
   display: flex;
@@ -428,43 +451,9 @@
   border-left: 1px solid var(--border);
   min-height: 0;
 }
-.review-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding-right: var(--space-3);
-  border-bottom: 1px solid var(--border);
-}
-.panel-tabs {
-  display: flex;
-  flex: none;
-  height: var(--section-height);
-  padding: 0 var(--space-3);
-  gap: var(--space-3);
-}
-.panel-tabs button {
-  border-radius: 0;
-  font-size: var(--font-size-2);
-  position: relative;
-  color: var(--muted);
-  padding: 0 var(--space-1);
-}
-.panel-tabs button:hover,
 .resource-tabs > button:hover {
   background: transparent;
   color: var(--text);
-}
-.panel-tabs button.active {
-  color: var(--text);
-}
-.panel-tabs button.active:after {
-  content: "";
-  height: 2px;
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  background: var(--accent);
 }
 .inspector {
   overflow: auto;

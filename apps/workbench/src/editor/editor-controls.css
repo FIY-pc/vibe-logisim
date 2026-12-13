@@ -108,13 +108,6 @@
   font-size: var(--font-size-1);
   min-width: var(--control-height);
 }
-.breadcrumbs .tool-hint {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: var(--font-size-1);
-  color: var(--muted);
-  white-space: nowrap;
-}
 @container (max-width: 1190px) {
   .canvas-tools kbd,
   .canvas-tool-actions > button span {
@@ -134,8 +127,7 @@
   }
 }
 @container (max-width: 870px) {
-  .canvas-tools .quick-gate.ui-button,
-  .breadcrumbs .tool-hint {
+  .canvas-tools .quick-gate.ui-button {
     display: none;
   }
   .editor-toolbar.canvas-tools {

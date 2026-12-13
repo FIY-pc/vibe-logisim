@@ -1,4 +1,6 @@
-import { ChevronDown, FolderOpen, GraduationCap, Settings } from "lucide-react";
+import { DropdownMenu } from "@radix-ui/themes";
+import type { AutoSaveMode } from "../generated/AutoSaveMode";
+import { ChevronDown, Settings } from "lucide-react";
 import { useClassroom } from "../classroom/Classroom";
 import { FeedbackMenu, type FeedbackController } from "../shell/Feedback";
 import {
@@ -65,12 +67,7 @@ export function FileMenu() {
       <MenuItem shortcut={bindingLabel("Mod+O")} onSelect={openFile}>
         打开…
       </MenuItem>
-      <MenuItem
-        icon={<FolderOpen aria-hidden />}
-        onSelect={() => void openFolder()}
-      >
-        打开文件夹…
-      </MenuItem>
+      <MenuItem onSelect={() => void openFolder()}>打开文件夹…</MenuItem>
       <MenuSub label="打开最近的项目">
         {recentProjects.map((project) => (
           <MenuItem
@@ -166,11 +163,54 @@ export function FileMenu() {
   );
 }
 
+const saveOptions: Record<AutoSaveMode, string> = {
+  off: "关闭",
+  project: "仅项目文件夹",
+  all: "所有已有文件",
+};
+
+function AutoSaveMenu() {
+  const mode = useDocuments((s) => s.autoSaveMode);
+  const apply = useDocuments((s) => s.setAutoSaveMode);
+  const busy = useShell((s) => s.busy);
+  const pending = useShell((s) => s.pending);
+  const onError = useNotices((s) => s.onError);
+  return (
+    <MenuSub label="自动保存" disabled={pending > 0}>
+      <DropdownMenu.RadioGroup
+        value={mode}
+        aria-label="自动保存"
+        onValueChange={(value) => {
+          if (value !== mode && Object.hasOwn(saveOptions, value))
+            void busy(() => apply(value as AutoSaveMode)).catch(onError);
+        }}
+      >
+        {Object.entries(saveOptions).map(([value, label]) => (
+          <DropdownMenu.RadioItem
+            key={value}
+            value={value}
+            data-tip={
+              value === "off"
+                ? "手动保存电路"
+                : value === "all"
+                  ? "包括单独打开的电路。下次修改或撤销时写回整份文件"
+                  : "只写回当前项目文件夹内的电路"
+            }
+          >
+            {label}
+          </DropdownMenu.RadioItem>
+        ))}
+      </DropdownMenu.RadioGroup>
+    </MenuSub>
+  );
+}
+
 export function SettingsMenu({ feedback }: { feedback: FeedbackController }) {
   const accelerateCanvas = useSettings((state) => state.accelerateCanvas);
   const { stores } = useWorkbench();
   const classroom = useClassroom();
   const shortcut = useSettings((state) => state.labels.review);
+  const split = useShell((state) => state.layout.splitNavigation);
   const right = useShell((state) => state.right);
   const { doc } = useView();
   const folder = useFiles((state) => state.folder);
@@ -181,6 +221,7 @@ export function SettingsMenu({ feedback }: { feedback: FeedbackController }) {
         title="设置、课堂与帮助"
         trigger={<Settings aria-hidden />}
       >
+        <AutoSaveMenu />
         {(doc || folder) && (
           <MenuItem
             shortcut={shortcut}
@@ -189,12 +230,26 @@ export function SettingsMenu({ feedback }: { feedback: FeedbackController }) {
             }
           >
             显示 / 隐藏工作栏（
-            {right === "chat" ? "对话" : right === "changes" ? "改动" : "连接"}
+            {right === "chat"
+              ? "AI 助手"
+              : right === "changes"
+                ? "改动"
+                : "信号追踪"}
             ）
           </MenuItem>
         )}
+        <MenuCheckboxItem
+          checked={split}
+          onCheckedChange={(splitNavigation) =>
+            stores.shell
+              .getState()
+              .setLayout((old) => ({ ...old, splitNavigation }))
+          }
+        >
+          在左栏下方固定电路列表
+        </MenuCheckboxItem>
+        <MenuSeparator />
         <MenuItem
-          icon={<GraduationCap size={16} />}
           title={classroom.status || undefined}
           trailing={classroom.sharing ? "自动同步" : undefined}
           onSelect={classroom.show}

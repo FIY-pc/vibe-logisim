@@ -7,8 +7,6 @@ import {
   usePanelRef,
 } from "react-resizable-panels";
 import * as Tabs from "@radix-ui/react-tabs";
-import { PanelsTopLeft, Rows2 } from "lucide-react";
-import { IconButton } from "../design/ui";
 import { layoutLimits as limits, type ResourceTab } from "./store";
 import { useShell } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
@@ -251,10 +249,6 @@ export function WorkspaceRail({
       <div className="rail-section-content">{navigation}</div>
     </section>
   );
-  const toggleSplit = () => {
-    if (resourceTab === "circuits") onResourceTab("components");
-    layout.setLayout((old) => ({ ...old, splitNavigation: !split }));
-  };
   return (
     <aside
       id="workspace-projects"
@@ -297,20 +291,6 @@ export function WorkspaceRail({
                   <Tabs.Trigger value="components">元件</Tabs.Trigger>
                   <Tabs.Trigger value="files">文件</Tabs.Trigger>
                 </Tabs.List>
-                <IconButton
-                  variant="ghost"
-                  disabled={reading}
-                  aria-label="分栏显示电路列表"
-                  aria-pressed={split}
-                  data-tip={split ? "恢复单栏浏览" : "在下方同时显示电路列表"}
-                  onClick={toggleSplit}
-                >
-                  {split ? (
-                    <PanelsTopLeft aria-hidden />
-                  ) : (
-                    <Rows2 aria-hidden />
-                  )}
-                </IconButton>
               </div>
             )}
             <Group
