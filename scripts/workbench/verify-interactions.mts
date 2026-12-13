@@ -121,6 +121,14 @@ async function verifyCells(page: Page) {
   await page.getByLabel("输入顺序", { exact: true }).fill("A F");
   await page.getByLabel("输出名称", { exact: true }).fill("S X");
   const cells = page.locator("td.logic-output");
+  // Optional negative control. Leave layout intact, but restrict pointer hits
+  // to the middle 32px square. The real coordinate assertions below must fail.
+  if (process.argv.includes("--shrink-target")) {
+    await page.addStyleTag({
+      content:
+        ".logic-table td.logic-output > button { clip-path: inset(calc(50% - 16px)); }",
+    });
+  }
   // Measure the visible cell, never the button it contains. A direct button click
   // would also pass with a small target surrounded by dead space.
   for (const hit of ["center", "right", "left", "top", "bottom"]) {
