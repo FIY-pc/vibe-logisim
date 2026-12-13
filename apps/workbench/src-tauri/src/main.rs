@@ -72,7 +72,8 @@ fn main() {
             app.manage(host.clone());
             app.manage(check.clone());
             let window =
-                tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?;
+                tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
+                    .title(&app.package_info().name);
             let window = if check.is_some() {
                 window.data_directory(state.join("webview"))
             } else {

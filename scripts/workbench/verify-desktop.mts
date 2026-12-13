@@ -5,6 +5,13 @@ import path from "node:path";
 import { checkDesktop, cleanupDesktop, run } from "./desktop-check.mts";
 
 const root = path.resolve(import.meta.dirname, "../..");
+const { productName, version } = JSON.parse(
+  await readFile(
+    path.join(root, "apps/workbench/src-tauri/tauri.conf.json"),
+    "utf8",
+  ),
+);
+const macBundle = `${productName}.app`;
 const windows = process.platform === "win32";
 const mac = process.platform === "darwin";
 const dmg = process.argv.includes("--dmg");
@@ -27,12 +34,6 @@ try {
     `${base}.${windows || mac ? "zip" : "tar.gz"}`,
   );
   const installer = async () => {
-    const version = JSON.parse(
-      await readFile(
-        path.join(root, "apps/workbench/src-tauri/tauri.conf.json"),
-        "utf8",
-      ),
-    ).version;
     return path.join(
       root,
       ".workbench-cache/release",
@@ -79,8 +80,8 @@ try {
     ]);
     try {
       await run("/usr/bin/ditto", [
-        path.join(mount, "Vibe Logisim.app"),
-        path.join(directory, "Vibe Logisim.app"),
+        path.join(mount, macBundle),
+        path.join(directory, macBundle),
       ]);
     } finally {
       await run("/usr/bin/hdiutil", ["detach", mount]);
@@ -94,12 +95,12 @@ try {
     ? {
         folder: "usr",
         binary: "bin/vibe-logisim-app",
-        resources: "lib/Vibe Logisim/workbench",
+        resources: path.join("lib", productName, "workbench"),
         portable: false,
       }
     : mac
       ? {
-          folder: "Vibe Logisim.app",
+          folder: macBundle,
           binary: "Contents/MacOS/vibe-logisim-app",
           resources: "Contents/Resources/workbench",
           portable: false,

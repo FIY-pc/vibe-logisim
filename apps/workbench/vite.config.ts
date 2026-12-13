@@ -1,4 +1,6 @@
-import { defineConfig } from "vite";
+import { defineConfig, normalizePath } from "vite";
+import { fileURLToPath } from "node:url";
+import { brandName, favicon } from "./brand";
 import react from "@vitejs/plugin-react";
 import { createRequire } from "node:module";
 import { readFile } from "node:fs/promises";
@@ -24,6 +26,25 @@ export default defineConfig({
   },
   plugins: [
     react(),
+    {
+      name: "workbench-brand",
+      transformIndexHtml: {
+        // Let Vite fingerprint the theme-aware tab icon.
+        order: "pre",
+        handler() {
+          const href = normalizePath(
+            path.relative(import.meta.dirname, fileURLToPath(favicon)),
+          );
+          return [
+            { tag: "title", children: brandName },
+            {
+              tag: "link",
+              attrs: { rel: "icon", type: "image/svg+xml", href },
+            },
+          ];
+        },
+      },
+    },
     {
       name: "offline-pdf-resources",
       configureServer(server) {

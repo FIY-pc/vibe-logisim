@@ -1,0 +1,16 @@
+{
+  "light": {
+    "primary": "#2C46E6",
+    "accent": "#00B5D9",
+    "wordmark": "#171D2D"
+  },
+  "dark": {
+    "primary": "#7385FF",
+    "accent": "#02D7FE",
+    "wordmark": "#F2F5FF"
+  },
+  "monochrome": {
+    "dark": "#171D2D",
+    "light": "#FFFFFF"
+  }
+}
