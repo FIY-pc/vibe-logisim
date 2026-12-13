@@ -1,3 +1,4 @@
+import { verifyExternal } from "./external";
 import { verifyWelcome } from "./welcome";
 import { verifyUpdates } from "./updates";
 import { verifyDocumentWorkspace } from "./document-workspace";
@@ -1406,6 +1407,7 @@ await verifyFileClipboard();
 await verifyCloseFolder();
 await verifyWelcome();
 await verifyUpdates();
+await verifyExternal();
 await verifyDocumentWorkspace();
 await verifyFilePreview();
 await verifyReferencesUI();

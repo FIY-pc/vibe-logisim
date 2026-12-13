@@ -457,6 +457,52 @@ impl Run {
         (events, then())
     }
 
+    /// Copy only the requested port values under the frame lock. Format
+    /// them after releasing it so a reader cannot stall a running clock.
+    pub(crate) fn signal_page(
+        &self,
+        ids: Option<&[String]>,
+        offset: usize,
+        limit: usize,
+    ) -> Option<(Frame, usize)> {
+        let ids = ids.map(|v| v.iter().collect::<std::collections::BTreeSet<_>>());
+        let state = self.lock();
+        if self.ended().is_some() {
+            return None;
+        }
+        let latest = &state.latest;
+        let mut frame = Frame {
+            command_sequence: latest.command_sequence,
+            circuit: latest.circuit.clone(),
+            instance_path: latest.instance_path.clone(),
+            clock: latest.clock.clone()?,
+            components: Vec::new(),
+            memory: None,
+            timing: latest.timing,
+            at: latest.at,
+        };
+        let values = &latest.components;
+        let mut selected = Vec::new();
+        let add = |(id, live): (&String, &LiveComponent)| selected.push((id.clone(), live.clone()));
+        let total = if let Some(ids) = ids {
+            let found: Vec<_> = ids
+                .into_iter()
+                .filter_map(|id| values.get_key_value(id))
+                .collect();
+            found.iter().skip(offset).take(limit).copied().for_each(add);
+            found.len()
+        } else {
+            values.iter().skip(offset).take(limit).for_each(add);
+            values.len()
+        };
+        drop(state);
+        frame.components = selected
+            .iter()
+            .map(|(id, live)| ComponentState::of(id, live))
+            .collect();
+        Some((frame, total))
+    }
+
     /// The newest state in Logisim's long form and the waveform, for keeping.
     pub(crate) fn record(&self) -> Option<(Frame, TraceDelta)> {
         let state = self.lock();

@@ -377,19 +377,30 @@ pub(crate) enum Op {
 /// The weak reference rejects reopening or undoing to identical bytes
 /// without keeping either document alive.
 pub struct PreparedEdit {
-    base: std::sync::Weak<Source>,
+    base: RevisionIdentity,
     patch: Vec<u8>,
     result: String,
     outcome: EditOutcome,
 }
 impl PreparedEdit {
     pub fn matches(&self, doc: &Document) -> bool {
-        self.base.ptr_eq(&Arc::downgrade(&doc.source))
+        self.base.matches(doc)
+    }
+}
+
+/// Process-local identity of one occurrence of a revision. Undoing back to
+/// the same bytes still invalidates references into a previous occurrence.
+#[derive(Clone)]
+pub struct RevisionIdentity(pub(crate) std::sync::Weak<Source>);
+impl RevisionIdentity {
+    pub fn matches(&self, doc: &Document) -> bool {
+        self.0.ptr_eq(&Arc::downgrade(&doc.source))
     }
 }
 
 #[derive(Clone)]
 pub struct Document {
+    pub(crate) instance: uuid::Uuid,
     pub id: String,
     pub path: Option<PathBuf>,
     pub(crate) name: String,
@@ -514,6 +525,13 @@ fn rebase_libraries(bytes: &[u8], from: &Path, to: &Path) -> Result<Vec<u8>> {
 }
 
 impl Document {
+    /// The open file binding, separate from the persisted history ID.
+    pub fn instance(&self) -> uuid::Uuid {
+        self.instance
+    }
+    pub fn revision_identity(&self) -> RevisionIdentity {
+        RevisionIdentity(Arc::downgrade(&self.source))
+    }
     pub fn new(name: String) -> Self {
         Self::from_bytes(name, None, EMPTY_CIRCUIT.as_bytes().to_vec(), false)
             .expect("valid built-in circuit")
@@ -540,6 +558,7 @@ impl Document {
         let source = Source::new(bytes)?;
         let saved_digest = saved.then(|| source.revision.clone());
         Ok(Self {
+            instance: uuid::Uuid::new_v4(),
             id: uuid::Uuid::new_v4().to_string(),
             path,
             name,
@@ -672,6 +691,7 @@ impl Document {
                 ..EditOutcome::default()
             },
         )?;
+        self.instance = uuid::Uuid::new_v4();
         self.saved_digest = Some(revision);
         self.record(Op::Saved(self.saved_digest.clone()));
         Ok(changed_circuits(&previous.tree, &self.source.tree))
@@ -790,6 +810,7 @@ impl Document {
         edit: Edit,
     ) -> Result<(Document, EditOutcome)> {
         let mut preview = Document {
+            instance: self.instance,
             id: self.id.clone(),
             path: self.path.clone(),
             name: self.name.clone(),
@@ -814,7 +835,7 @@ impl Document {
         let (preview, mut outcome) = self.preview_edit(expected, circuit, edit)?;
         outcome.title = title.to_owned();
         let prepared = PreparedEdit {
-            base: Arc::downgrade(&self.source),
+            base: self.revision_identity(),
             patch: patch::diff(self.bytes(), preview.bytes()),
             result: preview.revision(),
             outcome,
@@ -1092,6 +1113,7 @@ impl Document {
         if self.path.as_deref() != Some(target.as_path()) || self.name != name {
             self.path = Some(target);
             self.name = name;
+            self.instance = uuid::Uuid::new_v4();
             self.record(Op::Location {
                 path: self.path.clone(),
                 name: self.name.clone(),
@@ -1112,6 +1134,7 @@ impl Document {
                 .to_string_lossy()
                 .into_owned();
             self.path = Some(next);
+            self.instance = uuid::Uuid::new_v4();
             self.record(Op::Location {
                 path: self.path.clone(),
                 name: self.name.clone(),

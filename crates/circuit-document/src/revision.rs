@@ -59,6 +59,10 @@ impl Revision {
             source: source.clone(),
         }
     }
+    /// Identifies this exact source, including across undo to identical bytes.
+    pub fn identity(&self) -> crate::RevisionIdentity {
+        crate::RevisionIdentity(Arc::downgrade(&self.source))
+    }
     pub fn document(&self) -> &str {
         &self.id
     }

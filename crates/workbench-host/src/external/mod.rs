@@ -1,0 +1,330 @@
+//! A desktop-only capability for one open circuit file. This is deliberately
+//! outside Request: neither the development server nor the built-in assistant
+//! can grant access, and a peer cannot issue arbitrary host operations.
+mod read;
+use crate::{Host, documents::interfaces::source_ready};
+pub use read::{Inspect, Signals};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Mutex, MutexGuard},
+};
+use tokio::sync::watch;
+use uuid::Uuid;
+use vibe_circuit_document::{Document, RevisionIdentity, Workspace};
+use vibe_logisim_runtime::revision_dependencies;
+
+type Result<T> = std::result::Result<T, &'static str>;
+type Dependencies = BTreeMap<PathBuf, String>;
+const CLOSED: &str = "连接已关闭，请从工作台重新连接。";
+const CHANGED: &str = "文件、工程或依赖已改变，连接已关闭。";
+const STALE: &str = "电路或视图已改变，请重新调用 inspect_circuit。";
+const PENDING: &str = "请先在工作台的外部连接中确认本次请求。";
+
+/// The only messages a connected peer may send.
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "tool", content = "args", deny_unknown_fields)]
+pub enum Call {
+    Inspect(Inspect),
+    Signals(Signals),
+}
+
+/// Supplied by the window only. Never serialized to a peer.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct View {
+    id: String,
+    path: Option<PathBuf>,
+    folder_id: Option<String>,
+    revision: String,
+    circuit: String,
+    instance: Vec<String>,
+    selection: Vec<String>,
+    sequence: u64,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "phase", rename_all = "camelCase")]
+pub enum Status {
+    Waiting,
+    Pending { client: String },
+    Connected { client: String },
+    Closed { reason: &'static str },
+}
+
+pub struct Ticket {
+    pub id: Uuid,
+    pub updates: watch::Receiver<Status>,
+}
+
+struct Session {
+    id: Uuid,
+    document: Uuid,
+    dependencies: Dependencies,
+    view: View,
+    snapshot: Uuid,
+    source: RevisionIdentity,
+    status: watch::Sender<Status>,
+}
+
+impl Session {
+    fn current<'a>(&self, workspace: &'a Workspace) -> Option<&'a Document> {
+        let doc = workspace.get(&self.view.id).ok()?;
+        (workspace.active.as_ref() == Some(&doc.id)
+            && doc.instance() == self.document
+            && doc.path == self.view.path)
+            .then_some(doc)
+    }
+
+    fn update_view(&mut self, view: View) {
+        if view.circuit != self.view.circuit || view.instance != self.view.instance {
+            self.snapshot = Uuid::new_v4();
+        }
+        self.view = view;
+    }
+
+    fn connected(&self) -> bool {
+        matches!(*self.status.borrow(), Status::Connected { .. })
+    }
+
+    fn close(self, reason: &'static str) {
+        self.status.send_replace(Status::Closed { reason });
+    }
+}
+
+/// Acquired last, after folder and workspace. No I/O or await under this lock.
+#[derive(Default)]
+pub(crate) struct Access(Mutex<Option<Session>>);
+
+impl Access {
+    fn lock(&self) -> MutexGuard<'_, Option<Session>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub(crate) fn close(&self) {
+        if let Some(peer) = self.lock().take() {
+            peer.close(CHANGED);
+        }
+    }
+    pub(crate) fn reconcile(&self, workspace: &Workspace) {
+        let mut slot = self.lock();
+        let Some(peer) = slot.as_mut() else { return };
+        let Some(doc) = peer.current(workspace) else {
+            slot.take().unwrap().close(CHANGED);
+            return;
+        };
+        if !peer.source.matches(doc) {
+            peer.source = doc.revision_identity();
+            peer.snapshot = Uuid::new_v4();
+        }
+    }
+}
+
+fn peer(slot: &mut Option<Session>, id: Uuid) -> Result<&mut Session> {
+    slot.as_mut().filter(|s| s.id == id).ok_or(CLOSED)
+}
+
+fn dependencies(doc: &Document) -> Result<Dependencies> {
+    source_ready(doc).map_err(|_| CHANGED)?;
+    let deps = revision_dependencies(&doc.snapshot()).map_err(|_| CHANGED)?;
+    if deps.values().any(|v| v == "missing") {
+        return Err(CHANGED);
+    }
+    Ok(deps)
+}
+
+/// Owned data for one tool call. Reads never run the host's file follower,
+/// switch the active tab, navigate an instance or start a simulation.
+struct Context {
+    doc: Document,
+    view: View,
+    snapshot: Uuid,
+    dependencies: Dependencies,
+}
+
+impl Context {
+    /// Object IDs are local to one definition. The same w0 can exist on
+    /// every page. Even reads of a non-visible page need their own scope.
+    fn token(&self, circuit: &str) -> String {
+        vibe_circuit_document::digest(format!("{}:{}", self.snapshot, circuit).as_bytes())
+    }
+}
+
+impl Host {
+    pub async fn external_open(&self, view: View) -> Result<Ticket> {
+        let _gate = self.history_gate.lock().await;
+        let folder = self.folder.lock().await;
+        let doc = {
+            let workspace = self.workspace.lock().await;
+            let doc = workspace.get(&view.id).map_err(|_| CHANGED)?;
+            if workspace.active.as_ref() != Some(&view.id)
+                || view.path != doc.path
+                || folder.as_ref().map(|f| &f.id) != view.folder_id.as_ref()
+                || view.revision != doc.revision()
+            {
+                return Err(CHANGED);
+            }
+            doc.clone()
+        };
+        let document = doc.instance();
+        let source = doc.revision_identity();
+        let dependencies = tokio::task::spawn_blocking(move || dependencies(&doc))
+            .await
+            .map_err(|_| CHANGED)??;
+        let id = Uuid::new_v4();
+        let (status, updates) = watch::channel(Status::Waiting);
+        let session = Session {
+            id,
+            document,
+            dependencies,
+            view,
+            source,
+            snapshot: Uuid::new_v4(),
+            status,
+        };
+        if let Some(previous) = self.external.lock().replace(session) {
+            previous.close(CLOSED);
+        }
+        Ok(Ticket { id, updates })
+    }
+
+    /// A name from the client is just a display hint. Only a window action
+    /// can promote this particular pending connection.
+    pub fn external_request(&self, id: Uuid, client: &str) -> Result<()> {
+        let mut slot = self.external.lock();
+        let session = peer(&mut slot, id)?;
+        if !matches!(*session.status.borrow(), Status::Waiting) {
+            return Err(CLOSED);
+        }
+        let name: String = client
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || " ._-".contains(*c))
+            .take(48)
+            .collect();
+        let client = if name.trim().is_empty() {
+            "MCP".to_owned()
+        } else {
+            name
+        };
+        session.status.send_replace(Status::Pending { client });
+        Ok(())
+    }
+
+    pub async fn external_approve(&self, id: Uuid, view: View) -> Result<()> {
+        let context = self.external_context(id, false).await?;
+        self.external_validate(id, &context).await?;
+        let workspace = self.workspace.lock().await;
+        let mut slot = self.external.lock();
+        let session = peer(&mut slot, id)?;
+        let doc = session.current(&workspace).ok_or(CHANGED)?;
+        if view.id != doc.id
+            || view.path != doc.path
+            || view.revision != doc.revision()
+            || view.folder_id != session.view.folder_id
+            || session.snapshot != context.snapshot
+        {
+            return Err(STALE);
+        }
+        let Status::Pending { client } = session.status.borrow().clone() else {
+            return Err(CLOSED);
+        };
+        if view.sequence >= session.view.sequence {
+            session.update_view(view);
+        }
+        session.status.send_replace(Status::Connected { client });
+        Ok(())
+    }
+
+    pub fn external_view(&self, id: Uuid, view: View) -> Result<()> {
+        let mut slot = self.external.lock();
+        let session = peer(&mut slot, id)?;
+        if view.sequence <= session.view.sequence {
+            return Ok(());
+        }
+        if session.view.id != view.id
+            || session.view.path != view.path
+            || session.view.folder_id != view.folder_id
+        {
+            slot.take().unwrap().close(CHANGED);
+            return Err(CHANGED);
+        }
+        session.update_view(view);
+        Ok(())
+    }
+
+    pub fn external_disconnect(&self, id: Uuid, reason: &'static str) {
+        let mut slot = self.external.lock();
+        if slot.as_ref().is_some_and(|s| s.id == id) {
+            slot.take().unwrap().close(reason);
+        }
+    }
+
+    pub fn external_close_all(&self) {
+        self.external.close();
+    }
+
+    async fn external_context(&self, id: Uuid, require_approval: bool) -> Result<Context> {
+        let _gate = self.history_gate.lock().await;
+        let workspace = self.workspace.lock().await;
+        self.external.reconcile(&workspace);
+        let mut slot = self.external.lock();
+        let session = peer(&mut slot, id)?;
+        if require_approval && !session.connected() {
+            return Err(PENDING);
+        }
+        let doc = session.current(&workspace).ok_or(CHANGED)?.clone();
+        if session.view.revision != doc.revision() {
+            return Err(STALE);
+        }
+        Ok(Context {
+            doc,
+            view: session.view.clone(),
+            snapshot: session.snapshot,
+            dependencies: session.dependencies.clone(),
+        })
+    }
+
+    async fn external_validate(&self, id: Uuid, context: &Context) -> Result<()> {
+        let doc = context.doc.clone();
+        let checked = tokio::task::spawn_blocking(move || dependencies(&doc))
+            .await
+            .map_err(|_| CHANGED)?;
+        let _gate = self.history_gate.lock().await;
+        let workspace = self.workspace.lock().await;
+        self.external.reconcile(&workspace);
+        let mut slot = self.external.lock();
+        let session = peer(&mut slot, id)?;
+        if context.snapshot != session.snapshot
+            || context.view.sequence != session.view.sequence
+            || context.doc.saved_revision()
+                != session.current(&workspace).ok_or(CHANGED)?.saved_revision()
+        {
+            return Err(STALE);
+        }
+        if checked.as_ref() != Ok(&context.dependencies) {
+            slot.take().unwrap().close(CHANGED);
+            return Err(CHANGED);
+        }
+        Ok(())
+    }
+
+    pub async fn external_call(&self, id: Uuid, call: Call) -> Result<Value> {
+        let context = self.external_context(id, true).await?;
+        let result = match call {
+            Call::Inspect(query) => context.inspect(query),
+            Call::Signals(query) => context.signals(&self.simulation, query),
+        };
+        // Nothing may escape after the grant was revoked, even when the
+        // document bytes happen to be identical again.
+        self.external_validate(id, &context).await?;
+        let result = result?;
+        if result.to_string().len() > 64 * 1024 {
+            return Err("结果过长，请减小 limit 或缩小查询范围。");
+        }
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests;

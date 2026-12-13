@@ -14,7 +14,7 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, Weak},
     time::Duration,
@@ -24,7 +24,7 @@ use tokio::{
     process::{Child, ChildStdin, ChildStdout},
     sync::broadcast,
 };
-use vibe_circuit_document::{DocumentView, Revision, digest};
+use vibe_circuit_document::{Document, DocumentView, Revision, RevisionIdentity, digest};
 use xmltree::Element;
 
 /// The deepest subcircuit path an instance may have.
@@ -58,8 +58,21 @@ enum Spawner {
     Fake(Box<dyn Fn(&str) -> Io + Send + Sync>),
 }
 
+type Dependencies = BTreeMap<PathBuf, String>;
+
+async fn fingerprint(revision: &Revision) -> Option<Dependencies> {
+    let revision = revision.clone();
+    tokio::task::spawn_blocking(move || crate::revision_dependencies(&revision))
+        .await
+        .ok()?
+        .ok()
+}
+
 #[derive(Default)]
 struct Current {
+    // Only a stable source and library set can identify the values seen
+    // by another request. A failed fingerprint never interrupts the run.
+    source: Option<(RevisionIdentity, Dependencies)>,
     run: Option<Arc<Run>>,
     last_ended: Option<EndedInfo>,
 }
@@ -93,6 +106,7 @@ impl Shared {
                 .run
                 .take_if(|current| std::ptr::eq(Arc::as_ptr(current), run));
             if removed.is_some() {
+                current.source = None;
                 current.last_ended = Some(ended.info.clone());
                 let _ = self.events.send(Arc::new(SimulationEvent::Ended {
                     ended: ended.info.clone(),
@@ -328,6 +342,7 @@ impl SimulationRegistry {
             }
             current.end(EndReason::Replaced, None, None);
         }
+        let before = fingerprint(&revision).await;
         let io = self.spawn(&runtime, &init, revision.bytes()).await?;
         let info = RunInfo {
             document_id: view.id,
@@ -358,9 +373,14 @@ impl SimulationRegistry {
             run.end(EndReason::Failed, None, Some(detail));
             return Err(Code::StartTimeout.into());
         }
+        let after = fingerprint(&revision).await;
+        let source = before
+            .filter(|deps| Some(deps) == after.as_ref())
+            .map(|deps| (revision.identity(), deps));
         {
             let mut current = self.0.lock();
             if run.announce() {
+                current.source = source;
                 current.run = Some(run.clone());
                 return Ok(run);
             }
@@ -466,6 +486,34 @@ impl SimulationRegistry {
         let run = self.current()?;
         let (frame, trace) = run.record()?;
         Some((run.info.clone(), frame, trace))
+    }
+
+    /// Read only a page of signals, never the waveform or memory. A run
+    /// started with other library content cannot answer for this document.
+    pub fn signal_page(
+        &self,
+        doc: &Document,
+        dependencies: &BTreeMap<PathBuf, String>,
+        ids: Option<&[String]>,
+        offset: usize,
+        limit: usize,
+    ) -> Option<(RunInfo, Frame, usize)> {
+        let run = {
+            let current = self.0.lock();
+            let (source, deps) = current.source.as_ref()?;
+            let run = current.run.as_ref()?;
+            if !source.matches(doc)
+                || deps != dependencies
+                || run.info.document_id != doc.id
+                || run.info.document_path != doc.path
+                || run.info.revision != doc.revision()
+            {
+                return None;
+            }
+            run.clone()
+        };
+        let (frame, total) = run.signal_page(ids, offset, limit)?;
+        Some((run.info.clone(), frame, total))
     }
 
     /// The run's events: its whole state first, then every frame and its end.
@@ -749,6 +797,45 @@ mod tests {
 
     async fn refused(start: JoinHandle<Result<RunInfo, SimError>>) -> SimError {
         timeout(WAIT, start).await.unwrap().unwrap().unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn signal_pages_require_the_original_source_and_libraries() {
+        let mut h = Harness::new(Deadlines::default());
+        let _process = h.started("main").await;
+        let deps = BTreeMap::new();
+        let before = h.registry.frame().unwrap();
+        let (_, page, total) = h
+            .registry
+            .signal_page(&h.document, &deps, None, 1, 1)
+            .unwrap();
+        assert_eq!(total, 2);
+        assert_eq!(page.components, before.1.components[1..]);
+        assert!(page.memory.is_none());
+        let ids = ["b".to_owned(), "b".to_owned()];
+        let (_, page, total) = h
+            .registry
+            .signal_page(&h.document, &deps, Some(&ids), 0, 10)
+            .unwrap();
+        assert_eq!(total, 1);
+        assert_eq!(page.components[0].id, "b");
+        let changed = BTreeMap::from([(PathBuf::from("part.circ"), "changed".into())]);
+        assert!(
+            h.registry
+                .signal_page(&h.document, &changed, None, 0, 10)
+                .is_none()
+        );
+        let mut other = Document::from_bytes(
+            "test.circ".into(),
+            h.document.path.clone(),
+            CIRCUIT.into(),
+            true,
+        )
+        .unwrap();
+        other.id = h.document.id.clone();
+        assert_eq!(other.revision(), h.document.revision());
+        assert!(h.registry.signal_page(&other, &deps, None, 0, 10).is_none());
+        assert_eq!(h.registry.frame().unwrap(), before);
     }
 
     #[tokio::test]

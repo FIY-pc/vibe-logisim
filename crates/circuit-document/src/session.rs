@@ -274,6 +274,7 @@ fn replay(id: String, records: &[Found<'_>]) -> Result<Document> {
         return Err(unreadable("恢复出的内容与记录不符"));
     }
     Ok(Document {
+        instance: uuid::Uuid::new_v4(),
         id,
         path,
         name,

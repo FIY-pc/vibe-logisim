@@ -2,6 +2,7 @@ import { IconButton } from "../design/ui";
 import { PanelLeft, PanelRight } from "lucide-react";
 import type { FeedbackController } from "./Feedback";
 import { UpdatePopover } from "./UpdatePopover";
+import { ExternalConnection } from "../external/ExternalConnection";
 import { useWorkspaceLayout } from "./WorkspaceLayout";
 import { SimulationMenuRegion } from "../simulation/SimulationMenuRegion";
 import { FileMenu } from "../workspace/FileMenu";
@@ -39,6 +40,7 @@ export function Titlebar({ feedback }: { feedback: FeedbackController }) {
       <FileTitle />
       <div className="title-actions">
         <UpdatePopover feedback={feedback} />
+        <ExternalConnection />
         <SimulationMenuRegion />
         <FileMenu feedback={feedback} />
         <IconButton

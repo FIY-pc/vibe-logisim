@@ -2,6 +2,7 @@ mod agent;
 mod api;
 mod app;
 mod documents;
+pub mod external;
 mod folder;
 mod simulation;
 #[cfg(test)]
@@ -45,6 +46,7 @@ pub fn timing_label(request: &Value) -> String {
 pub struct Host {
     /// Folder/session transitions are serialized outside history and document locks.
     lifecycle: Arc<Mutex<()>>,
+    external: Arc<external::Access>,
     history_gate: Arc<Mutex<()>>,
     pub workspace: Arc<Mutex<Workspace>>,
     pub native: Arc<Mutex<Native>>,
@@ -118,6 +120,7 @@ fn value<T: Serialize>(v: T) -> Result<Value> {
 }
 impl Host {
     pub async fn shutdown(&self) {
+        self.external.close();
         self.stopping.send_replace(true);
         if let Some(agent) = self.agent.lock().await.take() {
             agent.shutdown().await;
@@ -159,6 +162,7 @@ impl Host {
         );
         Ok(Self {
             _lease: Arc::new(lease),
+            external: Arc::default(),
             simulation: SimulationRegistry::new(launcher.clone()),
             feedback: Arc::new(Mutex::new(feedback::Feedback::new(&state))),
             failures: Arc::new(Mutex::new(diagnostics::FailureLog::default())),
@@ -529,6 +533,7 @@ impl Host {
     /// the applied change in place and is reported as a warning. After a
     /// failed restore nothing is written, so the old records stay intact.
     pub(crate) async fn persist(&self, workspace: &mut Workspace) {
+        self.external.reconcile(workspace);
         if self.recovery_error.is_some() {
             return;
         }

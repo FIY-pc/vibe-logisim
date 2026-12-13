@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod chat_image;
+mod external;
 mod file_clipboard;
 mod installation_check;
 use std::sync::Mutex;
@@ -43,6 +44,7 @@ async fn events(
     Ok(())
 }
 fn main() {
+    external::adapter_mode();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -86,9 +88,18 @@ fn main() {
         .on_menu_event(file_clipboard::menu_event)
         .on_page_load(|window, payload| {
             let _ = file_clipboard::file_clipboard_focus(window.app_handle().clone(), false);
+            if window.label() == "main"
+                && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
+            {
+                window.state::<Host>().external_close_all();
+            }
             installation_check::page_loaded(window, payload);
         })
         .invoke_handler(tauri::generate_handler![
+            external::external_open,
+            external::external_approve,
+            external::external_view,
+            external::external_disconnect,
             chat_image::read_chat_image,
             file_clipboard::file_clipboard_focus,
             command,
