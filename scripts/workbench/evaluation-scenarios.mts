@@ -213,6 +213,62 @@ export async function verifyEvaluation(
     await compare(shifted, [{ inputs: { A: 1, B: 1 } }], "compatibility");
     await close(shifted);
 
+    // Three ones distinguish odd parity from an exactly-one XOR.
+    for (const mode of ["Odd", "Even"]) {
+      const parity = await open(
+        "parity.circ",
+        project(
+          version,
+          '<comp lib="1" name="' +
+            mode +
+            ' Parity" loc="(300,300)"><a name="inputs" val="3"/></comp>' +
+            pin("270,290", "A") +
+            pin("270,300", "B") +
+            pin("270,310", "C") +
+            pin("300,300", "Y", true),
+        ),
+      );
+      await compare(
+        parity,
+        Array.from({ length: 8 }, (_, i) => {
+          const A = i & 1,
+            B = (i >> 1) & 1,
+            C = i >> 2;
+          return {
+            inputs: { A, B, C },
+            expected: { Y: A ^ B ^ C ^ Number(mode === "Even") },
+          };
+        }),
+      );
+      await close(parity);
+    }
+
+    // Both controlled tools share a Java class. Check their distinct
+    // behavior with active-low enable, including the released bus.
+    for (const kind of ["Buffer", "Inverter"]) {
+      const tri = await open(
+        "controlled.circ",
+        project(
+          version,
+          '<comp lib="1" name="Controlled ' +
+            kind +
+            '" loc="(300,300)"><a name="width" val="4"/><a name="negatecontrol" val="true"/></comp>' +
+            pin("280,300", "D", false, 4) +
+            pin("290,310", "EN") +
+            pin("300,300", "Y", true, 4),
+        ),
+      );
+      const rows = await compare(tri, [
+        {
+          inputs: { D: 5, EN: 0 },
+          expected: { Y: kind === "Buffer" ? 5 : 10 },
+        },
+        { inputs: { D: 9, EN: 1 } },
+      ]);
+      assert.deepEqual(rows[1].outputs.Y, { bits: "xxxx", value: null });
+      await close(tri);
+    }
+
     // Acyclic does not imply that the original propagation completes.
     // With 998 inverters even the correct final bit can accompany a failed row.
     for (const count of [32, 998]) {

@@ -227,7 +227,9 @@ pub(super) fn check_propagation(
             | Kind::Ground
             | Kind::Gate(_)
             | Kind::BitExtender
-            | Kind::ControlledBuffer => 1,
+            | Kind::Parity(_)
+            | Kind::ControlledBuffer
+            | Kind::ControlledInverter => 1,
             _ => return Err("无法核对传播延迟".into()),
         };
         let (mut latest, mut count) = (0, 1usize);

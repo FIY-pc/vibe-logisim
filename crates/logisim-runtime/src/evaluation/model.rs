@@ -3,8 +3,8 @@
 //! wires need not match the document's segments one-to-one.
 use super::Result;
 use logisim_core::{
-    Arithmetic, BitSearch, Component, Extension, FlipFlop, Gate, Kind, Plexer, Point, Shift,
-    Trigger,
+    Arithmetic, BitSearch, Component, Extension, FlipFlop, Gate, Kind, Parity, Plexer, Point,
+    Shift, Trigger,
 };
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -46,6 +46,18 @@ impl Part {
             .ok_or_else(|| format!("{} 的位宽超出加速范围", self.name))
     }
 
+    fn inversions(&self, count: usize) -> Result<u32> {
+        let mut bits = 0;
+        for i in 0..count {
+            match self.attr(&format!("negate{i}")) {
+                Some("true") => bits |= 1 << i,
+                Some("false") => (),
+                _ => return Err("无法确定门输入极性".into()),
+            }
+        }
+        Ok(bits)
+    }
+
     /// Use class identity, not a user-chosen name such as "Pin".
     pub fn component(&self, position: Point) -> Result<Option<Component>> {
         let kind = match self.factory.strip_prefix("com.cburch.logisim.") {
@@ -79,6 +91,15 @@ impl Part {
             Some("std.arith.Negator") => Kind::Arithmetic(Arithmetic::Negator),
             Some("std.gates.NotGate") => Kind::Gate(Gate::Not),
             Some("std.gates.Buffer") => Kind::Gate(Gate::Buffer),
+            // The two native factories share a class. The factory name
+            // distinguishes them and is independent of the user's label.
+            Some("std.gates.ControlledBuffer") => match self.name.as_str() {
+                "Controlled Buffer" => Kind::ControlledBuffer,
+                "Controlled Inverter" => Kind::ControlledInverter,
+                _ => return Err("无法确认受控门类型".into()),
+            },
+            Some("std.gates.OddParityGate") => Kind::Parity(Parity::Odd),
+            Some("std.gates.EvenParityGate") => Kind::Parity(Parity::Even),
             Some("std.gates.AndGate") => Kind::Gate(Gate::And),
             Some("std.gates.OrGate") => Kind::Gate(Gate::Or),
             Some("std.gates.NandGate") => Kind::Gate(Gate::Nand),
@@ -216,6 +237,21 @@ impl Part {
                     return Err("三态选择器需要原版仿真".into());
                 }
             }
+            Kind::ControlledBuffer | Kind::ControlledInverter => {
+                c.bus.negate_control = match self.attr("negatecontrol") {
+                    Some("true") => true,
+                    Some("false") => false,
+                    _ => return Err("无法确定三态使能极性".into()),
+                };
+            }
+            Kind::Parity(_) => {
+                let count = self.ends.len() - 1;
+                if self.attr("out") != Some("01") || !(2..=32).contains(&count) {
+                    return Err("奇偶校验门的输出或输入数量需要原版仿真".into());
+                }
+                c.parity.inputs = count as u8;
+                c.parity.negated = self.inversions(count)?;
+            }
             Kind::Gate(gate) => {
                 if self.attr("out") != Some("01") {
                     return Err("三态门需要原版仿真".into());
@@ -226,13 +262,7 @@ impl Part {
                         return Err("门输入数超出加速范围".into());
                     }
                     c.gate_options.inputs = count as u8;
-                    for i in 0..count {
-                        match self.attr(&format!("negate{i}")) {
-                            Some("true") => c.gate_options.negated |= 1 << i,
-                            Some("false") => (),
-                            _ => return Err("无法确定门输入极性".into()),
-                        }
-                    }
+                    c.gate_options.negated = self.inversions(count)? as u8;
                 }
                 if matches!(gate, Gate::Xor | Gate::Xnor) {
                     c.gate_options.xor_odd = match self.attr("xor") {
