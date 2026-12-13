@@ -7,6 +7,7 @@ import type {
   Document,
   Tool,
 } from "../shared/types";
+import { standalone, type CircuitPath } from "./circuitPath";
 import type { PlacementState } from "./usePlacement";
 import { createCounter, type Counter } from "../shared/counter";
 import { field, type Update } from "../shared/setter";
@@ -45,12 +46,7 @@ export interface LogicTarget {
   path: string | null;
 }
 
-export interface EditorState {
-  /** The shown circuit of the active document. A missing name shows the first circuit. */
-  circuitName: string;
-  /** The subcircuit instance of the run shown, as component ids from the
-   * run's root circuit; empty for the circuit itself. */
-  instance: string[];
+export interface EditorState extends CircuitPath {
   tool: Tool;
   /** The catalog tool being placed. */
   place: CatalogTool | null;
@@ -98,8 +94,8 @@ export interface EditorState {
   placement: { current: PlacementState | null };
   /** Shows a circuit itself, outside any instance. */
   setCircuitName(name: Update<string>): void;
-  /** Shows the instance at `path` of the run, whose circuit is `name`. */
-  showInstance(name: string, path: string[]): void;
+  /** Opens a resolved path. The user can navigate before starting a run. */
+  showPath(path: CircuitPath): void;
   setTool(tool: Update<Tool>): void;
   setPlace(place: Update<CatalogTool | null>): void;
   setCatalog(catalog: Update<CatalogGroup[]>): void;
@@ -126,8 +122,7 @@ export interface EditorState {
 
 export function createEditorStore() {
   return createStore<EditorState>()((set) => ({
-    circuitName: "main",
-    instance: [],
+    ...standalone("main"),
     tool: "select",
     place: null,
     catalog: [],
@@ -155,13 +150,13 @@ export function createEditorStore() {
     placement: { current: null },
     setCircuitName: (name) =>
       set((state) => ({
-        circuitName:
+        ...standalone(
           typeof name === "function" ? name(state.circuitName) : name,
-        instance: [],
+        ),
         place: null,
+        focusTarget: null,
       })),
-    showInstance: (circuitName, instance) =>
-      set({ circuitName, instance, place: null }),
+    showPath: (path) => set({ ...path, place: null, focusTarget: null }),
     setTool: field(set, "tool"),
     setPlace: field(set, "place"),
     setCatalog: field(set, "catalog"),

@@ -42,7 +42,7 @@ export function createWorkspaceActions(stores: Stores) {
       files.setState({ recentLoading: false });
       onError(error);
     });
-  /** Shows a document the host opened or created, at its main circuit. */
+  /** New documents open at their main circuit. Open ones keep their path. */
   const showDocument = (d: Document) => {
     if (!files.getState().folder && !documents.getState().docs.length) {
       shell
@@ -53,7 +53,6 @@ export function createWorkspaceActions(stores: Stores) {
     shell.getState().closeDrawers();
     files.getState().showCircuit();
     documents.getState().update(d);
-    editor.getState().setCircuitName(d.main);
   };
 
   /** A new circuit: a file in the project folder when one is open, named in
@@ -108,10 +107,7 @@ export function createWorkspaceActions(stores: Stores) {
     shell.getState().closeDrawers();
     files.getState().showCircuit();
     if (open.id === active) return;
-    editor.getState().navigation.next();
     documents.getState().setActive(open.id);
-    editor.getState().setPlace(null);
-    editor.getState().setCircuitName(open.main);
     void command({ op: "activate", id: open.id }).catch(onError);
   };
 
@@ -194,7 +190,6 @@ export function createWorkspaceActions(stores: Stores) {
     if (documents.getState().active === target.id) {
       const next = documents.getState().docs[0];
       documents.getState().setActive(next?.id || null);
-      editor.getState().setCircuitName(next?.main || "main");
       if (next) await command({ op: "activate", id: next.id });
     }
     // A run of the closed document ends on the host, which sends `ended` to
@@ -311,7 +306,6 @@ export function createWorkspaceActions(stores: Stores) {
           documents.getState().setActive(null);
           editor.getState().navigation.next();
           editor.getState().setPlace(null);
-          editor.getState().setCircuitName("main");
           files.getState().setFolder(null);
           files.getState().setNewFilePrompt(false);
           stores.conversation.getState().pruneQuotations(undefined, []);

@@ -90,6 +90,11 @@ export function handleShortcuts(stores: Stores, actions: Actions): () => void {
         void simulating.run(view, shortcut as RunAction).catch(onError);
       return;
     }
+    if (key === "Alt+ArrowUp" && view.instance.length) {
+      e.preventDefault();
+      if (!e.repeat) actions.navigation.leaveInstance(view);
+      return;
+    }
     if (key === "Mod+N") {
       e.preventDefault();
       void workspace.newFile();

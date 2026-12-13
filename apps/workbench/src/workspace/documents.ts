@@ -6,6 +6,11 @@ import type { DocumentSummary } from "../generated/DocumentSummary";
 import { applyDocumentChange } from "../shared/document-change";
 import { command } from "../shared/transport";
 import type { Document } from "../shared/types";
+import {
+  standalone,
+  restorePath,
+  type CircuitPath,
+} from "../editor/circuitPath";
 import type { EditorState } from "../editor/store";
 import { recordWidthErrors } from "../editor/symbols";
 import type { FilesState } from "./filesStore";
@@ -81,6 +86,17 @@ export function createDocumentsStore({
   // The newest read of each document; an older read's answer is dropped.
   const reads = new Map<string, number>();
   let readCount = 0;
+  // This is window state, not a file edit. Closing a document forgets it,
+  // even if reopening the same file gives it the same id.
+  const locations = new Map<string, CircuitPath>();
+  const recover = (doc: Document, saved: CircuitPath) => {
+    const path = restorePath(doc, saved);
+    if (path !== saved && saved.ancestors.length)
+      notices
+        .getState()
+        .setNotice(`原实例路径已变化，已回到「${path.circuitName}」。`);
+    return path;
+  };
   return createStore<DocumentsState>()((set, get) => ({
     docs: [],
     active: null,
@@ -102,6 +118,15 @@ export function createDocumentsStore({
           }),
         ),
       }));
+      for (const id of locations.keys())
+        if (!next.some((d) => d.id === id)) locations.delete(id);
+      const doc = next.find((d) => d.id === get().active);
+      if (doc) {
+        const { circuitName, ancestors } = editor.getState();
+        const current = { circuitName, ancestors };
+        const path = recover(doc, current);
+        if (path !== current) editor.getState().showPath(path);
+      }
       // A failed read of a revision says nothing about the next one.
       notices.getState().dropOutdatedError(next);
       for (const doc of next) {
@@ -121,8 +146,19 @@ export function createDocumentsStore({
     setActive: (id) => {
       epoch++;
       if (get().active !== id) {
-        editor.getState().navigation.next();
+        const { docs, active } = get();
+        const { circuitName, ancestors, navigation } = editor.getState();
+        if (active && docs.some((d) => d.id === active))
+          locations.set(active, { circuitName, ancestors });
+        const doc = docs.find((d) => d.id === id);
+        const saved = doc && locations.get(doc.id);
+        navigation.next();
         editor.setState({
+          ...(doc && saved
+            ? recover(doc, saved)
+            : standalone(doc?.main ?? "main")),
+          selected: { scope: "", ids: [] },
+          focusTarget: null,
           place: null,
           search: "",
           circuitSearch: "",
@@ -151,15 +187,7 @@ export function createDocumentsStore({
           ? active
           : status.active;
         get().setDocs(status.documents);
-        if (get().active !== nextActive) {
-          get().setActive(nextActive);
-          editor
-            .getState()
-            .setCircuitName(
-              status.documents.find((d) => d.id === nextActive)?.main || "main",
-            );
-          editor.getState().setPlace(null);
-        }
+        if (get().active !== nextActive) get().setActive(nextActive);
         if (includeFolder) files.getState().setFolder(status.folder);
         if (status.recoveryError)
           notices.getState().onError(status.recoveryError);
@@ -238,13 +266,7 @@ export function createDocumentsStore({
       const shown = next.some((doc) => doc.id === active)
         ? active
         : (next[0]?.id ?? null);
-      if (shown !== get().active) {
-        get().setActive(shown);
-        editor
-          .getState()
-          .setCircuitName(next.find((doc) => doc.id === shown)?.main || "main");
-        editor.getState().setPlace(null);
-      }
+      if (shown !== get().active) get().setActive(shown);
       set((state) => ({
         sourceStatuses: Object.fromEntries(
           Object.entries(state.sourceStatuses).filter(([id]) =>

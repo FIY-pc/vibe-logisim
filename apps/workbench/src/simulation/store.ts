@@ -69,6 +69,8 @@ export interface FrameHeader {
 export interface SimulationState {
   /** The run, whichever document and circuit it belongs to. */
   run: RunInfo | null;
+  /** Navigation accepted by the host may still be waiting on its frame. */
+  navigating: boolean;
   frame: FrameHeader | null;
   /** The shown instance's components as of the newest frame, by id. */
   components: Record<string, LiveComponent>;
@@ -100,6 +102,7 @@ export interface SimulationState {
 export function createSimulationStore() {
   return createStore<SimulationState>()((set) => ({
     run: null,
+    navigating: false,
     frame: null,
     components: {},
     paint: null,
@@ -119,7 +122,7 @@ export function createSimulationStore() {
   }));
 }
 
-type Shown = Pick<View, "doc" | "circuit" | "instance">;
+type Shown = Pick<View, "doc" | "circuit" | "instance" | "root">;
 export const samePath = (a: string[], b: string[]) =>
   a.length === b.length && a.every((id, index) => id === b[index]);
 
@@ -127,15 +130,21 @@ export const samePath = (a: string[], b: string[]) =>
  * revision and its newest frame shows the shown circuit and instance. Only
  * then does the canvas show live values and take input. */
 export function live(
-  { run, frame }: Pick<SimulationState, "run" | "frame">,
-  { doc, circuit, instance }: Shown,
+  {
+    run,
+    frame,
+    navigating,
+  }: Pick<SimulationState, "run" | "frame" | "navigating">,
+  { doc, circuit, instance, root }: Shown,
 ): { run: RunInfo; frame: FrameHeader } | null {
-  return run &&
+  return !navigating &&
+    run &&
     frame &&
     doc &&
     circuit &&
     run.documentId === doc.id &&
     run.revision === doc.revision &&
+    run.rootCircuit === root &&
     frame.circuit === circuit.name &&
     samePath(frame.instancePath, instance)
     ? { run, frame }
@@ -147,7 +156,7 @@ export function live(
  * than start another. */
 export function ofView(
   { run }: Pick<SimulationState, "run">,
-  { doc, circuit, instance }: Shown,
+  { doc, circuit, root }: Shown,
 ): boolean {
   return Boolean(
     run &&
@@ -155,7 +164,7 @@ export function ofView(
     circuit &&
     run.documentId === doc.id &&
     run.revision === doc.revision &&
-    (instance.length > 0 || run.rootCircuit === circuit.name),
+    run.rootCircuit === root,
   );
 }
 
@@ -179,12 +188,12 @@ export interface SimulationStatus {
 }
 
 export function simulationStatus(
-  state: Pick<SimulationState, "run" | "frame" | "ended">,
+  state: Pick<SimulationState, "run" | "frame" | "ended" | "navigating">,
   view: Shown,
 ): SimulationStatus {
   const { run, frame, ended } = state;
   const current = ofView(state, view);
-  const clock = frame?.clock;
+  const clock = current ? frame?.clock : undefined;
   return {
     exists: Boolean(run),
     current,
@@ -193,12 +202,13 @@ export function simulationStatus(
     automatic: clock?.automatic !== false,
     ticks: clock?.ticks,
     frequency: run ? clock?.frequency : undefined,
-    circuit: run?.rootCircuit,
+    circuit: view.root,
     stale: Boolean(
       !current &&
       view.doc &&
       ended?.reasonCode === "revision-changed" &&
-      ended.documentId === view.doc.id,
+      ended.documentId === view.doc.id &&
+      ended.rootCircuit === view.root,
     ),
   };
 }

@@ -1,21 +1,18 @@
 import type { PlacementState } from "./usePlacement";
 import { useView, useSelection, useEditor, useShell } from "../app/hooks";
-import {
-  InstanceStatus,
-  ParentInstanceButton,
-} from "../simulation/InstanceBar";
+import { InstanceStatus, InstancePath } from "../simulation/InstanceBar";
 import { SimulationTransportRegion } from "../simulation/SimulationTransportRegion";
 import { Button } from "../design/ui";
 import { SlidersHorizontal } from "lucide-react";
 import { showExplorer } from "../shell/store";
-import { fullText } from "../shared/Tooltips";
 import { PartWarning, differentPinout, pinoutWarning } from "./PartWarning";
 import { PlacementControls } from "./PlacementControls";
 
 /** The bar above the canvas: where the shown circuit is, its commands, the
  * component being placed and the simulation instance shown. */
 export function Breadcrumbs({ placement }: { placement: PlacementState }) {
-  const { doc, circuit } = useView();
+  const { doc, circuit, instance } = useView();
+  const viewInInstance = instance.length > 0;
   const reveal = useShell((state) => state.revealInspector);
   const needsInspector = useShell(
     (state) => !showExplorer(state) || state.layout.inspectorCollapsed,
@@ -34,15 +31,14 @@ export function Breadcrumbs({ placement }: { placement: PlacementState }) {
   return (
     <>
       <div className="breadcrumbs">
-        <ParentInstanceButton />
-        <strong {...fullText(circuit.name)}>{circuit.name}</strong>
+        <InstancePath />
         <InstanceStatus />
         <span className="breadcrumbs-spacer" />
         {placement.tool ? (
           <PlacementControls placement={placement} />
         ) : (
           <>
-            {!selection.length && tool === "select" && (
+            {!selection.length && !viewInInstance && tool === "select" && (
               <span className="tool-hint">拖动端口连线 · 拖动元件移动</span>
             )}
             <SimulationTransportRegion />

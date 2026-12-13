@@ -26,6 +26,24 @@ export function CircuitActions({ compact = false }: { compact?: boolean }) {
         )
       }
     >
+      {view.instance.length > 0 && (
+        <>
+          <MenuItem
+            shortcut="Alt+↑"
+            onSelect={() => actions.navigation.leaveInstance(view)}
+          >
+            返回上层电路
+          </MenuItem>
+          <MenuItem
+            onSelect={() =>
+              actions.navigation.switchCircuit(view, circuit.name)
+            }
+          >
+            单独打开此电路
+          </MenuItem>
+          <MenuSeparator />
+        </>
+      )}
       {!compact && (
         <>
           <MenuItem onSelect={() => setCircuitPrompt(true)}>

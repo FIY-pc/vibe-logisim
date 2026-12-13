@@ -68,12 +68,13 @@ export const useSimulation = <T>(selector: (state: SimulationState) => T): T =>
  * `simulationStatus` read. */
 export function useSimulationState(): Pick<
   SimulationState,
-  "run" | "frame" | "ended"
+  "run" | "frame" | "ended" | "navigating"
 > {
   const run = useSimulation((state) => state.run);
   const frame = useSimulation((state) => state.frame);
   const ended = useSimulation((state) => state.ended);
-  return { run, frame, ended };
+  const navigating = useSimulation((state) => state.navigating);
+  return { run, frame, ended, navigating };
 }
 
 /** The view as of this render. */
@@ -81,8 +82,8 @@ export function useView(): View {
   const docs = useDocuments((state) => state.docs);
   const active = useDocuments((state) => state.active);
   const circuitName = useEditor((state) => state.circuitName);
-  const instance = useEditor((state) => state.instance);
-  return viewOf(docs, active, circuitName, instance);
+  const ancestors = useEditor((state) => state.ancestors);
+  return viewOf(docs, active, circuitName, ancestors);
 }
 
 /** The ids selected in the view of this render. */

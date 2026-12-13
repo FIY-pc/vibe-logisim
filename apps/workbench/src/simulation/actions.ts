@@ -22,7 +22,19 @@ import {
 } from "./store";
 import type { Stores } from "../app/createWorkbench";
 import { reaction } from "../app/reaction";
+import { resolvePath } from "../editor/circuitPath";
 import { currentView, type View } from "../app/view";
+
+const runKey = (documentId: string, revision: string, circuit: string) =>
+  JSON.stringify([documentId, revision, circuit]);
+const keyOf = (run: RunInfo) =>
+  runKey(run.documentId, run.revision, run.rootCircuit);
+const sameRun = (one: RunInfo | null, two: RunInfo) =>
+  !!one && one.startedAt === two.startedAt && keyOf(one) === keyOf(two);
+const sameView = (one: View, two: View) =>
+  one.scope === two.scope &&
+  one.root === two.root &&
+  samePath(one.instance, two.instance);
 
 /** The controls the window offers; `start` makes a run and the others drive
  * the run of the shown circuit, making one first when there is none. */
@@ -168,45 +180,134 @@ export function createSimulationActions(stores: Stores) {
     );
   };
 
-  /** A start on its way, until its run's event arrives: a second action on
-   * the same circuit waits for it instead of starting another run. */
-  let starting: { scope: string; done: Promise<boolean> } | null = null;
-  /** Makes the shown circuit's run, unless the view already shows the run. */
-  const ensureRun = (view: View): Promise<boolean> => {
-    if (ofView(state(), view)) return Promise.resolve(true);
-    if (starting?.scope === view.scope) return starting.done;
-    const { doc, circuit } = view;
-    if (!doc || !circuit || !canRun(view)) return Promise.resolve(false);
-    const done = request<RunInfo>({
-      op: "simulationStart",
-      documentId: doc.id,
-      revision: doc.revision,
-      circuit: circuit.name,
-      frequency: state().frequency,
-    }).then((run) => {
-      if (!run && starting?.done === done) starting = null;
-      return Boolean(run);
+  // Commands like "poke" use a component id in the *currently shown*
+  // instance on the host. Check the exact run and instance at dispatch.
+  const stillHere = (view: View) => sameView(view, currentView(stores));
+  const sendHere = (view: View, change: Command, owner: RunInfo) => {
+    const valid = () =>
+      stillHere(view) && sameRun(live(state(), view)?.run ?? null, owner);
+    return send(change, false, valid);
+  };
+  let starting: { scope: string; done: Promise<RunInfo | null> } | null = null;
+
+  // A start can answer before its run event or its first picture. Never
+  // address a child until the host has actually reached its instance.
+  const ready = (view: View, owner: RunInfo): Promise<boolean> => {
+    const check = () => sameRun(live(state(), view)?.run ?? null, owner);
+    if (!stillHere(view)) return Promise.resolve(false);
+    if (check()) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      let seen = sameRun(state().run, owner);
+      const finish = (result: boolean) => {
+        clearTimeout(timeout);
+        for (const stop of stops) stop();
+        resolve(result);
+      };
+      const inspect = () => {
+        if (!stillHere(view) || (seen && !sameRun(state().run, owner)))
+          return finish(false);
+        if (check()) return finish(true);
+        if (sameRun(state().run, owner)) seen = true;
+      };
+      const stops = [simulation, documents, editor].map((store) =>
+        store.subscribe(inspect),
+      );
+      const timeout = setTimeout(() => {
+        if (starting?.scope === keyOf(owner)) starting = null;
+        toast("未收到这个实例的仿真画面，请重试。");
+        finish(false);
+      }, PAGE_TIMEOUT);
+      inspect();
     });
-    starting = { scope: view.scope, done };
+  };
+  const ensureRun = (
+    view: View,
+    replace?: RunInfo,
+  ): Promise<RunInfo | null> => {
+    const { doc, root } = view;
+    if (!doc || !root || !stillHere(view)) return Promise.resolve(null);
+    const scope = runKey(doc.id, doc.revision, root);
+    if (starting) {
+      if (starting.scope === scope) return starting.done;
+      toast("另一电路正在启动，请稍后再试。");
+      return Promise.resolve(null);
+    }
+    if (ofView(state(), view)) return Promise.resolve(state().run);
+    if (!canRun(view) || (state().run && state().run !== replace))
+      return Promise.resolve(null);
+    const done = request<RunInfo>(
+      {
+        op: "simulationStart",
+        documentId: doc.id,
+        revision: doc.revision,
+        circuit: root,
+        frequency: state().frequency,
+      },
+      false,
+      () => stillHere(view) && (!state().run || state().run === replace),
+    ).then((owner) => {
+      if (!owner && starting?.done === done) starting = null;
+      return owner;
+    });
+    starting = { scope, done };
     return done;
   };
+  /** Ends only the run the action was made against. */
+  const stop = async (): Promise<boolean> => {
+    const owner = state().run;
+    return (
+      !!owner &&
+      !!(
+        await request<{ stopped: boolean }>(
+          { op: "simulationStop" },
+          false,
+          () => state().run === owner,
+        )
+      )?.stopped
+    );
+  };
+  const askToReplace = (view: View, action: RunAction, input = false) => {
+    const owner = state().run;
+    if (!owner || !view.doc || !view.root) return;
+    const target = `${view.doc.name} · ${view.root}`;
+    notices.getState().setDecision({
+      title: `切换仿真到「${target}」？`,
+      message: `将结束「${owner.documentName} · ${owner.rootCircuit}」的仿真。当前输入、波形和 RAM 内容会清空，已留存的观察不受影响。${input ? "启动后请重新操作输入。" : ""}`,
+      actions: [
+        {
+          label: action === "toggle-clock" ? "切换并运行时钟" : "结束并切换",
+          primary: true,
+          run: async () => {
+            if (!stillHere(view) || owner !== state().run)
+              throw new Error("当前电路或运行已变化，请取消后重试。");
+            if (!(await run(view, action, owner)))
+              throw new Error(state().error || "未能切换仿真，请重试。");
+          },
+        },
+      ],
+    });
+  };
 
-  /** Ends the run, whatever the window shows. */
-  const stop = async (): Promise<boolean> =>
-    Boolean(await request<{ stopped: boolean }>({ op: "simulationStop" }));
-
-  /** Runs one control action as the released version does: the first one
-   * starts a run, later ones share it. Toggles are the run's: it reads its
-   * own clock. */
-  const run = async (view: View, action: RunAction): Promise<boolean> => {
+  const run = async (
+    view: View,
+    action: RunAction,
+    replace?: RunInfo,
+  ): Promise<boolean> => {
     if (action === "stop") return ofView(state(), view) && stop();
     const had = ofView(state(), view);
-    if (!had && !canRun(view)) return false;
-    if (!(await ensureRun(view))) return false;
+    if (!had && !canRun(view)) {
+      toast("当前电路尚未就绪，请等待载入或处理文件变化后重试");
+      return false;
+    }
+    if (!had && !replace && state().run) {
+      askToReplace(view, action);
+      return false;
+    }
+    const owner = await ensureRun(view, replace);
+    if (!owner || !(await ready(view, owner))) return false;
     if (action === "start") return true;
-    // A new run propagates already; toggling there would turn it off.
     if (action === "toggle-propagation" && !had) return true;
-    return (await send({ kind: action })) !== null;
+    return (await sendHere(view, { kind: action }, owner)) !== null;
   };
 
   /** Marks an input as not yet shown by a frame. */
@@ -235,17 +336,22 @@ export function createSimulationActions(stores: Stores) {
     view: View,
     component: Component,
     change: Command,
-  ): Promise<boolean> => {
+  ): Promise<RunInfo | null> => {
     if (!ofView(state(), view) && !canRun(view)) {
       toast("当前电路尚未就绪，请等待载入或处理文件变化后重试");
-      return false;
+      return null;
+    }
+    if (state().run && !ofView(state(), view)) {
+      askToReplace(view, "start", true);
+      return null;
     }
     const marker = beginInput(component.id);
     try {
-      if (!(await ensureRun(view))) return false;
-      const sequence = await send(change);
+      const owner = await ensureRun(view);
+      if (!owner || !(await ready(view, owner))) return null;
+      const sequence = await sendHere(view, change, owner);
       settle(marker, sequence);
-      return sequence !== null;
+      return sequence !== null ? owner : null;
     } finally {
       settle(marker, null);
     }
@@ -269,13 +375,18 @@ export function createSimulationActions(stores: Stores) {
   };
 
   /** The button held down, and whether its press landed. */
-  let holding: { componentId: string; pressed: Promise<boolean> } | null = null;
+  let holding: {
+    view: View;
+    componentId: string;
+    pressed: Promise<RunInfo | null>;
+  } | null = null;
 
   /** Holds a button down; a press that starts the run first waits for it. */
   const press = (view: View, component: Component) => {
     release();
     patch({ pressed: component.id });
     holding = {
+      view,
       componentId: component.id,
       pressed: operate(view, component, {
         kind: "button",
@@ -300,6 +411,7 @@ export function createSimulationActions(stores: Stores) {
         await send(
           { kind: "button", componentId: record.componentId, value: "0" },
           true,
+          () => sameRun(live(state(), record.view)?.run ?? null, pressed),
         ),
       );
     });
@@ -315,11 +427,11 @@ export function createSimulationActions(stores: Stores) {
   ): Promise<boolean> =>
     Boolean(bits) &&
     /^[01x]+$/.test(bits) &&
-    operate(view, component, {
+    !!(await operate(view, component, {
       kind: "input",
       componentId: component.id,
       bits,
-    });
+    }));
 
   /** Apply a complete assignment in one settled step. Unlike a poke, it
    * must never replace another running document or reach a child instance. */
@@ -342,42 +454,54 @@ export function createSimulationActions(stores: Stores) {
   /** The watched ports of the shown run, as `componentId:port`. */
   const watched = () => state().trace?.signals.map((signal) => signal.id) ?? [];
   /** Records the ports given, from now; none stops and clears the waveform. */
-  const sendTrace = (keys: string[]) =>
-    send({
-      kind: "trace",
-      signals: keys.map((key) => {
-        const split = key.lastIndexOf(":");
-        return {
-          componentId: key.slice(0, split),
-          port: Number(key.slice(split + 1)) || 0,
-        };
-      }),
-    });
+  const sendTrace = (view: View, keys: string[]) => {
+    const owner = live(state(), view)?.run;
+    if (!owner) return;
+    return sendHere(
+      view,
+      {
+        kind: "trace",
+        signals: keys.map((key) => {
+          const split = key.lastIndexOf(":");
+          return {
+            componentId: key.slice(0, split),
+            port: Number(key.slice(split + 1)) || 0,
+          };
+        }),
+      },
+      owner,
+    );
+  };
 
   /** Watches or stops watching a port of the shown run; the waveform follows
    * the watch list. */
   const toggleWatch = (view: View, key: string) => {
     if (!live(state(), view)) return;
     const list = watched();
-    if (list.includes(key)) void sendTrace(list.filter((item) => item !== key));
+    if (list.includes(key))
+      void sendTrace(
+        view,
+        list.filter((item) => item !== key),
+      );
     else if (list.length >= WATCH_LIMIT)
       toast(`最多同时观察 ${WATCH_LIMIT} 个端口`);
-    else void sendTrace([...list, key]);
+    else void sendTrace(view, [...list, key]);
   };
 
   /** Stops watching every port, which closes the waveform. */
   const clearWatches = (view: View) => {
-    if (live(state(), view)) void sendTrace([]);
+    if (live(state(), view)) void sendTrace(view, []);
   };
 
   /** Stops recording, keeping the samples on screen. */
-  const stopTrace = async () => {
-    await send({ kind: "trace-stop" });
+  const stopTrace = async (view: View) => {
+    const owner = live(state(), view)?.run;
+    if (owner) await sendHere(view, { kind: "trace-stop" }, owner);
   };
 
   /** Records the watched ports again, after a stop: a new waveform. */
-  const startTrace = async () => {
-    await sendTrace(watched());
+  const startTrace = async (view: View) => {
+    await sendTrace(view, watched());
   };
 
   /** Reads a page of a memory: a RAM's from the run, a ROM's from the
@@ -567,9 +691,12 @@ export function createSimulationActions(stores: Stores) {
     value: number,
   ): Promise<boolean> => {
     if (!(value > 0) || !canRun(view)) return false;
+    const owner = state().run;
     if (
+      owner &&
       ofView(state(), view) &&
-      (await send({ kind: "configure", frequency: value })) === null
+      (await sendHere(view, { kind: "configure", frequency: value }, owner)) ===
+        null
     )
       return false;
     patch({ frequency: value });
@@ -585,18 +712,14 @@ export function createSimulationActions(stores: Stores) {
   const onEvent = (event: SimulationEvent) => {
     const current = state();
     if (event.kind === "run") {
-      const mine = starting !== null;
-      starting = null;
+      const mine = starting?.scope === keyOf(event.run);
+      if (mine) starting = null;
       const { run } = current;
-      if (
-        run &&
-        run.documentId === event.run.documentId &&
-        run.startedAt === event.run.startedAt
-      )
-        return;
+      if (sameRun(run, event.run)) return;
       adopting = mine ? null : event.run;
       patch({
         run: event.run,
+        navigating: false,
         frame: null,
         components: {},
         paint: null,
@@ -611,8 +734,10 @@ export function createSimulationActions(stores: Stores) {
     }
     if (event.kind === "ended") {
       holding = null;
+      adopting = null;
       patch({
         run: null,
+        navigating: false,
         frame: null,
         components: {},
         paint: null,
@@ -622,8 +747,6 @@ export function createSimulationActions(stores: Stores) {
         pending: [],
         pressed: null,
       });
-      if (editor.getState().instance.length)
-        editor.getState().showInstance(editor.getState().circuitName, []);
       return;
     }
     if (!current.run) return;
@@ -652,6 +775,11 @@ export function createSimulationActions(stores: Stores) {
     });
   };
 
+  // At most one navigation is in flight. If a user goes back before
+  // that frame arrives, follow the newest view after the receipt, even
+  // though the old frame may still look like the desired destination.
+  type Moving = { run: RunInfo; view: View; sequence?: number };
+  let moving: Moving | null = null;
   /** Keeps the run on the instance the page shows: entering an instance,
    * going up, or showing the root circuit again moves the view, and the run
    * follows. A run the page did not start moves the page instead, once. */
@@ -659,6 +787,22 @@ export function createSimulationActions(stores: Stores) {
     const view = currentView(stores);
     const current = state();
     const { run, frame } = current;
+    if (moving && moving.run !== run) moving = null;
+    if (moving) {
+      if (
+        moving.sequence === undefined ||
+        !frame ||
+        frame.commandSequence < moving.sequence
+      )
+        return;
+      const target = moving.view;
+      moving = null;
+      patch({ navigating: false });
+      if (sameView(view, target) && !live(state(), view)) {
+        toast("实例未能切换，请返回上层后重试。");
+        return;
+      }
+    }
     if (!run || !frame || !view.doc || !view.circuit) return;
     const adopt = adopting === run;
     adopting = null;
@@ -667,14 +811,37 @@ export function createSimulationActions(stores: Stores) {
     if (
       adopt &&
       (view.circuit.name !== frame.circuit ||
-        view.instance.join("/") !== frame.instancePath.join("/"))
+        view.root !== run.rootCircuit ||
+        !samePath(view.instance, frame.instancePath))
     ) {
-      editor.getState().showInstance(frame.circuit, frame.instancePath);
+      const path = resolvePath(view.doc, run.rootCircuit, frame.instancePath);
+      if (
+        path.circuitName === frame.circuit &&
+        path.ancestors.length === frame.instancePath.length
+      )
+        editor.getState().showPath(path);
       return;
     }
-    if (live(current, view) || !ofView(current, view)) return;
+    if (live(state(), view) || !ofView(state(), view)) return;
     release();
-    void request({ op: "simulationNavigate", instancePath: view.instance });
+    const target: Moving = { run, view };
+    moving = target;
+    patch({ navigating: true });
+    void request<{ commandSequence: number }>(
+      { op: "simulationNavigate", instancePath: view.instance },
+      false,
+      () => state().run === run && stillHere(view),
+    ).then((result) => {
+      if (moving !== target) return;
+      if (!result) {
+        moving = null;
+        patch({ navigating: false });
+        if (!stillHere(view)) follow();
+        return;
+      }
+      target.sequence = result.commandSequence;
+      follow();
+    });
   };
 
   /** Starts the window's part of the run: the run follows the shown
@@ -691,8 +858,11 @@ export function createSimulationActions(stores: Stores) {
           view.doc?.revision,
           view.circuit?.name,
           view.instance.join("/"),
+          view.root,
           run,
-          Boolean(frame),
+          frame?.circuit,
+          frame?.instancePath.join("/"),
+          frame?.commandSequence,
         ] as const;
       },
       follow,
@@ -730,6 +900,7 @@ export function createSimulationActions(stores: Stores) {
     document.addEventListener("visibilitychange", letGo);
     return () => {
       following();
+      moving = null;
       watchMemory();
       window.removeEventListener("blur", letGo);
       document.removeEventListener("pointerup", letGo);
@@ -740,6 +911,7 @@ export function createSimulationActions(stores: Stores) {
 
   return {
     run,
+    retryNavigation: follow,
     stop,
     poke,
     press,

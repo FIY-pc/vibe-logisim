@@ -137,6 +137,62 @@
 .simulation-menu-trigger.running {
   color: var(--accent);
 }
+.circuit-path {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--space-1);
+  white-space: nowrap;
+}
+.circuit-path > svg {
+  flex: none;
+}
+.circuit-path > .ui-button.rt-variant-ghost {
+  min-width: 0;
+  max-width: 13em;
+  padding-inline: var(--space-1);
+  margin: 0;
+}
+.circuit-path .ui-button span,
+.return-simulation span,
+.runtime-restart span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.circuit-path strong {
+  padding-inline: 2px;
+  max-width: 23em;
+}
+.shared-definition {
+  font-size: var(--font-size-1);
+  margin-inline-start: var(--space-1);
+  color: var(--muted);
+}
+.breadcrumbs .return-simulation {
+  min-width: 0;
+  max-width: 28%;
+  color: var(--accent);
+}
+.breadcrumbs .runtime-restart {
+  min-width: 0;
+  max-width: min(40cqw, 19em);
+}
+.breadcrumbs .static-state {
+  color: var(--muted);
+  font-size: var(--font-size-2);
+  padding-inline: var(--space-2);
+  white-space: nowrap;
+}
+@container (max-width:720px) {
+  .shared-definition span {
+    display: none;
+  }
+  .circuit-path .ui-button.rt-variant-ghost {
+    max-width: 7.5em;
+  }
+}
 .runtime-transport {
   display: flex;
   align-items: center;

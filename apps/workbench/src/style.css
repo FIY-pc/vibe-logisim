@@ -365,7 +365,7 @@
   flex: 1;
 }
 .breadcrumbs {
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   background: var(--surface-subtle);
 }
 .breadcrumbs > .muted {

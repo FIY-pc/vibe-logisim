@@ -1,3 +1,4 @@
+import { Button } from "../design/ui";
 import { SimulationTransport } from "./SimulationControls";
 import { simulationStatus } from "./store";
 import {
@@ -23,6 +24,12 @@ export function SimulationTransportRegion() {
   if (!doc || !circuit) return null;
   const status = simulationStatus(state, view);
   const simulation = actions.simulation;
+  if (status.current && !status.live && state.frame && !state.navigating)
+    return (
+      <Button variant="soft" onClick={simulation.retryNavigation}>
+        重试进入实例
+      </Button>
+    );
   return (
     <SimulationTransport
       status={status}
