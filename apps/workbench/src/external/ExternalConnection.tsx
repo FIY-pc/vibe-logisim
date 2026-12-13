@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { Popover } from "@radix-ui/themes";
+import { Popover, SegmentedControl } from "@radix-ui/themes";
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { Check, Copy, Plug, Unplug } from "lucide-react";
+import { Check, Copy, Plug } from "lucide-react";
 import { useEditor, useFiles, useView } from "../app/hooks";
 import { Checkbox } from "../shared/Checkbox";
 import { ProposalReview, type Review } from "./ProposalReview";
@@ -11,6 +11,8 @@ import { fullText, tip } from "../shared/Tooltips";
 import { desktop } from "../shared/transport";
 import { launchCommand, type Client, type Invitation } from "./commands";
 import "./external.css";
+
+type CopyState = "ready" | "done" | "manual";
 
 type Status =
   | { phase: "preparing" }
@@ -41,6 +43,12 @@ function Connection() {
   const [status, setStatus] = useState<Status>({ phase: "closed" });
   const [invitation, setInvitation] = useState<Invitation>();
   const [menu, setMenu] = useState(false);
+  const cancelled = useRef(false);
+  const [client, setClient] = useState<Client>("Codex");
+  const [copy, setCopy] = useState<CopyState>("ready");
+  const config = client === "MCP JSON";
+  const windows = /Win/.test(navigator.platform);
+  const terminal = windows ? " PowerShell " : "本机终端";
   const [review, setReview] = useState<{
     id: string;
     file: string;
@@ -137,14 +145,33 @@ function Connection() {
     setStatus({ phase: "closed" });
   }
 
+  async function copyCommand(ticket: Invitation) {
+    setCopy("ready");
+    const token = generation.current;
+    const command = launchCommand(ticket, client, windows);
+    try {
+      await navigator.clipboard.writeText(command);
+      if (generation.current === token) setCopy("done");
+    } catch {
+      if (generation.current === token) setCopy("manual");
+    }
+  }
+
   async function open() {
     const token = ++generation.current;
     setError("");
+    cancelled.current = false;
     setStatus({ phase: "preparing" });
     const channel = new Channel<Status>();
     channel.onmessage = (next) => {
       if (generation.current !== token) return;
-      setStatus(next);
+      // Only show exceptional closure reasons (expiry, a changed document,
+      // a dropped client). A deliberate disconnect returns to a fresh start.
+      setStatus(
+        next.phase === "closed" && cancelled.current
+          ? { phase: "closed" }
+          : next,
+      );
       if (next.phase === "closed") {
         generation.current++;
         current.current = null;
@@ -165,10 +192,23 @@ function Connection() {
       current.current = result.id;
       setInvitation(result);
       setStatus({ phase: "waiting" });
+      await copyCommand(result);
     } catch (reason) {
       if (generation.current !== token) return;
       setError(String(reason));
       setStatus({ phase: "closed" });
+    }
+  }
+
+  async function disconnect(id: string) {
+    cancelled.current = true;
+    try {
+      await close(id);
+    } catch (reason) {
+      if (current.current === id) {
+        cancelled.current = false;
+        setError(String(reason));
+      }
     }
   }
 
@@ -195,7 +235,20 @@ function Connection() {
 
   return (
     <>
-      <Popover.Root open={menu} onOpenChange={setMenu}>
+      <Popover.Root
+        open={menu}
+        onOpenChange={(shown) => {
+          setMenu(shown);
+          // Do not overwrite the clipboard when a slow check finishes
+          // after the user left the panel.
+          if (!shown && preparing) cancelPreparation();
+          if (!shown) setCopy("ready");
+          if (!shown && status.phase === "closed") {
+            setStatus({ phase: "closed" });
+            setError("");
+          }
+        }}
+      >
         <Popover.Trigger>
           <Button
             variant={active ? "soft" : "ghost"}
@@ -223,50 +276,116 @@ function Connection() {
           aria-label="外部连接"
           onKeyDown={keepKeys}
         >
-          <Heading as="h2">{connected ? "正在共享" : "连接外部助手"}</Heading>
-          {doc && (
-            <div className="external-file" {...fullText(doc.path || doc.name)}>
-              <strong dir="rtl">
-                <bdi dir="ltr">{doc.path || doc.name}</bdi>
-              </strong>
-              {(!doc.path || doc.dirty) && <span>未保存</span>}
-            </div>
-          )}
           {!doc || !circuit ? (
-            <p>请先打开一个电路文件。</p>
+            <>
+              <Heading as="h2">连接外部助手</Heading>
+              <p>先打开或新建一个电路，再连接 Codex 或 Claude Code。</p>
+            </>
+          ) : status.phase === "closed" ? (
+            <>
+              <Heading as="h2">连接外部助手</Heading>
+              <SegmentedControl.Root
+                aria-label="选择客户端"
+                value={client}
+                onValueChange={(value) => setClient(value as Client)}
+              >
+                {(["Codex", "Claude Code", "MCP JSON"] as const).map((name) => (
+                  <SegmentedControl.Item
+                    key={name}
+                    value={name}
+                    aria-label={name}
+                  >
+                    {name}
+                  </SegmentedControl.Item>
+                ))}
+              </SegmentedControl.Root>
+              <p>
+                {config
+                  ? "将配置用于本机的临时 MCP 会话，勿写入长期配置。"
+                  : `在${terminal}运行命令，新开 ${client} 会话。`}
+                确认访问后，助手就能读取当前电路。
+              </p>
+              {status.reason && <p role="status">{status.reason}</p>}
+              <div className="external-actions">
+                <Help>
+                  <p>
+                    {config
+                      ? "需要支持 stdio 的 MCP 客户端。"
+                      : `先安装 ${client} 命令行工具。建议在空目录运行。`}
+                    无需登录内置 AI。
+                  </p>
+                  <p>
+                    仅供本次连接使用，请勿转发。助手自身的文件权限由客户端控制。
+                  </p>
+                </Help>
+                <Button disabled={busy} onClick={() => void open()}>
+                  <Copy aria-hidden />
+                  {config ? "复制临时配置" : "复制启动命令"}
+                </Button>
+              </div>
+            </>
+          ) : preparing ? (
+            <>
+              <Heading as="h2">正在核对文件和组件库</Heading>
+              <Button
+                variant="outline"
+                color="gray"
+                onClick={cancelPreparation}
+              >
+                取消连接
+              </Button>
+            </>
+          ) : invitation && status.phase === "waiting" ? (
+            <Launch
+              command={launchCommand(invitation, client, windows)}
+              config={config}
+              terminal={terminal}
+              copy={copy}
+              onCopy={() => void copyCommand(invitation)}
+              onCancel={() => void disconnect(invitation.id)}
+            />
+          ) : pairing ? (
+            <>
+              <Heading as="h2">正在连接</Heading>
+              <p role="status">
+                本次命令已使用，正在等待客户端请求访问。若要重试，请取消后重新连接。
+              </p>
+            </>
           ) : (
             <>
-              <p>
-                本连接可读此文件全部电路、未保存改动、选区和仿真信号。内容可能发给外部模型。
-              </p>
-              {status.phase === "closed" && (
-                <>
-                  {status.reason && <p role="status">{status.reason}</p>}
-                  <Button disabled={busy} onClick={() => void open()}>
-                    生成本次连接命令
-                  </Button>
-                </>
-              )}
-              {invitation && status.phase === "waiting" && (
-                <Launch invitation={invitation} />
-              )}
-              {pairing && (
-                <p role="status">
-                  本次命令已使用，正在等待客户端发出请求。若要换客户端，请取消后重新生成命令。
-                </p>
-              )}
+              <Heading as="h2">
+                {connected ? (
+                  <span role="status">
+                    已连接 <bdi>{status.client}</bdi>
+                  </span>
+                ) : (
+                  "允许读取这份电路文件？"
+                )}
+              </Heading>
+              <div
+                className="external-file"
+                {...fullText(doc.path || doc.name)}
+              >
+                <strong dir="rtl">
+                  <bdi dir="ltr">{doc.path || doc.name}</bdi>
+                </strong>
+                {(!doc.path || doc.dirty) && <span>未保存</span>}
+              </div>
               {pending && (
-                <p role="status">
-                  本机客户端 <bdi>{status.client}</bdi>{" "}
-                  请求只读访问。名称由客户端提供，请只批准自己刚发起的连接。
-                </p>
+                <>
+                  <p role="status">
+                    <strong>
+                      <bdi>{status.client}</bdi>
+                    </strong>{" "}
+                    请求访问。名称由客户端提供，只批准你刚发起的连接。
+                  </p>
+                  <p>
+                    助手可读取文件内全部电路、未保存的改动、选区和仿真信号，内容可能发给外部模型。
+                  </p>
+                </>
               )}
               {connected && (
                 <>
-                  <p role="status">
-                    <bdi>{status.client}</bdi> ·{" "}
-                    {status.proposals ? "可提交建议" : "只读"}
-                  </p>
                   {invitation && (
                     <label className="external-permission">
                       <Checkbox
@@ -286,47 +405,32 @@ function Connection() {
                   )}
                   <p>
                     {status.preview
-                      ? "有一份建议等待你审阅。关闭建议权限将取消这份建议。"
-                      : "通过本连接提交的建议，需你逐次确认才会应用。"}
+                      ? "有一份建议待审阅。取消勾选将撤回这份建议。"
+                      : "每次修改都需要你确认后才会应用。"}
                   </p>
-                  {status.preview && (
-                    <Button
-                      disabled={busy}
-                      onClick={() => void perform(loadReview)}
-                    >
-                      查看改动
-                    </Button>
-                  )}
-                  <p>切换文件、另存为或关闭窗口会断开连接。</p>
                 </>
               )}
             </>
           )}
-          {preparing && (
-            <>
-              <p role="status">正在核对源文件和组件库，你可以继续编辑。</p>
-              <Button
-                variant="outline"
-                color="gray"
-                onClick={cancelPreparation}
-              >
-                取消连接
-              </Button>
-            </>
-          )}
-          {invitation && (
+          {invitation && (pairing || pending || connected) && (
             <div className="external-actions">
+              {!pairing && (
+                <Help>
+                  <p>
+                    切换文件、另存为或关闭窗口会断开连接。助手自身的文件权限由客户端控制，已发内容无法收回。
+                  </p>
+                  {connected && (
+                    <p>
+                      当前连接可读取此文件全部电路、未保存的改动、选区和仿真信号，内容可能发给外部模型。
+                    </p>
+                  )}
+                </Help>
+              )}
               <Button
                 color="gray"
                 variant="outline"
-                onClick={() =>
-                  void close(invitation.id).catch((reason) => {
-                    if (current.current === invitation.id)
-                      setError(String(reason));
-                  })
-                }
+                onClick={() => void disconnect(invitation.id)}
               >
-                {connected && <Unplug size={15} aria-hidden="true" />}
                 {connected ? "断开连接" : pending ? "拒绝并关闭" : "取消连接"}
               </Button>
               {pending && (
@@ -344,16 +448,17 @@ function Connection() {
                   允许只读访问
                 </Button>
               )}
+              {connected && status.preview && (
+                <Button
+                  disabled={busy}
+                  onClick={() => void perform(loadReview)}
+                >
+                  查看改动
+                </Button>
+              )}
             </div>
           )}
           {error && <p role="alert">{error}</p>}
-          {doc && circuit && !preparing && (
-            <p className="external-boundary">
-              {status.phase === "closed" && status.reason
-                ? "旧命令已失效。客户端可能仍显示已连接，已发内容无法收回。"
-                : "外部连接无需启动内置 AI。助手的文件权限由客户端控制，断开无法收回已发内容。"}
-            </p>
-          )}
         </Popover.Content>
       </Popover.Root>
       {review && (
@@ -379,69 +484,94 @@ function Connection() {
   );
 }
 
-function Launch({ invitation }: { invitation: Invitation }) {
-  const [client, setClient] = useState<Client>("Codex");
-  const [copy, setCopy] = useState<"ready" | "done" | "manual">("ready");
-  const field = useRef<HTMLTextAreaElement>(null);
-  const windows = /Win/.test(navigator.platform);
-  const command = launchCommand(invitation, client, windows);
-  const config = client === "MCP JSON";
-  async function copyCommand() {
-    try {
-      await navigator.clipboard.writeText(command);
-    } catch {
-      field.current?.focus();
-      field.current?.select();
-      if (!document.execCommand("copy")) {
-        setCopy("manual");
-        return;
-      }
-    }
-    setCopy("done");
-  }
+function Help({ children }: { children: React.ReactNode }) {
+  const [shown, setShown] = useState(false);
   return (
     <>
-      <div className="external-clients" role="group" aria-label="选择客户端">
-        {(["Codex", "Claude Code", "MCP JSON"] as const).map((name) => (
-          <Button
-            key={name}
-            aria-pressed={name === client}
-            variant={name === client ? "soft" : "ghost"}
-            color={name === client ? undefined : "gray"}
-            onClick={() => {
-              setClient(name);
-              setCopy("ready");
-            }}
-          >
-            {name}
-          </Button>
-        ))}
-      </div>
-      <p>
-        {config
-          ? "仅供支持 stdio 的 MCP 临时会话使用，请勿保存到长期配置。"
-          : `需已安装 ${client} 命令行工具。建议在空目录用${windows ? " PowerShell " : "终端"}启动新会话。`}
-        请在 5 分钟内回到这里确认。
-      </p>
-      <textarea
-        ref={field}
-        aria-label={config ? "MCP 配置" : "启动命令"}
-        value={command}
-        readOnly
-        spellCheck={false}
-        rows={3}
-        onFocus={(e) => e.currentTarget.select()}
-      />
-      <Button variant="soft" onClick={() => void copyCommand()}>
-        {copy === "done" ? <Check size={15} /> : <Copy size={15} />}
-        {copy === "done"
-          ? "已复制"
-          : copy === "manual"
-            ? "请手动复制选中文字"
-            : config
-              ? "复制配置"
-              : "复制命令"}
+      <Button
+        className="external-help"
+        variant="ghost"
+        color="gray"
+        aria-expanded={shown}
+        onClick={() => setShown(!shown)}
+      >
+        {shown ? "收起说明" : "连接说明"}
       </Button>
+      {shown && <div className="external-help-body">{children}</div>}
+    </>
+  );
+}
+
+function Launch({
+  config,
+  command,
+  terminal,
+  copy,
+  onCopy,
+  onCancel,
+}: {
+  config: boolean;
+  command: string;
+  terminal: string;
+  copy: CopyState;
+  onCopy: () => void;
+  onCancel: () => void;
+}) {
+  const field = useRef<HTMLTextAreaElement>(null);
+  const [shown, setShown] = useState(false);
+  const label = config ? "配置" : "命令";
+  useEffect(() => {
+    if (copy !== "ready") setShown(copy === "manual");
+  }, [copy]);
+  useEffect(() => {
+    if (shown) {
+      field.current?.focus();
+      field.current?.select();
+    }
+  }, [shown]);
+  return (
+    <>
+      <Heading as="h2" aria-live="polite">
+        {copy === "done" && <Check size={16} aria-hidden />}
+        {copy === "done"
+          ? label + "已复制"
+          : copy === "manual"
+            ? "请手动复制" + label
+            : "等待连接"}
+      </Heading>
+      <p>
+        {config ? "粘贴到临时 MCP 会话。" : `在${terminal}粘贴运行。`}5
+        分钟内回来确认访问。
+      </p>
+      {shown && (
+        <textarea
+          ref={field}
+          aria-label={config ? "MCP 配置" : "启动命令"}
+          value={command}
+          readOnly
+          spellCheck={false}
+          rows={3}
+          onFocus={(e) => e.currentTarget.select()}
+        />
+      )}
+      <div className="external-actions">
+        <Button
+          className="external-help"
+          color="gray"
+          variant="ghost"
+          aria-expanded={shown}
+          onClick={() => setShown(!shown)}
+        >
+          {shown ? "隐藏" : "查看"}
+          {label}
+        </Button>
+        <Button color="gray" variant="outline" onClick={onCancel}>
+          取消连接
+        </Button>
+        <Button variant="soft" onClick={onCopy}>
+          {copy === "done" ? "再次复制" : "复制" + label}
+        </Button>
+      </div>
     </>
   );
 }

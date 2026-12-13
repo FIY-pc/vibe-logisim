@@ -37,7 +37,22 @@ export async function verifyExternal() {
   }
 
   const g = globalThis as any;
-  const previous = { desktop: g.__desktop, invoke: g.__nativeInvoke };
+  const previous = {
+    desktop: g.__desktop,
+    invoke: g.__nativeInvoke,
+    clipboard: Object.getOwnPropertyDescriptor(navigator, "clipboard"),
+  };
+  const copied: string[] = [];
+  let denyCopy = false;
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: {
+      writeText: async (text: string) => {
+        if (denyCopy) throw new Error("Clipboard unavailable");
+        copied.push(text);
+      },
+    },
+  });
   const node = document.createElement("div");
   document.body.append(node);
   const root = createRoot(node);
@@ -230,7 +245,9 @@ export async function verifyExternal() {
   const click = async (label: string) => {
     const button = [
       ...document.querySelectorAll<HTMLButtonElement>("button"),
-    ].find((e) => e.textContent === label);
+    ].find(
+      (e) => e.textContent === label || e.getAttribute("aria-label") === label,
+    );
     assert(button, label);
     await act(async () => button.click());
   };
@@ -244,21 +261,41 @@ export async function verifyExternal() {
     await render();
     await click("外部连接");
     assert.equal(calls.length, 0);
-    assert(
-      document
-        .querySelector(".external-panel")
-        ?.textContent?.includes("文件权限由客户端控制"),
+    const text = () =>
+      document.querySelector(".external-panel")?.textContent ?? "";
+    assert(text().includes("终端") && text().includes("Codex"));
+    assert(!text().includes("文件权限由客户端控制"));
+    await click("连接说明");
+    assert(text().includes("文件权限由客户端控制"));
+    assert(text().includes("无需登录内置 AI"));
+    await click("收起说明");
+    await click("MCP JSON");
+    assert(text().includes("临时 MCP 会话"));
+    await click("复制临时配置");
+    assert.equal(copied.pop(), launchCommand(invitation, "MCP JSON", false));
+    await click("取消连接");
+    await click("Claude Code");
+    denyCopy = true;
+    await click("复制启动命令");
+    assert(text().includes("请手动复制") && !text().includes("已复制"));
+    const manual = document.querySelector("textarea")!;
+    assert.equal(manual.value, launchCommand(invitation, "Claude Code", false));
+    assert.equal(manual.selectionStart, 0);
+    assert.equal(manual.selectionEnd, manual.value.length);
+    await act(async () =>
+      channels
+        .at(-1)
+        .onmessage({ phase: "closed", reason: "连接请求已过期，请重新连接。" }),
     );
-    assert(
-      document
-        .querySelector(".external-panel")
-        ?.textContent?.includes("外部连接无需启动内置 AI"),
-    );
+    assert(text().includes("已过期"));
+    assert(!document.querySelector("textarea"));
+    denyCopy = false;
+    await click("Codex");
     let finishOpening!: (value: typeof invitation) => void;
     holdOpen = new Promise((resolve) => {
       finishOpening = resolve;
     });
-    await click("生成本次连接命令");
+    await click("复制启动命令");
     assert.equal(
       node.querySelector(".external-trigger")?.textContent,
       "正在核对",
@@ -272,21 +309,29 @@ export async function verifyExternal() {
       "外部连接",
     );
     assert.equal(document.querySelector("textarea"), null);
+    assert.equal(copied.length, 0);
+    // Dismissing the menu during a file check must not replace the clipboard later.
+    holdOpen = new Promise((resolve) => {
+      finishOpening = resolve;
+    });
+    await click("复制启动命令");
+    await click("正在核对");
+    await act(async () => finishOpening({ ...invitation, id: "dismissed" }));
+    assert.equal(calls.at(-1).name, "external_disconnect");
+    assert.equal(calls.at(-1).id, "dismissed");
+    assert.equal(copied.length, 0);
+    await click("外部连接");
     calls.length = 0;
     holdOpen = undefined;
-    await click("生成本次连接命令");
-    assert(
-      document
-        .querySelector(".external-panel")
-        ?.textContent?.includes("Codex 命令行工具"),
-    );
-    await click("MCP JSON");
-    assert(
-      document
-        .querySelector(".external-panel")
-        ?.textContent?.includes("临时会话"),
-    );
-    await click("Codex");
+    await click("复制启动命令");
+    assert.equal(copied.pop(), launchCommand(invitation, "Codex", false));
+    assert(text().includes("命令已复制"));
+    assert(!text().includes("已过期"));
+    assert(!document.querySelector("textarea"));
+    await click("再次复制");
+    assert.equal(copied.pop(), launchCommand(invitation, "Codex", false));
+    assert.equal(calls.filter((c) => c.name === "external_open").length, 1);
+    await click("查看命令");
     assert.equal(calls[0].name, "external_open");
     assert.equal(calls[0].view.id, doc.id);
     assert.equal(
@@ -309,6 +354,9 @@ export async function verifyExternal() {
       doc.path,
     );
     assert(!calls.some((c) => c.name === "external_approve"));
+    assert(text().includes("名称由客户端提供"));
+    assert(text().includes("未保存的改动") && text().includes("外部模型"));
+    assert(!document.querySelector(".external-panel [role=checkbox]"));
     // A previous window check can still be waiting for storage after
     // the user disconnects. A new invitation must remain usable.
     let rejectOld!: (reason: Error) => void;
@@ -317,7 +365,7 @@ export async function verifyExternal() {
     });
     await click("允许只读访问");
     await click("拒绝并关闭");
-    await click("生成本次连接命令");
+    await click("复制启动命令");
     assert.equal(
       node.querySelector(".external-trigger")?.textContent,
       "等待连接",
@@ -529,18 +577,9 @@ export async function verifyExternal() {
     await offer(null);
     await click("可提建议");
     await click("断开连接");
-    assert(
-      document
-        .querySelector(".external-panel")
-        ?.textContent?.includes("旧命令已失效"),
-    );
+    assert(!text().includes("已断开"));
     assert.equal(document.querySelector("textarea"), null);
-    await click("生成本次连接命令");
-    assert(
-      !document
-        .querySelector(".external-panel")
-        ?.textContent?.includes("旧命令已失效"),
-    );
+    await click("复制启动命令");
     await notify("pending", 0);
     assert.equal(
       node.querySelector(".external-trigger")?.textContent,
@@ -563,6 +602,9 @@ export async function verifyExternal() {
   } finally {
     await act(async () => root.unmount());
     node.remove();
+    if (previous.clipboard)
+      Object.defineProperty(navigator, "clipboard", previous.clipboard);
+    else Reflect.deleteProperty(navigator, "clipboard");
     g.__desktop = previous.desktop;
     g.__nativeInvoke = previous.invoke;
   }
