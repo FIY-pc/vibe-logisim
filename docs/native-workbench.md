@@ -78,6 +78,12 @@ Selection moves are Logisim's: on release its move gesture (`MoveGesture.forceRe
 
 The canvas treats a straight wire drawn as several collinear elements as a single run up to a branch, bend or component port. An intact wire crossing an internal break stays independent. Moving a run keeps these breaks unless one would land on another straight run's internal break and create a four-way junction. In that case only the moved pair is joined. The runtime reports component ports at coincident endpoints after translation, including pins away from a component’s anchor. Both port contacts and endpoints of new return routes keep their junctions. The move is refused before writing if joining would discard extra wire data. An explicit four-way junction still connects.
 
+### Opening a circuit
+
+The file picker sends the optional host hint `prepareOpen {active: true}` when opened and `{active: false}` on cancellation. It returns `null`, changes no document or history and never replaces an active editor or simulation. The editor can start its packaged default worker and load built-in tools and font metrics via `<request><prepare/></request>` while the user chooses a file.
+
+The selected file still determines the runtime. Only a matching path and runtime digest can claim the prepared worker. Cancellation, shutdown, a different runtime or 30 seconds without a claim discards it. Source builds, overrides and installations missing the prebuilt bridge still launch on demand.
+
 ### Isolated calculations
 
 Choose **仿真 → 批量试输入** to try binary assignments or a continuous sequence on the selected sheet. Each `?` in a combinational input varies independently. Up to ten varying bits give 1,024 assignments. The sequence view carries state between events. Both views use the selected revision, leave the live run alone and make no document edits.

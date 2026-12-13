@@ -103,6 +103,17 @@ public final class CircuitWorker {
                     for(Node n=request.getFirstChild();n!=null;n=n.getNextSibling())
                         if(n instanceof Element&&!((Element)n).getTagName().equals("load")&&!((Element)n).getTagName().equals("change")){operation=(Element)n;break;}
                     if(operation==null)throw new IllegalArgumentException("缺少原生操作");
+                    if(operation.getTagName().equals("prepare")) {
+                        // Load the built-in tools and font metrics while the
+                        // picker is open, without creating a document or state.
+                        new NativeCircuitLoader.CheckedLoader(null);
+                        java.awt.Graphics2D g = new java.awt.image.BufferedImage(
+                            1, 1, java.awt.image.BufferedImage.TYPE_INT_ARGB).createGraphics();
+                        try { g.getFontMetrics().stringWidth("0"); }
+                        finally { g.dispose(); }
+                        reply(protocol,"ok",new byte[0]);
+                        continue;
+                    }
                     LoadedProject loaded=worker.project(request,text);
                     if(loaded==null){reply(protocol,"reload",new byte[0]);continue;}
                     String kind=operation.getTagName();byte[] response;

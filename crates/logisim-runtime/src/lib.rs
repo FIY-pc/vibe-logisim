@@ -1,5 +1,6 @@
 //! The Logisim process boundary. No Python or desktop APIs are required.
 pub mod evaluation;
+mod opening;
 mod process;
 mod runtime;
 pub mod simulation;
@@ -14,7 +15,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    io::{AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStdin},
 };
 use vibe_circuit_document::{Point, Revision, WireEdit, digest};
@@ -149,6 +150,18 @@ impl Worker {
         })
     }
 
+    async fn exchange(&mut self, line: &str) -> Result<Reply> {
+        self.awaiting = true;
+        self.input
+            .write_all(line.as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        self.input.flush().await.map_err(|e| e.to_string())?;
+        let reply = self.receive(false).await?;
+        self.awaiting = false;
+        Ok(reply)
+    }
+
     /// The request line for `operation` on `revision` (README, Worker
     /// protocol): nothing more when the worker holds the revision, the change
     /// from the revision it holds when that is only components and wires of
@@ -231,20 +244,9 @@ impl Worker {
                 .line(revision, operation, whole)
                 .map_err(Failure::Operation)?;
             drop(encode);
-            self.awaiting = true;
             let roundtrip = timing::span("native.roundtrip");
-            let reply = async {
-                self.input
-                    .write_all(line.as_bytes())
-                    .await
-                    .map_err(|e| e.to_string())?;
-                self.input.flush().await.map_err(|e| e.to_string())?;
-                self.receive(false).await
-            }
-            .await
-            .map_err(Failure::Exchange)?;
+            let reply = self.exchange(&line).await.map_err(Failure::Exchange)?;
             drop(roundtrip);
-            self.awaiting = false;
             match reply {
                 Reply::Ok(bytes) => {
                     self.hold(revision);
@@ -368,6 +370,7 @@ pub struct Native {
     evaluation: Option<evaluation::Cached>,
     launcher: Launcher,
     worker: Option<Worker>,
+    opening: Option<opening::Opening>,
     observed_version: Option<String>,
     files: LibraryCache,
 }
@@ -503,6 +506,7 @@ impl Native {
         Self {
             launcher,
             worker: None,
+            opening: None,
             evaluation: None,
             observed_version: None,
             files: LibraryCache::default(),
@@ -530,35 +534,19 @@ impl Native {
             self.worker = None;
         }
         if self.worker.is_none() {
-            let classes = self.launcher.classes(runtime).await?;
-            let hash = digest(&std::fs::read(runtime).map_err(|e| e.to_string())?);
-            let mut command = self.launcher.command("CircuitWorker", runtime).await?;
-            command
-                .arg(java_path(runtime))
-                .arg(hash)
-                .arg(java_path(&classes));
-            let mut child = command.spawn().map_err(|e| e.to_string())?;
-            let input = child.stdin.take().ok_or("Logisim stdin 不可用")?;
-            let stderr = StderrCapture::start(child.stderr.take().ok_or("Logisim stderr 不可用")?);
-            let lines = BufReader::new(child.stdout.take().ok_or("Logisim stdout 不可用")?).lines();
-            let mut worker = Worker {
-                child,
-                stderr,
-                input,
-                lines,
-                runtime: runtime.into(),
-                dependencies: BTreeMap::new(),
-                awaiting: false,
-                held: Vec::new(),
+            let prepared = match self.opening.take() {
+                Some(opening) => opening.claim(runtime).await,
+                None => None,
             };
-            // The handshake names the runtime version: `ready <version>`.
-            let hello = match worker.receive(true).await? {
-                Reply::Ok(hello) => hello,
-                Reply::Error(message) => return Err(message),
-                Reply::Reload => return Err("Logisim 未就绪".into()),
+            let (worker, version) = match prepared {
+                Some(ready) => ready,
+                None => {
+                    let classes = self.launcher.classes(runtime).await?;
+                    let hash = digest(&std::fs::read(runtime).map_err(|e| e.to_string())?);
+                    Worker::start(&self.launcher, runtime, &classes, &hash).await?
+                }
             };
-            let version = hello.strip_prefix(b"ready").ok_or("Logisim 未就绪")?;
-            if let Some(version) = runtime::plain_version(&String::from_utf8_lossy(version)) {
+            if let Some(version) = version {
                 self.facts().record_version(version.clone());
                 self.observed_version = Some(version);
             }
@@ -1023,6 +1011,7 @@ impl Native {
         Ok(format!("data:image/png;base64,{}", B64.encode(bytes)))
     }
     pub async fn shutdown(&mut self) {
+        self.opening = None;
         if let Some(mut worker) = self.worker.take() {
             let _ = worker.child.kill().await;
         }

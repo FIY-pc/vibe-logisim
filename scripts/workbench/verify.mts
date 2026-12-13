@@ -180,6 +180,13 @@ async function verifySourceBridge(resources: string, xml: string) {
 }
 try {
   await start();
+  // Picking a file can prepare a worker before we know the document.
+  // Abort, reopen and choose immediately. No hint can add a document.
+  const beforePicker = (await post({ op: "status" })).documents;
+  for (const active of [true, false, true]) {
+    assert.equal(await post({ op: "prepareOpen", active }), null);
+  }
+  assert.deepEqual((await post({ op: "status" })).documents, beforePicker);
   let doc = await command({ op: "new", name: "example.circ" });
   const edit = async (value: any) =>
     (doc = await command({

@@ -93,16 +93,35 @@ export function createWorkspaceActions(stores: Stores) {
     openDocument(absolutePath(folder.path, path));
   };
 
+  // Never delay the system picker (or its required user gesture) for a hint.
+  // Preserve the order of open and cancel even over separate HTTP requests.
+  let pickerHint: Promise<void> | undefined;
+  const prepareOpen = (active: boolean) => {
+    const send = () =>
+      command<void>({ op: "prepareOpen", active }).catch(() => {});
+    pickerHint = pickerHint?.then(send) ?? send();
+  };
+  const cancelOpen = () => prepareOpen(false);
+
   /** Asks for a circuit file: the system dialog in the desktop app, otherwise the upload input. */
   const openFile = () => {
     if (!desktop()) {
-      files.getState().uploadInput.current?.click();
+      const input = files.getState().uploadInput.current;
+      if (!input) return;
+      prepareOpen(true);
+      input.addEventListener("cancel", cancelOpen, { once: true });
+      input.click();
       return;
     }
+    prepareOpen(true);
     void busy(async () => {
       const path = await openPath();
       if (path) showDocument(await command<Document>({ op: "open", path }));
-    }).catch(onError);
+      else cancelOpen();
+    }).catch((error) => {
+      cancelOpen();
+      onError(error);
+    });
   };
 
   /** Opens a circuit file from the project folder; an open one is only shown. */
@@ -133,7 +152,10 @@ export function createWorkspaceActions(stores: Stores) {
           xml: await file.text(),
         }),
       );
-    }).catch(onError);
+    }).catch((error) => {
+      cancelOpen();
+      onError(error);
+    });
 
   /** Saves to the document's file, or asks where (outside the desktop app: downloads a copy). */
   const saveDocument = async (
