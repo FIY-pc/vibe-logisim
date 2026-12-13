@@ -23,6 +23,12 @@ pub struct FileStamp {
     changed: i64,
 }
 
+#[derive(Debug)]
+pub(crate) struct WriteReceipt {
+    pub(crate) previous: Option<FileStamp>,
+    pub(crate) written: FileStamp,
+}
+
 impl FileStamp {
     pub fn at(path: &Path) -> io::Result<Self> {
         #[cfg(unix)]
@@ -38,11 +44,13 @@ impl FileStamp {
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
-            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+            };
             Self::of(
                 &File::options()
-                    .read(true)
-                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                    .access_mode(FILE_READ_ATTRIBUTES)
+                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
                     .open(path)?,
             )
         }
@@ -126,7 +134,8 @@ pub(super) fn replace(
     target: &Path,
     expected: &str,
     in_place: bool,
-) -> Result<File> {
+    identity: Option<&FileStamp>,
+) -> Result<(File, Option<FileStamp>)> {
     let mut original = File::open(target).map_err(source_error)?;
     match original.try_lock() {
         Ok(()) => {}
@@ -134,6 +143,9 @@ pub(super) fn replace(
         Err(fs::TryLockError::Error(e)) => return Err(e.into()),
     }
     let opened = FileStamp::of(&original)?;
+    if identity.is_some_and(|required| required != &opened) {
+        return Err(Error::ExternalChange);
+    }
     let mut current = Vec::new();
     original.read_to_end(&mut current)?;
     if digest(&current) != expected {
@@ -150,5 +162,5 @@ pub(super) fn replace(
     }
     let written = temp.persist(target).map_err(|e| Error::Io(e.to_string()))?;
     drop(original);
-    Ok(written)
+    Ok((written, Some(opened)))
 }

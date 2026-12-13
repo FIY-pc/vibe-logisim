@@ -63,6 +63,9 @@ impl Revision {
     pub fn identity(&self) -> crate::RevisionIdentity {
         crate::RevisionIdentity(Arc::downgrade(&self.source))
     }
+    pub fn has_identity(&self, source: &crate::RevisionIdentity) -> bool {
+        source.0.ptr_eq(&Arc::downgrade(&self.source))
+    }
     pub fn document(&self) -> &str {
         &self.id
     }

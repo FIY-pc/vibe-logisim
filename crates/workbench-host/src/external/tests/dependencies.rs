@@ -120,6 +120,19 @@ async fn replacing_a_library_retires_the_preview_and_hides_the_old_simulation_af
     assert_eq!(host.external_call(id, inspect()).await.err(), Some(CHANGED));
     let fresh = connect(&host).await.id;
     assert_eq!(page(host.clone(), fresh).await["available"], false);
+    let replay = host
+        .dispatch(crate::SimulationRequest::SimulationInputs {
+            document_id: start.id.clone(),
+            revision: start.revision.clone(),
+            circuit: "main".into(),
+            pins: BTreeMap::from([("c100_100".into(), true)]),
+            frequency: None,
+        })
+        .await;
+    assert!(
+        replay.is_err(),
+        "an input vector must not be sent to the old run"
+    );
     assert_eq!(host.simulation.frame().unwrap(), frame);
     host.shutdown().await;
 }
@@ -167,4 +180,108 @@ async fn replacing_the_library_link_itself_retires_access() {
     fs::remove_file(&link).unwrap();
     symlink("target.circ", &link).unwrap();
     assert_eq!(host.external_call(id, inspect()).await.err(), Some(CHANGED));
+}
+
+#[tokio::test]
+async fn a_local_save_does_not_launder_a_foreign_replacement() {
+    let root = tempfile::tempdir().unwrap();
+    let host = host(root.path(), "state");
+    let file = root.path().join("file.circ");
+    fs::write(&file, PAIR).unwrap();
+    open(&host, &file).await;
+    let id = connect(&host).await.id;
+    replace_and_restore(&file);
+    let v = view(&host, 2).await;
+    host.dispatch(DocumentRequest::Save {
+        id: v.id,
+        revision: v.revision,
+        path: None,
+        target_revision: None,
+    })
+    .await
+    .unwrap();
+    assert_eq!(host.external_call(id, inspect()).await.err(), Some(CLOSED));
+    assert_eq!(fs::read_to_string(&file).unwrap(), PAIR);
+    let fresh = connect(&host).await.id;
+    assert!(host.external_call(fresh, inspect()).await.is_ok());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn library_directory_link_replacement_is_visible_after_retargeting_back() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    write_project(dir);
+    let library = dir.join("parts.circ");
+    let entries = fs::read_to_string(&library).unwrap();
+    fs::write(
+        library,
+        entries.replace("nested.circ", "active/nested.circ"),
+    )
+    .unwrap();
+    for name in ["one", "two"] {
+        fs::create_dir(dir.join(name)).unwrap();
+        fs::copy(dir.join("nested.circ"), dir.join(name).join("nested.circ")).unwrap();
+    }
+    let link = dir.join("active");
+    symlink("one", &link).unwrap();
+    let host = host(dir, "state");
+    open(&host, &dir.join("root.circ")).await;
+    let id = connect(&host).await.id;
+    fs::write(dir.join("one/other"), b"").unwrap();
+    assert!(host.external_call(id, inspect()).await.is_ok());
+    for target in ["two", "one"] {
+        fs::remove_file(&link).unwrap();
+        symlink(target, &link).unwrap();
+    }
+    assert_eq!(host.external_call(id, inspect()).await.err(), Some(CHANGED));
+}
+
+#[tokio::test]
+#[ignore = "starts JVMs"]
+async fn a_human_project_edit_can_save_but_not_transfer_the_grant() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("project");
+    fs::create_dir(&folder).unwrap();
+    let path = folder.join("shared.circ");
+    fs::write(&path, PAIR).unwrap();
+    let host = desktop(root.path());
+    host.dispatch(FolderRequest::FolderOpen { path: folder })
+        .await
+        .unwrap();
+    open(&host, &path).await;
+    let id = connect(&host).await.id;
+    host.external_allow_proposals(id, true).unwrap();
+    let proposal = offer(&host, id).await;
+    let v = view(&host, 2).await;
+    let original = FileStamp::at(&path).unwrap();
+    replace_and_restore(&path);
+    // An approval with an old stamp cannot overwrite the new file,
+    // even if a replacement landed in the final write window.
+    let mut draft = host.workspace.lock().await.get(&v.id).unwrap().clone();
+    let edit = Edit::Attributes {
+        id: "c100_100".into(),
+        values: BTreeMap::from([("label".into(), "B".into())]),
+    };
+    draft.edit(&v.revision, "main", edit.clone()).unwrap();
+    assert!(draft.save_to_source(&draft.revision(), &original).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), PAIR);
+    host.dispatch(DocumentRequest::Edit {
+        id: v.id.clone(),
+        revision: v.revision.clone(),
+        circuit: "main".into(),
+        edit,
+    })
+    .await
+    .unwrap();
+    let saved = Document::open(&path).unwrap();
+    assert_eq!(saved.revision(), view(&host, 3).await.revision);
+    assert_eq!(
+        saved.circuit_view("main").unwrap().unwrap().components[0].attributes["label"],
+        "B"
+    );
+    assert_eq!(host.external_call(id, inspect()).await, Err(CLOSED));
+    assert!(host.external_apply(id, proposal, v).await.is_err());
+    host.shutdown().await;
 }

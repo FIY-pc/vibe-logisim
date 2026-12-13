@@ -390,6 +390,42 @@ impl LibrarySnapshot {
     pub fn read(revision: &Revision) -> Result<Self> {
         LibraryCache::default().snapshot(revision)
     }
+    // The target may be unchanged even though an ancestor symlink
+    // briefly pointed to a different library. Track just links, without
+    // invalidating a run on ordinary directory or sibling file changes.
+    fn record_links(&mut self, path: &Path) -> Result<()> {
+        let mut pending = vec![path.to_owned()];
+        let mut visited = BTreeSet::new();
+        while let Some(path) = pending.pop() {
+            for entry in path.ancestors().take_while(|p| p.parent().is_some()) {
+                if !visited.insert(entry.to_owned()) {
+                    break;
+                }
+                let metadata = std::fs::symlink_metadata(entry).map_err(|e| e.to_string())?;
+                #[cfg(unix)]
+                let is_link = metadata.is_symlink();
+                #[cfg(windows)]
+                let is_link = {
+                    use std::os::windows::fs::MetadataExt;
+                    // FILE_ATTRIBUTE_REPARSE_POINT also covers junctions.
+                    metadata.file_attributes() & 0x400 != 0
+                };
+                if is_link {
+                    self.files.insert(
+                        entry.to_owned(),
+                        FileStamp::entry(entry).map_err(|e| e.to_string())?,
+                    );
+                    if let Ok(target) = std::fs::read_link(entry) {
+                        pending.push(entry.parent().unwrap().join(target));
+                    }
+                    if pending.len() > 64 || visited.len() > 4096 {
+                        return Err("外部组件库链接层数超过限制".into());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
     pub fn complete(&self) -> bool {
         !self
             .contents
@@ -470,10 +506,7 @@ impl LibraryCache {
                 let fingerprint = if path == target {
                     known.digest.clone()
                 } else {
-                    snapshot.files.insert(
-                        path.clone(),
-                        FileStamp::entry(&path).map_err(|e| e.to_string())?,
-                    );
+                    snapshot.record_links(&path)?;
                     format!(
                         "{}@{}",
                         known.digest,

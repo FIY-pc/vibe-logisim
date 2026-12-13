@@ -346,6 +346,24 @@ impl SimulationRegistry {
                     return Err(SimError::new(Code::InputNotOperable)
                         .with_message("另一电路正在仿真。请先停止它，再重现这组输入。"));
                 }
+                // Do not send a replay to a stale JVM, or stop the
+                // simulation the user may still want to inspect.
+                let dependencies = fingerprint(&revision).await;
+                let active = self.0.lock();
+                if !active
+                    .run
+                    .as_ref()
+                    .is_some_and(|run| Arc::ptr_eq(run, &current))
+                    || !active.source.as_ref().is_some_and(|(source, loaded)| {
+                        revision.has_identity(source)
+                            && loaded.complete()
+                            && Some(loaded) == dependencies.as_ref()
+                    })
+                {
+                    return Err(SimError::new(Code::InputNotOperable).with_message(
+                        "电路或组件库与运行中的仿真不一致。请先检查当前现场，再重新启动仿真。",
+                    ));
+                }
                 return Ok(current);
             }
             current.end(EndReason::Replaced, None, None);

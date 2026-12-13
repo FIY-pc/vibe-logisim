@@ -370,7 +370,7 @@ impl Host {
             } else {
                 None
             };
-        self.run_gated(meta, closing_workspace, async {
+        self.run_gated(meta, closing_workspace, None, async {
             match request {
                 Request::Document(r) => self.document_request(r).await,
                 Request::Folder(r) => self.folder_request(r).await.map(Reply::Value),
@@ -388,6 +388,7 @@ impl Host {
         &self,
         meta: &api::Meta,
         closing_workspace: bool,
+        source: Option<&vibe_circuit_document::FileStamp>,
         operation: impl std::future::Future<Output = Result<Reply>>,
     ) -> Result<Reply> {
         let writes = meta.effect != Effect::Read;
@@ -429,7 +430,7 @@ impl Host {
         if meta.effect == Effect::AutoSave {
             let _save = timing::span("save");
             if let Some(view) = document.get_mut("change") {
-                self.auto_save_edit(view).await;
+                self.auto_save_edit(view, source).await;
                 let reported =
                     ["saveError", "referenceWarning"].map(|key| (key, view.get(key).cloned()));
                 for (key, value) in reported {
@@ -438,7 +439,7 @@ impl Host {
                     }
                 }
             } else {
-                self.auto_save_edit(document).await;
+                self.auto_save_edit(document, source).await;
             }
         }
         let title = document["title"].as_str().map(str::to_owned);

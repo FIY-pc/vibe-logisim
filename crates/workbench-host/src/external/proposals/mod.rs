@@ -215,7 +215,12 @@ impl Host {
         let action = Action::document("edit", TITLE, &ctx.doc.id);
         let meta = Meta::new(Effect::AutoSave).history(action);
         let reply = self
-            .run_gated(&meta, false, self.commit_proposal(id, &ctx, &proposal))
+            .run_gated(
+                &meta,
+                false,
+                ctx.dependencies.file.as_ref(),
+                self.commit_proposal(id, &ctx, &proposal),
+            )
             .await?
             .into_value()?;
         // This Tauri command returns only a receipt. Deliver the actual

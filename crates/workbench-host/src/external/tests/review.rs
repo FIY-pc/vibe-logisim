@@ -109,20 +109,22 @@ async fn pending_suggestions_cannot_replace_a_live_run_or_survive_human_edits() 
     let id = ticket.id;
     host.external_allow_proposals(id, true).unwrap();
     let first = view(&host, 1).await;
-    host.dispatch(crate::SimulationRequest::SimulationInputs {
-        document_id: first.id.clone(),
-        revision: first.revision.clone(),
-        circuit: "main".into(),
-        pins: BTreeMap::from([("c100_100".into(), true)]),
-        frequency: None,
-    })
-    .await
-    .unwrap();
+    for value in [false, true] {
+        host.dispatch(crate::SimulationRequest::SimulationInputs {
+            document_id: first.id.clone(),
+            revision: first.revision.clone(),
+            circuit: "main".into(),
+            pins: BTreeMap::from([("c100_100".into(), value)]),
+            frequency: None,
+        })
+        .await
+        .unwrap();
+    }
     let mut frames = host.simulation.subscribe();
     let frame = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             let frame = host.simulation.frame().unwrap();
-            if frame.1.command_sequence >= 1 {
+            if frame.1.command_sequence >= 2 {
                 break frame;
             }
             frames.next().await.unwrap();

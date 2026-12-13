@@ -7,7 +7,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
-use vibe_circuit_document::{Folder, digest};
+use vibe_circuit_document::{FileStamp, Folder, digest};
 
 const FILE_LIMIT: u64 = 32 * 1024 * 1024;
 const TREE_LIMIT: u64 = 256 * 1024 * 1024;
@@ -179,6 +179,22 @@ fn publish(staged: tempfile::NamedTempFile, path: &Path) -> Result<()> {
     staged.persist_noclobber(path).map_err(|e| e.to_string())?;
     Ok(())
 }
+#[test]
+fn project_replacements_respect_a_document_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shared.circ");
+    fs::write(&path, b"old").unwrap();
+    let expected = version(&path).unwrap();
+    let writer = fs::File::open(&path).unwrap();
+    writer.try_lock().unwrap();
+    assert!(replace_checked(&path, expected.as_ref(), Some(b"other")).is_err());
+    assert!(replace_checked(&path, expected.as_ref(), None).is_err());
+    drop(writer);
+    assert_eq!(fs::read(&path).unwrap(), b"old");
+    replace_checked(&path, expected.as_ref(), Some(b"new")).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"new");
+}
+
 /// Never overwrite an entry that changed after the user's review. Even the final
 /// publish is exclusive, so a concurrent writer keeps its newly-created file.
 pub(crate) fn replace_checked(
@@ -196,7 +212,22 @@ pub(crate) fn replace_checked(
             .tempdir_in(path.parent().ok_or("无效路径")?)
             .map_err(|e| e.to_string())?;
         let saved = directory.path().join("previous");
+        // Cooperate with document saves in other windows. Verify the
+        // opened file still occupies this path *after* locking. Once
+        // moved, the exclusive publish below guards the vacant path.
+        let lock = if expected.is_some_and(|v| !v.directory) {
+            let file = fs::File::open(path)?;
+            file.try_lock()
+                .map_err(|_| "文件正在被其他程序修改，请重试")?;
+            if FileStamp::of(&file)? != FileStamp::entry(path)? {
+                return Err("文件正在被其他程序修改，请重试".into());
+            }
+            Some(file)
+        } else {
+            None
+        };
         fs::rename(path, &saved).map_err(|e| e.to_string())?;
+        drop(lock);
         if version(&saved).ok().flatten().as_ref() != expected {
             if let Ok(bytes) = fs::read(&saved)
                 && write_new(path, &bytes, permissions.clone()).is_ok()

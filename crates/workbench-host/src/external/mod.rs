@@ -160,8 +160,13 @@ impl Access {
         };
         let saved = peer.last_write.as_ref() != doc.last_write();
         if saved {
-            // A save in this window rotates the snapshot while keeping the
-            // grant. A foreign replacement has no such matching handle.
+            // Preserve a grant only across a continuous chain of our
+            // own saves. A foreign replacement may have identical bytes.
+            if doc.replaced_file() != peer.dependencies.file.as_ref() || doc.last_write().is_none()
+            {
+                slot.take().unwrap().close(CHANGED);
+                return;
+            }
             peer.last_write = doc.last_write().cloned();
             peer.dependencies.file = peer.last_write.clone();
         }

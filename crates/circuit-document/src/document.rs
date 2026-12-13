@@ -407,7 +407,7 @@ pub struct Document {
     pub(crate) source: Arc<Source>,
     pub(crate) saved_digest: Option<String>,
     /// Only writes by this open document, never restored from a journal.
-    pub(crate) last_write: Option<Arc<crate::FileStamp>>,
+    pub(crate) last_write: Option<Arc<crate::file::WriteReceipt>>,
     pub(crate) undo: Vec<Step>,
     pub(crate) redo: Vec<Step>,
     /// Changes the session journal has yet to record; `None` when it has to
@@ -607,7 +607,12 @@ impl Document {
     /// The most recent in-process save, identified by the handle we
     /// persisted, even if another writer has since replaced the path.
     pub fn last_write(&self) -> Option<&crate::FileStamp> {
-        self.last_write.as_deref()
+        self.last_write.as_ref().map(|receipt| &receipt.written)
+    }
+    /// The file that our most recent save locked and replaced. Comparing
+    /// only the new file can hide a foreign replacement before that save.
+    pub fn replaced_file(&self) -> Option<&crate::FileStamp> {
+        self.last_write.as_ref()?.previous.as_ref()
     }
     pub fn bytes_at_path(&self, path: Option<&Path>) -> Result<Vec<u8>> {
         match (
@@ -1034,6 +1039,20 @@ impl Document {
         target: Option<&Path>,
         target_revision: Option<&str>,
     ) -> Result<()> {
+        self.write_checked(expected, target, target_revision, None)
+    }
+    /// For edits approved against a particular source file. Check the
+    /// identity under the same lock as the conditional replacement.
+    pub fn save_to_source(&mut self, expected: &str, source: &crate::FileStamp) -> Result<()> {
+        self.write_checked(expected, None, None, Some(source))
+    }
+    fn write_checked(
+        &mut self,
+        expected: &str,
+        target: Option<&Path>,
+        target_revision: Option<&str>,
+        identity: Option<&crate::FileStamp>,
+    ) -> Result<()> {
         self.check(expected)?;
         let target = target
             .or(self.path.as_deref())
@@ -1046,6 +1065,9 @@ impl Document {
                 .ok_or_else(|| Error::InvalidCommand("无效文件名".into()))?,
         );
         let in_place = self.path.as_deref() == Some(target.as_path());
+        if identity.is_some() && !in_place {
+            return Err(Error::ExternalChange);
+        }
         let overwrite = if in_place {
             Some(self.saved_digest.as_deref().ok_or(Error::ExternalChange)?)
         } else {
@@ -1094,14 +1116,18 @@ impl Document {
         };
         temp.write_all(bytes)?;
         temp.as_file().sync_all()?;
-        let written = if let Some(expected) = overwrite {
-            crate::file::replace(temp, &target, expected, in_place)?
+        let (written, previous) = if let Some(expected) = overwrite {
+            crate::file::replace(temp, &target, expected, in_place, identity)?
         } else {
             // A competing writer may create the target after the existence check.
-            temp.persist_noclobber(&target)
-                .map_err(|e| Error::Io(e.to_string()))?
+            let new_file = temp
+                .persist_noclobber(&target)
+                .map_err(|e| Error::Io(e.to_string()))?;
+            (new_file, None)
         };
-        self.last_write = crate::FileStamp::of(&written).ok().map(Arc::new);
+        self.last_write = crate::FileStamp::of(&written)
+            .ok()
+            .map(|written| Arc::new(crate::file::WriteReceipt { previous, written }));
         if let Some((source, undo, redo)) = rebased {
             self.source = source;
             self.undo = undo;

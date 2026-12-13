@@ -259,7 +259,11 @@ impl References {
 impl Host {
     /// A successful structural edit remains a success even if writing its source fails.
     /// `result` is the document's view; saving in place changes only `dirty`.
-    pub(crate) async fn auto_save_edit(&self, result: &mut Value) {
+    pub(crate) async fn auto_save_edit(
+        &self,
+        result: &mut Value,
+        source: Option<&vibe_circuit_document::FileStamp>,
+    ) {
         let (Some(id), Some(revision)) = (result["id"].as_str(), result["revision"].as_str())
         else {
             return;
@@ -290,10 +294,12 @@ impl Host {
             Ok(relative)
         });
         let saved = check.and_then(|relative| {
-            workspace
-                .save_in_place(&id, &revision)
-                .map(|()| relative)
-                .map_err(HostError::from)
+            match source {
+                Some(stamp) => workspace.get_mut(&id)?.save_to_source(&revision, stamp),
+                None => workspace.save_in_place(&id, &revision),
+            }
+            .map(|()| relative)
+            .map_err(HostError::from)
         });
         drop(workspace);
         match saved {
