@@ -32,6 +32,12 @@ export function LogicComparePanel({
   const [index, setIndex] = useState(0);
   const total = selectedRows.length;
   const row = failures[index];
+  const firstFailure =
+    row === undefined
+      ? undefined
+      : outputs.find(
+          (o) => o.expected[row] !== "x" && o.expected[row] !== o.actual[row],
+        );
   const unseen = outputs.filter((o) => !o.checked).map((o) => o.name);
   const untested = Object.entries(comparison.unreached);
   const free = Object.values(comparison.unconstrained).reduce(
@@ -73,6 +79,11 @@ export function LogicComparePanel({
           </div>
         )}
       </div>
+      {comparison.feedback && (
+        <div className="logic-caution">
+          可能存在反馈回路。核对时每组输入均从初始状态开始，连续操作时的结果可能不同。
+        </div>
+      )}
       {unseen.length > 0 && (
         <span>
           没有输入能触发 {unseen.join("、")} 的指定值。请检查输入组合和无关项。
@@ -80,7 +91,7 @@ export function LogicComparePanel({
       )}
       {untested.length > 0 && (
         <span>
-          以下指定值无法由当前输入引脚触发，尚未验证：
+          以下指定值未触发，尚未验证　
           {untested
             .map(([name, count]) => name + " " + count + " 项")
             .join("、")}
@@ -96,6 +107,15 @@ export function LogicComparePanel({
           <div className="logic-row">
             <strong>
               反例 {index + 1} / {failures.length}
+              {firstFailure && (
+                <span
+                  className="logic-mismatch"
+                  style={{ marginInlineStart: "var(--space-3)" }}
+                >
+                  {firstFailure.name} 期望 {firstFailure.expected[row]}，实际{" "}
+                  {firstFailure.actual[row]}
+                </span>
+              )}
             </strong>
             {failures.length > 1 && (
               <div className="logic-chips">

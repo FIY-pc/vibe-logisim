@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { ArrowRight, CircuitBoard, LoaderCircle } from "lucide-react";
 import { useEditor, useSettings, useSimulation, useView } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
@@ -37,7 +37,11 @@ import {
 } from "./logicDraft";
 import type { LogicTarget } from "./store";
 
-type Review = { draft: LogicDraft; result: LogicPreview };
+type Review = {
+  draft: LogicDraft;
+  result: LogicPreview;
+  origin?: { x: number; y: number; shownAt: number };
+};
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function LogicDialogRegion() {
@@ -133,6 +137,7 @@ function LogicDialog({
     compare: target.intent === "compare",
   });
   const [review, setReview] = useState<Review>();
+  const [previewTab, setPreviewTab] = useState("after");
   const [comparison, setComparison] = useState<{
     inputs: string[];
     result: LogicComparison;
@@ -167,13 +172,7 @@ function LogicDialog({
   useEffect(() => {
     if (!checked) return;
     editButton.current?.focus({ preventScroll: true });
-    const follow = () => {
-      if (window.matchMedia("(max-width: 680px)").matches)
-        panel.current?.scrollIntoView({ block: "start" });
-    };
-    follow();
-    window.addEventListener("resize", follow);
-    return () => window.removeEventListener("resize", follow);
+    if (panel.current) panel.current.scrollTop = 0;
   }, [checked]);
   useEffect(() => {
     let disposed = false;
@@ -215,7 +214,7 @@ function LogicDialog({
       setPasteError("");
     setFields((old) => ({ ...old, ...patch }));
   }
-  async function preview() {
+  async function preview(click?: MouseEvent) {
     if (pending || !active || !open || blocked) return;
     const serial = ++sequence.current;
     setError("");
@@ -239,15 +238,32 @@ function LogicDialog({
         draft,
       });
       if (sequence.current !== serial) return;
-      setReview({ draft, result });
+      setPreviewTab("after");
+      setReview({
+        draft,
+        result,
+        origin: click?.detail
+          ? { x: click.clientX, y: click.clientY, shownAt: performance.now() }
+          : undefined,
+      });
     } catch (e) {
       if (sequence.current === serial) setError(message(e));
     } finally {
       if (sequence.current === serial) setPending(undefined);
     }
   }
-  async function apply() {
-    if (!active || !review || pending) return;
+  async function apply(event: MouseEvent) {
+    if (!active || !review || pending || previewTab === "before") return;
+    // WebKit can reset click.detail when preview and apply are different
+    // targets. Ignore the second click at the same spot across that transition.
+    const origin = review.origin;
+    if (
+      origin &&
+      event.detail &&
+      performance.now() - origin.shownAt < 500 &&
+      Math.hypot(event.clientX - origin.x, event.clientY - origin.y) < 8
+    )
+      return;
     setPending("apply");
     try {
       const result = await stores.shell.getState().busy(() =>
@@ -485,16 +501,33 @@ function LogicDialog({
       className="logic-dialog"
       title={
         <>
-          {comparing ? "核对已有逻辑" : "生成组合逻辑"}{" "}
+          {review
+            ? "确认生成结果"
+            : comparison
+              ? "核对结果"
+              : comparing
+                ? "核对已有逻辑"
+                : "生成组合逻辑"}{" "}
           <span className="logic-circuit">{target.circuit}</span>
         </>
       }
-      maxWidth="1100px"
+      maxWidth={comparison ? "640px" : review ? "1180px" : "1100px"}
       onClose={() => onClose(fields)}
       closeDisabled={applying}
       onKeyDown={(e) => {
         if (
+          checked &&
+          e.altKey &&
+          e.key === "ArrowLeft" &&
+          !e.nativeEvent.isComposing
+        ) {
+          e.preventDefault();
+          if (!applying) editAgain();
+          return;
+        }
+        if (
           table &&
+          !checked &&
           !applying &&
           (e.metaKey || e.ctrlKey) &&
           !e.altKey &&
@@ -523,12 +556,14 @@ function LogicDialog({
               <span role="alert">{feedback}</span>
             ) : comparing ? (
               <span>仅核对当前页。重现只改变仿真输入。</span>
+            ) : review && previewTab === "before" ? (
+              <span>当前显示原图，请先返回生成图。</span>
             ) : review ? (
               <span>
                 {review.result.autoSave
-                  ? "应用后自动写回项目文件"
+                  ? "将写回项目文件 " + doc?.name
                   : desktop()
-                    ? "应用后需保存或另存为"
+                    ? "应用后需手动保存"
                     : "应用后可下载副本"}{" "}
                 · 可一次撤销
               </span>
@@ -536,14 +571,16 @@ function LogicDialog({
               <span>预览不会修改电路或文件</span>
             )}
           </div>
-          <Button
-            color="gray"
-            variant="soft"
-            onClick={() => onClose(fields)}
-            disabled={applying}
-          >
-            {comparing ? "关闭" : "取消"}
-          </Button>
+          {!review && (
+            <Button
+              color="gray"
+              variant="soft"
+              onClick={() => onClose(fields)}
+              disabled={applying}
+            >
+              {comparing ? "关闭" : "取消"}
+            </Button>
+          )}
           {blocked ? (
             <Button onClick={() => setPasteError("")}>沿用原表</Button>
           ) : checked ? (
@@ -553,12 +590,13 @@ function LogicDialog({
               variant="soft"
               disabled={applying}
               onClick={editAgain}
+              {...tip("返回修改", "Alt+←")}
             >
               返回修改
             </Button>
           ) : (
             <Button
-              onClick={() => void preview()}
+              onClick={(event) => void preview(event)}
               disabled={!active || !!pending || !open}
               {...tip(
                 comparing ? "按输入逐行核对已有电路" : "生成并逐行核对",
@@ -577,39 +615,57 @@ function LogicDialog({
               )}
             </Button>
           )}
-          {!comparing && (
+          {review && (
             <Button
-              onClick={() => void apply()}
-              disabled={!active || !!pending || !review}
+              key="apply"
+              onClick={(event) => void apply(event)}
+              disabled={!active || !!pending || previewTab === "before"}
             >
-              {applying ? "正在应用…" : "应用到电路"}
+              {applying
+                ? "正在应用…"
+                : review.result.autoSave
+                  ? "应用并保存"
+                  : "应用到电路"}
               <ArrowRight />
             </Button>
           )}
         </>
       }
     >
-      <DialogBody className="logic-body">
+      <DialogBody
+        className={
+          comparison
+            ? "logic-body logic-compare"
+            : review
+              ? "logic-body logic-review"
+              : "logic-body"
+        }
+      >
         {!sheet ? (
           <div role="status" className="logic-wait">
             正在读取引脚和连接…
           </div>
         ) : (
           <>
-            <LogicSpecification
-              sheet={sheet}
-              fields={fields}
-              input={input}
-              inputNames={inputNames}
-              review={review?.result}
-              applying={applying}
-              comparing={comparing}
-              generatingAvailable={!!generatingAvailable}
-              change={change}
-              onSwitch={() => onSwitch(fields, !comparing)}
-              onError={setError}
-            />
-            <section ref={panel} className="logic-panel" aria-label="电路预览">
+            {!checked && (
+              <LogicSpecification
+                sheet={sheet}
+                fields={fields}
+                input={input}
+                inputNames={inputNames}
+                applying={applying}
+                comparing={comparing}
+                generatingAvailable={!!generatingAvailable}
+                change={change}
+                onSwitch={() => onSwitch(fields, !comparing)}
+                onError={setError}
+              />
+            )}
+            <section
+              ref={panel}
+              className="logic-panel"
+              aria-label={comparison ? "核对结果" : "电路预览"}
+            >
               {comparison ? (
                 <LogicComparePanel
                   inputs={comparison.inputs}
@@ -625,6 +681,8 @@ function LogicDialog({
                   target={target}
                   draft={review.draft}
                   preview={review.result}
+                  view={previewTab}
+                  setView={setPreviewTab}
                   editTable={tableFromReview}
                   different={different}
                   applying={applying}

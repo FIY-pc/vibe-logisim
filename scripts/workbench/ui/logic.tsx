@@ -99,7 +99,7 @@ export async function verifyLogicDialog() {
     highlights: [],
     inputAreas: [],
     image: "data:,",
-    previousImage: null,
+    previousImage: "data:,",
     check: {
       inputPins: ["A", "B"],
       preserved: [],
@@ -141,21 +141,20 @@ export async function verifyLogicDialog() {
         </WorkbenchProvider>,
       ),
     );
-    const area = document.querySelector<HTMLTextAreaElement>(
-      ".logic-dialog textarea",
-    )!;
-    assert(area);
+    const area = () =>
+      document.querySelector<HTMLTextAreaElement>(".logic-dialog textarea")!;
+    assert(area());
     const change = async (text: string) =>
       act(async () => {
         Object.getOwnPropertyDescriptor(
           HTMLTextAreaElement.prototype,
           "value",
-        )!.set!.call(area, text);
-        area.dispatchEvent(new Event("input", { bubbles: true }));
+        )!.set!.call(area(), text);
+        area().dispatchEvent(new Event("input", { bubbles: true }));
       });
     const check = async () =>
       act(async () => {
-        area.dispatchEvent(
+        (area() ?? document.querySelector(".logic-dialog")!).dispatchEvent(
           new KeyboardEvent("keydown", {
             key: "Enter",
             ctrlKey: true,
@@ -184,10 +183,9 @@ export async function verifyLogicDialog() {
         ...document.querySelectorAll<HTMLButtonElement>(".logic-dialog button"),
       ].find((b) => b.textContent?.includes("应用到电路"));
     assert.equal(apply()?.disabled, false);
-    await change("合 = A | B");
-    assert.equal(message(), undefined);
-    assert.equal(apply()?.disabled, true);
-    assert.equal(stores.documents.getState().docs[0].revision, target.revision);
+    assert(!document.querySelector(".logic-settings"));
+    await check();
+    assert.equal(previews.length, 2);
     const click = async (scope: string, name: string) => {
       const button = [
         ...document.querySelectorAll<HTMLButtonElement>(scope + " button"),
@@ -199,8 +197,23 @@ export async function verifyLogicDialog() {
       assert(button, name);
       await act(async () => button.click());
     };
+    const back = () => click(".logic-dialog", "返回修改");
+    const details = () => click(".logic-panel", "详情与试算");
+    assert.equal(apply()?.disabled, false);
+    await details();
+    await click(".logic-panel", "原图");
+    assert.equal(apply()?.disabled, true);
+    await click(".logic-dialog", "返回生成图");
+    assert(message());
+    assert.equal(apply()?.disabled, false);
+    await back();
+    await change("合 = A | B");
+    assert.equal(message(), undefined);
+    assert.equal(apply(), undefined);
+    assert.equal(stores.documents.getState().docs[0].revision, target.revision);
     await change(text);
     await check();
+    await back();
     await click(".logic-settings", "真值表");
     assert(
       !document.querySelector(".logic-output button"),
@@ -212,7 +225,24 @@ export async function verifyLogicDialog() {
     )!;
     assert.equal(field.value, text);
     const previewAgain = async () => click(".logic-dialog", "预览并验证");
-    await previewAgain();
+    const previewButton = [
+      ...document.querySelectorAll<HTMLButtonElement>(".logic-dialog button"),
+    ].find((b) => b.textContent?.includes("预览并验证"))!;
+    const pointer = (button: HTMLButtonElement) =>
+      act(async () => {
+        button.dispatchEvent(
+          new MouseEvent("click", {
+            bubbles: true,
+            detail: 1,
+            clientX: 614,
+            clientY: 402,
+          }),
+        );
+      });
+    await pointer(previewButton);
+    await pointer(apply()!);
+    assert(message(), "a repeated press at the preview location cannot apply");
+    await details();
     await click(".logic-panel", "真值表");
     await click(".logic-panel", "用真值表修改");
     await click(".logic-panel", "合 在 00 时为 0");
@@ -223,10 +253,28 @@ export async function verifyLogicDialog() {
     await click(".logic-settings", "表达式");
     await previewAgain();
     assert.match(message()!, /真值表草稿不同/);
+    await back();
     await click(".logic-settings", "真值表");
     assert(document.querySelector('[aria-label="合 在 00 时为 x"]'));
     await previewAgain();
     assert.match(message()!, /7 \/ 8/);
+    assert(!document.querySelector(".logic-success"));
+    await back();
+    preview.autoSave = true;
+    preview.check = {
+      ...preview.check,
+      parents: [{ circuit: "top", rows: 4, resolved: ["Z"] }],
+      unreached: { 合: 1 },
+      reachableRows: 3,
+    };
+    await previewAgain();
+    assert.match(message()!, /未触发/);
+    assert.match(message()!, /上层 top 的 Z/);
+    assert.match(
+      document.querySelector(".logic-dialog")!.textContent!,
+      /应用并保存/,
+    );
+    assert(!apply());
     assert(!document.querySelector(".logic-success"));
     await act(async () => {
       stores.editor.getState().setLogicTarget(null);

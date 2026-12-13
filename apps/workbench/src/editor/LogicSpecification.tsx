@@ -3,7 +3,6 @@ import { SegmentedControl } from "@radix-ui/themes";
 import { LockKeyhole } from "lucide-react";
 import { Button, TextArea, TextField } from "../design/ui";
 import type { LogicRead } from "../generated/LogicRead";
-import type { LogicPreview } from "../generated/LogicPreview";
 import { LogicGateMenu } from "./LogicGateMenu";
 import {
   assignedNames,
@@ -19,7 +18,6 @@ export function LogicSpecification({
   fields,
   input,
   inputNames,
-  review,
   applying,
   comparing,
   generatingAvailable,
@@ -31,7 +29,6 @@ export function LogicSpecification({
   fields: LogicFields;
   input: RefObject<HTMLTextAreaElement | null>;
   inputNames: RefObject<HTMLInputElement | null>;
-  review?: LogicPreview;
   applying: boolean;
   comparing: boolean;
   generatingAvailable: boolean;
@@ -290,21 +287,6 @@ export function LogicSpecification({
         </>
       ) : (
         <div>没有空输出。请先在画布上放置并命名一个未接线的输出引脚。</div>
-      )}
-      {review && sheet.blank && !!review.check.inputPins.length && (
-        <span className="logic-note">
-          将新建输入 {review.check.inputPins.join("、")}
-        </span>
-      )}
-      {review && (
-        <div className="logic-group">
-          <span className="logic-note">综合表达式</span>
-          {review.functions.map((f) => (
-            <code key={f.name}>
-              {f.name} = {f.expression}
-            </code>
-          ))}
-        </div>
       )}
     </section>
   );

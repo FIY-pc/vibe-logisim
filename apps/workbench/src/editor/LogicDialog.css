@@ -108,15 +108,22 @@
   font-size: var(--font-size-2);
   line-height: var(--line-height-2);
 }
+.logic-picture-frame {
+  display: flex;
+  min-width: 0;
+  min-height: 150px;
+  flex: 1;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-2);
+  overflow: hidden;
+}
 .logic-picture {
   container-type: size;
   display: flex;
   position: relative;
   flex: 1;
-  min-height: 150px;
+  min-width: 0;
   background: white;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-2);
   overflow: auto;
 }
 .logic-paper {
@@ -137,17 +144,19 @@
 }
 .logic-zoom {
   display: flex;
-  position: sticky;
-  inset: var(--space-2) var(--space-2) auto auto;
-  height: fit-content;
-  width: 0;
-  overflow: visible;
-  justify-content: flex-end;
+  flex-direction: column;
+  align-items: center;
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+  padding: var(--space-1);
+  gap: var(--space-1);
 }
 .logic-zoom .ui-icon-button {
   flex: none;
-  background: var(--surface);
-  box-shadow: var(--shadow-1);
+  margin: 0;
+}
+.logic-zoom .ui-icon-button:focus-visible {
+  outline-offset: 0;
 }
 .logic-checked {
   flex: none;
@@ -260,7 +269,7 @@
     border-left: none;
     min-height: 290px;
   }
-  .logic-picture {
+  .logic-picture-frame {
     height: clamp(210px, 45dvh, 400px);
     flex: none;
   }
@@ -320,4 +329,107 @@
 .logic-picture[aria-busy="true"] .logic-paper {
   opacity: 0.55;
   cursor: progress;
+}
+
+/* Review is a separate, full-width step. Its summary and scope precede
+   every view, including the original diagram, probes and truth table. */
+.logic-dialog .logic-body.logic-review {
+  display: flex;
+  height: min(780px, calc(100dvh - 178px));
+}
+.logic-dialog .logic-body.logic-compare {
+  display: flex;
+  height: auto;
+  max-height: calc(100dvh - 152px);
+}
+.logic-compare > .logic-panel {
+  flex: 1;
+  border: none;
+}
+.logic-compare .logic-comparison {
+  flex: none;
+}
+.logic-review > .logic-panel {
+  flex: 1;
+  border: none;
+}
+.logic-review-heading {
+  flex-wrap: nowrap;
+}
+.logic-review-heading > .ui-button {
+  flex: none;
+}
+.logic-review-heading .logic-success,
+.logic-partial {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: nowrap;
+  min-width: 0;
+  font-size: var(--font-size-2);
+  font-weight: 500;
+  line-height: 1.55;
+}
+.logic-review-heading svg {
+  flex: none;
+}
+.logic-partial {
+  color: var(--warning);
+}
+.logic-review .logic-picture-frame {
+  min-height: 190px;
+}
+.logic-review .logic-table-scroll {
+  min-height: min(180px, 25dvh);
+}
+.logic-review-heading .logic-legend {
+  margin-left: auto;
+  flex: none;
+}
+@media (max-width: 880px) {
+  .logic-review-heading .logic-legend {
+    display: none;
+  }
+}
+.logic-verification {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(auto-fit, minmax(min(310px, 100%), 1fr));
+  align-items: start;
+  gap: var(--space-5);
+  font-size: var(--font-size-2);
+  line-height: 1.6;
+  padding-block: var(--space-2);
+}
+.logic-verification h3 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--font-size-3);
+}
+.logic-verification p {
+  margin: 0 0 var(--space-2);
+}
+.logic-formula {
+  display: flex;
+  flex-direction: column;
+  margin-block-end: var(--space-2);
+}
+.logic-review-limits {
+  padding-block: var(--space-1);
+}
+.logic-review-limits .ui-button {
+  margin-block: 0;
+}
+.logic-dialog .dialog-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-height: 640px) {
+  .logic-dialog .dialog-header,
+  .logic-dialog .dialog-footer {
+    padding-block: var(--space-3);
+  }
+  .logic-dialog .logic-body.logic-review {
+    height: calc(100dvh - 148px);
+  }
 }

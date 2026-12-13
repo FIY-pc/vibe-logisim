@@ -93,11 +93,11 @@ export function LogicPicture({
       zoom *
       Math.min(
         (box.clientWidth - 32) / (size.width * (right - x)),
-        (box.clientHeight - 52) / (size.height * (bottom - y)),
+        (box.clientHeight - 32) / (size.height * (bottom - y)),
       );
-    center(level, (x + right) / 2, (y + bottom) / 2, 14);
+    center(level, (x + right) / 2, (y + bottom) / 2);
   }
-  function center(level: number, x: number, y: number, header = 0) {
+  function center(level: number, x: number, y: number) {
     setZoom(Math.max(1, Math.min(maxZoom, level)));
     requestAnimationFrame(() => {
       const box = frame.current,
@@ -107,57 +107,55 @@ export function LogicPicture({
         view = box.getBoundingClientRect();
       box.scrollBy(
         current.left - view.left + current.width * x - box.clientWidth / 2,
-        current.top -
-          view.top +
-          current.height * y -
-          box.clientHeight / 2 -
-          header,
+        current.top - view.top + current.height * y - box.clientHeight / 2,
       );
     });
   }
   return (
-    <div className="logic-picture" ref={frame} aria-busy={pending}>
-      <div
-        className="logic-paper"
-        ref={paper}
-        style={{ width: `min(${100 * zoom}cqw, ${100 * ratio * zoom}cqh)` }}
-      >
-        <img
-          src={image}
-          alt={
-            switches
-              ? areas.length
-                ? "生成后的电路，已框出新增元件"
-                : "相同输入下的原电路"
-              : "原电路的静态图"
-          }
-          onLoad={({ currentTarget: img }) =>
-            setRatio(img.naturalWidth / img.naturalHeight)
-          }
-        />
-        {areas.map((r, index) => (
-          <span key={index} aria-hidden style={areaStyle(r)} />
-        ))}
-        {switches?.bounds.map((bounds, i) => {
-          const name = switches.names[i];
-          const mask = 1 << (switches.names.length - 1 - i);
-          const high = Boolean(switches.row & mask);
-          return (
-            <button
-              type="button"
-              key={name}
-              className="logic-switch"
-              style={switchStyle(bounds, switches.bounds)}
-              aria-label={"切换图中输入 " + name}
-              aria-pressed={high}
-              disabled={switches.disabled}
-              {...tip(name + " = " + Number(high) + " · 点击切换")}
-              onClick={() => switches.toggle(mask)}
-            />
-          );
-        })}
+    <div className="logic-picture-frame">
+      <div className="logic-picture" ref={frame} aria-busy={pending}>
+        <div
+          className="logic-paper"
+          ref={paper}
+          style={{ width: `min(${100 * zoom}cqw, ${100 * ratio * zoom}cqh)` }}
+        >
+          <img
+            src={image}
+            alt={
+              switches
+                ? areas.length
+                  ? "生成后的电路，已框出新增元件"
+                  : "相同输入下的原电路"
+                : "原电路的静态图"
+            }
+            onLoad={({ currentTarget: img }) =>
+              setRatio(img.naturalWidth / img.naturalHeight)
+            }
+          />
+          {areas.map((r, index) => (
+            <span key={index} aria-hidden style={areaStyle(r)} />
+          ))}
+          {switches?.bounds.map((bounds, i) => {
+            const name = switches.names[i];
+            const mask = 1 << (switches.names.length - 1 - i);
+            const high = Boolean(switches.row & mask);
+            return (
+              <button
+                type="button"
+                key={name}
+                className="logic-switch"
+                style={switchStyle(bounds, switches.bounds)}
+                aria-label={"切换图中输入 " + name}
+                aria-pressed={high}
+                disabled={switches.disabled}
+                {...tip(name + " = " + Number(high) + " · 点击切换")}
+                onClick={() => switches.toggle(mask)}
+              />
+            );
+          })}
+        </div>
       </div>
-      <div className="logic-zoom">
+      <div className="logic-zoom" role="group" aria-label="视图">
         {switches && switches.bounds.length > 0 && (
           <IconButton
             aria-label="定位输入引脚"
