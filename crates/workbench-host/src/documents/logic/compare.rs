@@ -126,7 +126,8 @@ impl Host {
         for out in &draft.outputs {
             if !board.read.connected.contains(&out.name) && !board.read.outputs.contains(&out.name)
             {
-                return Err(invalid(format!("未找到输出引脚「{}」。", out.name)));
+                return Err(invalid(format!("未找到输出引脚「{}」。", out.name))
+                    .with_context(serde_json::json!({"logic":{"output":out.name}})));
             }
         }
         let result = self

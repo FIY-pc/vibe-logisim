@@ -66,7 +66,7 @@ pub(super) fn parse(draft: &LogicDraft) -> Result<Parsed> {
                     i + 1,
                     out.name,
                     e.detail
-                )));
+                )).with_context(serde_json::json!({"logic":{"output":out.name,"operand":e.detail}})));
             }
             return Err(super::spec::expression_error(&out.name, e));
         }
@@ -152,6 +152,49 @@ mod tests {
             two_input_only: true,
             nand_only: false,
         }
+    }
+
+    #[test]
+    fn parse_errors_locate_the_submitted_output_and_scalar() {
+        use serde_json::json;
+        let failure = |input: &[&str], rows: &[(&str, &str)]| {
+            let draft = equations(input, rows);
+            spec::parse(&draft)
+                .err()
+                .expect("invalid input")
+                .context
+                .unwrap()["logic"]
+                .clone()
+        };
+        assert_eq!(
+            failure(&["A", "B"], &[("和", "A ? B")]),
+            json!({"output":"和","character":3,"length":1})
+        );
+        assert_eq!(
+            failure(&["𠀀"], &[("Y", "𠀀 & )")]),
+            json!({"output":"Y","character":5,"length":1})
+        );
+        assert_eq!(
+            failure(&["A"], &[("Y", "(A")]),
+            json!({"output":"Y","character":3,"length":0})
+        );
+        assert_eq!(
+            failure(&["A", "OR", "B"], &[("Y", "A OR B")]),
+            json!({"output":"Y","character":3,"length":2})
+        );
+        assert_eq!(
+            failure(&["A"], &[("Y", "A & 10")]),
+            json!({"output":"Y","character":5,"length":1})
+        );
+        assert_eq!(
+            failure(&["A", "B"], &[("X", "A"), ("Y", "Z"), ("Z", "B")]),
+            json!({"output":"Y","operand":"Z"})
+        );
+        assert_eq!(
+            failure(&["A"], &[("合", "A"), ("合", "0")]),
+            json!({"output":"合"})
+        );
+        assert_eq!(failure(&["?A"], &[("Y", "?A")]), json!({"input":"?A"}));
     }
 
     #[test]

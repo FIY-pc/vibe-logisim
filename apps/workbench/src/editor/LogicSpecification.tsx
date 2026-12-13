@@ -20,6 +20,7 @@ export function LogicSpecification({
   inputNames,
   outputNames,
   invalidHeader,
+  expressionError,
   applying,
   comparing,
   generatingAvailable,
@@ -32,7 +33,8 @@ export function LogicSpecification({
   input: RefObject<HTMLTextAreaElement | null>;
   inputNames: RefObject<HTMLInputElement | null>;
   outputNames: RefObject<HTMLInputElement | null>;
-  invalidHeader?: "inputs" | "outputs";
+  invalidHeader?: "inputs" | "outputs" | "text";
+  expressionError: string;
   applying: boolean;
   comparing: boolean;
   generatingAvailable: boolean;
@@ -229,6 +231,10 @@ export function LogicSpecification({
                 <TextArea
                   ref={input}
                   aria-label="逻辑表达式"
+                  aria-invalid={!!expressionError}
+                  aria-describedby={
+                    expressionError ? "logic-expression-error" : undefined
+                  }
                   value={fields.text}
                   readOnly={applying}
                   spellCheck={false}
@@ -241,6 +247,11 @@ export function LogicSpecification({
                   }
                   onChange={(e) => change({ text: e.target.value })}
                 />
+                {expressionError && (
+                  <span role="alert" id="logic-expression-error">
+                    {expressionError}
+                  </span>
+                )}
               </label>
               <div className="logic-chips">
                 {["& 与", "| 或", "^ 异或", "! 非"].map((label) => (

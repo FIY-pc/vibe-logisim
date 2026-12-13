@@ -72,6 +72,56 @@ export function assignedNames(text: string) {
   return result;
 }
 
+export class AssignmentError extends Error {
+  start: number;
+  constructor(message: string, start: number) {
+    super(message);
+    this.start = start;
+  }
+}
+
+// A draft strips whitespace, skips blank lines and uses one expression
+// per output. Preserve the editor offsets until validation has finished.
+export function assignments(text: string) {
+  const result: {
+    name: string;
+    expression: string;
+    start: number;
+    rhs: number;
+  }[] = [];
+  let offset = 0;
+  for (const [index, raw] of text.split("\n").entries()) {
+    const line = raw.trim();
+    const start = offset + raw.length - raw.trimStart().length;
+    offset += raw.length + 1;
+    if (!line) continue;
+    const match = /^([^=＝]+)[=＝]([^=＝]+)$/u.exec(line);
+    if (!match) {
+      const first = line.search(/[=＝]/u);
+      const second = line.slice(first + 1).search(/[=＝]/u);
+      const pos =
+        first === 0 ? 0 : second >= 0 ? first + 1 + second : line.length;
+      throw new AssignmentError(
+        "第 " + (index + 1) + " 行请按“输出 = 表达式”填写，每行一个输出。",
+        start + pos,
+      );
+    }
+    const expression = match[2].trim();
+    result.push({
+      name: match[1].trim(),
+      expression,
+      start,
+      rhs: start + line.length - expression.length,
+    });
+  }
+  if (!result.length) throw new AssignmentError("请先填写一个输出表达式。", 0);
+  return result;
+}
+
+export function operands(expression: string) {
+  return expression.matchAll(/\p{L}[\p{L}\p{N}_]*/gu);
+}
+
 // Only split assignments and collect variable names. The same upstream
 // expression parser and synthesis limits apply to the editor and the tools.
 export function expressionDraft({
@@ -81,21 +131,10 @@ export function expressionDraft({
 }: LogicFields): LogicDraft {
   const inputs = new Set<string>(),
     outputs: LogicOutput[] = [];
-  for (const [index, raw] of text.split(/\r?\n/).entries()) {
-    const line = raw.trim();
-    if (!line) continue;
-    const match = /^([^=＝]+)[=＝]([^=＝]+)$/u.exec(line);
-    if (!match)
-      throw new Error(
-        `第 ${index + 1} 行请按“输出 = 表达式”填写，每行一个输出。`,
-      );
-    const name = match[1].trim(),
-      expression = match[2].trim();
-    for (const item of expression.matchAll(/\p{L}[\p{L}\p{N}_]*/gu))
-      inputs.add(item[0]);
+  for (const { name, expression } of assignments(text)) {
+    for (const item of operands(expression)) inputs.add(item[0]);
     outputs.push({ name, expression });
   }
-  if (!outputs.length) throw new Error("请先填写一个输出表达式。");
   // A name defined here is a local net, even in a forward reference.
   // Let the host diagnose cycles and ordering instead of inventing a pin.
   const local = new Set(outputs.map((o) => o.name));

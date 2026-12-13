@@ -7,6 +7,7 @@ use logisim_core::{
     generation::{Analysis, Cell, GateBasis, GenerationOptions, Minimizer},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, Deserialize, Serialize, ts_rs::TS)]
@@ -67,6 +68,14 @@ pub(super) struct Parsed {
     pub linked: Option<super::linked::Linked>,
 }
 
+// Offsets refer to the submitted expression, not to a desktop document or
+// to the editor's line numbers. The generator uses one-based Unicode scalars.
+fn expression_at(output: &str, text: &str, byte: usize, length: usize) -> serde_json::Value {
+    json!({"logic": {
+        "output":output, "character":text[..byte].chars().count()+1, "length":length
+    }})
+}
+
 /// The upstream grammar permits implicit AND. When pin names are inferred,
 /// "A OR B" would synthesize three inputs and even pass a second check
 /// against the same draft. Require operators in ambiguous positions only.
@@ -109,7 +118,7 @@ fn check_operands(output: &str, text: &str) -> Result<()> {
             {
                 return Err(invalid(format!(
                     "输出「{output}」中「{token}」会被当作信号名。请用 &、|、^、! 表示与、或、异或、非。若它是信号名，请写出相邻的运算符。"
-                )));
+                )).with_context(expression_at(output,text,start,token.chars().count())));
             }
         } else if c.is_ascii_digit() {
             let rest = &text[start + 1..];
@@ -120,7 +129,8 @@ fn check_operands(output: &str, text: &str) -> Result<()> {
             {
                 return Err(invalid(format!(
                     "输出「{output}」只接受单比特常量 0 或 1。常量与信号之间请写出运算符。"
-                )));
+                ))
+                .with_context(expression_at(output, text, start, 1)));
             }
         }
     }
@@ -129,34 +139,43 @@ fn check_operands(output: &str, text: &str) -> Result<()> {
 
 pub(super) fn check_text(name: &str, text: &str) -> Result<()> {
     if text.trim().is_empty() {
-        return Err(invalid(format!("输出「{name}」缺少表达式。")));
+        return Err(invalid(format!("输出「{name}」缺少表达式。"))
+            .with_context(expression_at(name, text, 0, 0)));
     }
     if text.len() > 1024 {
-        return Err(invalid(format!(
-            "输出「{name}」的表达式太长，请拆成几部分。"
-        )));
+        return Err(
+            invalid(format!("输出「{name}」的表达式太长，请拆成几部分。"))
+                .with_context(json!({"logic":{"output":name, "expression":true}})),
+        );
     }
     check_operands(name, text)
 }
 
 pub(super) fn expression_error(name: &str, e: logisim_core::generation::Error) -> crate::HostError {
     let error = |why: &str| invalid(format!("输出「{name}」{why}"));
+    let at = |why: &str, length: usize| {
+        error(why).with_context(json!({"logic":{
+            "output":name, "character":e.detail.parse::<usize>().ok(), "length":length
+        }}))
+    };
     match e.message {
         "Unknown input variable:" => error(&format!(
             "引用了未选择的输入「{}」。请检查名称或选中该输入。",
             e.detail
-        )),
+        ))
+        .with_context(json!({"logic":{"output":name,"operand":e.detail}})),
         "Expected closing parenthesis at character:" => {
-            error(&format!("第 {} 个字符前缺少右括号。", e.detail))
+            at(&format!("第 {} 个字符前缺少右括号。", e.detail), 0)
         }
-        "Expected an operand at character:" => error(&format!(
-            "第 {} 个字符处需要输入名、0、1 或括号。",
-            e.detail
-        )),
+        "Expected an operand at character:" => at(
+            &format!("第 {} 个字符处需要输入名、0、1 或括号。", e.detail),
+            1,
+        ),
         "Unexpected expression token at character:" => {
-            error(&format!("第 {} 个字符无法识别。", e.detail))
+            at(&format!("第 {} 个字符无法识别。", e.detail), 1)
         }
-        _ => error("的表达式过于复杂，请简化后重试。"),
+        _ => error("的表达式过于复杂，请简化后重试。")
+            .with_context(json!({"logic":{"output":name, "expression":true}})),
     }
 }
 
@@ -167,16 +186,19 @@ pub(super) fn parse(draft: &LogicDraft) -> Result<Parsed> {
     }
     let mut analysis = Analysis::default();
     let mut names = BTreeSet::new();
-    for name in draft
+    for (field, name) in draft
         .inputs
         .iter()
-        .chain(draft.outputs.iter().map(|o| &o.name))
+        .map(|n| ("input", n))
+        .chain(draft.outputs.iter().map(|o| ("output", &o.name)))
     {
-        check_name(name)?;
+        let context = || json!({"logic":{(field):name}});
+        check_name(name).map_err(|e| e.with_context(context()))?;
         if !names.insert(name) {
             return Err(invalid(format!(
                 "名称「{name}」重复了。请为每个输入和输出使用不同名称。"
-            )));
+            ))
+            .with_context(context()));
         }
     }
     for name in &draft.inputs {

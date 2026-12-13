@@ -16,6 +16,7 @@ import {
   canGenerate,
   type SavedRequirement,
 } from "./logicEntry";
+import { diagnosticSelection, type LogicSelection } from "./logicDiagnostics";
 import { LogicSpecification } from "./LogicSpecification";
 import { DialogBody, DialogFrame } from "../shared/Dialog";
 import { command, desktop } from "../shared/transport";
@@ -144,6 +145,7 @@ function LogicDialog({
   }>();
   const checked = !!review || !!comparison;
   const [error, setError] = useState("");
+  const [selection, setSelection] = useState<LogicSelection>();
   const [pasteError, setPasteError] = useState("");
   const [pending, setPending] = useState<"preview" | "apply" | "replay">();
   const applying = pending === "apply" || pending === "replay";
@@ -172,6 +174,20 @@ function LogicDialog({
       field.setSelectionRange(at, at);
     }
   }, [sheet]);
+  useEffect(() => {
+    if (!selection || !active) return;
+    const control = (
+      selection.field === "text"
+        ? input
+        : selection.field === "inputs"
+          ? inputNames
+          : outputNames
+    ).current;
+    if (!control) return;
+    control.focus();
+    control.setSelectionRange(selection.start, selection.end);
+    control.closest("label")?.scrollIntoView?.({ block: "nearest" });
+  }, [selection, active]);
   useEffect(() => {
     if (!checked) return;
     editButton.current?.focus({ preventScroll: true });
@@ -209,6 +225,7 @@ function LogicDialog({
     setReview(undefined);
     setComparison(undefined);
     setProblemColumn(undefined);
+    setSelection(undefined);
     setError("");
     if (
       patch.columns ||
@@ -245,6 +262,7 @@ function LogicDialog({
       }
     }
     const serial = ++sequence.current;
+    setSelection(undefined);
     setError("");
     setReview(undefined);
     try {
@@ -275,7 +293,10 @@ function LogicDialog({
           : undefined,
       });
     } catch (e) {
-      if (sequence.current === serial) setError(message(e));
+      if (sequence.current === serial) {
+        setSelection(diagnosticSelection(fields, e));
+        setError(message(e));
+      }
     } finally {
       if (sequence.current === serial) setPending(undefined);
     }
@@ -467,7 +488,9 @@ function LogicDialog({
       ? "电路已改变，请关闭后重新打开。"
       : blocked
         ? "未粘贴，原表未变。" + pasteError
-        : error;
+        : selection && !table
+          ? ""
+          : error;
   if (!sheet && feedback)
     return (
       <DialogFrame
@@ -688,13 +711,21 @@ function LogicDialog({
                 input={input}
                 inputNames={inputNames}
                 outputNames={outputNames}
-                invalidHeader={headerIssue ? headerIssue.field : undefined}
+                invalidHeader={
+                  headerIssue ? headerIssue.field : selection?.field
+                }
+                expressionError={
+                  selection?.field === "text" && active ? error : ""
+                }
                 applying={applying}
                 comparing={comparing}
                 generatingAvailable={!!generatingAvailable}
                 change={change}
                 onSwitch={() => onSwitch(fields, !comparing)}
-                onError={setError}
+                onError={(message) => {
+                  setSelection(undefined);
+                  setError(message);
+                }}
               />
             )}
             <section
