@@ -212,7 +212,9 @@ try {
     "--no-header-files",
     "--no-man-pages",
     "--compress",
-    "zip-6",
+    // With the pinned JDK 21, sharing strings leaves the outer installer
+    // more redundancy than individually zipped classes. Recheck on JDK updates.
+    process.platform === "darwin" ? "zip-6" : "1",
     "--output",
     path.join(runtime, "java"),
   ]);
@@ -260,7 +262,11 @@ try {
   }
   await mkdir(path.join(stage, "third-party/logisim"), { recursive: true });
   await cp(source, path.join(stage, "third-party/logisim/source.tar.gz"));
-  for (const component of ["logisim-rs", "zerocopy"]) {
+  for (const component of [
+    "logisim-rs",
+    "zerocopy",
+    "logisim-sim-dependencies",
+  ]) {
     await cp(
       path.join(root, "config/licenses", component + ".txt"),
       path.join(stage, "third-party", component, "LICENSE"),
