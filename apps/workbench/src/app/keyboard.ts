@@ -72,10 +72,7 @@ export function handleShortcuts(stores: Stores, actions: Actions): () => void {
       else if (shortcut === "find" && doc)
         editor.getState().setFind("component");
       else if (shortcut === "circuitSearch" && doc) {
-        shell.getState().revealNavigator();
-        requestAnimationFrame(() =>
-          editor.getState().circuitSearchInput.current?.focus(),
-        );
+        editing.browseCircuits();
       } else if (shortcut === "fit") editor.getState().requestFit();
       else if (shortcut === "grid")
         editor.getState().setShowGrid((shown) => !shown);

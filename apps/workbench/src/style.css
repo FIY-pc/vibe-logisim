@@ -186,8 +186,8 @@
   text-overflow: ellipsis;
 }
 .document-row.active {
-  background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--text);
+  font-weight: 500;
 }
 .circuit-list {
   padding: var(--space-1) 0 var(--space-1) var(--space-5);
@@ -201,8 +201,12 @@
   height: var(--control-height);
   padding: 0 var(--space-2);
 }
+.circuit-row:has(> button.active) {
+  background: var(--accent-soft);
+  border-radius: var(--radius-2);
+}
 .circuit-row > button.active {
-  color: var(--accent);
+  color: var(--indigo-11);
   font-weight: 600;
 } /* Search fields with a leading icon and a trailing shortcut hint. */
 .palette-search,
@@ -250,7 +254,8 @@
   flex: 1;
   padding: 0 7px 12px;
 }
-.palette-search button {
+.palette-search button,
+.circuit-search button {
   display: grid;
   place-items: center;
   width: 24px;

@@ -535,17 +535,62 @@ assert.equal(
   document.querySelector(".canvas svg > rect")!.getAttribute("fill"),
   "transparent",
 );
+const wide = window.innerWidth;
+Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
 await appKey("/");
+await act(async () => window.dispatchEvent(new Event("resize")));
+assert.notEqual(
+  document.querySelector<HTMLElement>(".workspace-rail")?.style.display,
+  "none",
+);
 assert.ok(
   document.activeElement ===
     document.querySelector('input[aria-label="查找电路"]'),
   `focus is on ${document.activeElement?.outerHTML.slice(0, 120)}`,
 );
-await click(
-  [...document.querySelectorAll(".circuit-list button")].find(
-    (n) => n.textContent === "ancestor",
-  )!,
+const pageSearch = document.querySelector<HTMLInputElement>(
+  'input[aria-label="查找电路"]',
+)!;
+const filterPages = async (text: string) =>
+  act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!.set!.call(pageSearch, text);
+    pageSearch.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+await filterPages("missing circuit");
+assert.match(
+  document.querySelector(".circuit-list")!.textContent!,
+  /找不到匹配的电路/,
 );
+await filterPages("ANCEST");
+const goToPage = (isComposing: boolean) =>
+  act(async () =>
+    pageSearch.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        isComposing,
+      }),
+    ),
+  );
+await goToPage(true);
+assert.notEqual(
+  document.querySelector(".breadcrumbs strong")!.textContent,
+  "ancestor",
+);
+await goToPage(false);
+assert.equal(pageSearch.value, "");
+assert.equal(
+  document.querySelector<HTMLElement>(".workspace-rail")?.style.display,
+  "none",
+);
+Object.defineProperty(window, "innerWidth", {
+  configurable: true,
+  value: wide,
+});
+await act(async () => window.dispatchEvent(new Event("resize")));
 assert.equal(
   document.querySelector(".breadcrumbs strong")!.textContent,
   "ancestor",

@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom";
 import type { EditResult } from "../generated/EditResult";
 import { keepSymbols } from "./symbols";
 import { catalogGroup } from "./palette";
@@ -143,14 +144,19 @@ export function createEditorActions(stores: Stores) {
     editor.getState().setSelected({ scope, ids });
 
   /** The parts browser takes focus only on an explicit request. */
-  const browseParts = () => {
-    shell.getState().revealFiles();
-    shell.getState().setResourceTab("components");
-    requestAnimationFrame(() => {
-      const field = editor.getState().searchInput.current;
-      field?.focus();
-      field?.select();
+  const browse = (parts: boolean) => {
+    // The very next key may be a tool shortcut. Reveal and focus the field
+    // before another key can reach the canvas, including across drawer mode.
+    flushSync(() => {
+      if (parts) {
+        shell.getState().setResourceTab("components");
+        shell.getState().revealFiles();
+      } else shell.getState().revealNavigator();
     });
+    const { searchInput, circuitSearchInput } = editor.getState();
+    const field = (parts ? searchInput : circuitSearchInput).current;
+    field?.focus();
+    field?.select();
   };
   const startPlacing = (view: View, tool: CatalogTool) => {
     editor.getState().setPlace(tool);
@@ -305,7 +311,8 @@ export function createEditorActions(stores: Stores) {
     history,
     select,
     startPlacing,
-    browseParts,
+    browseParts: () => browse(true),
+    browseCircuits: () => browse(false),
     readSource,
     applySource,
     watchCatalog,

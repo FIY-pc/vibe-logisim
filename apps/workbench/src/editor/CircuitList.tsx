@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { Button } from "../design/ui";
 import { House, Plus } from "lucide-react";
 import { CircuitActions } from "./CircuitActions";
@@ -12,38 +13,96 @@ export function CircuitList({ doc: d }: { doc: Document }) {
   const view = useView();
   const { circuit } = view;
   const circuitSearch = useEditor((state) => state.circuitSearch);
-  const { setCircuitPrompt } = stores.editor.getState();
+  const { setCircuitPrompt, circuitSearchInput } = stores.editor.getState();
   const { navigation } = actions;
+  const list = useRef<HTMLDivElement>(null);
+  const query = circuitSearch.trim().toLowerCase();
+  const matches = d.circuits.filter((c) =>
+    c.name.toLowerCase().includes(query),
+  );
+  useEffect(() => {
+    const active = list.current?.querySelector<HTMLElement>(
+      '[aria-current="page"]',
+    );
+    if (!active || query) return;
+    const reveal = () => active.scrollIntoView?.({ block: "nearest" });
+    reveal();
+    // The properties pane can appear under a short list or tabs may be
+    // revealed from display:none. Do not scroll on ordinary pointer input.
+    const viewport = active.closest(".document-list");
+    if (!viewport) return;
+    const resize = new ResizeObserver(reveal);
+    resize.observe(viewport);
+    return () => resize.disconnect();
+  }, [d.id, circuit?.name, query]);
   return (
-    <div className="circuit-list">
-      {d.circuits
-        .filter((c) =>
-          c.name.toLowerCase().includes(circuitSearch.toLowerCase()),
+    <div
+      className="circuit-list"
+      ref={list}
+      onKeyDown={(e) => {
+        if (
+          !(e.target instanceof HTMLButtonElement) ||
+          !e.target.hasAttribute("data-circuit-name")
         )
-        .map((c) => (
-          <div className="circuit-row" key={c.name}>
-            <Button
-              variant="ghost"
-              color="gray"
-              className={c.name === circuit?.name ? "active" : ""}
-              onClick={() => navigation.switchCircuit(view, c.name)}
-              {...fullText(c.name)}
-            >
-              <span>{c.name}</span>
-              {d.main === c.name && (
-                <span
-                  className="main-marker"
-                  role="img"
-                  aria-label="主电路"
-                  data-tip="主电路"
-                >
-                  <House size={12} aria-hidden="true" />
-                </span>
-              )}
-            </Button>
-            {c.name === circuit?.name && <CircuitActions compact />}
-          </div>
-        ))}
+          return;
+        const rows = [
+          ...e.currentTarget.querySelectorAll<HTMLButtonElement>(
+            "[data-circuit-name]",
+          ),
+        ];
+        if (
+          e.key === "Escape" ||
+          e.key === "ArrowUp" ||
+          e.key === "ArrowDown"
+        ) {
+          e.preventDefault();
+          const next =
+            e.key === "Escape"
+              ? null
+              : rows[rows.indexOf(e.target) + (e.key === "ArrowDown" ? 1 : -1)];
+          (next ?? circuitSearchInput.current)?.focus();
+        }
+      }}
+    >
+      {!matches.length && (
+        <p className="quiet-empty" role="status">
+          找不到匹配的电路
+        </p>
+      )}
+      {matches.map((c) => (
+        <div className="circuit-row" key={c.name}>
+          <Button
+            variant="ghost"
+            color="gray"
+            className={c.name === circuit?.name ? "active" : ""}
+            data-circuit-name={c.name}
+            aria-current={c.name === circuit?.name ? "page" : undefined}
+            onClick={() => {
+              const workspace = list.current?.closest(".workspace");
+              navigation.switchCircuit(view, c.name);
+              requestAnimationFrame(() =>
+                workspace
+                  ?.querySelector<HTMLElement>(".canvas")
+                  ?.focus({ preventScroll: true }),
+              );
+            }}
+            {...fullText(c.name)}
+          >
+            <span>{c.name}</span>
+            {d.main === c.name && (
+              <span
+                className="main-marker"
+                role="img"
+                aria-label="主电路"
+                data-tip="主电路"
+              >
+                <House size={12} aria-hidden="true" />
+              </span>
+            )}
+          </Button>
+          {c.name === circuit?.name && <CircuitActions compact />}
+        </div>
+      ))}
       <Button
         variant="ghost"
         color="gray"
@@ -51,7 +110,7 @@ export function CircuitList({ doc: d }: { doc: Document }) {
         onClick={() => setCircuitPrompt(true)}
       >
         <Plus size={13} />
-        新建电路
+        新建子电路
       </Button>
     </div>
   );

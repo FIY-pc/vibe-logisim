@@ -122,7 +122,12 @@ export function createDocumentsStore({
       epoch++;
       if (get().active !== id) {
         editor.getState().navigation.next();
-        editor.setState({ place: null, search: "", catalog: [] });
+        editor.setState({
+          place: null,
+          search: "",
+          circuitSearch: "",
+          catalog: [],
+        });
       }
       set({ active: id });
     },

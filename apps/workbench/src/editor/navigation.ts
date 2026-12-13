@@ -21,6 +21,8 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
   const switchCircuit = (view: View, name: string) => {
     stores.files.getState().showCircuit();
     editor.getState().navigation.next();
+    editor.getState().setCircuitSearch("");
+    shell.getState().closeDrawers();
     editor.getState().setCircuitName(name);
     editing.select(view, []);
     editor.getState().setPlace(null);
@@ -30,6 +32,8 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
   const showInstance = (view: View, name: string, path: string[]) => {
     stores.files.getState().showCircuit();
     editor.getState().navigation.next();
+    editor.getState().setCircuitSearch("");
+    shell.getState().closeDrawers();
     editor.getState().showInstance(name, path);
     editing.select(view, []);
     editor.getState().setPlace(null);
@@ -75,7 +79,7 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
       id,
       token: Date.now(),
     });
-    shell.getState().revealInspector();
+    if (!shell.getState().narrow) shell.getState().revealInspector();
   };
 
   /** Shows an open document at its main circuit. */
@@ -85,6 +89,7 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
     // Returning from a material tab must not reset the selected subcircuit.
     if (view.doc?.id === d.id) return;
     editor.getState().navigation.next();
+    editor.getState().setCircuitSearch("");
     documents.getState().setActive(d.id);
     editor.getState().setPlace(null);
     void command({ op: "activate", id: d.id }).catch(onError);

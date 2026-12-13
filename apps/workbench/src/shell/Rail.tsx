@@ -1,6 +1,6 @@
 import { useWorkspaceLayout, WorkspaceRail } from "./WorkspaceLayout";
 import type { PlacementState } from "../editor/usePlacement";
-import { useFiles, useShell, useView } from "../app/hooks";
+import { useFiles, useShell, useView, useSelection } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 import { CircuitSearch } from "../editor/CircuitSearch";
 import { InspectorActions, InspectorRegion } from "../editor/InspectorRegion";
@@ -17,12 +17,20 @@ export function Rail({ placement }: { placement: PlacementState }) {
   const { doc } = useView();
   const folder = useFiles((state) => state.folder);
   const resourceTab = useShell((state) => state.resourceTab);
+  const selection = useSelection();
+  const preferred =
+    !doc || folder
+      ? "files"
+      : doc.circuits.length > 1
+        ? "circuits"
+        : "components";
   return (
     <WorkspaceRail
       layout={layout}
       hasCircuit={Boolean(doc)}
-      title={folder?.name || "文件"}
-      resourceTab={resourceTab}
+      hasInspector={!!placement.tool || selection.length > 0}
+      pageCount={doc?.circuits.length ?? 0}
+      resourceTab={resourceTab ?? preferred}
       onResourceTab={stores.shell.getState().setResourceTab}
       files={<FilesRegion />}
       palette={<PaletteRegion />}

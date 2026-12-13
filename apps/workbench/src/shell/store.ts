@@ -6,20 +6,14 @@ import { field, type Update } from "../shared/setter";
 export const layoutDefaults = {
   rail: 260,
   review: 400,
-  fileShare: 0.32,
-  navigatorShare: 0.3,
-  filesCollapsed: false,
-  navigatorCollapsed: false,
+  splitNavigation: false,
+  navigationHeight: 0.45,
+  inspectorHeight: 0.46,
   inspectorCollapsed: false,
 };
 export type Layout = typeof layoutDefaults;
 export type Side = "rail" | "review";
 export const layoutLimits = { rail: [224, 420], review: [320, 820] };
-export const railSections = [
-  "filesCollapsed",
-  "navigatorCollapsed",
-  "inspectorCollapsed",
-] as const;
 const layoutKey = "vibe.workspace.layout";
 
 function savedLayout(): Layout {
@@ -30,21 +24,22 @@ function savedLayout(): Layout {
       Number.isFinite(Number(value)) && Number(value) > 0
         ? Number(value)
         : fallback;
-    const fileShare = positive(saved.fileShare, layoutDefaults.fileShare);
-    const navigatorShare = positive(
-      saved.navigatorShare,
-      layoutDefaults.navigatorShare,
-    );
+    const fraction = (value: number, fallback: number) =>
+      Number.isFinite(value) && value > 0 && value < 1 ? value : fallback;
     return {
-      ...layoutDefaults,
       rail: positive(saved.rail, layoutDefaults.rail),
       review: positive(saved.review, layoutDefaults.review),
-      ...(fileShare + navigatorShare < 1 ? { fileShare, navigatorShare } : {}),
-      filesCollapsed: saved.filesCollapsed === true,
-      navigatorCollapsed: saved.navigatorCollapsed === true,
-      inspectorCollapsed:
-        saved.inspectorCollapsed === true &&
-        !(saved.filesCollapsed && saved.navigatorCollapsed),
+      splitNavigation: saved.splitNavigation === true,
+      navigationHeight: fraction(
+        saved.navigationHeight ??
+          saved.navigatorShare / (saved.fileShare + saved.navigatorShare),
+        layoutDefaults.navigationHeight,
+      ),
+      inspectorHeight: fraction(
+        saved.inspectorHeight ?? 1 - saved.fileShare - saved.navigatorShare,
+        layoutDefaults.inspectorHeight,
+      ),
+      inspectorCollapsed: saved.inspectorCollapsed === true,
     };
   } catch {
     return { ...layoutDefaults };
@@ -52,7 +47,7 @@ function savedLayout(): Layout {
 }
 
 export type ReviewTab = "chat" | "connections" | "changes";
-export type ResourceTab = "files" | "components";
+export type ResourceTab = "circuits" | "components" | "files";
 
 export interface ShellState {
   layout: Layout;
@@ -65,7 +60,7 @@ export interface ShellState {
   /** The review panel's tab. */
   right: ReviewTab;
   /** The rail's resource tab. */
-  resourceTab: ResourceTab;
+  resourceTab: ResourceTab | null;
   /** Host operations awaiting acknowledgement; see `busy`. */
   pending: number;
   setLayout(layout: Update<Layout>): void;
@@ -77,7 +72,7 @@ export interface ShellState {
   /** Ref for the workspace element: measures it while mounted. */
   workspaceRef: RefCallback<HTMLDivElement>;
   setRight(right: Update<ReviewTab>): void;
-  setResourceTab(tab: Update<ResourceTab>): void;
+  setResourceTab(tab: ResourceTab | null): void;
   /** Runs a host operation while counting it in `pending`, which disables
    * conflicting controls and guards page unload. */
   busy<T>(action: () => Promise<T>): Promise<T>;
@@ -98,30 +93,37 @@ export function createShellStore() {
         drawer: narrow === state.narrow ? state.drawer : null,
       }));
     };
-    const reveal = (section: (typeof railSections)[number]) => {
-      set((state) => ({ layout: { ...state.layout, [section]: false } }));
-      get().setSide("rail", true);
-    };
     return {
       layout: savedLayout(),
       narrow: window.innerWidth <= 1000,
       visible: { rail: true, review: false },
       drawer: null,
       right: "chat",
-      resourceTab: "files",
+      resourceTab: null,
       pending: 0,
       setLayout: field(set, "layout"),
       setSide: (side, shown) => {
+        // A shortcut can arrive after the viewport changes, before "resize".
+        if (window.innerWidth <= 1000 !== get().narrow) measure();
         const state = get();
         const open = side === "rail" ? showExplorer(state) : showRight(state);
         const value = typeof shown === "function" ? shown(open) : shown;
-        if (state.narrow) set({ drawer: value ? side : null });
+        if (state.narrow)
+          set({
+            drawer: value ? side : state.drawer === side ? null : state.drawer,
+          });
         else set({ visible: { ...state.visible, [side]: value } });
       },
       closeDrawers: () => set({ drawer: null }),
-      revealFiles: () => reveal("filesCollapsed"),
-      revealNavigator: () => reveal("navigatorCollapsed"),
-      revealInspector: () => reveal("inspectorCollapsed"),
+      revealFiles: () => get().setSide("rail", true),
+      revealNavigator: () => {
+        if (!get().layout.splitNavigation) set({ resourceTab: "circuits" });
+        get().setSide("rail", true);
+      },
+      revealInspector: () => {
+        get().setLayout((old) => ({ ...old, inspectorCollapsed: false }));
+        get().setSide("rail", true);
+      },
       workspaceRef: (node) => {
         if (!node) return;
         const resize = measure;
@@ -132,7 +134,7 @@ export function createShellStore() {
         };
       },
       setRight: field(set, "right"),
-      setResourceTab: field(set, "resourceTab"),
+      setResourceTab: (resourceTab) => set({ resourceTab }),
       busy: async <T>(action: () => Promise<T>) => {
         set((state) => ({ pending: state.pending + 1 }));
         try {

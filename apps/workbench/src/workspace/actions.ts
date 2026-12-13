@@ -45,7 +45,9 @@ export function createWorkspaceActions(stores: Stores) {
   /** Shows a document the host opened or created, at its main circuit. */
   const showDocument = (d: Document) => {
     if (!files.getState().folder && !documents.getState().docs.length) {
-      shell.getState().setResourceTab("components");
+      shell
+        .getState()
+        .setResourceTab(d.circuits.length > 1 ? "circuits" : "components");
       if (!shell.getState().narrow) shell.getState().revealFiles();
     }
     shell.getState().closeDrawers();
