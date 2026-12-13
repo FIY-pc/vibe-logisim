@@ -307,6 +307,10 @@ pub enum DocumentRequest {
         #[ts(optional)]
         program: Option<TraceProgramInput>,
         watches: Vec<TraceWatch>,
+        // Optional fast path. Omit to keep the original trace protocol.
+        #[serde(default)]
+        #[ts(optional)]
+        engine: Option<CheckEngine>,
     },
     LogicRead {
         id: String,
@@ -1318,12 +1322,14 @@ impl Host {
                 reset,
                 program,
                 watches,
+                engine,
             } => {
                 let doc = self.checked_document(&id, &revision).await?;
                 self.trace_document(
                     &doc,
                     &circuit,
                     TracePlan {
+                        engine,
                         ticks,
                         inputs,
                         watches,

@@ -10,8 +10,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Element<'a> {
     pub name: &'a str,
+    pub link: bool,
     pub component: Component,
     pub ends: Vec<End>,
+}
+
+#[derive(Default)]
+pub(super) struct Expanded<'a> {
+    pub elements: Vec<Element<'a>>,
+    // Native (component id, port index) on the selected sheet. Preserve
+    // native order even when logisim-core uses different terminal roles.
+    pub ports: BTreeMap<String, Vec<Vec<u32>>>,
 }
 
 #[derive(Default)]
@@ -21,14 +30,14 @@ struct Expansion<'a> {
     parts: usize,
     bits: usize,
     next_net: u32,
-    elements: Vec<Element<'a>>,
+    result: Expanded<'a>,
 }
 
 impl Netlist {
-    pub fn expand(&self, root: &str) -> Result<Vec<Element<'_>>> {
+    pub fn expand(&self, root: &str) -> Result<Expanded<'_>> {
         let mut expansion = Expansion::default();
         expansion.instantiate(self, root, BTreeMap::new())?;
-        Ok(expansion.elements)
+        Ok(expansion.result)
     }
 }
 
@@ -51,15 +60,7 @@ impl<'a> Expansion<'a> {
         }
         let mut nets = BTreeMap::new();
         for part in parts {
-            let position = Point::new((self.elements.len() as i32 + 1) * 1024, 0);
-            let component = if part.child.is_none() {
-                let Some(component) = part.component(position)? else {
-                    continue;
-                };
-                Some(component)
-            } else {
-                None
-            };
+            let position = Point::new((self.result.elements.len() as i32 + 1) * 1024, 0);
             self.bits += part.ends.iter().map(|end| end.bits.len()).sum::<usize>();
             if self.bits > 65_536 {
                 return Err("电路位数超出加速范围".into());
@@ -70,6 +71,12 @@ impl<'a> Expansion<'a> {
                     self.next_net += 1;
                     self.next_net
                 });
+            }
+            if root {
+                self.result.ports.insert(
+                    part.id.clone(),
+                    ends.iter().map(|e| e.bits.clone()).collect(),
+                );
             }
             if let Some(child) = &part.child {
                 let mut binding = BTreeMap::new();
@@ -82,8 +89,11 @@ impl<'a> Expansion<'a> {
                 self.instantiate(netlist, child, binding)?;
                 continue;
             }
-            let mut component = component.ok_or("缺少元件信息")?;
-            if component.kind == Kind::Pin && !root {
+            let Some(mut component) = part.component(position)? else {
+                continue;
+            };
+            let link = component.kind == Kind::Pin && !root;
+            if link {
                 let outer = parent.remove(&part.id).ok_or("未能匹配子电路引脚")?;
                 if ends.len() != 1 || ends[0].bits.len() != outer.bits.len() {
                     return Err("子电路引脚位宽不一致".into());
@@ -99,8 +109,9 @@ impl<'a> Expansion<'a> {
             } else {
                 part.order(&component, &mut ends)?;
             }
-            self.elements.push(Element {
+            self.result.elements.push(Element {
                 name: &part.name,
+                link,
                 component,
                 ends,
             });

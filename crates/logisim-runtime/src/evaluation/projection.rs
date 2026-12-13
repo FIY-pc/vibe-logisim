@@ -3,7 +3,11 @@
 //! runtime a single split at a crossing may already have been *merged*.
 //! Keep each component apart and use private tunnel labels for the actual
 //! bit nets. Check the resulting driver of every input bit before execution.
-use super::{Plan, Result, hierarchy::Element};
+use super::{
+    Plan, Result,
+    hierarchy::{Element, Expanded},
+    timing::Timing,
+};
 use logisim_core::{Arithmetic, Circuit, Component, Kind, Point};
 use logisim_sim::combinational::{BoundaryReason, CompiledCircuit, Port, Source};
 use std::collections::{BTreeMap, BTreeSet};
@@ -78,7 +82,8 @@ impl<'a> Wiring<'a> {
     }
 }
 
-pub(super) fn compile(parts: &[Element<'_>]) -> Result<Plan> {
+pub(super) fn compile(expanded: Expanded<'_>) -> Result<Plan> {
+    let parts = &expanded.elements;
     let mut wiring = Wiring::new(parts);
     let mut inputs = BTreeMap::new();
     let mut outputs = BTreeMap::new();
@@ -87,6 +92,7 @@ pub(super) fn compile(parts: &[Element<'_>]) -> Result<Plan> {
     let mut reads = BTreeMap::<Port, &[u32]>::new();
     let mut logic = BTreeSet::new();
     let mut optional = BTreeSet::new();
+    let mut ids = Vec::with_capacity(parts.len());
     for part in parts {
         let component = &part.component;
         let points = component.ports();
@@ -94,6 +100,7 @@ pub(super) fn compile(parts: &[Element<'_>]) -> Result<Plan> {
             return Err("元件端口数量不同".into());
         }
         let id = wiring.circuit.add_component(component.clone());
+        ids.push(id);
         if component.kind == Kind::Pin {
             if component.label.is_empty() || !names.insert(component.label.clone()) {
                 return Err("引脚需要唯一的标签".into());
@@ -103,7 +110,7 @@ pub(super) fn compile(parts: &[Element<'_>]) -> Result<Plan> {
             } else {
                 inputs.insert(component.label.clone(), (id, component.bits));
             }
-        } else {
+        } else if !component.kind.is_sequential() {
             logic.insert(id);
         }
         for (i, (&point, end)) in points.iter().zip(&part.ends).enumerate() {
@@ -125,7 +132,7 @@ pub(super) fn compile(parts: &[Element<'_>]) -> Result<Plan> {
                         return Err("同一位有多个驱动端".into());
                     }
                 }
-            } else if component.kind != Kind::Pin {
+            } else if component.kind != Kind::Pin && !component.kind.is_sequential() {
                 if i == 3
                     && matches!(
                         component.kind,
@@ -147,11 +154,12 @@ pub(super) fn compile(parts: &[Element<'_>]) -> Result<Plan> {
 
     let compiled = CompiledCircuit::new(&wiring.circuit);
     let analysis = compiled.analysis();
-    if analysis
-        .boundaries
-        .iter()
-        .any(|b| b.reason != BoundaryReason::ExternalInput)
-    {
+    if analysis.boundaries.iter().any(|b| {
+        !matches!(
+            b.reason,
+            BoundaryReason::ExternalInput | BoundaryReason::State
+        )
+    }) {
         return Err("反馈或有状态元件需要原版仿真".into());
     }
     for node in analysis.regions.iter().flat_map(|r| &r.nodes) {
@@ -193,8 +201,13 @@ pub(super) fn compile(parts: &[Element<'_>]) -> Result<Plan> {
             )
         })
         .collect();
+    let timing = Timing::check(parts, &ids, &drives)?;
     Ok(Plan {
         compiled,
+        circuit: wiring.circuit,
+        timing,
+        ports: expanded.ports,
+        drives,
         inputs,
         outputs,
     })

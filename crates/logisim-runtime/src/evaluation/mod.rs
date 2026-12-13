@@ -3,9 +3,13 @@
 mod hierarchy;
 mod model;
 mod projection;
+mod timing;
+mod trace;
+
+pub use trace::{InputEvent, TraceWatch};
 
 use crate::{Native, Result, xml};
-use logisim_core::{Bit, Id, Value};
+use logisim_core::{Bit, Circuit, Id, Value};
 use logisim_sim::combinational::{CompiledCircuit, Source};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,6 +18,10 @@ use vibe_circuit_document::Revision;
 
 struct Plan {
     compiled: CompiledCircuit,
+    circuit: Circuit,
+    timing: timing::Timing,
+    ports: BTreeMap<String, Vec<Vec<u32>>>,
+    drives: BTreeMap<u32, Source>,
     inputs: BTreeMap<String, (Id, u8)>,
     outputs: BTreeMap<String, Vec<Option<Source>>>,
 }
@@ -105,7 +113,7 @@ impl Native {
             if verified.len() != netlist.circuits.len() {
                 return Err("载入后的电路与工程不一致".into());
             }
-            let plan = projection::compile(&netlist.expand(&root)?)?;
+            let plan = projection::compile(netlist.expand(&root)?)?;
             Ok(Arc::new(Evaluation {
                 plan,
                 runtime: Runtime {
@@ -162,6 +170,9 @@ impl Evaluation {
         rows: impl Iterator<Item = &'a BTreeMap<String, u32>>,
     ) -> Result<Vec<BTreeMap<String, Signal>>> {
         let plan = &self.plan;
+        if plan.timing.stateful {
+            return Err("时序电路的逐行重置使用原版仿真".into());
+        }
         let mut evaluator = plan.compiled.evaluator();
         let mut inputs = BTreeMap::new();
         let mut result = Vec::new();

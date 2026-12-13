@@ -2,7 +2,10 @@
 //! after loading the document. The XML may omit defaults and the repaired
 //! wires need not match the document's segments one-to-one.
 use super::Result;
-use logisim_core::{Arithmetic, BitSearch, Component, Extension, Gate, Kind, Plexer, Point, Shift};
+use logisim_core::{
+    Arithmetic, BitSearch, Component, Extension, FlipFlop, Gate, Kind, Plexer, Point, Shift,
+    Trigger,
+};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -50,6 +53,13 @@ impl Part {
             Some(
                 "std.wiring.Tunnel" | "std.wiring.Probe" | "circuit.Splitter" | "std.base.Text",
             ) => return Ok(None),
+            Some("std.wiring.Clock") => Kind::Clock,
+            Some("std.memory.DFlipFlop") => Kind::FlipFlop(FlipFlop::D),
+            Some("std.memory.TFlipFlop") => Kind::FlipFlop(FlipFlop::T),
+            Some("std.memory.JKFlipFlop") => Kind::FlipFlop(FlipFlop::Jk),
+            Some("std.memory.SRFlipFlop") => Kind::FlipFlop(FlipFlop::Sr),
+            Some("std.memory.Counter") => Kind::Counter,
+            Some("std.memory.Register") => Kind::Register,
             Some("std.wiring.Constant") => Kind::Constant,
             Some("std.wiring.Power") => Kind::Power,
             Some("std.wiring.Ground") => Kind::Ground,
@@ -87,6 +97,49 @@ impl Part {
             Kind::Pin => {
                 c.label = self.attr("label").unwrap_or_default().into();
                 c.output = first.direction == "input";
+            }
+            Kind::Clock => {
+                let duration = |key| {
+                    self.attr(key)
+                        .and_then(|v| v.parse().ok())
+                        .filter(|v| (1..=1_000_000).contains(v))
+                        .ok_or("时钟周期无法确定")
+                };
+                c.sequential.high_ticks = duration("highDuration")?;
+                c.sequential.low_ticks = duration("lowDuration")?;
+            }
+            Kind::Register | Kind::FlipFlop(_) | Kind::Counter => {
+                if kind == Kind::Register {
+                    c.sequential.select_high = match self.attr("Select") {
+                        Some("high") => true,
+                        Some("low") => false,
+                        _ => return Err("无法确定寄存器片选极性".into()),
+                    };
+                } else if kind == Kind::Counter {
+                    if self.attr("behavior") != Some("new") || self.attr("ongoal") != Some("wrap") {
+                        return Err("此计数器模式需要原版仿真".into());
+                    }
+                    c.sequential.counter_max = self
+                        .attr("max")
+                        .and_then(|s| s.strip_prefix("0x"))
+                        .and_then(|s| u32::from_str_radix(s, 16).ok())
+                        .filter(|&max| max == u32::MAX >> (32 - c.bits))
+                        .ok_or("自定义计数上限需要原版仿真")?;
+                } else {
+                    if self.attr("enable") == Some("true") {
+                        return Err("带使能端的触发器需要原版仿真".into());
+                    }
+                    c.sequential.negate_controls = match self.attr("NegatePresetClear") {
+                        Some("true") => true,
+                        Some("false") => false,
+                        _ => return Err("无法确定异步控制极性".into()),
+                    };
+                }
+                c.sequential.trigger = match self.attr("trigger") {
+                    Some("rising") => Trigger::Rising,
+                    Some("falling") => Trigger::Falling,
+                    _ => return Err("电平触发需要原版仿真".into()),
+                };
             }
             Kind::Constant => {
                 let raw = self.attr("value").ok_or("缺少常量值")?;
@@ -198,6 +251,24 @@ impl Part {
     /// Direction, width and the compiled sources are checked again later.
     pub fn order(&self, c: &Component, ends: &mut [End]) -> Result<()> {
         match c.kind {
+            Kind::FlipFlop(ff) => {
+                // Data(s), Q, /Q, CLR, PRE, CLK -> Q, /Q, CLK, data(s), PRE, CLR
+                let data = 1 + usize::from(ff.paired());
+                if ends.len() != data + 5 {
+                    return Err("触发器端口数量不同".into());
+                }
+                ends[..data + 2].rotate_left(data);
+                ends[2..].rotate_right(1);
+                ends[data + 3..].swap(0, 1);
+            }
+            Kind::Counter if ends.len() == 9 => {
+                // Move CLR after PRE, leaving EN last.
+                ends[3..8].rotate_left(1);
+            }
+            Kind::Register if ends.len() == 7 => {
+                // Q, D, CLK, CLR, EN, CS, PRE -> Q, D, CLK, EN, CS, PRE, CLR
+                ends[3..].rotate_left(1);
+            }
             Kind::Arithmetic(Arithmetic::Comparator) if ends.len() == 5 => {
                 // A, B, greater, equal, less -> equal, A, B, greater, less
                 ends[..4].rotate_right(1);
