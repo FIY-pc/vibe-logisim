@@ -1,7 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { command } from "../shared/transport";
 import { catalogGroup } from "./palette";
-import type { CatalogGroup, Circuit, Document, XmlNode } from "../shared/types";
+import type {
+  CatalogGroup,
+  CatalogTool,
+  Circuit,
+  Document,
+  XmlNode,
+} from "../shared/types";
 import { Plus } from "lucide-react";
 import { Button } from "../design/ui";
 import type { BuiltinLibrary } from "../generated/BuiltinLibrary";
@@ -66,12 +72,18 @@ function useTtlCatalog(
   };
 }
 
-/** The component palette in the rail; choosing a component starts placing it. */
-export function PaletteRegion() {
+/** A context insertion has its own filter. Browsing here must not disturb
+ * the rail's search, keyboard focus, or expanded categories. */
+export function PaletteRegion({
+  insert,
+}: { insert?: (part: CatalogTool) => void } = {}) {
   const { stores, actions } = useWorkbench();
   const view = useView();
   const catalog = useEditor((state) => state.catalog);
-  const search = useEditor((state) => state.search);
+  const railSearch = useEditor((state) => state.search);
+  const [filter, setFilter] = useState("");
+  const field = useRef<HTMLInputElement>(null);
+  const search = insert ? filter : railSearch;
   const place = useEditor((state) => state.place);
   const shortcuts = useSettings((state) => state.labels);
   const { setSearch, searchInput } = stores.editor.getState();
@@ -107,7 +119,7 @@ export function PaletteRegion() {
     if (!doc) return;
     stores.notices.getState().setDecision({
       title: `添加${libraryLabels[library]}元件库`,
-      message: `这会在「${doc.name}」中声明内置库 #${library}。原有元件和接线保留。项目文件夹内的文件会自动保存，可撤销。`,
+      message: `这会在「${doc.name}」中声明内置库 #${library}。原有元件和接线保留。可撤销。`,
       actions: [
         {
           label: "添加到当前文件",
@@ -127,23 +139,30 @@ export function PaletteRegion() {
       scope={JSON.stringify([doc?.id, doc?.revision, circuit?.name])}
       catalog={groups}
       ttl={ttl}
-      additions={missing.map((library) => (
-        <Button
-          key={library}
-          variant="ghost"
-          onClick={() => addLibrary(library)}
-        >
-          <Plus size={15} aria-hidden />
-          添加 {libraryLabels[library]} 元件库…
-        </Button>
-      ))}
+      additions={
+        insert
+          ? null
+          : missing.map((library) => (
+              <Button
+                key={library}
+                variant="ghost"
+                onClick={() => addLibrary(library)}
+              >
+                <Plus size={15} aria-hidden />
+                添加 {libraryLabels[library]} 元件库…
+              </Button>
+            ))
+      }
       search={search}
-      onBeginSearch={() => stores.editor.getState().setPlace(null)}
-      onSearch={setSearch}
-      inputRef={searchInput}
-      shortcut={shortcuts.palette}
+      onBeginSearch={
+        insert ? undefined : () => stores.editor.getState().setPlace(null)
+      }
+      onSearch={insert ? setFilter : setSearch}
+      inputRef={insert ? field : searchInput}
+      shortcut={insert ? "" : shortcuts.palette}
       place={place}
-      onSelect={(t) => actions.editor.startPlacing(view, t)}
+      dragTarget={insert ? undefined : stores.editor.getState().partDrag}
+      onSelect={insert ?? ((t) => actions.editor.startPlacing(view, t))}
     />
   );
 }

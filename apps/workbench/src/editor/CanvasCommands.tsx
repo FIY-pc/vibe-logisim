@@ -4,7 +4,7 @@ import { MenuItem, MenuSeparator } from "../shared/Menu";
 import { selectedOutputs } from "./logicEntry";
 import { libraryDescriptor } from "./componentLabels";
 
-export function CanvasCommands() {
+export function CanvasCommands({ insert }: { insert: () => void }) {
   const { stores, actions } = useWorkbench();
   const view = useView();
   const { doc, circuit } = view;
@@ -15,12 +15,7 @@ export function CanvasCommands() {
   if (!ids.length)
     return (
       <>
-        <MenuItem
-          shortcut={shortcuts.palette}
-          onSelect={() => actions.editor.browseParts()}
-        >
-          添加元件…
-        </MenuItem>
+        <MenuItem onSelect={insert}>在此添加元件…</MenuItem>
         <MenuItem
           shortcut={shortcuts.find}
           onSelect={() => stores.editor.getState().setFind("component")}

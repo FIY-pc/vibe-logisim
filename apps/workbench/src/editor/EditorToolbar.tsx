@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import type { CatalogTool, Tool } from "../shared/types";
 import { bindingLabel } from "../shared/shortcuts";
+import { usePartButton, type PartDrag } from "./usePartDrop";
 import { PinIcon } from "./ComponentPalette";
 import { paletteKey } from "./palette";
 import { tip } from "../shared/Tooltips";
@@ -32,6 +33,7 @@ interface Props {
   zoom: number;
   showGrid: boolean;
   parts: CatalogTool[];
+  dragTarget?: PartDrag;
   onPart: (part: CatalogTool) => void;
   onBrowse: () => void;
   onTool: (tool: Tool) => void;
@@ -79,6 +81,7 @@ export function EditorToolbar({
   zoom,
   showGrid,
   parts,
+  dragTarget,
   onPart,
   onBrowse,
   onTool,
@@ -90,6 +93,7 @@ export function EditorToolbar({
   onZoom,
   onToggleGrid,
 }: Props) {
+  const partButton = usePartButton(dragTarget);
   return (
     <div className="editor-toolbar canvas-tools" aria-label="画布工具">
       <div className="canvas-tool-modes" role="group" aria-label="画布操作方式">
@@ -141,15 +145,15 @@ export function EditorToolbar({
             aria-pressed={paletteKey(place) === paletteKey(part)}
             {...tip(part.disabled || `放置${part.label}`)}
             disabled={!!part.disabled}
-            onClick={(event) => {
+            {...partButton(part, (button) => {
               onPart({ ...part, quick: true });
-              focusCanvas(event.currentTarget);
-            }}
+              focusCanvas(button);
+            })}
           >
             {part.pinRole ? (
               <PinIcon output={part.pinRole === "output"} />
             ) : part.icon ? (
-              <img src={part.icon} alt="" />
+              <img src={part.icon} draggable={false} alt="" />
             ) : (
               part.label
             )}

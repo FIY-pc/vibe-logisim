@@ -51,12 +51,16 @@ import {
 import { useMovePreview } from "./useMovePreview";
 import { useConnections, type ConnectionSeeds } from "./useConnections";
 import type { PlacementState, PlacementTemplate } from "./usePlacement";
+import { PartPicker } from "./PartPicker";
+import { type PartDrag, usePartDrop } from "./usePartDrop";
 import { usePlacementQueue, type PlaceDrawing } from "./usePlacementQueue";
 import { eventBinding } from "../shared/shortcuts";
 import { type PastePreview, useCanvasClipboard } from "./useCanvasClipboard";
 
 interface Props {
-  commands?: ReactNode;
+  commands?: (insert: () => void) => ReactNode;
+  partDrag?: PartDrag;
+  onStartPart?: (tool: CatalogTool) => void;
   accelerateCanvas?: boolean;
   doc: Document;
   circuit: Circuit;
@@ -129,6 +133,8 @@ const route = (a: Point, b: Point): Point[] =>
 
 export function Canvas({
   commands,
+  partDrag,
+  onStartPart,
   accelerateCanvas = true,
   doc,
   circuit,
@@ -205,7 +211,7 @@ export function Canvas({
       ghostKey,
       ...(preview?.components.map(componentKey) ?? []),
       ...previews.map((p) =>
-        p.template.preview ? null : templateKey(p.template),
+        p.template?.preview ? null : templateKey(p.template),
       ),
     ])
       if (key) keys.set(symbolId(key), key);
@@ -798,6 +804,26 @@ export function Canvas({
       y: quantize((event.clientY - b.top) / view.scale + view.y),
     };
   };
+  const parts = usePartDrop({
+    source: partDrag,
+    canvas: container,
+    revision: doc.revision,
+    ownRevision,
+    placement,
+    start: onStartPart,
+    cancel: onCancelPlace,
+    cursor: setCursor,
+    point,
+    enqueue,
+  });
+  // Freeze the snapped point at menu invocation. Choosing an entry, flipping
+  // the popup at a window edge or showing an inspector must not move it.
+  const anchor = useRef<{
+    client: Point;
+    location: Point;
+    revision: string;
+  } | null>(null);
+  const [picker, setPicker] = useState<typeof anchor.current>(null);
   // Preserve multi-object moves even when grabbed on a terminal. A group
   // of segments in one straight line still behaves as one wire.
   const atWireStart = (
@@ -832,6 +858,10 @@ export function Canvas({
     wire.length && cursor
       ? [...wire, ...route(wire[wire.length - 1], cursor).slice(1)]
       : wire;
+  // At a distance show every other snap point (or every fourth, etc.)
+  // instead of turning sub-pixel dots into a solid fill.
+  const gridStep =
+    10 * 2 ** Math.max(0, Math.ceil(Math.log2(0.7 / view.scale)));
   const viewBox = `${view.x} ${view.y} ${size.width / view.scale} ${size.height / view.scale}`;
   const right = view.x + size.width / view.scale,
     bottom = view.y + size.height / view.scale;
@@ -878,6 +908,11 @@ export function Canvas({
           if (place) onCancelPlace();
           return;
         }
+        anchor.current = {
+          client: { x: e.clientX, y: e.clientY },
+          location: point(e),
+          revision: doc.revision,
+        };
         e.currentTarget.focus({ preventScroll: true });
         if (e.button === 2) {
           const id = hit(point(e));
@@ -1050,6 +1085,7 @@ export function Canvas({
         });
       }}
       onPointerMove={(e) => {
+        if (parts.move(e)) return;
         if (preview) clipboard.setLock(e.shiftKey);
         const p = point(e);
         setCursor(p);
@@ -1080,6 +1116,7 @@ export function Canvas({
         if (!drag && (place || preview)) setCursor(null);
       }}
       onPointerUp={(e) => {
+        if (parts.release(e)) return;
         const gesture = wireGesture.current;
         if (gesture && gesture.pointerId !== e.pointerId) return;
         wireGesture.current = null;
@@ -1142,8 +1179,12 @@ export function Canvas({
         if (e.currentTarget.hasPointerCapture(e.pointerId))
           e.currentTarget.releasePointerCapture(e.pointerId);
       }}
-      onLostPointerCapture={releaseHeld}
-      onPointerCancel={() => {
+      onLostPointerCapture={(e) => {
+        parts.lost(e);
+        releaseHeld();
+      }}
+      onPointerCancel={(e) => {
+        parts.lost(e);
         wireGesture.current = null;
         setWire([]);
         releaseHeld();
@@ -1172,11 +1213,18 @@ export function Canvas({
         <defs>
           <pattern
             id="grid"
-            width="10"
-            height="10"
+            width={gridStep}
+            height={gridStep}
             patternUnits="userSpaceOnUse"
+            patternTransform={`translate(${-gridStep / 2} ${-gridStep / 2})`}
           >
-            <circle cx="0" cy="0" r={0.55 / view.scale} fill="var(--grid)" />
+            {/* Center the full dot in its tile. WebKit clips the corners. */}
+            <circle
+              cx={gridStep / 2}
+              cy={gridStep / 2}
+              r={1 / view.scale}
+              fill="var(--grid)"
+            />
           </pattern>
         </defs>
         <rect
@@ -1411,7 +1459,22 @@ export function Canvas({
     </div>
   );
   return commands ? (
-    <ContextMenu content={commands}>{surface}</ContextMenu>
+    <>
+      <ContextMenu content={commands(() => setPicker(anchor.current))}>
+        {surface}
+      </ContextMenu>
+      {picker && picker.revision === doc.revision && (
+        <PartPicker
+          anchor={picker.client}
+          close={() => setPicker(null)}
+          restoreFocus={() => container.current?.focus({ preventScroll: true })}
+          onSelect={(part) => {
+            setPicker(null);
+            parts.insert(part, picker.location);
+          }}
+        />
+      )}
+    </>
   ) : (
     surface
   );

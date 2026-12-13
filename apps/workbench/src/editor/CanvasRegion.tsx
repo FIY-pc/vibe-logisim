@@ -53,7 +53,9 @@ export function CanvasRegion({ placement }: { placement: PlacementState }) {
   return (
     <Canvas
       key={`${doc.id}:${circuit.name}`}
-      commands={<CanvasCommands />}
+      commands={(insert) => <CanvasCommands insert={insert} />}
+      partDrag={stores.editor.getState().partDrag}
+      onStartPart={(part) => editing.startPlacing(view, part)}
       accelerateCanvas={accelerateCanvas}
       doc={doc}
       circuit={circuit}
@@ -87,14 +89,14 @@ export function CanvasRegion({ placement }: { placement: PlacementState }) {
       showGrid={showGrid}
       placement={placement}
       onCancelPlace={() => setPlace(null)}
-      onPlace={(revision, change, beforeApply) =>
+      onPlace={(revision, change, beforeApply, single) =>
         editing.placeDrawing(
           doc,
           circuit.name,
           revision,
           change,
           beforeApply,
-          change.kind !== "wire" && !placement.repeat,
+          single,
         )
       }
       focusTarget={

@@ -1,5 +1,5 @@
 import { paletteKey } from "./palette";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { command } from "../shared/transport";
 import type { CatalogTool, Circuit, Document, XmlNode } from "../shared/types";
 import { libraryDescriptor } from "./componentLabels";
@@ -13,6 +13,7 @@ export type PlacementTemplate = XmlNode & {
 export interface PlacementState {
   tool: CatalogTool | null;
   template: PlacementTemplate | null;
+  readTemplate?: (revision: string) => Promise<PlacementTemplate>;
   attributes: Record<string, string>;
   loading: boolean;
   error: string;
@@ -75,8 +76,53 @@ export function usePlacement(
     result.attributes === attributeKey
       ? result.template
       : null;
+  // A fast drop can outlive this tool's preview. The placement queue can
+  // finish the same read, or read against its own next revision after an edit.
+  const lookup = useMemo(() => {
+    if (!doc || !circuit || !tool) return;
+    let base: string;
+    let reading: Promise<{
+      template: PlacementTemplate;
+      declaredScope?: string;
+    }>;
+    return (revision: string) => {
+      if (revision === base) return reading;
+      base = revision;
+      const target = {
+        id: doc.id,
+        revision,
+        circuit: circuit.name,
+        name: tool.name,
+        attributes,
+      };
+      reading =
+        tool.builtin &&
+        libraryDescriptor(doc, tool.library) !== "#" + tool.builtin
+          ? command<{
+              template: XmlNode;
+              picture: SymbolPicture;
+              paletteIdentity: string;
+            }>({
+              op: "builtinTemplate",
+              ...target,
+              library: tool.builtin,
+            }).then(({ template, picture, paletteIdentity }) => ({
+              template: {
+                ...template,
+                preview: { library: "TTL" as const, picture },
+              },
+              declaredScope: scopeOf(paletteIdentity),
+            }))
+          : command<XmlNode>({
+              op: "template",
+              ...target,
+              library: tool.library || undefined,
+            }).then((template) => ({ template }));
+      return reading;
+    };
+  }, [scope, definition, attributeKey, retryVersion]);
   useEffect(() => {
-    if (!doc || !circuit || !tool || template) return;
+    if (!doc || !lookup || template) return;
     let live = true;
     setStatus({
       scope,
@@ -85,37 +131,7 @@ export function usePlacement(
       loading: true,
       error: "",
     });
-    const target = {
-      id: doc.id,
-      revision: doc.revision,
-      circuit: circuit.name,
-      name: tool.name,
-      attributes,
-    };
-    const load =
-      tool.builtin &&
-      libraryDescriptor(doc, tool.library) !== "#" + tool.builtin
-        ? command<{
-            template: XmlNode;
-            picture: SymbolPicture;
-            paletteIdentity: string;
-          }>({
-            op: "builtinTemplate",
-            ...target,
-            library: tool.builtin,
-          }).then(({ template, picture, paletteIdentity }) => ({
-            template: {
-              ...template,
-              preview: { library: "TTL" as const, picture },
-            },
-            declaredScope: scopeOf(paletteIdentity),
-          }))
-        : command<XmlNode>({
-            op: "template",
-            ...target,
-            library: tool.library || undefined,
-          }).then((template) => ({ template }));
-    void load
+    void lookup(doc.revision)
       .then((answer) => {
         if (live) {
           setResult({ scope, definition, attributes: attributeKey, ...answer });
@@ -142,7 +158,7 @@ export function usePlacement(
       live = false;
     };
     // A placement default depends on the tools and circuit, not on the edits.
-  }, [scope, definition, attributeKey, retryVersion, template]);
+  }, [lookup, template, doc?.revision]);
   const change = (values: Record<string, string>) =>
     setPreferences((previous) => ({ ...previous, [preference]: values }));
   const rotate = () => {
@@ -163,6 +179,8 @@ export function usePlacement(
   return {
     tool,
     template: tool ? template : null,
+    readTemplate:
+      lookup && (async (revision) => (await lookup(revision)).template),
     attributes,
     loading: Boolean(
       tool &&

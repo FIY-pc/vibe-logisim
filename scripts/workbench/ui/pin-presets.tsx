@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { act, useRef, useState } from "react";
+import { verifyPartDrop } from "./part-drop";
 import { createRoot } from "./themed-root";
 import { differentPinout } from "../../../apps/workbench/src/editor/PartWarning";
 import { ComponentPalette } from "../../../apps/workbench/src/editor/ComponentPalette";
@@ -248,4 +249,5 @@ export async function verifyPinPresets(doc: Document) {
     await act(async () => root.unmount());
     element.remove();
   }
+  await verifyPartDrop(doc, wiring);
 }

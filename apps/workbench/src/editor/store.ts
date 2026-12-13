@@ -8,6 +8,7 @@ import type {
   Tool,
 } from "../shared/types";
 import { standalone, type CircuitPath } from "./circuitPath";
+import type { PartDrag } from "./usePartDrop";
 import type { PlacementState } from "./usePlacement";
 import { createCounter, type Counter } from "../shared/counter";
 import { field, type Update } from "../shared/setter";
@@ -97,6 +98,8 @@ export interface EditorState extends CircuitPath {
   circuitSearchInput: RefObject<HTMLInputElement | null>;
   /** The placement as last rendered, for the rotate shortcut. Not reactive. */
   placement: { current: PlacementState | null };
+  /** The mounted canvas accepts a pointer from a palette or toolbar button. */
+  partDrag: PartDrag;
   /** Shows a circuit itself, outside any instance. */
   setCircuitName(name: Update<string>): void;
   /** Opens a resolved path. The user can navigate before starting a run. */
@@ -155,6 +158,7 @@ export function createEditorStore() {
     searchInput: createRef<HTMLInputElement>(),
     circuitSearchInput: createRef<HTMLInputElement>(),
     placement: { current: null },
+    partDrag: { current: null },
     setCircuitName: (name) =>
       set((state) => ({
         ...standalone(

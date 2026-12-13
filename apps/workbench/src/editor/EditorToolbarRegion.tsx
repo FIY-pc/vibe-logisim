@@ -36,6 +36,7 @@ export function EditorToolbarRegion() {
   return (
     <EditorToolbar
       parts={quickParts(doc, catalog)}
+      dragTarget={stores.editor.getState().partDrag}
       onPart={(part) => editing.startPlacing(view, part)}
       onBrowse={editing.browseParts}
       tool={tool}

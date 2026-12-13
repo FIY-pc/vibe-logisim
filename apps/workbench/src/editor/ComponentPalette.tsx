@@ -9,6 +9,7 @@ import {
 import { Search, X } from "lucide-react";
 import type { CatalogGroup, CatalogTool } from "../shared/types";
 import { fullText, tip } from "../shared/Tooltips";
+import { usePartButton, type PartDrag } from "./usePartDrop";
 import { paletteKey } from "./palette";
 
 // The native palette supplies just the input icon. Show the terminal on
@@ -43,6 +44,7 @@ export function ComponentPalette({
   inputRef,
   shortcut,
   place,
+  dragTarget,
   onSelect,
 }: {
   catalog: CatalogGroup[];
@@ -60,10 +62,12 @@ export function ComponentPalette({
   inputRef: RefObject<HTMLInputElement | null>;
   shortcut: string;
   place: CatalogTool | null;
+  dragTarget?: PartDrag;
   onSelect: (t: CatalogTool) => void;
 }) {
   // The catalog briefly disappears when the document learns a new library
   // or the list of legal subcircuits changes. Keep the browsed group open.
+  const partButton = usePartButton(dragTarget);
   const [expanded, setExpanded] = useState(() => new Set<string>());
   const groupKey = (g: CatalogGroup) =>
     JSON.stringify([g.builtin, g.builtin ? g.label : g.id]);
@@ -179,9 +183,9 @@ export function ComponentPalette({
           >
             <X size={14} />
           </button>
-        ) : (
+        ) : shortcut ? (
           <kbd>{shortcut}</kbd>
-        )}
+        ) : null}
       </div>
       <div
         className="palette"
@@ -250,12 +254,12 @@ export function ComponentPalette({
                 aria-label={t.label}
                 aria-pressed={active === paletteKey(t)}
                 className={active === paletteKey(t) ? "selected" : ""}
-                onClick={() => choose(t)}
+                {...partButton(t, () => choose(t))}
               >
                 {t.pinRole ? (
                   <PinIcon output={t.pinRole === "output"} />
                 ) : (
-                  t.icon && <img src={t.icon} alt="" />
+                  t.icon && <img src={t.icon} draggable={false} alt="" />
                 )}
                 <span>{t.label}</span>
               </button>
