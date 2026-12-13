@@ -12,6 +12,7 @@ use tokio::{
     io::{AsyncBufReadExt, BufReader},
     sync::oneshot,
     task::JoinHandle,
+    time::Instant,
 };
 
 type Started = (Worker, Option<String>);
@@ -58,6 +59,7 @@ impl Worker {
 }
 
 pub(super) struct Opening {
+    start: Instant,
     runtime: PathBuf,
     hash: String,
     claim: Option<oneshot::Sender<()>>,
@@ -77,8 +79,12 @@ impl Opening {
         let launcher = launcher.clone();
         let path = runtime.clone();
         let expected = hash.clone();
+        let start = Instant::now() + Duration::from_millis(100);
         let ready = tokio::spawn(async move {
             tokio::time::timeout(Duration::from_secs(30), async {
+                // No work for an immediately dismissed picker. An early
+                // claim drops this task and uses the selected runtime.
+                tokio::time::sleep_until(start).await;
                 if digest(&std::fs::read(&path).ok()?) != expected {
                     return None;
                 }
@@ -107,6 +113,7 @@ impl Opening {
             .flatten()
         });
         Some(Self {
+            start,
             runtime,
             hash,
             claim: Some(claim),
@@ -114,7 +121,10 @@ impl Opening {
         })
     }
     pub(super) async fn claim(mut self, runtime: &Path) -> Option<Started> {
-        if runtime != self.runtime || digest(&std::fs::read(runtime).ok()?) != self.hash {
+        if Instant::now() < self.start
+            || runtime != self.runtime
+            || digest(&std::fs::read(runtime).ok()?) != self.hash
+        {
             return None;
         }
         self.claim.take()?.send(()).ok()?;
@@ -161,6 +171,7 @@ mod tests {
             let (claim, claimed) = oneshot::channel();
             let (alive, dropped) = oneshot::channel::<()>();
             let opening = Opening {
+                start: Instant::now(),
                 runtime: jar.clone(),
                 hash,
                 claim: Some(claim),
@@ -176,6 +187,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn immediate_choice_never_waits_for_a_provisional_worker() {
+        let root = tempfile::tempdir().unwrap();
+        let runtime = root.path().join("current.jar");
+        std::fs::write(&runtime, b"jar").unwrap();
+        let (claim, claimed) = oneshot::channel();
+        let opening = Opening {
+            start: Instant::now() + Duration::from_secs(1),
+            runtime: runtime.clone(),
+            hash: digest(b"jar"),
+            claim: Some(claim),
+            ready: tokio::spawn(std::future::pending()),
+        };
+        assert!(opening.claim(&runtime).await.is_none());
+        assert!(claimed.await.is_err());
+    }
+
+    #[tokio::test]
     async fn stalled_opening_does_not_hold_up_the_editor() {
         let root = tempfile::tempdir().unwrap();
         let runtime = root.path().join("current.jar");
@@ -183,6 +211,7 @@ mod tests {
         let (claim, claimed) = oneshot::channel();
         let (alive, dropped) = oneshot::channel::<()>();
         let opening = Opening {
+            start: Instant::now(),
             runtime: runtime.clone(),
             hash: digest(b"jar"),
             claim: Some(claim),
