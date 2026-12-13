@@ -67,7 +67,18 @@ export function PropertyField({
     "aria-label": label,
     "aria-invalid": Boolean(problem),
     "aria-describedby": problem ? errorId : undefined,
-    disabled: Boolean(readOnly || disabled || pending),
+    // A disabled text field loses focus and its next Undo goes to the
+    // circuit, even when native validation subsequently rejects the edit.
+    disabled: readOnly,
+    readOnly: Boolean(disabled || pending),
+    onChange: (
+      event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>,
+    ) => {
+      const next = event.target.value;
+      setValue(next);
+      setError("");
+      if (externalError && next === committed) onCancel?.();
+    },
     value,
     "data-tip": readOnly
       ? "此属性暂不支持在这里编辑"
@@ -86,6 +97,7 @@ export function PropertyField({
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
+        if (disabled || pendingRef.current) return;
         setValue(committed);
         setError("");
         onCancel?.();
@@ -111,7 +123,7 @@ export function PropertyField({
           <Select
             label={label}
             title={common["data-tip"]}
-            disabled={common.disabled}
+            disabled={common.disabled || common.readOnly}
             value={value}
             options={options.map((option) => ({
               value: option.attributes.value,
@@ -131,7 +143,6 @@ export function PropertyField({
             rows={5}
             placeholder={placeholder}
             spellCheck={false}
-            onChange={(e) => setValue(e.target.value)}
           />
         ) : (
           <TextField.Root
@@ -139,7 +150,6 @@ export function PropertyField({
             placeholder={placeholder}
             autoComplete="off"
             spellCheck={false}
-            onChange={(e) => setValue(e.target.value)}
           />
         )}
       </label>

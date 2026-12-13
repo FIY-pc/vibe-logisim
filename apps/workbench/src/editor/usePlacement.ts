@@ -44,12 +44,20 @@ export function usePlacement(
   const [preferences, setPreferences] = useState<
     Record<string, Record<string, string>>
   >({});
+  // Keep a rejected edit available for correction in this inspector only.
+  // Returning to the tool must still load its last working defaults.
+  const [draft, setDraft] = useState<{
+    scope: string;
+    definition?: Circuit;
+    values: Record<string, string>;
+  }>();
+  const editing = draft?.scope === scope && draft.definition === definition;
   const attributes: Record<string, string> = {
     ...(tool?.pinRole && {
       facing: tool.pinRole === "output" ? "west" : "east",
       output: String(tool.pinRole === "output"),
     }),
-    ...preferences[preference],
+    ...(editing ? draft.values : preferences[preference]),
   };
   const attributeKey = JSON.stringify(attributes);
   const [result, setResult] = useState<{
@@ -76,6 +84,16 @@ export function usePlacement(
     result.attributes === attributeKey
       ? result.template
       : null;
+  useEffect(() => {
+    if (!draft) return;
+    if (editing && !template) return;
+    if (editing)
+      setPreferences((previous) => ({
+        ...previous,
+        [preference]: draft.values,
+      }));
+    setDraft(undefined);
+  }, [draft, editing, template, preference]);
   // A fast drop can outlive this tool's preview. The placement queue can
   // finish the same read, or read against its own next revision after an edit.
   const lookup = useMemo(() => {
@@ -160,7 +178,7 @@ export function usePlacement(
     // A placement default depends on the tools and circuit, not on the edits.
   }, [lookup, template, doc?.revision]);
   const change = (values: Record<string, string>) =>
-    setPreferences((previous) => ({ ...previous, [preference]: values }));
+    setDraft({ scope, definition, values });
   const rotate = () => {
     const facing = template?.attributes.facingAttribute;
     if (!facing) return;
