@@ -9,10 +9,12 @@ import { observeAssignment, type AssignmentReceipt } from "./assignment";
 import { traced } from "./simulation";
 import { command } from "../shared/transport";
 import type { Component, Document, Point } from "../shared/types";
+import { libraryDescriptor } from "../editor/componentLabels";
 import { sourceStatusOf } from "../workspace/documents";
 import {
   live,
   ofView,
+  samePath,
   type LivePaint,
   type MemoryTarget,
   type PendingInput,
@@ -52,9 +54,6 @@ export interface MemoryWriteRequest extends MemoryRequest {
   expected: string;
   value: string;
 }
-
-const sleep = (milliseconds: number) =>
-  new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
 
 /** Whether the poke tool operates a component: input pins, clocks and
  * buttons; the run says why when it cannot (driven by the parent). */
@@ -125,8 +124,14 @@ export function createSimulationActions(stores: Stores) {
   let queue: Promise<unknown> = Promise.resolve();
   /** Sends a request after the ones before it. A failure is shown and reads
    * as `null`. */
-  const request = <T>(body: Request, silent = false): Promise<T | null> => {
-    const next = queue.then(() => command<T>(body));
+  const request = <T>(
+    body: Request,
+    silent = false,
+    valid?: () => boolean,
+  ): Promise<T | null> => {
+    const next = queue.then(() =>
+      !valid || valid() ? command<T>(body) : null,
+    );
     queue = next.catch(() => undefined);
     return next.then(
       (result) => {
@@ -142,11 +147,12 @@ export function createSimulationActions(stores: Stores) {
     );
   };
   /** Sends a command to the run; its number, or `null` when it failed. */
-  const send = async (change: Command, silent = false) =>
+  const send = async (change: Command, silent = false, valid?: () => boolean) =>
     (
       await request<{ commandSequence: number }>(
         { op: "simulationCommand", command: change },
         silent,
+        valid,
       )
     )?.commandSequence ?? null;
 
@@ -392,44 +398,58 @@ export function createSimulationActions(stores: Stores) {
         count,
       });
     }
-    const sequence = await send({
+    return ramPage(view, {
       kind: "memory",
       componentId: component.id,
       offset,
       count,
     });
-    return sequence === null ? null : pageAfter(sequence, component.id, offset);
   };
 
-  /** Waits for the frame that took a memory command, then takes its page. */
-  const pageAfter = async (
-    sequence: number,
-    componentId: string,
-    offset: number,
+  /** The same component id may occur in another bank or file. Check at
+   * dispatch and when the page arrives, not only when the user clicks. */
+  const ramPage = async (
+    view: View,
+    change: Extract<Command, { kind: "memory" | "memory-write" }>,
   ): Promise<MemoryPage | null> => {
-    const run = state().run;
-    const deadline = performance.now() + PAGE_TIMEOUT;
-    while (run && state().run === run && performance.now() < deadline) {
-      const { frame, page } = state();
-      if (
-        frame &&
-        frame.commandSequence >= sequence &&
-        page?.componentId === componentId &&
-        page.offset === offset
-      )
-        return page;
-      await sleep(25);
-    }
-    return null;
+    const run = live(state(), view)?.run;
+    if (!run) return null;
+    const valid = () =>
+      live(state(), view)?.run === run && !!live(state(), currentView(stores));
+    const sequence = await send(change, false, valid);
+    if (sequence === null || !valid()) return null;
+    return new Promise((resolve) => {
+      const finish = (page: MemoryPage | null) => {
+        clearTimeout(timer);
+        unsubscribe();
+        resolve(page);
+      };
+      const inspect = () => {
+        if (!valid()) return finish(null);
+        const { frame, page } = state();
+        if (!frame || frame.commandSequence < sequence) return;
+        finish(
+          page?.componentId === change.componentId &&
+            page.offset === change.offset &&
+            page.storage === "runtime"
+            ? page
+            : null,
+        );
+      };
+      const unsubscribe = simulation.subscribe(inspect);
+      const timer = setTimeout(() => finish(null), PAGE_TIMEOUT);
+      inspect();
+    });
   };
 
   /** Writes one word: a RAM's through the run, a ROM's as a document edit. */
   const writeMemory = async (
     view: View,
     { component, offset, count, address, expected, value }: MemoryWriteRequest,
-  ): Promise<MemoryPage | null> => {
+  ): Promise<boolean> => {
     const doc = view.doc;
-    if (!doc || !view.circuit) return null;
+    if (!doc || !view.circuit || currentView(stores).scope !== view.scope)
+      return false;
     if (component.name === "ROM") {
       const document = await shell.getState().busy(() =>
         command<Document>({
@@ -444,9 +464,11 @@ export function createSimulationActions(stores: Stores) {
         }),
       );
       documents.getState().mergeDocument(document, doc.revision);
-      return readMemory(view, { component, offset, count });
+      // The panel reads its current offset when it sees the new revision.
+      // A read with the pre-write revision would fail even on success.
+      return true;
     }
-    const sequence = await send({
+    return !!(await ramPage(view, {
       kind: "memory-write",
       componentId: component.id,
       offset,
@@ -454,8 +476,7 @@ export function createSimulationActions(stores: Stores) {
       address,
       expected: Number.parseInt(expected, 16),
       value: Number.parseInt(value, 16),
-    });
-    return sequence === null ? null : pageAfter(sequence, component.id, offset);
+    }));
   };
 
   /** Opens the memory panel of a component, or closes it when it is the same
@@ -463,11 +484,19 @@ export function createSimulationActions(stores: Stores) {
   const openMemory = (view: View, id: string) => {
     const { doc, circuit } = view;
     const component = circuit?.components.find((item) => item.id === id);
-    if (!doc || !circuit || !component) return;
+    if (
+      !doc ||
+      !circuit ||
+      !component ||
+      libraryDescriptor(doc, component.library) !== "#Memory" ||
+      !["RAM", "ROM"].includes(component.name)
+    )
+      return;
     const open = state().memory;
     const target: MemoryTarget = {
       documentId: doc.id,
       circuit: circuit.name,
+      instance: view.instance,
       name: component.name,
       id: component.id,
     };
@@ -475,6 +504,8 @@ export function createSimulationActions(stores: Stores) {
       open &&
       open.documentId === target.documentId &&
       open.circuit === target.circuit &&
+      samePath(open.instance, target.instance) &&
+      open.name === target.name &&
       open.id === target.id
     ) {
       patch({ memory: null });
@@ -666,12 +697,40 @@ export function createSimulationActions(stores: Stores) {
       },
       follow,
     );
+    // A hidden bank must never reopen in a different instance that shares
+    // its ids. A ROM write keeps its component and the page stays open.
+    const watchMemory = reaction(
+      [simulation, documents, editor],
+      () => {
+        const view = currentView(stores);
+        return [state().memory, view.scope, view.instance.join("/")] as const;
+      },
+      ([memory]) => {
+        if (!memory) return;
+        const { doc, circuit, instance } = currentView(stores);
+        if (
+          !doc ||
+          !circuit ||
+          memory.documentId !== doc.id ||
+          memory.circuit !== circuit.name ||
+          !samePath(memory.instance, instance) ||
+          !circuit.components.some(
+            (c) =>
+              c.id === memory.id &&
+              c.name === memory.name &&
+              libraryDescriptor(doc, c.library) === "#Memory",
+          )
+        )
+          closeMemory();
+      },
+    );
     const letGo = () => release();
     window.addEventListener("blur", letGo);
     document.addEventListener("pointerup", letGo);
     document.addEventListener("visibilitychange", letGo);
     return () => {
       following();
+      watchMemory();
       window.removeEventListener("blur", letGo);
       document.removeEventListener("pointerup", letGo);
       document.removeEventListener("visibilitychange", letGo);

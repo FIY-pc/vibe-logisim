@@ -15,6 +15,7 @@ import { field, type Update } from "../shared/setter";
 export interface MemoryTarget {
   documentId: string;
   circuit: string;
+  instance: string[];
   name: string;
   id: string;
 }
@@ -119,7 +120,7 @@ export function createSimulationStore() {
 }
 
 type Shown = Pick<View, "doc" | "circuit" | "instance">;
-const samePath = (a: string[], b: string[]) =>
+export const samePath = (a: string[], b: string[]) =>
   a.length === b.length && a.every((id, index) => id === b[index]);
 
 /** The run and frame the canvas shows: the run is of the shown document

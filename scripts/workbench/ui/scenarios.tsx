@@ -2,6 +2,7 @@ import { verifyWelcome } from "./welcome";
 import { verifyUpdates } from "./updates";
 import { verifyDocumentWorkspace } from "./document-workspace";
 import { verifyFilePreview } from "./file-preview";
+import { verifyMemory } from "./memory";
 import { verifyPinPresets } from "./pin-presets";
 import { verifySearchControls } from "./search-controls";
 import { verifyMenusUI } from "./menus";
@@ -959,6 +960,7 @@ console.log(
   "PASS: terminal drag wires, click selects, body and Shift drag move at release, cancel and revision guard prevent stray edits",
 );
 await verifyPinPresets(cd as any);
+await verifyMemory(cd as any);
 
 // Native template requests and placement commits must carry the same facing.
 let rotationReady = false;

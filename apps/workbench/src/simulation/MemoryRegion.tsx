@@ -1,7 +1,9 @@
 import { MemoryPanel } from "./MemoryPanel";
-import { live } from "./store";
+import { live, samePath } from "./store";
+import { libraryDescriptor } from "../editor/componentLabels";
+import { within } from "../workspace/paths";
 import {
-  useDocuments,
+  useFiles,
   useSimulation,
   useSimulationState,
   useView,
@@ -16,11 +18,19 @@ export function MemoryRegion() {
   const state = useSimulationState();
   const memory = useSimulation((store) => store.memory);
   const page = useSimulation((store) => store.page);
-  const mergeDocument = useDocuments((store) => store.mergeDocument);
+  const folder = useFiles((store) => store.folder);
   if (!doc || !circuit) return null;
   const component =
-    memory && memory.documentId === doc.id && memory.circuit === circuit.name
-      ? circuit.components.find((item) => item.id === memory.id)
+    memory &&
+    memory.documentId === doc.id &&
+    memory.circuit === circuit.name &&
+    samePath(memory.instance, view.instance)
+      ? circuit.components.find(
+          (item) =>
+            item.id === memory.id &&
+            item.name === memory.name &&
+            libraryDescriptor(doc, item.library) === "#Memory",
+        )
       : undefined;
   if (!component) return null;
   // A RAM belongs to the run: the panel reads it only while the canvas shows
@@ -29,13 +39,21 @@ export function MemoryRegion() {
   const simulating = actions.simulation;
   return (
     <MemoryPanel
-      key={`${doc.id}:${doc.revision}:${circuit.name}:${component.id}`}
+      key={JSON.stringify([
+        doc.id,
+        circuit.name,
+        view.instance,
+        component.id,
+        component.name,
+        component.attributes.addrWidth,
+        component.attributes.dataWidth,
+      ])}
       doc={doc}
       circuit={circuit.name}
       component={component}
       live={Boolean(shown)}
       page={page?.componentId === component.id ? page : null}
-      state={state.frame?.clock.running ? "运行中" : "已暂停"}
+      state={state.frame?.clock.running ? "时钟运行" : "时钟暂停"}
       ticks={state.frame?.clock.ticks}
       designSaved={!doc.dirty}
       start={() => simulating.run(view, "start")}
@@ -49,7 +67,8 @@ export function MemoryRegion() {
           count: 64,
         })
       }
-      onDocument={mergeDocument}
+      automatic={!!(folder && doc.path && within(folder.path, doc.path))}
+      runId={shown?.run.startedAt}
       onClose={() => stores.simulation.getState().setMemory(null)}
     />
   );
