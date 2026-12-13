@@ -1116,6 +1116,8 @@ impl Document {
         };
         temp.write_all(bytes)?;
         temp.as_file().sync_all()?;
+        #[cfg(windows)]
+        let staged = crate::FileStamp::of(temp.as_file()).ok();
         let (written, previous) = if let Some(expected) = overwrite {
             crate::file::replace(temp, &target, expected, in_place, identity)?
         } else {
@@ -1125,9 +1127,12 @@ impl Document {
                 .map_err(|e| Error::Io(e.to_string()))?;
             (new_file, None)
         };
-        self.last_write = crate::FileStamp::of(&written)
-            .ok()
-            .map(|written| Arc::new(crate::file::WriteReceipt { previous, written }));
+        #[cfg(windows)]
+        let published = staged.and_then(|stamp| stamp.published(written, &target));
+        #[cfg(unix)]
+        let published = crate::FileStamp::of(&written).ok();
+        self.last_write =
+            published.map(|written| Arc::new(crate::file::WriteReceipt { previous, written }));
         if let Some((source, undo, redo)) = rebased {
             self.source = source;
             self.undo = undo;

@@ -564,6 +564,7 @@ fn file_identity_detects_same_size_replacement_with_preserved_time() {
     let stamp = FileStamp::of(&original).unwrap();
     let modified = original.metadata().unwrap().modified().unwrap();
     assert_eq!(stamp, FileStamp::at(&path).unwrap());
+    drop(original);
     write(&copy, "A").unwrap();
     File::options()
         .write(true)
@@ -591,4 +592,68 @@ fn replacing_a_private_file_keeps_its_permissions() {
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
         0o600
     );
+}
+
+#[test]
+fn document_and_history_writers_exclude_other_processes_only_on_the_same_path() {
+    use std::{env, fs, path::PathBuf, process::Command};
+    use vibe_circuit_document::{Error, FileReplacement};
+
+    const CHILD: &str = "VIBE_TEST_REPLACEMENT_GUARD_DIRECTORY";
+    if let Some(dir) = env::var_os(CHILD) {
+        let dir = PathBuf::from(dir);
+        let shared = dir.join("shared.circ").canonicalize().unwrap();
+        assert!(matches!(
+            FileReplacement::lock(&shared),
+            Err(Error::ExternalChange)
+        ));
+        let independent = dir.join("independent.circ");
+        FileReplacement::lock(&independent)
+            .unwrap()
+            .verify(&independent)
+            .unwrap();
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let shared = dir.path().join("shared.circ");
+    fs::write(&shared, "original").unwrap();
+    fs::write(dir.path().join("independent.circ"), "other").unwrap();
+    let guard = FileReplacement::lock(&shared).unwrap();
+    let child = Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "document_and_history_writers_exclude_other_processes_only_on_the_same_path",
+        ])
+        .env(CHILD, dir.path())
+        .output()
+        .unwrap();
+    assert!(child.status.success(), "{child:?}");
+    assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
+    guard.verify(&shared).unwrap();
+    drop(guard);
+    FileReplacement::lock(&shared)
+        .unwrap()
+        .verify(&shared)
+        .unwrap();
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn saving_records_the_identity_visible_after_the_write_handle_closes() {
+    use vibe_circuit_document::FileStamp;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("draft.circ");
+    let mut doc = Document::new("draft".into());
+    let mut previous = None;
+    for n in 0..6 {
+        let revision = doc.revision();
+        doc.save(&revision, (n == 0).then_some(path.as_path()))
+            .unwrap();
+        assert_eq!(doc.replaced_file(), previous.as_ref());
+        let published = FileStamp::entry(&path).unwrap();
+        assert_eq!(doc.last_write(), Some(&published));
+        assert_eq!(published, FileStamp::at(&path).unwrap());
+        previous = Some(published);
+    }
 }

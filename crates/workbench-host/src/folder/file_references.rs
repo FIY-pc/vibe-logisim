@@ -173,6 +173,11 @@ impl References {
         limit: u64,
     ) -> Result<(Vec<u8>, Value)> {
         let path = folder.resolve(relative, true).map_err(|e| e.to_string())?;
+        // Opening a directory as a file can report permission denied
+        // on Windows. Check before opening, then check the handle too.
+        if !fs::metadata(&path)?.is_file() {
+            return Err("请选择普通文件".into());
+        }
         let file = fs::File::open(&path).map_err(|e| e.to_string())?;
         let metadata = file.metadata().map_err(|e| e.to_string())?;
         if !metadata.is_file() {

@@ -7,7 +7,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
-use vibe_circuit_document::{FileStamp, Folder, digest};
+use vibe_circuit_document::{FileReplacement, Folder, digest};
 
 const FILE_LIMIT: u64 = 32 * 1024 * 1024;
 const TREE_LIMIT: u64 = 256 * 1024 * 1024;
@@ -185,8 +185,7 @@ fn project_replacements_respect_a_document_writer() {
     let path = dir.path().join("shared.circ");
     fs::write(&path, b"old").unwrap();
     let expected = version(&path).unwrap();
-    let writer = fs::File::open(&path).unwrap();
-    writer.try_lock().unwrap();
+    let writer = FileReplacement::lock(&path).unwrap();
     assert!(replace_checked(&path, expected.as_ref(), Some(b"other")).is_err());
     assert!(replace_checked(&path, expected.as_ref(), None).is_err());
     drop(writer);
@@ -216,13 +215,12 @@ pub(crate) fn replace_checked(
         // opened file still occupies this path *after* locking. Once
         // moved, the exclusive publish below guards the vacant path.
         let lock = if expected.is_some_and(|v| !v.directory) {
-            let file = fs::File::open(path)?;
-            file.try_lock()
+            let writer =
+                FileReplacement::lock(path).map_err(|_| "文件正在被其他程序修改，请重试")?;
+            writer
+                .verify(path)
                 .map_err(|_| "文件正在被其他程序修改，请重试")?;
-            if FileStamp::of(&file)? != FileStamp::entry(path)? {
-                return Err("文件正在被其他程序修改，请重试".into());
-            }
-            Some(file)
+            Some(writer)
         } else {
             None
         };

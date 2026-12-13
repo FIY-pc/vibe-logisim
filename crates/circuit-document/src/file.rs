@@ -42,18 +42,31 @@ impl FileStamp {
         #[cfg(unix)]
         return Ok(Self::from_metadata(fs::symlink_metadata(path)?));
         #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows_sys::Win32::Storage::FileSystem::{
-                FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
-            };
-            Self::of(
-                &File::options()
-                    .access_mode(FILE_READ_ATTRIBUTES)
-                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-                    .open(path)?,
-            )
-        }
+        Self::of(&Self::entry_handle(path)?)
+    }
+
+    #[cfg(windows)]
+    fn entry_handle(path: &Path) -> io::Result<File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        };
+        File::options()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+    }
+
+    /// Capture the file ID before renaming. A handle opened on the
+    /// temporary path can lose its volume number after a move. Pin the
+    /// new entry while the writer still holds the old ID, then get the
+    /// final timestamps after the writing handle has closed.
+    #[cfg(windows)]
+    pub(super) fn published(self, written: File, target: &Path) -> Option<Self> {
+        let entry = Self::entry_handle(target).ok()?;
+        drop(written);
+        let published = Self::of(&entry).ok()?;
+        (self.key == published.key).then_some(published)
     }
 
     #[cfg(unix)]
@@ -125,10 +138,96 @@ fn source_error(error: io::Error) -> Error {
     }
 }
 
-/// The complete new contents are already flushed. Serialize competing
-/// windows on the old file itself without adding a lock file to the user's
-/// project. Check the path *after* locking too: a waiting writer may have
-/// opened the old inode just before another window replaced it.
+/// Serialize replacements of an existing file by cooperating windows.
+/// Keep the guard until the target has moved. Third-party editors can
+/// ignore the lock, so also check the expected contents and the path.
+pub struct FileReplacement {
+    #[cfg(unix)]
+    _original: File,
+    #[cfg(windows)]
+    _lease: std::os::windows::io::OwnedHandle,
+    stamp: FileStamp,
+    permissions: fs::Permissions,
+}
+
+impl FileReplacement {
+    pub fn lock(target: &Path) -> Result<Self> {
+        Self::acquire(target, None)
+    }
+
+    fn acquire(target: &Path, contents: Option<&mut Vec<u8>>) -> Result<Self> {
+        // Windows can deny replacement while the old file is open. Take
+        // a session-local name *before* opening it and close the old
+        // handle before publishing, keeping the name until we are done.
+        #[cfg(windows)]
+        let lease = windows_lease(target)?;
+        let mut original = File::open(target).map_err(source_error)?;
+        #[cfg(unix)]
+        match original.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => return Err(Error::ExternalChange),
+            Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
+        let stamp = FileStamp::of(&original)?;
+        let permissions = original.metadata()?.permissions();
+        if let Some(bytes) = contents {
+            original.read_to_end(bytes)?;
+        }
+        Ok(Self {
+            #[cfg(unix)]
+            _original: original,
+            #[cfg(windows)]
+            _lease: lease,
+            stamp,
+            permissions,
+        })
+    }
+
+    /// Recheck after locking. A writer may have opened the previous file
+    /// just before another window replaced it.
+    pub fn verify(&self, target: &Path) -> Result<()> {
+        if FileStamp::entry(target).map_err(source_error)? != self.stamp {
+            return Err(Error::ExternalChange);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn windows_lease(target: &Path) -> Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::{ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, SetLastError},
+        System::Threading::CreateMutexW,
+    };
+    let path = target
+        .parent()
+        .ok_or(Error::ExternalChange)?
+        .canonicalize()?
+        .join(target.file_name().ok_or(Error::ExternalChange)?);
+    let key = digest(path.to_string_lossy().to_lowercase().as_bytes());
+    let name: Vec<u16> = format!("Local\\VibeLogisim-write-{key}\0")
+        .encode_utf16()
+        .collect();
+    // Only the object's existence matters. No ownership, wait, or mutex
+    // release tied to a thread. Windows removes it with its last handle.
+    let (raw, error) = unsafe {
+        SetLastError(ERROR_SUCCESS);
+        let raw = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        (raw, GetLastError())
+    };
+    if raw.is_null() {
+        return Err(io::Error::from_raw_os_error(error as i32).into());
+    }
+    // SAFETY: the new, non-null handle belongs to us, including when
+    // CreateMutexW opened an existing object.
+    let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+    if error == ERROR_ALREADY_EXISTS {
+        return Err(Error::ExternalChange);
+    }
+    Ok(handle)
+}
+
 pub(super) fn replace(
     temp: tempfile::NamedTempFile,
     target: &Path,
@@ -136,18 +235,11 @@ pub(super) fn replace(
     in_place: bool,
     identity: Option<&FileStamp>,
 ) -> Result<(File, Option<FileStamp>)> {
-    let mut original = File::open(target).map_err(source_error)?;
-    match original.try_lock() {
-        Ok(()) => {}
-        Err(fs::TryLockError::WouldBlock) => return Err(Error::ExternalChange),
-        Err(fs::TryLockError::Error(e)) => return Err(e.into()),
-    }
-    let opened = FileStamp::of(&original)?;
-    if identity.is_some_and(|required| required != &opened) {
+    let mut current = Vec::new();
+    let writer = FileReplacement::acquire(target, Some(&mut current))?;
+    if identity.is_some_and(|required| required != &writer.stamp) {
         return Err(Error::ExternalChange);
     }
-    let mut current = Vec::new();
-    original.read_to_end(&mut current)?;
     if digest(&current) != expected {
         return Err(if in_place {
             Error::ExternalChange
@@ -155,12 +247,8 @@ pub(super) fn replace(
             Error::InvalidCommand("目标文件已存在或已经改变，请重新选择保存位置".into())
         });
     }
-    temp.as_file()
-        .set_permissions(original.metadata()?.permissions())?;
-    if FileStamp::at(target).map_err(source_error)? != opened {
-        return Err(Error::ExternalChange);
-    }
+    temp.as_file().set_permissions(writer.permissions.clone())?;
+    writer.verify(target)?;
     let written = temp.persist(target).map_err(|e| Error::Io(e.to_string()))?;
-    drop(original);
-    Ok((written, Some(opened)))
+    Ok((written, Some(writer.stamp)))
 }
