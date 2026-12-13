@@ -236,7 +236,12 @@ export async function verifyDialogControls() {
         samples: Array.from({ length: request.ticks + 1 }, (_, tick) => ({
           tick,
           oscillating: false,
-          signals: { Q: { bits: tick ? "1010 0101" : "0000 0000" } },
+          signals: {
+            Q: {
+              bits:
+                tick === 100 ? "1110 1EE0" : tick ? "1010 0101" : "0000 0000",
+            },
+          },
         })),
       };
     };
@@ -283,6 +288,13 @@ export async function verifyDialogControls() {
       document.querySelector(".waveform-caption")!.textContent!,
       /100 tick/,
     );
+    // The high nibble is hex E. Only the low nibble has a conflict.
+    const signal = document.querySelector(".waveform-label code")!;
+    assert.equal(signal.textContent, "E!");
+    assert.equal(signal.getAttribute("aria-label"), "电气错误 · 1110 1EE0");
+    assert.equal(signal.getAttribute("tabindex"), "0");
+    assert.equal(document.querySelectorAll(".waveform-label small").length, 2);
+    assert(document.querySelector(".waveform-row .trace-error"));
     await act(async () => button("编辑输入").click());
     assert.equal(input("第 1 步 D").value, "A5");
     assert.equal(input("结束 tick").value, "100");

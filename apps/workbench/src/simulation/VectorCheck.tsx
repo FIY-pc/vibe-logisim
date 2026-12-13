@@ -346,7 +346,7 @@ function Sweep({ inputs, outputs, target }: Pins & { target: Target }) {
                 <tr>
                   {!!inputs.length && (
                     <th scope="colgroup" colSpan={inputs.length}>
-                      输入
+                      输入设定
                     </th>
                   )}
                   <th scope="colgroup" colSpan={columns.length}>

@@ -15,11 +15,11 @@ const bitsOf = (value: string | undefined) =>
   (value ?? "?").replaceAll(" ", "");
 
 /** Bits read the way Logisim shows bus values: hex, one digit per four bits;
- * a digit is `x` when all its bits are unknown, `E` on an error and `?` when
- * known and unknown bits mix. */
-export function busValue(value: string | undefined) {
+ * a digit is `x` when all its bits are unknown and `?` for a mixed nibble.
+ * Use `!` for electrical errors to distinguish them from a valid hex E. */
+function busValue(value: string | undefined) {
   const bits = bitsOf(value);
-  if (bits.length <= 1) return bits;
+  if (bits.length <= 1) return bits === "E" ? "!" : bits;
   let text = "";
   for (let end = bits.length; end > 0; end -= 4) {
     const nibble = bits.slice(Math.max(0, end - 4), end);
@@ -27,12 +27,36 @@ export function busValue(value: string | undefined) {
       (/^[01]+$/.test(nibble)
         ? parseInt(nibble, 2).toString(16).toUpperCase()
         : nibble.includes("E")
-          ? "E"
+          ? "!"
           : /^x+$/.test(nibble)
             ? "x"
             : "?") + text;
   }
   return text;
+}
+
+/** Preserve the raw per-bit reading for mixed and wide buses. */
+export function BusReading({ value }: { value: string | undefined }) {
+  const error = value?.includes("E");
+  const detail = error ? `电气错误 · ${value}` : value;
+  return (
+    <code
+      className={error ? "signal-error" : undefined}
+      data-tip={detail}
+      aria-label={detail}
+      tabIndex={error ? 0 : undefined}
+    >
+      {value === undefined ? "—" : busValue(value)}
+    </code>
+  );
+}
+
+function styleOf(bits: string) {
+  return bits.includes("E")
+    ? "trace-error"
+    : /^[01]+$/.test(bits)
+      ? "trace-known"
+      : "trace-unknown";
 }
 
 /** Equal neighbouring samples drawn as one stretch. */
@@ -67,7 +91,7 @@ function Trace({ values, wide }: { values: string[]; wide: boolean }) {
           return (
             <path
               key={start}
-              className={/^[01]$/.test(bits) ? "trace-known" : "trace-unknown"}
+              className={styleOf(bits)}
               d={`M${start * CELL},${from} V${level} H${end * CELL}`}
             />
           );
@@ -89,7 +113,7 @@ function Trace({ values, wide }: { values: string[]; wide: boolean }) {
         return (
           <g key={start}>
             <path
-              className={/^[01]+$/.test(bits) ? "trace-known" : "trace-unknown"}
+              className={styleOf(bits)}
               d={`M${x0},${MIDDLE} L${x0 + SLANT},${HIGH} H${x1 - SLANT} L${x1},${MIDDLE} L${x1 - SLANT},${LOW} H${x0 + SLANT} Z`}
             />
             {marks.map((x) => (
@@ -108,9 +132,11 @@ function Trace({ values, wide }: { values: string[]; wide: boolean }) {
 export function Waveform({
   trace,
   labels,
+  stimuli,
 }: {
   trace: TraceDelta;
   labels: Record<string, string>;
+  stimuli?: ReadonlySet<string>;
 }) {
   const { samples, signals } = trace;
   const [cursor, setCursor] = useState<number | null>(null);
@@ -136,6 +162,12 @@ export function Waveform({
         <span>
           步骤 {chosen?.sample} · {chosen?.tick} tick
         </span>
+        {samples.some((s) => s.values.some((v) => v.includes("E"))) && (
+          <span className="signal-error">! 表示电气错误</span>
+        )}
+        {samples.some((s) => s.values.some((v) => v.includes("x"))) && (
+          <span>x 未定义 · ? 部分未知</span>
+        )}
         {trace.dropped > 0 && <span>较早的 {trace.dropped} 步已移出窗口</span>}
       </div>
       <div
@@ -157,17 +189,19 @@ export function Waveform({
           {signals.map((signal, row) => {
             const name = labels[signal.id] || signal.id;
             const value = chosen?.values[row];
+            const stimulus = stimuli?.has(signal.id);
             return (
               <div className="waveform-row" key={signal.id}>
-                <span className="waveform-label" {...fullText(name)}>
-                  <span>{name}</span>
-                  <code>{value === undefined ? "—" : busValue(value)}</code>
+                <span className="waveform-label">
+                  <span {...fullText(name)}>{name}</span>
+                  {stimulus && <small className="muted">设定</small>}
+                  <BusReading value={value} />
                 </span>
                 <svg
                   width={width}
                   height={ROW}
                   role="img"
-                  aria-label={`${name} 波形`}
+                  aria-label={`${name}${stimulus ? " 设定" : ""} 波形`}
                   onClick={(event) => {
                     const left =
                       event.currentTarget.getBoundingClientRect().left;

@@ -902,7 +902,8 @@
 }
 .waveform-caption {
   display: flex;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 2px 12px;
   color: var(--muted);
   margin-bottom: 4px;
   font-size: var(--font-size-1);
@@ -951,6 +952,14 @@
     monospace;
   font-size: var(--font-size-1);
 }
+.waveform-label small {
+  flex: none;
+  white-space: nowrap;
+}
+.signal-error,
+.waveform-label > code.signal-error {
+  color: var(--danger);
+}
 .waveform-row svg {
   flex: none;
   cursor: crosshair;
@@ -964,6 +973,9 @@
 }
 .waveform-row .trace-unknown {
   stroke: #c2701f;
+}
+.waveform-row .trace-error {
+  stroke: var(--danger);
 }
 .waveform-row text {
   font:

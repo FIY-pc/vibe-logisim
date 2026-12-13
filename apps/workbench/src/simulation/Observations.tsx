@@ -7,7 +7,7 @@ import type { ObservationRecord } from "../generated/ObservationRecord";
 import type { ObservationSummary } from "../generated/ObservationSummary";
 import type { ReferenceInput } from "../conversation/references";
 import { command } from "../shared/transport";
-import { busValue, Waveform } from "./Waveform";
+import { BusReading, Waveform } from "./Waveform";
 import { Checkbox } from "../shared/Checkbox";
 import { DialogFrame, DialogBody, DialogFooter } from "../shared/Dialog";
 import { Menu, MenuItem } from "../shared/Menu";
@@ -187,9 +187,7 @@ export function Observations({
                         <tr key={signal.key}>
                           <th>{signal.label}</th>
                           <td>
-                            <code data-tip={signal.bits}>
-                              {busValue(signal.bits)}
-                            </code>
+                            <BusReading value={signal.bits} />
                           </td>
                         </tr>
                       ))}

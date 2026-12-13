@@ -365,7 +365,11 @@ function TraceOutput({
           电路在 tick {result.samples.at(-1)?.tick} 振荡，后续未计算。
         </p>
       )}
-      <Waveform trace={trace} labels={labels} />
+      <Waveform
+        trace={trace}
+        labels={labels}
+        stimuli={new Set(inputs.map((p) => p.id + ":0"))}
+      />
     </div>
   );
 }
