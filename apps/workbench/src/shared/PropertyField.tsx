@@ -4,7 +4,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { optionLabels, propertyLabels } from "../editor/componentLabels";
 import type { XmlNode } from "./types";
 import { Select } from "./Select";
-import { TextArea, TextField } from "../design/ui";
+import { Button, TextArea, TextField } from "../design/ui";
 
 interface Props {
   field: XmlNode;
@@ -53,7 +53,8 @@ export function PropertyField({
   const previewTarget = useRef<EventTarget | null>(null);
   const live = useRef(true);
   const form = useRef<HTMLFormElement>(null);
-  const errorId = useId();
+  const id = useId();
+  const errorId = id + "-error";
   // A different tool option can produce a new accepted template with the
   // same native value. Don't keep showing a rejected draft beside that preview.
   const acceptedField = previewOnBlur ? field : null;
@@ -102,6 +103,7 @@ export function PropertyField({
     }
   };
   const problem = error || externalError;
+  const confirm = multiline ? "Ctrl+Enter" : "Enter";
   const common = {
     ...fieldHistory,
     "aria-label": label,
@@ -137,9 +139,9 @@ export function PropertyField({
       : title ||
         (options.length
           ? undefined
-          : multiline
-            ? "Ctrl+Enter 提交 · Escape 取消"
-            : "Enter 提交 · Escape 取消"),
+          : previewOnBlur
+            ? `${confirm} 或移出输入框更新预览 · Esc 取消`
+            : `${confirm} 应用 · Esc 取消`),
     onKeyDown: (e: React.KeyboardEvent<HTMLElement>) => {
       if (isComposing(e.nativeEvent)) return;
       if (multiline && e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
@@ -162,16 +164,18 @@ export function PropertyField({
   return (
     <form
       ref={form}
-      className="property-field"
+      className={
+        options.length ? "property-field" : "property-field property-text"
+      }
       onSubmit={(e) => {
         e.preventDefault();
         void submit();
       }}
       aria-busy={pending}
     >
-      <label>
-        <span>{label}</span>
-        {options.length ? (
+      {options.length ? (
+        <label>
+          <span>{label}</span>
           <Select
             label={label}
             title={common["data-tip"]}
@@ -190,22 +194,47 @@ export function PropertyField({
               void submit(next);
             }}
           />
-        ) : multiline ? (
-          <TextArea
-            {...common}
-            rows={5}
-            placeholder={placeholder}
-            spellCheck={false}
-          />
-        ) : (
-          <TextField.Root
-            {...common}
-            placeholder={placeholder}
-            autoComplete="off"
-            spellCheck={false}
-          />
-        )}
-      </label>
+        </label>
+      ) : (
+        <>
+          <label htmlFor={id}>{label}</label>
+          {multiline ? (
+            <TextArea
+              id={id}
+              {...common}
+              rows={5}
+              placeholder={placeholder}
+              spellCheck={false}
+            />
+          ) : (
+            <TextField.Root
+              id={id}
+              {...common}
+              placeholder={placeholder}
+              autoComplete="off"
+              spellCheck={false}
+            />
+          )}
+          {!readOnly && !previewOnBlur && value !== committed && (
+            <Button
+              type="submit"
+              variant="soft"
+              className="property-apply"
+              aria-label={`应用${label}`}
+              disabled={common.readOnly}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() =>
+                form.current
+                  ?.querySelector<HTMLElement>("input,textarea")
+                  ?.focus()
+              }
+              onKeyDown={common.onKeyDown}
+            >
+              应用
+            </Button>
+          )}
+        </>
+      )}
       {problem && (
         <span id={errorId} className="property-error" role="alert">
           {problem}

@@ -10,8 +10,17 @@ export async function verifyProperties(controls: EditorControls) {
   await page.mouse.click(x - 12, y);
   const rail = page.locator("#workspace-projects");
   const label = rail.getByRole("textbox", { name: "标签", exact: true });
+  const apply = rail.getByRole("button", { name: "应用标签", exact: true });
+  assert.equal(await apply.count(), 0);
   await label.click();
+  const fieldBox = await label.boundingBox();
   await page.keyboard.type("cancelled");
+  await apply.waitFor();
+  assert.deepEqual(
+    await label.boundingBox(),
+    fieldBox,
+    "Showing Apply must not shift the field",
+  );
   const input = rail.getByRole("textbox", { name: "输入值", exact: true });
   await input.click();
   await page.keyboard.type("1");
@@ -29,6 +38,7 @@ export async function verifyProperties(controls: EditorControls) {
   await label.click();
   await key("Escape");
   assert.equal(await label.inputValue(), "");
+  assert.equal(await apply.count(), 0);
   const canvas = page.locator(".canvas");
   assert(
     await canvas.evaluate((el) => document.activeElement === el),
@@ -92,7 +102,14 @@ async function narrowConfirmation({
   await key("Control+b");
   const label = rail.getByRole("textbox", { name: "标签", exact: true });
   await label.fill("ENABLE");
-  const changed = await commit(() => key("Enter"));
+  const apply = rail.getByRole("button", { name: "应用标签" });
+  // Leaving the field must not silently write an existing component.
+  await rail.locator(".inspector .panel-heading").first().click();
+  assert.equal(
+    (await read()).circuits[0].components[0].attributes.label,
+    original.attributes.label,
+  );
+  const changed = await commit(() => apply.click());
   assert.equal(changed.components[0].attributes.label, "ENABLE");
   await rail
     .locator('input[aria-label="标签"][value="ENABLE"]:not([readonly])')
@@ -216,8 +233,9 @@ async function rejectedValues({
   await error.waitFor({ state: "hidden" });
   assert.deepEqual((await read()).circuits[0].components, placed.components);
   await value.fill("bad!");
-  await key("Enter");
+  await rail.getByRole("button", { name: "应用值", exact: true }).click();
   await error.waitFor();
+  assert(await value.evaluate((el) => el === document.activeElement));
   // Protect the other side of drag handling. A message can still be
   // selected and copied without routing Ctrl+C to the selected component.
   const bounds = await error.boundingBox();

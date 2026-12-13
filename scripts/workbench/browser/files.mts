@@ -7,9 +7,12 @@ export async function verifyFiles(page: Page, folder: string) {
   await mkdir(folder);
   const source =
     '<project source="2.7.1" version="1.0"><lib desc="#Wiring" name="0"/><main name="main"/><circuit name="main"/><circuit name="Part"/></project>';
+  const notes =
+    '<project source="2.16.2.2" version="1.0"><lib desc="#Base" name="6"/><main name="main"/><circuit name="main"><comp lib="6" name="Text" loc="(300,140)"><a name="text" val="line one&#10;line two"/></comp></circuit></project>';
   const invalid = "<project><unfinished>";
   const file = (name: string) => path.join(folder, name);
   await writeFile(file("board.circ"), source);
+  await writeFile(file("notes.circ"), notes);
   await writeFile(file("broken.circ"), invalid);
   const key = (name: string) => page.keyboard.press(name);
   const entry = (name: string) =>
@@ -81,9 +84,48 @@ export async function verifyFiles(page: Page, folder: string) {
     .and(page.locator('[aria-current="page"]'))
     .waitFor();
   await page.locator(".canvas:focus").waitFor();
+  await open("notes.circ");
+  await editNotes(page, file("notes.circ"), notes);
   assert.equal(await readFile(file("board.circ"), "utf8"), source);
   assert.equal(await readFile(file("broken.circ"), "utf8"), invalid);
   console.log(
     "Retry a rejected filename in place and leave the failed file behind on recovery",
+  );
+}
+
+async function editNotes(page: Page, file: string, source: string) {
+  const key = (name: string) => page.keyboard.press(name);
+  await page.getByRole("button", { name: "选择", exact: true }).click();
+  // The only component in this sheet is centered by Fit.
+  await key("f");
+  await page.locator(".canvas > svg").click();
+  const text = page.getByRole("textbox", { name: "文字内容" });
+  await text.click();
+  const box = await text.boundingBox();
+  await key("Control+End");
+  await key("Enter");
+  await page.keyboard.type("third");
+  const apply = page.getByRole("button", { name: "应用文字内容" });
+  await apply.waitFor();
+  assert.deepEqual(await text.boundingBox(), box);
+  const changed = "line one\nline two\nthird";
+  assert.equal(await text.inputValue(), changed);
+  assert.equal(await readFile(file, "utf8"), source);
+  async function command(op: string, shortcut: string) {
+    const reply = page.waitForResponse(
+      (res) =>
+        res.url().endsWith("/api/command") &&
+        res.request().postDataJSON().op === op,
+    );
+    await key(shortcut);
+    assert((await reply).ok());
+  }
+  await command("edit", "Control+Enter");
+  await page.locator(".canvas:focus").waitFor();
+  assert((await readFile(file, "utf8")).includes(changed));
+  await command("undo", "Control+z");
+  assert.equal(await readFile(file, "utf8"), source);
+  console.log(
+    "Multiline project drafts stay local until Ctrl+Enter. Undo restores the original bytes",
   );
 }
