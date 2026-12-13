@@ -36,6 +36,7 @@ import {
   insideBox,
   selectionBounds,
   straightWireGroups,
+  zoomAt,
   type View,
 } from "./geometry";
 import { buildScene, program, type Frame, type Live } from "./paint";
@@ -160,21 +161,9 @@ export function Canvas({
   useEffect(() => {
     if (!zoomRequest || lastZoom.current === zoomRequest.token) return;
     lastZoom.current = zoomRequest.token;
-    setView((previous) => {
-      const scale = Math.max(
-        0.05,
-        Math.min(8, previous.scale * zoomRequest.factor),
-      );
-      return {
-        x:
-          previous.x + size.width / 2 / previous.scale - size.width / 2 / scale,
-        y:
-          previous.y +
-          size.height / 2 / previous.scale -
-          size.height / 2 / scale,
-        scale,
-      };
-    });
+    setView((previous) =>
+      zoomAt(previous, zoomRequest.factor, size.width / 2, size.height / 2),
+    );
   }, [zoomRequest, size]);
   const template = placement.template;
   const [heldSpace, setHeldSpace] = useState(false);
@@ -746,15 +735,11 @@ export function Canvas({
       }}
       onWheel={(e) => {
         const factor = Math.exp(-e.deltaY * 0.002);
-        const scale = Math.max(0.05, Math.min(8, view.scale * factor));
         const b = container.current!.getBoundingClientRect();
         const px = e.clientX - b.left,
           py = e.clientY - b.top;
-        setView({
-          x: view.x + px / view.scale - px / scale,
-          y: view.y + py / view.scale - py / scale,
-          scale,
-        });
+        // Trackpads can deliver several anchors before React commits the view.
+        setView((previous) => zoomAt(previous, factor, px, py));
       }}
       onKeyDown={(e) => {
         if (e.key === "Escape") {

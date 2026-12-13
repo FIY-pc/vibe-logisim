@@ -768,6 +768,43 @@ console.log(
   "PASS: revision change cancels in-flight canvas drag instead of editing new revision",
 );
 
+// A batched trackpad gesture zooms in over one point and out over another.
+// The scale returns to the starting value while the view moves by half the
+// distance between the two anchors, measured in the starting coordinates.
+const canvasBox = () =>
+  document
+    .querySelector(".canvas-grid")!
+    .getAttribute("viewBox")!
+    .split(" ")
+    .map(Number);
+const [leftBefore, topBefore, widthBefore] = canvasBox();
+const doubleStep = Math.log(2) / 0.002;
+await act(async () => {
+  for (const [clientX, clientY, deltaY] of [
+    [120, 60, -doubleStep],
+    [420, 300, doubleStep],
+  ]) {
+    document
+      .querySelector(".canvas")!
+      .dispatchEvent(
+        new window.WheelEvent("wheel", {
+          bubbles: true,
+          clientX,
+          clientY,
+          deltaY,
+        }),
+      );
+  }
+});
+const [leftAfter, topAfter, widthAfter] = canvasBox();
+assert.ok(
+  Math.abs(widthAfter - widthBefore) < 1e-7,
+  "Batched wheel inputs lost a scale change",
+);
+assert.ok(Math.abs(leftAfter - leftBefore + (150 * widthBefore) / 600) < 1e-7);
+assert.ok(Math.abs(topAfter - topBefore + (120 * widthBefore) / 600) < 1e-7);
+assert.equal(edits.length, 0);
+
 // Native template requests and placement commits must carry the same facing.
 let rotationReady = false;
 function PlacementHarness({ token }: { token: number }) {
