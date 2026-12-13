@@ -54,21 +54,25 @@ function useDrawerFocus(
   group: React.RefObject<HTMLDivElement | null>,
   drawer: string | null,
 ) {
-  const previous = useRef<HTMLElement | null>(null);
+  // The assistant and change history share one drawer element.
+  const reviewTab = useShell((s) =>
+    drawer === "workspace-review" ? s.right : null,
+  );
+  const currentDrawer = useRef<HTMLElement | null>(null);
   const opener = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     const root = group.current;
     if (!root) return;
     const active = root.ownerDocument.activeElement;
     const next = drawer ? root.querySelector<HTMLElement>("#" + drawer) : null;
-    const last = previous.current;
-    previous.current = next;
+    const last = currentDrawer.current;
+    currentDrawer.current = next;
+    const dialog = active?.closest<HTMLElement>(modalSelector);
     if (next) {
       if (active && next.contains(active)) return;
-      const dialog = active?.closest<HTMLElement>(modalSelector);
       if (dialog) {
-        // Settings can reveal a drawer while its own focus scope is active.
-        returnFocusTo(dialog, next);
+        // Settings can reveal and hide a drawer again before closing.
+        returnFocusTo(dialog, currentDrawer);
       } else {
         if (!last || active?.matches('[aria-controls="workspace-review"]'))
           opener.current = focusOrigin(active);
@@ -77,6 +81,10 @@ function useDrawerFocus(
     } else if (last) {
       const target = opener.current;
       opener.current = null;
+      if (dialog && target?.isConnected && !last.getClientRects().length) {
+        returnFocusTo(dialog, target);
+        return;
+      }
       if (
         active !== document.body &&
         (!last.contains(active) || last.getClientRects().length)
@@ -92,7 +100,7 @@ function useDrawerFocus(
           .querySelector<HTMLElement>(".canvas")
           ?.focus({ preventScroll: true });
     }
-  }, [drawer, group]);
+  }, [drawer, group, reviewTab]);
 
   useLayoutEffect(() => {
     const panel = drawer ? group.current?.querySelector("#" + drawer) : null;

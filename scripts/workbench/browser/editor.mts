@@ -210,7 +210,7 @@ async function pointerGestures(controls: EditorControls) {
 async function drawers(controls: EditorControls) {
   const { page, read } = controls;
   const doc = await read();
-  const { key, pointOnCanvas } = controls;
+  const { key, button, pointOnCanvas } = controls;
   const rail = page.locator("#workspace-projects");
   const shade = page.locator(".workspace-shade");
   const canvas = page.locator(".canvas");
@@ -281,8 +281,15 @@ async function drawers(controls: EditorControls) {
   await focused();
   await key("Escape");
   const changes = page.getByRole("button", { name: "改动", exact: true });
+  const review = page.locator("#workspace-review");
+  await button("AI 助手").click();
+  assert(await ownsFocus(review));
   await changes.click();
-  assert(await ownsFocus(page.locator("#workspace-review")));
+  assert(
+    await ownsFocus(review),
+    "Switching drawer content must also transfer focus",
+  );
+
   await key("Escape");
   await shade.waitFor({ state: "hidden" });
   assert(await ownsFocus(changes));
@@ -290,12 +297,27 @@ async function drawers(controls: EditorControls) {
   await shade.click({ position: { x: 600, y: 100 } });
   await shade.waitFor({ state: "hidden" });
   assert.equal((await read()).revision, doc.revision);
+  await key("1");
+  await focused();
+  const showProjects = page.getByRole("switch", { name: "显示项目栏" });
   await key("Control+,");
-  await page.getByRole("switch", { name: "显示项目栏" }).click();
+  await showProjects.click();
+  await showProjects.click();
+  await key("Escape");
+  await focused();
+  await key("Control+,");
+  await showProjects.click();
   await key("Escape");
   await page.locator("#workspace-projects:focus").waitFor();
   await key("Escape");
   await shade.waitFor({ state: "hidden" });
+  await focused();
+  await key("Control+b");
+  await page.locator("#workspace-projects:focus").waitFor();
+  await key("Control+,");
+  await showProjects.click();
+  await key("Escape");
+  await focused();
   await page.setViewportSize({ width: 1366, height: 768 });
   console.log(
     "Narrow drawers own focus, protect selection and return the next key",
