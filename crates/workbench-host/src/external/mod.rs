@@ -24,7 +24,7 @@ use tokio::{
 };
 use uuid::Uuid;
 pub use vectors::{Vector, Vectors};
-use vibe_circuit_document::{Document, FileStamp, RevisionIdentity, Workspace};
+use vibe_circuit_document::{Document, FileStamp, Folder, RevisionIdentity, Workspace};
 use vibe_logisim_runtime::LibrarySnapshot;
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -94,7 +94,6 @@ struct Session {
     source: RevisionIdentity,
     status: watch::Sender<Status>,
     deadline: Instant,
-    auto_save: bool,
     suggestions: Suggestions,
 }
 
@@ -197,7 +196,7 @@ impl Access {
         let doc = context.doc.clone();
         let expected = context.dependencies.clone();
         self.check(id, CHECK_TIMEOUT, move || {
-            dependencies(&doc).as_ref() == Ok(&expected)
+            dependencies(&doc, expected.project.as_ref()).as_ref() == Ok(&expected)
         })
         .await
     }
@@ -210,6 +209,13 @@ impl Access {
             peer.close(CHANGED);
         }
     }
+    pub(crate) fn close_document(&self, id: &str) {
+        let mut slot = self.lock();
+        if slot.as_ref().is_some_and(|peer| peer.view.id == id) {
+            slot.take().unwrap().close(CHANGED);
+        }
+    }
+
     pub(crate) fn reconcile(&self, workspace: &Workspace) {
         let mut slot = self.lock();
         let Some(peer) = slot.as_mut() else { return };
@@ -242,6 +248,7 @@ fn peer(slot: &mut Option<Session>, id: Uuid) -> Result<&mut Session> {
 
 #[derive(Clone, PartialEq, Eq)]
 struct Dependencies {
+    project: Option<Folder>,
     file: Option<FileStamp>,
     libraries: LibrarySnapshot,
 }
@@ -250,7 +257,10 @@ const OPEN_CHANGED: &str = "文件或工程已改变，请重新生成连接命�
 const SOURCE_UNAVAILABLE: &str = "无法核对源文件，请检查磁盘版本或另存为后重试。";
 const LIBRARY_UNAVAILABLE: &str = "无法核对组件库，请检查工程引用的库文件后重试。";
 
-fn dependencies(doc: &Document) -> Result<Dependencies> {
+fn dependencies(doc: &Document, project: Option<&Folder>) -> Result<Dependencies> {
+    if let Some(folder) = project {
+        folder.verified_identity().map_err(|_| OPEN_CHANGED)?;
+    }
     let file = doc
         .path
         .as_deref()
@@ -262,7 +272,11 @@ fn dependencies(doc: &Document) -> Result<Dependencies> {
     if !libraries.complete() {
         return Err(LIBRARY_UNAVAILABLE);
     }
-    Ok(Dependencies { file, libraries })
+    Ok(Dependencies {
+        project: project.cloned(),
+        file,
+        libraries,
+    })
 }
 
 /// Owned data for one tool call. Reads never run the host's file follower,
@@ -311,7 +325,7 @@ impl Host {
     async fn open_with(
         &self,
         view: View,
-        scan: impl FnOnce(&Document) -> Result<Dependencies> + Send + 'static,
+        scan: impl FnOnce(&Document, Option<&Folder>) -> Result<Dependencies> + Send + 'static,
     ) -> Result<Ticket> {
         // A stalled filesystem must neither block editing nor accumulate
         // blocking workers on repeated attempts after a timeout.
@@ -321,7 +335,7 @@ impl Host {
             .clone()
             .try_lock_owned()
             .map_err(|_| CHECK_BUSY)?;
-        let (doc, auto_save) = {
+        let (doc, project) = {
             let _gate = self.history_gate.lock().await;
             let folder = self.folder.lock().await;
             let workspace = self.workspace.lock().await;
@@ -333,19 +347,20 @@ impl Host {
             {
                 return Err(OPEN_CHANGED);
             }
-            let auto_save = folder.as_ref().is_some_and(|folder| {
+            let project = folder.as_ref().filter(|folder| {
                 doc.path
                     .as_ref()
                     .is_some_and(|path| path.starts_with(&folder.path))
             });
-            (doc.clone(), auto_save)
+            (doc.clone(), project.cloned())
         };
         let document = doc.instance();
         let last_write = doc.last_write().cloned();
         let source = doc.revision_identity();
-        let (_opening, checked) = tokio::task::spawn_blocking(move || (opening, scan(&doc)))
-            .await
-            .map_err(|_| SOURCE_UNAVAILABLE)?;
+        let (_opening, checked) =
+            tokio::task::spawn_blocking(move || (opening, scan(&doc, project.as_ref())))
+                .await
+                .map_err(|_| SOURCE_UNAVAILABLE)?;
         let dependencies = checked?;
         let _gate = self.history_gate.lock().await;
         let folder = self.folder.lock().await;
@@ -374,7 +389,6 @@ impl Host {
             snapshot: Uuid::new_v4(),
             status,
             suggestions: Suggestions::default(),
-            auto_save,
         };
         if let Some(previous) = self.external.lock().replace(session) {
             previous.close(CLOSED);
@@ -507,7 +521,7 @@ impl Host {
             snapshot: session.snapshot,
             dependencies: session.dependencies.clone(),
             proposals: session.suggestions.progress(),
-            auto_save: session.auto_save,
+            auto_save: session.dependencies.project.is_some(),
         })
     }
 

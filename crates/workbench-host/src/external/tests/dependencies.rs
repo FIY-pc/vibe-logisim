@@ -300,8 +300,8 @@ async fn preparing_a_connection_does_not_block_edits_or_publish_a_stale_grant() 
     let (release, blocked) = std::sync::mpsc::channel();
     let h = host.clone();
     let pending = tokio::spawn(async move {
-        h.open_with(v, move |doc| {
-            let result = dependencies(doc);
+        h.open_with(v, move |doc, project| {
+            let result = dependencies(doc, project);
             entered.send(()).unwrap();
             blocked.recv_timeout(Duration::from_secs(5)).unwrap();
             result
@@ -621,4 +621,32 @@ async fn moving_a_running_file_only_follows_a_rebase_to_the_same_libraries() {
         }
         host.shutdown().await;
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_redirected_project_root_cannot_retain_access_to_an_unchanged_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("project");
+    let moved = temp.path().join("elsewhere");
+    fs::create_dir(&folder).unwrap();
+    let path = folder.join("shared.circ");
+    fs::write(&path, PAIR).unwrap();
+    let host = host(temp.path(), "state");
+    host.dispatch(FolderRequest::FolderOpen {
+        path: folder.clone(),
+    })
+    .await
+    .unwrap();
+    open(&host, &path).await;
+    let id = connect(&host).await.id;
+    assert!(host.external_call(id, inspect()).await.is_ok());
+    let stamp = FileStamp::entry(&path).unwrap();
+    fs::rename(&folder, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &folder).unwrap();
+    assert_eq!(FileStamp::entry(&path).unwrap(), stamp);
+    assert_eq!(host.external_call(id, inspect()).await.err(), Some(CHANGED));
+    assert_eq!(host.external_call(id, inspect()).await.err(), Some(CLOSED));
+    assert!(host.external_open(view(&host, 2).await).await.is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), PAIR);
 }
