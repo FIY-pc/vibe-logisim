@@ -35,6 +35,7 @@ export function PinIcon({ output }: { output: boolean }) {
 export function ComponentPalette({
   catalog,
   scope,
+  onBeginSearch,
   additions,
   ttl,
   search,
@@ -46,6 +47,7 @@ export function ComponentPalette({
 }: {
   catalog: CatalogGroup[];
   scope?: string;
+  onBeginSearch?: () => void;
   additions?: ReactNode;
   ttl?: {
     loading: boolean;
@@ -93,7 +95,9 @@ export function ComponentPalette({
           (!query || ttl.error || /^(74|ttl)/.test(query))),
     );
   const available = groups.flatMap((g) => g.tools).filter((t) => !t.disabled);
-  const waitForTtl = ttl?.loading && /^(74|ttl)/.test(query);
+  // A failed lookup must not silently fall back to an external factory
+  // with the same number. Explicit clicks on it are still allowed.
+  const waitForTtl = (ttl?.loading || !!ttl?.error) && /^(74|ttl)/.test(query);
   const match =
     available.find(
       (t) => t.builtin === "TTL" && t.name.toLowerCase() === query,
@@ -136,6 +140,7 @@ export function ComponentPalette({
         <Search size={15} aria-hidden />
         <input
           ref={inputRef}
+          onFocus={onBeginSearch}
           value={search}
           onChange={(e) => {
             deferred.current = null;

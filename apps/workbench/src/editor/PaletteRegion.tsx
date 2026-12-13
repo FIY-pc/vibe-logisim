@@ -138,6 +138,7 @@ export function PaletteRegion() {
         </Button>
       ))}
       search={search}
+      onBeginSearch={() => stores.editor.getState().setPlace(null)}
       onSearch={setSearch}
       inputRef={searchInput}
       shortcut={shortcuts.palette}

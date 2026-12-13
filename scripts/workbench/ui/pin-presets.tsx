@@ -162,13 +162,22 @@ export async function verifyPinPresets(doc: Document) {
     });
     const selected: CatalogTool[] = [];
     const searchId = { current: null };
-    const showChips = async (scope: string, loading: boolean) => {
+    let began = 0;
+    const showChips = async (
+      scope: string,
+      loading: boolean,
+      error?: string,
+    ) => {
       await act(async () =>
         root.render(
           <ComponentPalette
             scope={scope}
+            onBeginSearch={() => {
+              began++;
+            }}
             catalog={[external, loading ? { ...builtIn, tools: [] } : builtIn]}
             ttl={{
+              error,
               loading,
               group: loading ? undefined : builtIn,
               load: () => {},
@@ -198,6 +207,7 @@ export async function verifyPinPresets(doc: Document) {
     };
     await showChips("A", true);
     await enter();
+    assert.equal(began, 1);
     assert.deepEqual(selected, []);
     await showChips("B", false);
     assert.deepEqual(selected, []);
@@ -210,6 +220,30 @@ export async function verifyPinPresets(doc: Document) {
     element.querySelector("input")!.blur();
     await showChips("B", false);
     assert.equal(selected.length, 1);
+    await showChips("B", true);
+    await enter();
+    await showChips("B", false, "unavailable");
+    assert.equal(selected.length, 1);
+    await enter();
+    assert.equal(selected.length, 1);
+    const chipTool = { name: "Cell", label: "Cell", library: "" };
+    const cell = { ...doc.circuits[0], name: "Cell" };
+    function Subcircuit({ definition }: { definition: typeof cell }) {
+      placement = usePlacement(
+        { ...doc, circuits: [doc.circuits[0], definition] },
+        doc.circuits[0],
+        chipTool,
+      );
+      return null;
+    }
+    await act(async () => root.render(<Subcircuit definition={cell} />));
+    const before = placement!.template;
+    assert(before);
+    await act(async () =>
+      root.render(<Subcircuit definition={{ ...cell, components: [] }} />),
+    );
+    assert(placement!.template);
+    assert.notEqual(placement!.template, before);
   } finally {
     await act(async () => root.unmount());
     element.remove();

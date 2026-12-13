@@ -475,7 +475,7 @@ export function Canvas({
   const ghostOf = (node: PlacementTemplate | null) => {
     if (node?.preview) return program(node.preview.picture);
     const key = templateKey(node);
-    const entry = key ? (symbols.get(key) ?? symbols.latest(key)) : undefined;
+    const entry = key ? symbols.get(key) : undefined;
     return entry?.picture ? program(entry.picture) : null;
   };
   const ghostAt = place ? cursor : null;

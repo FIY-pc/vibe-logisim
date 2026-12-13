@@ -30,6 +30,12 @@ export function usePlacement(
   circuit: Circuit | undefined,
   tool: CatalogTool | null,
 ): PlacementState {
+  // Subcircuit ports and bounds are part of its definition. A revision
+  // can change them without changing the document's library palette.
+  const definition =
+    tool && !tool.library
+      ? doc?.circuits.find((c) => c.name === tool.name)
+      : undefined;
   const preference = JSON.stringify([doc?.id, paletteKey(tool)]);
   const scopeOf = (identity?: string) =>
     JSON.stringify([preference, circuit?.name, identity]);
@@ -49,9 +55,11 @@ export function usePlacement(
     scope: string;
     attributes: string;
     template: PlacementTemplate;
+    definition?: Circuit;
     declaredScope?: string;
   } | null>(null);
   const [status, setStatus] = useState({
+    definition: undefined as Circuit | undefined,
     scope: "",
     attributes: "",
     loading: false,
@@ -63,13 +71,20 @@ export function usePlacement(
   // the committed palette matches the exact file projection we previewed.
   const template =
     (result?.scope === scope || result?.declaredScope === scope) &&
+    result.definition === definition &&
     result.attributes === attributeKey
       ? result.template
       : null;
   useEffect(() => {
     if (!doc || !circuit || !tool || template) return;
     let live = true;
-    setStatus({ scope, attributes: attributeKey, loading: true, error: "" });
+    setStatus({
+      scope,
+      definition,
+      attributes: attributeKey,
+      loading: true,
+      error: "",
+    });
     const target = {
       id: doc.id,
       revision: doc.revision,
@@ -103,9 +118,10 @@ export function usePlacement(
     void load
       .then((answer) => {
         if (live) {
-          setResult({ scope, attributes: attributeKey, ...answer });
+          setResult({ scope, definition, attributes: attributeKey, ...answer });
           setStatus({
             scope,
+            definition,
             attributes: attributeKey,
             loading: false,
             error: "",
@@ -116,6 +132,7 @@ export function usePlacement(
         if (live)
           setStatus({
             scope,
+            definition,
             attributes: attributeKey,
             loading: false,
             error: error instanceof Error ? error.message : String(error),
@@ -125,7 +142,7 @@ export function usePlacement(
       live = false;
     };
     // A placement default depends on the tools and circuit, not on the edits.
-  }, [scope, attributeKey, retryVersion, template]);
+  }, [scope, definition, attributeKey, retryVersion, template]);
   const change = (values: Record<string, string>) =>
     setPreferences((previous) => ({ ...previous, [preference]: values }));
   const rotate = () => {
@@ -151,11 +168,15 @@ export function usePlacement(
       tool &&
       !template &&
       (status.scope !== scope ||
+        status.definition !== definition ||
         status.attributes !== attributeKey ||
         status.loading),
     ),
     error:
-      !template && status.scope === scope && status.attributes === attributeKey
+      !template &&
+      status.scope === scope &&
+      status.definition === definition &&
+      status.attributes === attributeKey
         ? status.error
         : "",
     repeat: repeat ?? !tool?.quick,
