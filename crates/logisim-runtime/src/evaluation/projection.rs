@@ -202,6 +202,7 @@ pub(super) fn compile(expanded: Expanded<'_>) -> Result<Plan> {
         })
         .collect();
     let timing = Timing::check(parts, &ids, &drives)?;
+    super::timing::check_propagation(parts, &ids, &compiled)?;
     Ok(Plan {
         compiled,
         circuit: wiring.circuit,

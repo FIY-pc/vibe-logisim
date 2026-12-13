@@ -6,6 +6,7 @@ import com.cburch.logisim.data.Attribute;
 import com.cburch.logisim.data.AttributeSet;
 import com.cburch.logisim.data.Location;
 import com.cburch.logisim.file.LogisimFile;
+import com.cburch.logisim.file.Options;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 
@@ -29,6 +30,9 @@ public final class CircuitNetlist {
     }
 
     public static byte[] read(LogisimFile file, DocumentIds ids, String name, String digest) {
+        // Propagator.updateRandomness perturbs the event schedule above 1.
+        if (file.getOptions().getAttributeSet().getValue(Options.sim_rand_attr) > 1)
+            throw new IllegalArgumentException("随机传播延迟需要原版仿真");
         Circuit circuit = file.getCircuit(name);
         if (circuit == null) throw new IllegalArgumentException("找不到电路");
         Map<String, Object> result = new LinkedHashMap<>();

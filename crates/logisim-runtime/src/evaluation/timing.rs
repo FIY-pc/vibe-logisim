@@ -3,10 +3,10 @@
 //! stimulus also reaches the sampling clock. Admit only a direct, common
 //! clock with the same number of instance crossings to each storage element.
 use super::{Result, hierarchy::Element};
-use logisim_core::{Id, Kind};
+use logisim_core::{Arithmetic, Id, Kind};
 use logisim_sim::{
     Simulator,
-    combinational::{Port, Source},
+    combinational::{CompiledCircuit, Port, Source},
 };
 use std::collections::BTreeMap;
 
@@ -33,16 +33,24 @@ impl Timing {
         let by_id: BTreeMap<_, _> = ids.iter().copied().zip(parts).collect();
         // Follow only the buffers inserted at child boundaries. User gates,
         // including nominally transparent buffers, have actual timing.
-        let origin = |mut net| {
+        let origin = |mut net| -> Result<_> {
+            if !drives.contains_key(&net) {
+                return Ok(None);
+            }
             for depth in 0..=64 {
-                let source = *drives.get(&net)?;
+                let source = *drives.get(&net).ok_or("子电路输入悬空")?;
                 let owner = by_id[&source.port.0];
                 if !owner.link {
-                    return Some((source, depth, owner));
+                    return Ok(Some((source, depth, owner)));
                 }
-                net = *owner.ends[1].bits.get(usize::from(source.bit))?;
+                net = *owner.ends[1]
+                    .bits
+                    .get(usize::from(source.bit))
+                    .ok_or("子电路引脚位宽不匹配")?;
             }
-            None
+            // Sibling instances in series need not be deeply nested. An
+            // unresolved source is not equivalent to an unconnected input.
+            Err("时序信号跨越过多子电路边界".into())
         };
 
         let mut domain = None;
@@ -88,7 +96,7 @@ impl Timing {
                 timing.connections.push(((id, i), source.port));
             }
 
-            let (source, depth, owner) = origin(part.ends[2].bits[0]).ok_or("无法确认时钟")?;
+            let (source, depth, owner) = origin(part.ends[2].bits[0])?.ok_or("无法确认时钟")?;
             if !matches!(owner.component.kind, Kind::Pin | Kind::Clock) || owner.component.bits != 1
             {
                 return Err("派生时钟需要原版仿真".into());
@@ -107,7 +115,7 @@ impl Timing {
                 _ => return Err("未核对的存储元件".into()),
             };
             for i in controls {
-                let Some((_, _, driver)) = origin(part.ends[i].bits[0]) else {
+                let Some((_, _, driver)) = origin(part.ends[i].bits[0])? else {
                     continue;
                 };
                 let level = match driver.component.kind {
@@ -157,12 +165,10 @@ impl Timing {
                     {
                         continue;
                     }
-                    if end
-                        .bits
-                        .iter()
-                        .any(|&net| origin(net).is_some_and(|(s, _, _)| s.port == clock))
-                    {
-                        return Err("时钟同时参与数据计算，需要原版仿真".into());
+                    for &net in &end.bits {
+                        if origin(net)?.is_some_and(|(s, _, _)| s.port == clock) {
+                            return Err("时钟同时参与数据计算，需要原版仿真".into());
+                        }
                     }
                 }
             }
@@ -190,4 +196,64 @@ impl Timing {
         }
         Ok(())
     }
+}
+
+/// ITA stops on the 1000th queued time step, even for an acyclic network
+/// whose final Boolean value is obvious. Bound the event horizon along
+/// actual dependencies, not by the number of parallel gates in a sheet.
+pub(super) fn check_propagation(
+    parts: &[Element<'_>],
+    ids: &[Id],
+    compiled: &CompiledCircuit,
+) -> Result<()> {
+    const LIMIT: usize = 1000;
+    let by_id: BTreeMap<_, _> = ids.iter().copied().zip(parts).collect();
+    let mut arrivals = BTreeMap::<Id, (usize, usize)>::new();
+    let mut horizon = 1;
+    let mut events = parts.len();
+    for node in compiled.analysis().regions.iter().flat_map(|r| &r.nodes) {
+        let part = by_id[&node.component];
+        let width = usize::from(part.component.bits);
+        // Upper bounds on setPort delays in both bundled versions.
+        let delay = match part.component.kind {
+            _ if part.link => 2,
+            Kind::Plexer(_) => 3,
+            Kind::Arithmetic(Arithmetic::Multiplier | Arithmetic::Divider) => width * (width + 2),
+            Kind::Arithmetic(Arithmetic::Shifter) => 3 * width,
+            Kind::Arithmetic(Arithmetic::BitAdder) => 12,
+            Kind::Arithmetic(_) => width + 4,
+            Kind::Constant | Kind::Power | Kind::Ground | Kind::Gate(_) | Kind::BitExtender => 1,
+            _ => return Err("无法核对传播延迟".into()),
+        };
+        let (mut latest, mut count) = (0, 1usize);
+        for input in &node.inputs {
+            for source in input.bits.iter().flat_map(|bit| &bit.sources) {
+                // Regions are topologically ordered. External pins, clocks
+                // and storage outputs are boundaries of this pass.
+                let (at, n) = arrivals.get(&source.port.0).copied().unwrap_or((1, 1));
+                latest = latest.max(at);
+                count = (count + n).min(LIMIT);
+            }
+        }
+        latest += delay;
+        arrivals.insert(node.component, (latest, count));
+        horizon = horizon.max(latest);
+        events += count;
+    }
+    // Allow for final pin updates. With direct, edge-triggered storage
+    // include propagation both to and from the sampling edge and a final
+    // storage update (register and counter delays are at most eight).
+    let bound = if parts.iter().any(|p| p.component.kind.is_storage()) {
+        2 * (horizon + 8) + 2
+    } else if parts.iter().any(|p| p.link) {
+        horizon + 2
+    } else {
+        // A single wide multiply can have a delay above the limit but few
+        // actual events. Each source event can also schedule a pin update.
+        (horizon + 2).min(2 * events + 2)
+    };
+    if bound >= LIMIT {
+        return Err("可能达到原版传播步数上限".into());
+    }
+    Ok(())
 }

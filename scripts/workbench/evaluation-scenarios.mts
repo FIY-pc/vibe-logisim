@@ -30,6 +30,7 @@ export async function verifyEvaluation(
       expected?: Record<string, number>;
     }[],
     expectedEngine = "rust",
+    failures = 0,
   ) => {
     const check = { op: "simulate", ...scope(doc), vectors };
     const result = await command({ ...check, engine: "auto" });
@@ -41,7 +42,7 @@ export async function verifyEvaluation(
     assert.equal(Boolean(result.fallbackReason), expectedEngine !== "rust");
     assert.equal(result.isolated, true);
     assert.equal(result.revision, doc.revision);
-    assert.equal(result.failed, 0, doc.name);
+    assert.equal(result.failed, failures, doc.name);
     const original = await command({ ...check, engine: "compatibility" });
     assert.equal(original.engine, "compatibility");
     assert.equal(original.fallbackReason, undefined);
@@ -61,6 +62,80 @@ export async function verifyEvaluation(
   const close = (doc: DocumentView) =>
     command({ op: "close", id: doc.id, revision: doc.revision, discard: true });
   for (const version of ["2.15.0.2.exe", "2.16.2.2.jar"]) {
+    // Acyclic does not imply that the original propagation completes.
+    // With 998 inverters even the correct final bit can accompany a failed row.
+    for (const count of [32, 998]) {
+      const last = 100 + count * 20;
+      const chain = Array.from(
+        { length: count },
+        (_, i) =>
+          `<comp lib="1" name="NOT Gate" loc="(${120 + i * 20},100)"><a name="size" val="20"/></comp>`,
+      ).join("");
+      const doc = await open(
+        `chain-${count}-${version}.circ`,
+        project(
+          version,
+          pin("100,100", "A") +
+            chain +
+            wire(`${last},100`, `${last + 30},100`) +
+            pin(`${last + 30},100`, "Y", true),
+        ),
+      );
+      const rows = await compare(
+        doc,
+        [{ inputs: { A: 0 }, expected: { Y: 0 } }],
+        count === 32 ? "rust" : "compatibility",
+        count === 998 ? 1 : 0,
+      );
+      assert.equal(rows[0].oscillating, count === 998);
+      assert.equal(rows[0].status, count === 998 ? "failed" : "passed");
+      await close(doc);
+    }
+    // Even this 77-gate path can exceed the original step limit.
+    // Each adder advances 18 time units and the side branches fill the
+    // intervening time steps, exhausting the same queue limit.
+    let cascade = pin("160,90", "A", false, 16);
+    for (let i = 0; i < 60; i++) {
+      const y = 100 + i * 100;
+      cascade +=
+        `<comp lib="3" name="Adder" loc="(200,${y})"><a name="width" val="16"/></comp>` +
+        `<comp lib="0" name="Constant" loc="(160,${y + 10})"><a name="width" val="16"/><a name="value" val="0x0"/></comp>`;
+      for (let j = 1; j <= 17; j++)
+        cascade += `<comp lib="1" name="NOT Gate" loc="(${200 + j * 20},${y})"><a name="width" val="16"/><a name="size" val="20"/></comp>`;
+      cascade += wire(`200,${y}`, `200,${y + 50}`);
+      if (i < 59)
+        cascade +=
+          wire(`200,${y + 50}`, `160,${y + 50}`) +
+          wire(`160,${y + 50}`, `160,${y + 90}`);
+      else cascade += pin(`200,${y + 50}`, "Y", true, 16);
+    }
+    const wide = await open(
+      `cascade-${version}.circ`,
+      project(version, cascade),
+    );
+    const delayed = await compare(
+      wide,
+      [{ inputs: { A: 65533 }, expected: { Y: 65533 } }],
+      "compatibility",
+      1,
+    );
+    assert.equal(delayed[0].oscillating, true);
+    await close(wide);
+    const noise = await open(
+      `random-delay-${version}.circ`,
+      project(
+        version,
+        pin("100,100", "A") +
+          wire("100,100", "200,100") +
+          pin("200,100", "Y", true),
+      ).replace("<options/>", '<options><a name="simrand" val="4"/></options>'),
+    );
+    await compare(
+      noise,
+      [{ inputs: { A: 1 }, expected: { Y: 1 } }],
+      "compatibility",
+    );
+    await close(noise);
     for (const both of [false, true]) {
       const xml = project(
         version,

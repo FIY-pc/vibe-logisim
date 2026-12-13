@@ -28,12 +28,18 @@ export async function verifyTraces(
       ports: number[],
       expected: number[][],
       engine = "rust",
+      child = "",
     ) => {
-      const xml = project(version, parts);
+      const xml = project(version, parts).replace(
+        "</project>",
+        child + "</project>",
+      );
       const doc = await open(`${name}-${version}.circ`, xml);
-      const component = doc.circuits[0].components.find(
-        (c) => c.library === "1",
-      )!.id;
+      const component = doc.circuits
+        .find((c) => c.name === "main")!
+        .components.find((c) =>
+          child ? c.attributes.label === "Y" : c.library === "1",
+        )!.id;
       const args = {
         op: "trace",
         id: doc.id,
@@ -68,6 +74,61 @@ export async function verifyTraces(
       assert.equal(await readFile(doc.path!, "utf8"), xml);
       await command({ op: "close", id: doc.id, revision: doc.revision });
     };
+    const output = (x: number, y: number, width = 1) =>
+      `<comp lib="0" name="Pin" loc="(${x},${y})"><a name="label" val="Y"/><a name="width" val="${width}"/><a name="output" val="true"/><a name="facing" val="west"/></comp>`;
+    const link = (ports: string, body: string) =>
+      `<circuit name="Unit"><appear><rect x="40" y="40" width="60" height="60" fill="none" stroke="#000000"/>${ports}<circ-anchor x="97" y="67" width="6" height="6" facing="east"/></appear>${body}</circuit>`;
+    // Sibling instances can cross more boundaries than the nesting limit.
+    // CLK reaches the register before its copy travelling to D.
+    await check(
+      "clock-through-data",
+      pin("100,100", "CLK") +
+        Array.from(
+          { length: 33 },
+          (_, i) => `<comp name="Unit" loc="(${160 + i * 60},100)"/>`,
+        ).join("") +
+        '<comp lib="1" name="Register" loc="(2110,100)"><a name="width" val="1"/></comp>' +
+        '<wire from="(100,100)" to="(100,140)"/><wire from="(100,140)" to="(2090,140)"/><wire from="(2090,140)" to="(2090,120)"/>' +
+        '<wire from="(2110,100)" to="(2180,100)"/>' +
+        output(2180, 100),
+      { CLK: 0 },
+      [event(1, "CLK", 1)],
+      [0],
+      [[0, 0]],
+      "compatibility",
+      link(
+        '<circ-port x="36" y="66" width="8" height="8" pin="100,100"/><circ-port x="95" y="65" width="10" height="10" pin="180,100"/>',
+        pin("100,100", "I") +
+          '<wire from="(100,100)" to="(180,100)"/>' +
+          output(180, 100),
+      ),
+    );
+    // A brief pull on an initially unknown child preset survives after
+    // the parent settles to zero. A transparent buffer misses the pulse.
+    for (const pull of ["none", "up"]) {
+      const q = pull === "up" ? 255 : 0;
+      await check(
+        "initial-preset-" + pull,
+        '<comp name="Unit" loc="(300,200)"/>' +
+          pin("240,180", "CLK") +
+          pin("240,220", "PRE") +
+          '<wire from="(300,200)" to="(400,200)"/>' +
+          output(400, 200, 8),
+        { CLK: 0, PRE: 0 },
+        [],
+        [0],
+        [[q, q]],
+        pull === "up" ? "compatibility" : "rust",
+        link(
+          '<circ-port x="36" y="46" width="8" height="8" pin="280,220"/><circ-port x="36" y="86" width="8" height="8" pin="290,180"/><circ-port x="95" y="65" width="10" height="10" pin="400,200"/>',
+          '<comp lib="1" name="Register" loc="(300,200)"/><comp lib="0" name="Constant" loc="(270,200)"><a name="width" val="8"/><a name="value" val="0x0"/></comp>' +
+            pin("280,220", "C") +
+            `<comp lib="0" name="Pin" loc="(290,180)"><a name="label" val="P"/><a name="tristate" val="false"/><a name="pull" val="${pull}"/></comp>` +
+            '<wire from="(300,200)" to="(400,200)"/>' +
+            output(400, 200, 8),
+        ),
+      );
+    }
     const register =
       '<comp lib="1" name="Register" loc="(300,200)"/>' +
       pin("270,200", "D", 8);

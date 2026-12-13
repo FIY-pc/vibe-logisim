@@ -101,6 +101,12 @@ impl<'a> Expansion<'a> {
                 if component.output {
                     ends.insert(0, outer);
                 } else {
+                    // An initially unknown parent wire can exercise a pull
+                    // before the first parent value arrives. Even a brief
+                    // pulse on a child preset changes subsequent samples.
+                    if part.attr("pull").is_some_and(|pull| pull != "none") {
+                        return Err("子电路输入带上拉或下拉，需要原版初始化".into());
+                    }
                     ends.push(outer);
                 }
                 let mut link = Component::new(Kind::Gate(Gate::Buffer), position);
