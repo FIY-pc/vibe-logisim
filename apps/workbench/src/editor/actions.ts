@@ -63,26 +63,36 @@ export function createEditorActions(stores: Stores) {
           destination,
         );
     }
-    // Field commits keep their object selected. Moves and pastes select objects
-    // under their new ids, as in Logisim. Late responses and selections the
-    // user changed meanwhile are left alone.
+    const selected = editor.getState().selected;
     if (
-      editor.getState().selected !== originSelection ||
-      documents.getState().active !== doc.id ||
       navigation.current !== originNavigation ||
       next?.revision !== result.revision ||
-      (change.kind !== "batch" && originSelection.scope !== scope)
+      next.path !== doc.path ||
+      currentView(stores).scope !== destination
     )
       return;
     const sheet = next.circuits.find((item) => item.name === circuit.name);
     if (!sheet) return;
-    const kept: string[] = [];
+    // Attribute changes preserve object ids. Carry the selection the user
+    // has now, including one made while the previous field was committing.
+    if (change.kind === "attributes") {
+      if (selected.scope !== scope || !selected.ids.length) return;
+      const available = new Set(
+        [...sheet.components, ...sheet.wires].map((item) => item.id),
+      );
+      if (selected.ids.every((id) => available.has(id)))
+        editor
+          .getState()
+          .setSelected({ scope: destination, ids: selected.ids });
+      return;
+    }
+    // Moves and pastes return new ids, which belong to the original gesture.
     if (
-      change.kind === "attributes" &&
-      originSelection.ids.includes(change.id) &&
-      sheet.components.some((item) => item.id === change.id)
+      selected !== originSelection ||
+      (change.kind !== "batch" && selected.scope !== scope)
     )
-      kept.push(change.id);
+      return;
+    const kept: string[] = [];
     if (change.kind === "move" || change.kind === "batch") {
       const { components, wires } = result.selection;
       kept.push(

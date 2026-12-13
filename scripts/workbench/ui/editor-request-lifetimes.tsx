@@ -265,17 +265,17 @@ export async function verifyEditorRequestLifetimes() {
     });
     await settle();
     editGate = null;
-    assert.notEqual(
+    assert.equal(
       container.querySelector(".inspector .panel-heading")?.textContent,
-      "First late",
-      "the late response must not reselect the object the user left",
+      "Second",
+      "the late response must keep the user's newer selection",
     );
     assert.equal(
       calls.filter((call) => call.op === "edit").at(-1).edit.id,
       "first",
     );
     console.log(
-      "PASS: App retains a committed attribute selection; a late field response cannot take selection back from the user's later choice",
+      "PASS: App retains a committed attribute selection; a later selection survives the earlier field response",
     );
 
     sourceGate = deferred();

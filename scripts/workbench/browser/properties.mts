@@ -57,6 +57,7 @@ export async function verifyProperties(controls: EditorControls) {
     "Closed select typeahead changes the width once and leaves Select active",
   );
   await rejectedValues(controls);
+  await switchDuringCommit(controls);
 }
 
 async function rejectedValues({
@@ -134,4 +135,95 @@ async function rejectedValues({
   console.log(
     "Native attribute validation keeps Ctrl+Z local, Escape and retry work, only accepted defaults survive a tool switch",
   );
+}
+
+async function switchDuringCommit({
+  page,
+  key,
+  read,
+  pointOnCanvas,
+  commit,
+}: EditorControls) {
+  const parts = (await read()).circuits[0].components;
+  const pin = parts.find((part) => part.name === "Pin")!;
+  const constant = parts.find((part) => part.name === "Constant")!;
+  const [px, py] = await pointOnCanvas(pin.location);
+  const [cx, cy] = await pointOnCanvas(constant.location);
+  const rail = page.locator("#workspace-projects");
+  const value = rail.getByRole("textbox", { name: "值", exact: true });
+  await page.mouse.click(px - 12, py);
+  await rail.getByRole("textbox", { name: "标签", exact: true }).fill("SLOW");
+
+  // Hold just this edit at the transport boundary. Let the second selection
+  // and its real property read complete against the still-current revision.
+  const release = Promise.withResolvers<void>();
+  const pending = page.waitForRequest(
+    (request) =>
+      request.url().endsWith("/api/command") &&
+      request.postDataJSON().op === "edit",
+  );
+  let failRefresh = false;
+  await page.route("**/api/command", async (route) => {
+    const request = route.request().postDataJSON();
+    if (request.op === "edit") await release.promise;
+    if (
+      failRefresh &&
+      request.op === "properties" &&
+      request.component === constant.id
+    ) {
+      failRefresh = false;
+      return route.fulfill({
+        json: { error: { message: "Refresh interrupted" } },
+      });
+    }
+    await route.continue();
+  });
+  try {
+    const updated = await commit(async () => {
+      try {
+        await key("Enter");
+        await pending;
+        await page.mouse.click(cx - 9, cy);
+        await value.fill("0x1");
+        failRefresh = true;
+      } finally {
+        release.resolve();
+      }
+    });
+    assert.equal(
+      updated.components.find((part) => part.id === pin.id)?.attributes.label,
+      "SLOW",
+    );
+    const retry = rail.getByRole("button", { name: "重新读取" });
+    await retry.waitFor();
+    assert(
+      await value.isVisible(),
+      "An earlier attribute response cleared the newer selection",
+    );
+    assert(
+      await value.evaluate((el) => el === document.activeElement),
+      "The next field must keep focus",
+    );
+    assert.equal(await value.inputValue(), "0x1");
+    assert(
+      !(await value.isEditable()),
+      "A failed refresh must block stale writes",
+    );
+    await retry.click();
+    await value.and(page.locator(":not([readonly])")).waitFor();
+    assert.equal(await value.inputValue(), "0x1");
+    await value.click();
+    const second = await commit(() => key("Enter"));
+    assert.equal(
+      second.components.find((part) => part.id === constant.id)?.attributes
+        .value,
+      "0x1",
+    );
+    console.log(
+      "The next selection, draft and commit target survive a late edit and failed refresh",
+    );
+  } finally {
+    release.resolve();
+    await page.unroute("**/api/command");
+  }
 }

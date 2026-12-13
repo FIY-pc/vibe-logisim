@@ -64,7 +64,7 @@ export function Inspector(props: Props) {
         <SelectedInspector
           {...props}
           selected={selected}
-          key={`${doc.id}:${doc.revision}:${circuit.name}:${selected.id}`}
+          key={JSON.stringify([doc.id, doc.path, circuit.name, selected.id])}
           appearanceOpen={appearanceOpen}
           setAppearanceOpen={setAppearanceOpen}
         />
@@ -160,8 +160,9 @@ function SelectedInspector({
           setFields(result.children.filter((n) => n.tag === "attribute"));
       })
       .catch((error) => {
-        if (live)
+        if (live) {
           setLoadError(error instanceof Error ? error.message : String(error));
+        }
       })
       .finally(() => {
         if (live) setLoading(false);
@@ -183,9 +184,13 @@ function SelectedInspector({
     );
   const renderField = (field: XmlNode) => (
     <PropertyField
-      key={field.attributes.name}
+      // Preserve a focused draft during a refresh caused by another
+      // component. A changed native value starts a new edit session.
+      key={`${field.attributes.name}:${field.attributes.value}`}
       field={field}
-      disabled={loading}
+      // A failed refresh may still have this component's draft. Keep it
+      // visible, but require a successful reread before applying anything.
+      disabled={loading || !!loadError}
       onCommit={(value) =>
         edit({
           kind: "attributes",
