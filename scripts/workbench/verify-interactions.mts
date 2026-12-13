@@ -6,7 +6,12 @@ import { build } from "esbuild";
 import { chromium, type Locator, type Page } from "playwright";
 
 const { outputFiles } = await build({
-  entryPoints: [path.join(import.meta.dirname, "browser/interactions.tsx")],
+  entryPoints: [
+    path.join(
+      import.meta.dirname,
+      "../../apps/workbench/test/interactions.tsx",
+    ),
+  ],
   bundle: true,
   jsx: "automatic",
   loader: { ".svg": "dataurl", ".woff2": "dataurl", ".png": "dataurl" },

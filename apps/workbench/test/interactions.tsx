@@ -1,10 +1,10 @@
 import { createRoot } from "react-dom/client";
-import "../../../apps/workbench/src/design/foundations.css";
-import { WorkbenchTheme } from "../../../apps/workbench/src/design/Theme";
-import { createWorkbench } from "../../../apps/workbench/src/app/createWorkbench";
-import { WorkbenchProvider } from "../../../apps/workbench/src/app/provider";
-import { LogicDialogRegion } from "../../../apps/workbench/src/editor/LogicDialog";
-import type { Document } from "../../../apps/workbench/src/shared/types";
+import "../src/design/foundations.css";
+import { WorkbenchTheme } from "../src/design/Theme";
+import { createWorkbench } from "../src/app/createWorkbench";
+import { WorkbenchProvider } from "../src/app/provider";
+import { LogicDialogRegion } from "../src/editor/LogicDialog";
+import type { Document } from "../src/shared/types";
 
 const app = createWorkbench();
 const doc: Document = {
