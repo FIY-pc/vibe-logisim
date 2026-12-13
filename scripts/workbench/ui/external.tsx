@@ -67,9 +67,106 @@ export async function verifyExternal() {
         circuit: "main",
         autoSave: false,
         reason: "<em>local</em>",
+        checks:
+          args.token === "next"
+            ? {
+                before: {
+                  passed: 1,
+                  failed: 0,
+                  rows: [
+                    {
+                      index: 0,
+                      inputs: { A: 1 },
+                      expected: { X: 1 },
+                      outputs: { X: { value: 1 } },
+                      status: "passed",
+                    },
+                  ],
+                },
+                after: {
+                  passed: 0,
+                  failed: 1,
+                  rows: [
+                    {
+                      index: 0,
+                      inputs: { A: 1 },
+                      expected: { X: 1 },
+                      outputs: { X: { value: 0 } },
+                      status: "failed",
+                    },
+                  ],
+                },
+              }
+            : null,
+        timing:
+          args.token === "next"
+            ? {
+                inputs: { A: 1 },
+                events: [{ tick: 2, input: "A", value: 0 }],
+                ports: [
+                  {
+                    component: "c1",
+                    port: 0,
+                    part: "Counter",
+                    at: { x: 50, y: 20 },
+                  },
+                ],
+                before: {
+                  requestedTicks: 3,
+                  completed: false,
+                  oscillating: true,
+                  throughTick: 1,
+                  passed: 0,
+                  checks: [
+                    {
+                      tick: 1,
+                      component: "c1",
+                      port: 0,
+                      expected: 1,
+                      status: "failed",
+                      value: 1,
+                    },
+                    {
+                      tick: 3,
+                      component: "c1",
+                      port: 0,
+                      expected: 2,
+                      status: "unreached",
+                      value: null,
+                    },
+                  ],
+                },
+                after: {
+                  requestedTicks: 3,
+                  completed: true,
+                  oscillating: false,
+                  throughTick: 3,
+                  passed: 2,
+                  checks: [
+                    {
+                      tick: 1,
+                      component: "c1",
+                      port: 0,
+                      expected: 1,
+                      status: "passed",
+                      value: 1,
+                    },
+                    {
+                      tick: 3,
+                      component: "c1",
+                      port: 0,
+                      expected: 2,
+                      status: "passed",
+                      value: 2,
+                    },
+                  ],
+                },
+              }
+            : null,
         pictures: {
           before: "before.png",
           after: "after.png",
+          beforeAreas: [],
           areas: [],
           widthBefore: 0,
           widthAfter: [],
@@ -241,6 +338,38 @@ export async function verifyExternal() {
     await offer("next");
     await click("审阅建议");
     await click("查看改动");
+    const comparison = document.querySelector(
+      ".external-review .external-checks",
+    )!;
+    for (const message of [
+      "时序核对",
+      "通过 0/2 → 2/2",
+      "端口 0",
+      "振荡",
+      "未采到",
+      "第 2 步将 A 设为 0",
+    ]) {
+      assert(comparison.textContent?.includes(message), message);
+    }
+    assert(
+      !document
+        .querySelector(".external-review")!
+        .textContent?.includes("尚未核对功能"),
+    );
+    assert.equal(
+      comparison.querySelectorAll('[data-result="passed"]').length,
+      2,
+    );
+    assert(
+      document
+        .querySelector(".external-review .external-regression")
+        ?.textContent?.includes("原本通过的 1 组输入"),
+    );
+    assert.equal(
+      document.querySelectorAll('.external-review [data-regression="true"]')
+        .length,
+      1,
+    );
     await click("应用到草稿");
     const apply = calls.filter((c) => c.name === "external_apply");
     assert.equal(apply.length, 1);

@@ -143,6 +143,23 @@
   margin: var(--space-2) 0;
   color: var(--muted);
 }
+.external-checks + .external-checks {
+  margin-top: var(--space-4);
+}
+.external-checks ol {
+  margin: var(--space-2) 0;
+  padding-left: var(--space-5);
+  color: var(--muted);
+}
+.external-checks caption {
+  font-weight: 500;
+  font-size: var(--font-size-2);
+  text-align: left;
+  padding-top: var(--space-2);
+}
+.external-checks [data-result="unreached"] {
+  color: var(--warning);
+}
 .external-checks table {
   border-collapse: collapse;
   width: 100%;
@@ -166,6 +183,10 @@
 .external-checks [data-result="passed"] {
   color: var(--success);
 }
+.external-checks tr[data-regression="true"] {
+  box-shadow: inset 2px 0 0 var(--danger);
+}
+.external-review-body .external-regression,
 .external-disposition [role="alert"],
 .external-checks [data-result="failed"] {
   color: var(--danger);

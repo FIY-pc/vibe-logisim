@@ -118,6 +118,20 @@ impl Sequence {
         Ok(())
     }
 
+    pub(super) fn validate_for_review(&self, doc: &Document, circuit: &Circuit) -> Result<()> {
+        self.validate(doc, circuit)?;
+        if self.watches.len() > 4
+            || self.events.len() > 16
+            || self.watches.iter().any(|w| w.expected.is_empty())
+            || self.watches.iter().map(|w| w.expected.len()).sum::<usize>() > 16
+        {
+            return Err(
+                "建议中的时序核对最多支持 4 个端口、16 个输入事件和 16 个预期值。每个端口都需给出预期。",
+            );
+        }
+        Ok(())
+    }
+
     fn plan(&self) -> TracePlan {
         TracePlan {
             ticks: self.ticks,
@@ -239,6 +253,44 @@ async fn check(
     let samples: Vec<Sample> =
         serde_json::from_value(report["samples"].take()).map_err(|_| FAILED)?;
     Ok((evaluate(sequence, &samples)?, samples))
+}
+
+/// A review keeps the exact assertions and both observations, not a
+/// sampled subset of the trace. Check that each port is still on the
+/// same component in the proposed definition.
+pub(super) async fn compare(
+    host: &Host,
+    original: (&Document, &Circuit),
+    proposed: (&Document, &Circuit),
+    sequence: &Sequence,
+) -> Result<Value> {
+    let mut ports = Vec::new();
+    for watch in &sequence.watches {
+        let old = original
+            .1
+            .components
+            .iter()
+            .find(|c| c.id == watch.component)
+            .ok_or(PORT)?;
+        let new = proposed
+            .1
+            .components
+            .iter()
+            .find(|c| c.id == watch.component)
+            .ok_or(PORT)?;
+        if old.location != new.location || old.name != new.name || old.library != new.library {
+            return Err(PORT);
+        }
+        ports.push(json!({"component":old.id,"part":old.name,"at":old.location,"port":watch.port}));
+    }
+    let (before, _) = check(host, original.0, original.1, sequence).await?;
+    let (after, _) = check(host, proposed.0, proposed.1, sequence).await?;
+    let mut events = sequence.events.clone();
+    events.sort_by_key(|event| event.tick);
+    Ok(json!({
+        "inputs":sequence.inputs, "events":events, "ports":ports,
+        "before":before, "after":after
+    }))
 }
 
 impl Context {

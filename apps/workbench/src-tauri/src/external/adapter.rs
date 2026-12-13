@@ -182,6 +182,7 @@ impl Adapter {
     }
 
     /// Offer one preview on the visible page after the desktop user enables suggestions.
+    /// Include vectors or a timing sequence to compare both versions to the same expectations.
     /// No files or documents change. The user reviews and may apply or decline it in the
     /// originating window. Look in inspect_circuit.proposals for the pending ID or last decision.
     #[tool(annotations(

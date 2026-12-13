@@ -139,3 +139,48 @@ async fn timing_samples_are_scoped_and_leave_a_live_frame_unchanged() {
     assert_eq!(fs::read_to_string(&file).unwrap(), PAIR);
     host.shutdown().await;
 }
+
+#[tokio::test]
+#[ignore = "starts JVMs"]
+async fn an_unhelpful_proposal_discloses_new_failures_without_editing() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("sample.circ");
+    fs::write(&file, PAIR).unwrap();
+    let host = desktop(dir.path());
+    open(&host, &file).await;
+    let id = connect(&host).await.id;
+    host.external_allow_proposals(id, true).unwrap();
+    let inspected = host.external_call(id, inspect()).await.unwrap();
+    let snapshot = inspected["snapshot"].as_str().unwrap();
+    let mut sequence = plan();
+    sequence["watches"][0]["expected"][0]["value"] = json!(0);
+    let edit = patch(
+        snapshot,
+        json!({
+            "reason":"Disconnect the output.",
+            "removeWires":["w0"],
+            "sequence":sequence,
+            "vectors":[{"inputs":{"A":1},"expected":{"Y":1}}]
+        }),
+    );
+    let response = host.external_call(id, edit).await.unwrap();
+    let token = serde_json::from_value(response["id"].clone()).unwrap();
+    let review = json!(host.external_review(id, token).await.unwrap());
+    assert_eq!(review["timing"], response["timing"]);
+    assert_eq!(review["checks"], response["checks"]);
+    let trace = &review["timing"];
+    assert_eq!(trace["before"]["passed"], 2);
+    assert_eq!(trace["after"]["failed"], 2);
+    assert_eq!(trace["after"]["checks"][0]["value"], Value::Null);
+    assert_eq!(trace["events"], sequence["events"]);
+    assert!(trace["before"].get("samples").is_none());
+    assert_eq!(review["checks"]["before"]["passed"], 1);
+    assert_eq!(review["checks"]["after"]["failed"], 1);
+    host.external_decline(id, token).unwrap();
+    assert_eq!(
+        host.external_call(id, inspect()).await.unwrap()["snapshot"],
+        snapshot
+    );
+    assert_eq!(fs::read_to_string(file).unwrap(), PAIR);
+    host.shutdown().await;
+}

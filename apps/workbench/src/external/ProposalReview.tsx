@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ReviewChecks, type CheckResults } from "./ReviewChecks";
 import { invoke } from "@tauri-apps/api/core";
 import { useSimulation } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
@@ -12,20 +13,7 @@ interface Segment {
   from: Point;
   to: Point;
 }
-interface Row {
-  index: number;
-  inputs: Record<string, number>;
-  expected: Record<string, number>;
-  outputs: Record<string, { bits: string; value: number | null }>;
-  status: "failed" | "passed";
-  oscillating: boolean;
-}
-interface Checks {
-  passed: number;
-  failed: number;
-  rows: Row[];
-}
-export interface Review {
+export interface Review extends CheckResults {
   id: string;
   circuit: string;
   reason: string;
@@ -45,82 +33,15 @@ export interface Review {
   pictures: {
     before: string;
     after: string;
+    beforeAreas: LogicArea[];
     areas: LogicArea[];
     widthBefore: number;
     widthAfter: [number, number][];
   };
-  checks?: { before: Checks; after: Checks } | null;
 }
 
 function point(p: Point) {
   return `(${p.x}, ${p.y})`;
-}
-
-function values(row: Record<string, number>) {
-  return (
-    Object.entries(row)
-      .map(([k, v]) => k + "=" + v)
-      .join("，") || "无"
-  );
-}
-
-function output(row: Row) {
-  if (row.oscillating) return "振荡";
-  return Object.keys(row.expected)
-    .map((key) => {
-      const out = row.outputs[key];
-      return key + "=" + (out?.value ?? out?.bits ?? "？");
-    })
-    .join("，");
-}
-
-function Comparison({ checks }: Pick<Review, "checks">) {
-  if (!checks)
-    return <p className="external-caution">未提供输入和预期，尚未核对功能。</p>;
-  const { before, after } = checks;
-  const total = after.passed + after.failed;
-  const rows = after.rows.map((row) => ({
-    row,
-    old: before.rows.find((r) => r.index === row.index),
-  }));
-  return (
-    <section className="external-checks">
-      <h3>输入输出核对</h3>
-      <p className={after.failed ? "external-caution" : "external-pass"}>
-        通过 {before.passed}/{total} → {after.passed}/{total}
-        {after.failed > 0 && `，仍有 ${after.failed} 组未通过`}
-      </p>
-      <table>
-        <thead>
-          <tr>
-            <th>输入</th>
-            <th>预期</th>
-            <th>改前</th>
-            <th>改后</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map(({ row, old }) => (
-            <tr key={row.index}>
-              <td>
-                <bdi>{values(row.inputs)}</bdi>
-              </td>
-              <td>
-                <bdi>{values(row.expected)}</bdi>
-              </td>
-              <td data-result={old?.status}>
-                <bdi>{old ? output(old) : "？"}</bdi>
-              </td>
-              <td data-result={row.status}>
-                <bdi>{output(row)}</bdi>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <p>预期由外部助手提供。每行独立仿真，仅核对表中所列输出。</p>
-    </section>
-  );
 }
 
 export function ProposalReview({
@@ -270,7 +191,7 @@ export function ProposalReview({
             image={after ? pictures.after : pictures.before}
             alt={after ? "建议应用后的静态电路图" : "修改前的静态电路图"}
             focusLabel="定位改动"
-            areas={mark ? pictures.areas : []}
+            areas={mark ? (after ? pictures.areas : pictures.beforeAreas) : []}
           />
         </div>
         <aside>
@@ -315,7 +236,7 @@ export function ProposalReview({
               位宽冲突点 {pictures.widthBefore} → {pictures.widthAfter.length}
             </p>
           )}
-          <Comparison checks={review.checks} />
+          <ReviewChecks checks={review.checks} timing={review.timing} />
         </aside>
       </DialogBody>
     </DialogFrame>

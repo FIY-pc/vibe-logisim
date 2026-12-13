@@ -3,13 +3,15 @@
 use super::{Context, Result, change::Delta};
 use crate::{Host, api::document::viewport_fit, documents::logic::detailed, external::CHANGED};
 use serde::Serialize;
+use serde_json::Value;
+use std::collections::BTreeSet;
 use vibe_circuit_document::{Document, Point, Revision};
 use vibe_logisim_runtime::{Native, Viewport};
 
 const UNAVAILABLE: &str = "无法完整绘制修改前后的电路，请检查当前文件与建议内容。";
 const TOO_LARGE: &str = "改动超出了可完整预览的图面范围，请缩小范围。";
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct Area {
     x: f64,
     y: f64,
@@ -22,24 +24,66 @@ struct Area {
 pub(super) struct Pictures {
     before: String,
     after: String,
+    before_areas: Vec<Area>,
     areas: Vec<Area>,
     pub width_before: usize,
     pub width_after: Vec<[i32; 2]>,
+}
+
+struct Layout {
+    view: Viewport,
+    conflicts: Vec<[i32; 2]>,
+    changed: BTreeSet<(i32, i32, i32, i32)>,
+}
+
+fn bounds(value: &Value) -> Result<(i32, i32, i32, i32)> {
+    let number = |name: &str| {
+        value[name]
+            .as_i64()
+            .and_then(|x| i32::try_from(x).ok())
+            .ok_or(UNAVAILABLE)
+    };
+    let (x, y) = (number("x")?, number("y")?);
+    Ok((
+        x,
+        y,
+        x.checked_add(number("width")?).ok_or(UNAVAILABLE)?,
+        y.checked_add(number("height")?).ok_or(UNAVAILABLE)?,
+    ))
 }
 
 async fn layout(
     native: &mut Native,
     revision: &Revision,
     name: &str,
-) -> Result<(Viewport, Vec<[i32; 2]>)> {
-    let (view, complete) = viewport_fit(
-        &native
-            .observe(revision, name)
-            .await
-            .map_err(|_| UNAVAILABLE)?,
-    );
+    delta: &Delta,
+) -> Result<Layout> {
+    let observation = native
+        .observe(revision, name)
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+    let (view, complete) = viewport_fit(&observation);
     if !complete {
         return Err(TOO_LARGE);
+    }
+    // The part's anchor is often a port. Centering a fixed-size box
+    // there can highlight another component on the next grid line.
+    let mut changed = BTreeSet::new();
+    for attr in &delta.attributes {
+        let component = observation["focus"]["components"]
+            .as_array()
+            .ok_or(UNAVAILABLE)?
+            .iter()
+            .find(|part| {
+                part["factoryName"] == attr.part
+                    && part["location"]["x"] == attr.at.x
+                    && part["location"]["y"] == attr.at.y
+            })
+            .ok_or(UNAVAILABLE)?;
+        changed.insert(bounds(&component["bounds"])?);
+        if attr.name == "label" && component["labelBounds"].is_object() {
+            changed.insert(bounds(&component["labelBounds"])?);
+        }
     }
     let conflicts = native
         .width_errors(revision, &[name.to_owned()])
@@ -48,7 +92,11 @@ async fn layout(
         .pop()
         .flatten()
         .ok_or(UNAVAILABLE)?;
-    Ok((view, conflicts))
+    Ok(Layout {
+        view,
+        conflicts,
+        changed,
+    })
 }
 
 fn shared(a: Viewport, b: Viewport) -> Result<Viewport> {
@@ -153,13 +201,27 @@ pub(super) async fn render(
     if native.refresh_snapshot(&original).map_err(|_| CHANGED)? != ctx.dependencies.libraries {
         return Err(CHANGED);
     }
-    let (a, old) = layout(&mut native, &original, name).await?;
-    let (b, width_after) = layout(&mut native, &proposed, name).await?;
-    let view = shared(a, b)?;
-    let mut areas = wire_areas(view, delta)?;
-    for attr in &delta.attributes {
-        areas.push(area(view, attr.at, attr.at, 21.)?);
-    }
+    let a = layout(&mut native, &original, name, delta).await?;
+    let b = layout(&mut native, &proposed, name, delta).await?;
+    let view = shared(a.view, b.view)?;
+    let wires = wire_areas(view, delta)?;
+    let marks = |layout: &Layout| -> Result<Vec<Area>> {
+        let mut areas = wires.clone();
+        for &(x, y, right, bottom) in &layout.changed {
+            areas.push(area(
+                view,
+                Point { x, y },
+                Point {
+                    x: right,
+                    y: bottom,
+                },
+                3.,
+            )?);
+        }
+        Ok(areas)
+    };
+    let before_areas = marks(&a)?;
+    let areas = marks(&b)?;
     let before = native
         .render(&original, name, view)
         .await
@@ -171,9 +233,10 @@ pub(super) async fn render(
     Ok(Pictures {
         before,
         after,
+        before_areas,
         areas,
-        width_before: old.len(),
-        width_after,
+        width_before: a.conflicts.len(),
+        width_after: b.conflicts,
     })
 }
 

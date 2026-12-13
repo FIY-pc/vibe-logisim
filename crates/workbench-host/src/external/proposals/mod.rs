@@ -95,6 +95,7 @@ pub struct Review {
     delta: Delta,
     pictures: picture::Pictures,
     checks: Option<Value>,
+    timing: Option<Value>,
 }
 
 struct Proposal {
@@ -159,11 +160,11 @@ impl Host {
             let result = json!({"id":r.id, "state":"pending","circuit":r.circuit,
                 "autoSaveOnApproval":r.auto_save,
                 "removedSegments":r.delta.removed.len(),"addedSegments":r.delta.added.len(),
-                "attributes":r.delta.attributes.len(),"checks":r.checks,
+                "attributes":r.delta.attributes.len(),"checks":r.checks,"timing":r.timing,
                 "widthConflictsBefore":r.pictures.width_before,
                 "widthConflictsAfter":r.pictures.width_after.len()});
             if result.to_string().len() > 64 * 1024 {
-                return Err("校验结果过长，请减少向量数量。");
+                return Err("核对结果过长，请减少输入或预期的数量。");
             }
             session.suggestions.pending = Some(Arc::new(proposal));
             session.refresh();

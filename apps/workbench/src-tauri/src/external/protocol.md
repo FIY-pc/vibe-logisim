@@ -159,8 +159,15 @@ vertical segments on the 10-unit grid. Coordinates range from -100000 to
 `{"component":"c100_100","values":{"label":"A"}}`. Up to 12 existing,
 unambiguously located built-in components are supported. Use `label`,
 `facing`, Pin `threeState`, gate `inputs` or Constant `value` where applicable.
-Each of up to 16 optional comparison vectors needs an expected output. A
-passing comparison only covers those expectations.
+Supply up to 16 comparison `vectors`, each with at least one expected
+output. Only the requested outputs are included in the review. A timing
+`sequence` uses the same format as `check_timing`, with up to four ports,
+16 input events and 16 assertions in total. Each port needs an expectation.
+Both kinds of comparison may accompany the same suggestion. Inputs and
+watches must be valid on both versions. The desktop and MCP receipt show
+all assertions with observations before and after. A passing comparison
+only covers those expectations. The user may reject a change that breaks
+previously passing checks or does not meet their goals.
 
 The pending ID is a receipt. Only a user action in the same desktop window
 can apply or decline the reviewed change. Check `proposals.last` on the

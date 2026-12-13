@@ -107,18 +107,28 @@ fn validate(circuit: &Circuit, libraries: &[(String, String)], rows: &[Vector]) 
 impl Context {
     pub(super) async fn vectors(&self, host: &Host, query: Vectors) -> Result<Value> {
         let (name, circuit) = self.definition(query.circuit.as_deref(), &query.snapshot)?;
-        let mut report = check(host, &self.doc, &circuit, query.vectors).await?;
+        let mut report = check(host, &self.doc, &circuit, query.vectors, false).await?;
         report["snapshot"] = json!(query.snapshot);
         report["circuit"] = json!(name);
         Ok(report)
     }
 }
 
-pub(super) async fn check(
+pub(super) async fn compare(
     host: &Host,
     doc: &vibe_circuit_document::Document,
     circuit: &Circuit,
     rows: Vec<Vector>,
+) -> Result<Value> {
+    check(host, doc, circuit, rows, true).await
+}
+
+async fn check(
+    host: &Host,
+    doc: &vibe_circuit_document::Document,
+    circuit: &Circuit,
+    rows: Vec<Vector>,
+    reviewing: bool,
 ) -> Result<Value> {
     validate(circuit, &doc.snapshot().libraries(), &rows)?;
     let vectors = rows
@@ -140,6 +150,15 @@ pub(super) async fn check(
     let mut budget = 48 * 1024usize;
     let mut samples = Vec::new();
     for row in rows {
+        if reviewing {
+            // The review compares only the requested outputs. Unrelated
+            // pins must not crowd out assertions or their counterexamples.
+            let expected = row["expected"].as_object().ok_or(FAILED)?.clone();
+            row["outputs"]
+                .as_object_mut()
+                .ok_or(FAILED)?
+                .retain(|label, _| expected.contains_key(label));
+        }
         let Some(left) = budget.checked_sub(row.to_string().len()) else {
             break;
         };

@@ -2,7 +2,7 @@ use super::{Context, Proposal, Result, Review, TITLE, picture};
 use crate::{
     Host,
     api::document::{component_attributes, serialized_component},
-    external::{CHANGED, Vector, vectors},
+    external::{CHANGED, Vector, timing, vectors},
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,10 @@ pub struct Propose {
     /// Optional input/output expectations to compare before and after. Up to 16 rows.
     #[serde(default)]
     vectors: Vec<Vector>,
+    /// Optional isolated timing comparison using the sequence from check_timing.
+    /// Up to four ports, 16 events and 16 assertions. Each port needs an expectation.
+    #[serde(default)]
+    sequence: Option<timing::Sequence>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -60,9 +64,9 @@ pub(super) struct Segment {
 #[derive(Serialize)]
 pub(super) struct Property {
     component: String,
-    part: String,
+    pub part: String,
     pub at: Point,
-    name: String,
+    pub name: String,
     from: Option<String>,
     to: String,
 }
@@ -210,6 +214,9 @@ impl Context {
     pub(super) async fn prepare(&self, host: &Host, request: Propose) -> Result<Proposal> {
         let (name, before) = self.definition(None, &request.snapshot)?;
         request.validate(&before)?;
+        if let Some(sequence) = &request.sequence {
+            sequence.validate_for_review(&self.doc, &before)?;
+        }
         let revision = self.doc.snapshot();
         let mut edits = Vec::new();
         let mut delta = Delta::default();
@@ -293,12 +300,20 @@ impl Context {
         let checks = if request.vectors.is_empty() {
             None
         } else {
-            let before = vectors::check(host, &self.doc, &before, request.vectors.clone()).await?;
-            let after = vectors::check(host, &candidate, &after, request.vectors).await?;
+            let before =
+                vectors::compare(host, &self.doc, &before, request.vectors.clone()).await?;
+            let after = vectors::compare(host, &candidate, &after, request.vectors).await?;
             if before["omitted"] != 0 || after["omitted"] != 0 {
                 return Err("无法展示全部输入和核对结果，请减少向量数量。");
             }
             Some(json!({"before":before,"after":after}))
+        };
+        let timing = match request.sequence {
+            Some(sequence) => Some(
+                timing::compare(host, (&self.doc, &before), (&candidate, &after), &sequence)
+                    .await?,
+            ),
+            None => None,
         };
         let review = Review {
             id: Uuid::new_v4(),
@@ -308,6 +323,7 @@ impl Context {
             delta,
             pictures,
             checks,
+            timing,
         };
         Ok(Proposal {
             edit,

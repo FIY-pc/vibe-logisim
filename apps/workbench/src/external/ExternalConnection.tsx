@@ -334,7 +334,7 @@ function Connection() {
           {error && <p role="alert">{error}</p>}
           {doc && circuit && !preparing && (
             <p className="external-boundary">
-              助手自身的文件权限由客户端控制。断开连接无法收回已发送的内容。
+              助手的文件权限由客户端控制。断开无法收回已发内容。
             </p>
           )}
         </Popover.Content>
