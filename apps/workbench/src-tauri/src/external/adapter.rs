@@ -4,7 +4,10 @@ use super::ipc::{self, Client, Hello, Reply};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
     handler::server::wrapper::Parameters,
-    model::{CallToolResult, ContentBlock, InitializeRequestParams, InitializeResult},
+    model::{
+        CallToolResult, ContentBlock, InitializeRequestParams, InitializeResult, ListToolsResult,
+        PaginatedRequestParams,
+    },
     service::RequestContext,
     tool, tool_handler, tool_router,
     transport::{IntoTransport, async_rw::AsyncRwTransport},
@@ -93,6 +96,31 @@ impl ServerHandler for Adapter {
         context.peer.set_peer_info(request);
         Ok(info)
     }
+
+    // Clients using per-request metadata can list tools without an
+    // initialize exchange. Show the request while they discover the tools,
+    // without waiting for a first attempted document read.
+    async fn list_tools(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        rmcp::handler::server::common::reject_cursor(request.as_ref())?;
+        self.connect(&client_name(&context)).await.map_err(|_| {
+            ErrorData::internal_error("请从正在运行的工作台重新复制连接命令。", None)
+        })?;
+        Ok(ListToolsResult::with_all_items(
+            Self::tool_router().list_all(),
+        ))
+    }
+}
+
+fn client_name(context: &RequestContext<RoleServer>) -> String {
+    context
+        .meta
+        .client_info()
+        .map(|info| info.name)
+        .unwrap_or_default()
 }
 
 fn error(message: &str) -> CallToolResult {
@@ -166,8 +194,8 @@ impl Adapter {
 }
 
 impl Adapter {
-    // Clients using per-request metadata omit initialize. Pair on their
-    // first tool call. A lost or cancelled stream is never reconnected.
+    // Pair once on initialize, listing or a direct call. A lost or
+    // cancelled stream is never reconnected.
     async fn connect(&self, client: &str) -> io::Result<&mpsc::Sender<Job>> {
         self.pipe
             .get_or_try_init(|| async {
@@ -194,12 +222,7 @@ impl Adapter {
 
     async fn exchange(&self, context: &RequestContext<RoleServer>, call: Call) -> CallToolResult {
         const LOST: &str = "本次连接已结束，请从工作台重新连接。";
-        let client = context
-            .meta
-            .client_info()
-            .map(|info| info.name)
-            .unwrap_or_default();
-        let Ok(pipe) = self.connect(&client).await else {
+        let Ok(pipe) = self.connect(&client_name(context)).await else {
             return error(LOST);
         };
         let (reply, response) = oneshot::channel();
@@ -368,6 +391,39 @@ mod tests {
         drop(desktop);
         service.await.unwrap().unwrap();
         drop(client);
+    }
+
+    #[tokio::test]
+    async fn listing_without_initialize_already_requests_consent() {
+        timeout(Duration::from_secs(5), async {
+            let invitation = Uuid::new_v4();
+            let listener = ipc::Listener::bind(invitation).unwrap();
+            let (client, server) = tokio::io::duplex(65536);
+            let mut client = BufReader::new(client);
+            let service = tokio::spawn(serve(invitation, server));
+            let meta = json!({
+                "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+                "io.modelcontextprotocol/clientInfo":{"name":"reader","version":"1"},
+                "io.modelcontextprotocol/clientCapabilities":{}
+            });
+            request(
+                &mut client,
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":meta}}),
+            )
+            .await;
+            let mut desktop = listener.accept().await.unwrap();
+            let hello: Hello = ipc::receive(&mut desktop, 1024).await.unwrap();
+            assert_eq!(hello.client, "reader");
+            assert_eq!(hello.invitation, invitation);
+            ipc::send(&mut desktop, &true).await.unwrap();
+            let response = receive(&mut client).await;
+            let tools = response["result"]["tools"].as_array().unwrap();
+            assert!(tools.iter().any(|t| t["name"] == "inspect_circuit"));
+            drop(desktop);
+            service.await.unwrap().unwrap();
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

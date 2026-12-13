@@ -13,6 +13,7 @@ import { launchCommand, type Client, type Invitation } from "./commands";
 import "./external.css";
 
 type Status =
+  | { phase: "preparing" }
   | { phase: "waiting" }
   | { phase: "pending"; client: string }
   | {
@@ -52,6 +53,7 @@ function Connection() {
   const generation = useRef(0);
   const sequence = useRef(0);
   const current = useRef<string | null>(null);
+  const preparing = status.phase === "preparing";
   const pending = status.phase === "pending";
   const connected = status.phase === "connected";
   const active = status.phase !== "closed";
@@ -61,11 +63,13 @@ function Connection() {
       : status.proposals
         ? "可提建议"
         : "只读连接"
-    : pending
-      ? "等待确认"
-      : active
-        ? "等待连接"
-        : "外部连接";
+    : preparing
+      ? "正在核对"
+      : pending
+        ? "等待确认"
+        : active
+          ? "等待连接"
+          : "外部连接";
   const view = () => ({
     id: doc?.id,
     revision: doc?.revision,
@@ -123,8 +127,15 @@ function Connection() {
     }
   }
 
+  function cancelPreparation() {
+    generation.current++;
+    setStatus({ phase: "closed" });
+  }
+
   async function open() {
     const token = ++generation.current;
+    setError("");
+    setStatus({ phase: "preparing" });
     const channel = new Channel<Status>();
     channel.onmessage = (next) => {
       if (generation.current !== token) return;
@@ -135,14 +146,23 @@ function Connection() {
         setInvitation(undefined);
       }
     };
-    const result = await invoke<Invitation>("external_open", {
-      view: view(),
-      channel,
-    });
-    if (generation.current !== token) return close(result.id);
-    current.current = result.id;
-    setInvitation(result);
-    setStatus({ phase: "waiting" });
+    try {
+      const result = await invoke<Invitation>("external_open", {
+        view: view(),
+        channel,
+      });
+      if (generation.current !== token) {
+        await close(result.id);
+        return;
+      }
+      current.current = result.id;
+      setInvitation(result);
+      setStatus({ phase: "waiting" });
+    } catch (reason) {
+      if (generation.current !== token) return;
+      setError(String(reason));
+      setStatus({ phase: "closed" });
+    }
   }
 
   async function loadReview() {
@@ -208,12 +228,12 @@ function Connection() {
           ) : (
             <>
               <p>
-                仅共享本文件的各页电路，包括未保存的修改、当前选区和仿真信号。内容可能发送给外部模型。
+                本连接可读此文件全部电路、未保存改动、选区和仿真信号。内容可能发给外部模型。
               </p>
               {status.phase === "closed" && (
                 <>
                   {status.reason && <p role="status">{status.reason}</p>}
-                  <Button disabled={busy} onClick={() => void perform(open)}>
+                  <Button disabled={busy} onClick={() => void open()}>
                     生成本次连接命令
                   </Button>
                 </>
@@ -253,7 +273,7 @@ function Connection() {
                   <p>
                     {status.preview
                       ? "有一份建议等待你审阅。关闭建议权限将取消这份建议。"
-                      : "每份建议都需你确认才会应用。"}
+                      : "通过本连接提交的建议，需你逐次确认才会应用。"}
                   </p>
                   {status.preview && (
                     <Button
@@ -266,6 +286,18 @@ function Connection() {
                   <p>切换文件、另存为或关闭窗口会断开连接。</p>
                 </>
               )}
+            </>
+          )}
+          {preparing && (
+            <>
+              <p role="status">正在核对源文件和组件库，你可以继续编辑。</p>
+              <Button
+                variant="outline"
+                color="gray"
+                onClick={cancelPreparation}
+              >
+                取消连接
+              </Button>
             </>
           )}
           {invitation && (
@@ -300,6 +332,11 @@ function Connection() {
             </div>
           )}
           {error && <p role="alert">{error}</p>}
+          {doc && circuit && !preparing && (
+            <p className="external-boundary">
+              助手自身的文件权限由客户端控制。断开连接无法收回已发送的内容。
+            </p>
+          )}
         </Popover.Content>
       </Popover.Root>
       {review && (
@@ -366,9 +403,9 @@ function Launch({ invitation }: { invitation: Invitation }) {
       </div>
       <p>
         {config
-          ? "将配置提供给本次 MCP 会话"
-          : `在${windows ? " PowerShell " : "终端"}运行命令`}
-        ，5 分钟内回到这里确认。
+          ? "仅供支持 stdio 的 MCP 临时会话使用，请勿保存到长期配置。"
+          : `需已安装 ${client} 命令行工具。建议在空目录用${windows ? " PowerShell " : "终端"}启动新会话。`}
+        请在 5 分钟内回到这里确认。
       </p>
       <textarea
         ref={field}

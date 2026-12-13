@@ -42,6 +42,12 @@
   color: var(--muted);
   margin: var(--space-2) 0 var(--space-3);
 }
+.external-panel .external-boundary {
+  margin-bottom: 0;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border);
+  font-size: var(--font-size-1);
+}
 .external-panel p[role="status"] {
   color: var(--text);
 }

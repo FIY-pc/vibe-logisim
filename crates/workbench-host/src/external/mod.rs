@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     path::PathBuf,
-    sync::{Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard},
 };
 use tokio::{
     sync::watch,
@@ -140,11 +140,14 @@ impl Session {
 
 /// Acquired last, after folder and workspace. No I/O or await under this lock.
 #[derive(Default)]
-pub(crate) struct Access(Mutex<Option<Session>>);
+pub(crate) struct Access {
+    session: Mutex<Option<Session>>,
+    opening: Arc<tokio::sync::Mutex<()>>,
+}
 
 impl Access {
     fn lock(&self) -> MutexGuard<'_, Option<Session>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.session.lock().unwrap_or_else(|e| e.into_inner())
     }
     pub(crate) fn close(&self) {
         if let Some(peer) = self.lock().take() {
@@ -187,17 +190,21 @@ struct Dependencies {
     libraries: LibrarySnapshot,
 }
 
+const OPEN_CHANGED: &str = "文件或工程已改变，请重新生成连接命令。";
+const SOURCE_UNAVAILABLE: &str = "无法核对源文件，请检查磁盘版本或另存为后重试。";
+const LIBRARY_UNAVAILABLE: &str = "无法核对组件库，请检查工程引用的库文件后重试。";
+
 fn dependencies(doc: &Document) -> Result<Dependencies> {
     let file = doc
         .path
         .as_deref()
         .map(FileStamp::entry)
         .transpose()
-        .map_err(|_| CHANGED)?;
-    source_ready(doc).map_err(|_| CHANGED)?;
-    let libraries = LibrarySnapshot::read(&doc.snapshot()).map_err(|_| CHANGED)?;
+        .map_err(|_| SOURCE_UNAVAILABLE)?;
+    source_ready(doc).map_err(|_| SOURCE_UNAVAILABLE)?;
+    let libraries = LibrarySnapshot::read(&doc.snapshot()).map_err(|_| LIBRARY_UNAVAILABLE)?;
     if !libraries.complete() {
-        return Err(CHANGED);
+        return Err(LIBRARY_UNAVAILABLE);
     }
     Ok(Dependencies { file, libraries })
 }
@@ -240,31 +247,63 @@ impl Context {
 
 impl Host {
     pub async fn external_open(&self, view: View) -> Result<Ticket> {
-        let _gate = self.history_gate.lock().await;
-        let folder = self.folder.lock().await;
-        let doc = {
+        tokio::time::timeout(Duration::from_secs(10), self.open_with(view, dependencies))
+            .await
+            .map_err(|_| "核对超时。请检查源文件和组件库是否可访问，再重试。")?
+    }
+
+    async fn open_with(
+        &self,
+        view: View,
+        scan: impl FnOnce(&Document) -> Result<Dependencies> + Send + 'static,
+    ) -> Result<Ticket> {
+        // A stalled filesystem must neither block editing nor accumulate
+        // blocking workers on repeated attempts after a timeout.
+        let opening = self
+            .external
+            .opening
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| "上一次文件核对尚未结束，请稍后重试。")?;
+        let (doc, auto_save) = {
+            let _gate = self.history_gate.lock().await;
+            let folder = self.folder.lock().await;
             let workspace = self.workspace.lock().await;
-            let doc = workspace.get(&view.id).map_err(|_| CHANGED)?;
+            let doc = workspace.get(&view.id).map_err(|_| OPEN_CHANGED)?;
             if workspace.active.as_ref() != Some(&view.id)
                 || view.path != doc.path
                 || folder.as_ref().map(|f| &f.id) != view.folder_id.as_ref()
                 || view.revision != doc.revision()
             {
-                return Err(CHANGED);
+                return Err(OPEN_CHANGED);
             }
-            doc.clone()
+            let auto_save = folder.as_ref().is_some_and(|folder| {
+                doc.path
+                    .as_ref()
+                    .is_some_and(|path| path.starts_with(&folder.path))
+            });
+            (doc.clone(), auto_save)
         };
-        let auto_save = folder.as_ref().is_some_and(|folder| {
-            doc.path
-                .as_ref()
-                .is_some_and(|path| path.starts_with(&folder.path))
-        });
         let document = doc.instance();
         let last_write = doc.last_write().cloned();
         let source = doc.revision_identity();
-        let dependencies = tokio::task::spawn_blocking(move || dependencies(&doc))
+        let (_opening, checked) = tokio::task::spawn_blocking(move || (opening, scan(&doc)))
             .await
-            .map_err(|_| CHANGED)??;
+            .map_err(|_| SOURCE_UNAVAILABLE)?;
+        let dependencies = checked?;
+        let _gate = self.history_gate.lock().await;
+        let folder = self.folder.lock().await;
+        let workspace = self.workspace.lock().await;
+        let current = workspace.get(&view.id).map_err(|_| OPEN_CHANGED)?;
+        if workspace.active.as_ref() != Some(&view.id)
+            || current.instance() != document
+            || current.path != view.path
+            || !source.matches(current)
+            || current.last_write() != last_write.as_ref()
+            || folder.as_ref().map(|f| &f.id) != view.folder_id.as_ref()
+        {
+            return Err(OPEN_CHANGED);
+        }
         let id = Uuid::new_v4();
         let (status, updates) = watch::channel(Status::Waiting);
         let deadline = Instant::now() + Duration::from_secs(300);

@@ -285,3 +285,93 @@ async fn a_human_project_edit_can_save_but_not_transfer_the_grant() {
     assert!(host.external_apply(id, proposal, v).await.is_err());
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn preparing_a_connection_does_not_block_edits_or_publish_a_stale_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = host(dir.path(), "state");
+    let path = dir.path().join("file.circ");
+    fs::write(&path, PAIR).unwrap();
+    open(&host, &path).await;
+    let original = view(&host, 0).await;
+    let v = original.clone();
+    let (entered, wait) = tokio::sync::oneshot::channel();
+    let (release, blocked) = std::sync::mpsc::channel();
+    let h = host.clone();
+    let pending = tokio::spawn(async move {
+        h.open_with(v, move |doc| {
+            let result = dependencies(doc);
+            entered.send(()).unwrap();
+            blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+            result
+        })
+        .await
+    });
+    wait.await.unwrap();
+    assert!(host.external_open(original.clone()).await.is_err());
+    {
+        let _gate = host.history_gate.try_lock().unwrap();
+        let _folder = host.folder.try_lock().unwrap();
+        let mut workspace = host.workspace.try_lock().unwrap();
+        let doc = workspace.get_mut(&original.id).unwrap();
+        doc.edit(
+            &original.revision,
+            "main",
+            Edit::Wire {
+                points: vec![Point { x: 100, y: 200 }, Point { x: 170, y: 200 }],
+            },
+        )
+        .unwrap();
+        doc.undo(&doc.revision()).unwrap();
+        assert_eq!(doc.revision(), original.revision);
+    }
+    release.send(()).unwrap();
+    assert!(pending.await.unwrap().is_err());
+    assert!(host.external.lock().is_none());
+    assert!(host.external_open(view(&host, 1).await).await.is_ok());
+}
+
+#[tokio::test]
+async fn missing_libraries_are_explained_before_sharing_and_plugin_metadata_is_private() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let host = host(root, "state");
+    write_project(root);
+    let path = root.join("root.circ");
+    let xml = fs::read_to_string(&path).unwrap().replace(
+        "</circuit>",
+        r#"
+        <comp lib="7" name="part" loc="(10,20)">
+          <a name="label" val="Gate"/>
+          <a name="facing" val="north"/>
+          <a name="value" val="private-path"/>
+          <a name="data" val="private-data"/>
+          <a name="width" val="32"/>
+        </comp>
+        <comp lib="0" name="Constant" loc="(30,40)">
+          <a name="value" val="0x12"/>
+          <a name="data" val="private-file"/>
+          <a name="width" val="8"/>
+        </comp></circuit>"#,
+    );
+    fs::write(&path, xml).unwrap();
+    open(&host, &path).await;
+    let ticket = connect(&host).await;
+    let data = host.external_call(ticket.id, inspect()).await.unwrap();
+    assert!(!data.to_string().contains("private"));
+    assert_eq!(data["items"][2]["origin"], "library");
+    assert_eq!(
+        data["items"][2]["attributes"],
+        json!({"label":"Gate","facing":"north"})
+    );
+    assert_eq!(
+        data["items"][3]["attributes"],
+        json!({"value":"0x12","width":"8"})
+    );
+    host.external_disconnect(ticket.id, CLOSED);
+    fs::remove_file(root.join("nested.circ")).unwrap();
+    assert_eq!(
+        host.external_open(view(&host, 0).await).await.err(),
+        Some(LIBRARY_UNAVAILABLE)
+    );
+}

@@ -50,6 +50,24 @@ fn include(ids: &Option<Vec<String>>, id: &str) -> bool {
     ids.as_ref().is_none_or(|ids| ids.iter().any(|i| i == id))
 }
 
+// Plugin property names can overlap built-in ones. Never pass through
+// arbitrary values, source paths, descriptors or memory contents.
+fn shared_attribute(origin: &str, part: &str, key: &str, value: &str) -> bool {
+    match key {
+        "label" => true,
+        "facing" => matches!(value, "east" | "south" | "west" | "north"),
+        _ if origin != "builtIn" || value.len() > 32 => false,
+        "width" | "inputs" | "select" | "data" | "fanout" => value.parse::<u32>().is_ok(),
+        "output" | "threeState" | "negate0" | "negate1" => matches!(value, "true" | "false"),
+        "trigger" => matches!(value, "rising" | "falling" | "high" | "low"),
+        "value" if part == "Constant" => value.strip_prefix("0x").map_or_else(
+            || value.parse::<i64>().is_ok(),
+            |hex| u32::from_str_radix(hex, 16).is_ok(),
+        ),
+        _ => false,
+    }
+}
+
 impl Context {
     pub(super) fn inspect(&self, query: Inspect) -> Result<Value> {
         let (offset, limit) = page(query.offset, query.limit, &query.ids)?;
@@ -80,31 +98,6 @@ impl Context {
         };
         for c in &circuit.components {
             add(&c.id, &|| {
-                // No source XML, library descriptors, ROM contents, file
-                // attributes, arbitrary text fields or internal host IDs.
-                let attrs: serde_json::Map<_, _> = c
-                    .attributes
-                    .iter()
-                    .filter(|(key, _)| {
-                        matches!(
-                            key.as_str(),
-                            "label"
-                                | "facing"
-                                | "width"
-                                | "output"
-                                | "inputs"
-                                | "trigger"
-                                | "value"
-                                | "select"
-                                | "data"
-                                | "fanout"
-                                | "threeState"
-                                | "negate0"
-                                | "negate1"
-                        )
-                    })
-                    .map(|(k, v)| (k.clone(), json!(v.chars().take(256).collect::<String>())))
-                    .collect();
                 let origin = match &c.library {
                     None if summary.circuits.contains(&c.name) => "local",
                     Some(id) => match libraries.iter().find(|(key, _)| key == id) {
@@ -114,6 +107,12 @@ impl Context {
                     },
                     None => "unknown",
                 };
+                let attrs: serde_json::Map<_, _> = c
+                    .attributes
+                    .iter()
+                    .filter(|(key, value)| shared_attribute(origin, &c.name, key, value))
+                    .map(|(k, v)| (k.clone(), json!(v.chars().take(256).collect::<String>())))
+                    .collect();
                 json!({"kind":"component","id":c.id,"part":c.name,"location":c.location,
                     "origin":origin,"subcircuit":origin=="local", "attributes":attrs})
             });

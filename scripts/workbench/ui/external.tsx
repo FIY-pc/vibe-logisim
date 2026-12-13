@@ -54,11 +54,12 @@ export async function verifyExternal() {
   documents.getState().update(doc);
   const calls: any[] = [];
   const channels: any[] = [];
+  let holdOpen: Promise<typeof invitation> | undefined;
   g.__nativeInvoke = async (name: string, args: any) => {
     calls.push({ name, ...args });
     if (name === "external_open") {
       channels.push(args.channel);
-      return invitation;
+      return holdOpen || invitation;
     }
     if (name === "external_review")
       return {
@@ -118,7 +119,44 @@ export async function verifyExternal() {
     await render();
     await click("外部连接");
     assert.equal(calls.length, 0);
+    assert(
+      document
+        .querySelector(".external-panel")
+        ?.textContent?.includes("文件权限由客户端控制"),
+    );
+    let finishOpening!: (value: typeof invitation) => void;
+    holdOpen = new Promise((resolve) => {
+      finishOpening = resolve;
+    });
     await click("生成本次连接命令");
+    assert.equal(
+      node.querySelector(".external-trigger")?.textContent,
+      "正在核对",
+    );
+    await click("取消连接");
+    await act(async () => finishOpening({ ...invitation, id: "cancelled" }));
+    assert.equal(calls.at(-1).name, "external_disconnect");
+    assert.equal(calls.at(-1).id, "cancelled");
+    assert.equal(
+      node.querySelector(".external-trigger")?.textContent,
+      "外部连接",
+    );
+    assert.equal(document.querySelector("textarea"), null);
+    calls.length = 0;
+    holdOpen = undefined;
+    await click("生成本次连接命令");
+    assert(
+      document
+        .querySelector(".external-panel")
+        ?.textContent?.includes("Codex 命令行工具"),
+    );
+    await click("MCP JSON");
+    assert(
+      document
+        .querySelector(".external-panel")
+        ?.textContent?.includes("临时会话"),
+    );
+    await click("Codex");
     assert.equal(calls[0].name, "external_open");
     assert.equal(calls[0].view.id, doc.id);
     assert.equal(
