@@ -54,8 +54,13 @@ export interface Program {
   /** The points whose connection decides the steps marked with them ("U"). */
   conditions: Point[];
   clips: boolean;
-  /** Its strokes in device space, by sub-pixel origin, for one scale. */
-  strokes: { k: number; byOrigin: Map<string, Path2D[]> };
+  /** Its strokes in device space, by snapped outline, for one scale. */
+  strokes: {
+    k: number;
+    accelerated?: boolean;
+    axes?: { x: number[]; y: number[] };
+    byOrigin: Map<number | string, Path2D[]>;
+  };
 }
 
 const caps: CanvasLineCap[] = ["butt", "round", "square"];
@@ -743,21 +748,72 @@ function strokeWith(
   }
 }
 
-/** A program's strokes in device space for scale `k` and an origin `fx, fy` past a whole pixel. */
-function strokePaths(compiled: Program, k: number, fx: number, fy: number) {
-  const cache = compiled.strokes;
-  if (cache.k !== k) {
-    cache.k = k;
-    cache.byOrigin.clear();
+/** Translation within a pixel only matters where an endpoint crosses
+ * a pixel boundary. For one axis each floor is monotone in the offset,
+ * so equal sums mean every endpoint snapped to the same pixel. Quadratic
+ * controls move with the mean of the endpoints, cubic ones with their end.
+ * Fills, text, images and clips still use the full, unsnapped transform. */
+function strokeAxes(steps: Step[], k: number) {
+  const x = new Set<number>();
+  const y = new Set<number>();
+  for (const step of steps) {
+    if (step.kind !== "stroke") continue;
+    const s = step.segments;
+    if (s[0] !== M) return;
+    for (let i = 0; i < s.length;) {
+      const code = s[i++];
+      if (code === Z) continue;
+      if (code === Q) i += 2;
+      if (code === C) i += 4;
+      if (code !== M && code !== L && code !== Q && code !== C) return;
+      const px = s[i++] * k,
+        py = s[i++] * k;
+      // Far outside useful device coordinates or invalid: avoid relying
+      // on unit-precision additions at this scale.
+      if (!(Math.abs(px) < 2 ** 31 && Math.abs(py) < 2 ** 31)) return;
+      x.add(px);
+      y.add(py);
+      // Keep complex, one-off outlines on the exact-origin path.
+      if (x.size + y.size > 64) return;
+    }
   }
-  const key = `${fx} ${fy}`;
+  return { x: [...x], y: [...y] };
+}
+
+function snapped(points: number[], offset: number) {
+  let sum = 0;
+  if (offset === 0) return 0;
+  for (const p of points) sum += Math.floor(p + offset) - Math.floor(p);
+  return sum;
+}
+
+/** A program's strokes in device space for scale `k` and an origin `fx, fy` past a whole pixel. */
+function strokePaths(
+  compiled: Program,
+  k: number,
+  fx: number,
+  fy: number,
+  accelerated: boolean,
+) {
+  const cache = compiled.strokes;
+  if (cache.k !== k || cache.accelerated !== accelerated) {
+    cache.k = k;
+    cache.accelerated = accelerated;
+    cache.byOrigin.clear();
+    cache.axes = accelerated ? strokeAxes(compiled.steps, k) : undefined;
+  }
+  // A fractional origin advances at most 64 coordinates per axis.
+  // Leave room for rounding at integer boundaries.
+  const key = cache.axes
+    ? 256 * snapped(cache.axes.x, fx) + snapped(cache.axes.y, fy)
+    : `${fx} ${fy}`;
   let paths = cache.byOrigin.get(key);
   if (!paths) {
     paths = [];
     for (const step of compiled.steps)
       if (step.kind === "stroke")
         paths.push(deviceOutline(step.segments, k, fx, fy));
-    cache.byOrigin.set(key, paths);
+    if (cache.byOrigin.size < 256) cache.byOrigin.set(key, paths);
   }
   return paths;
 }
@@ -772,6 +828,7 @@ function replay(
   x: number,
   y: number,
   alpha: number,
+  accelerated: boolean,
 ) {
   const bx = Math.floor(x),
     by = Math.floor(y);
@@ -788,7 +845,7 @@ function replay(
     const style = step.style;
     switch (step.kind) {
       case "stroke":
-        strokes ??= strokePaths(compiled, k, x - bx, y - by);
+        strokes ??= strokePaths(compiled, k, x - bx, y - by, accelerated);
         if (space !== 2) ctx.setTransform(1, 0, 0, 1, bx, by);
         space = 2;
         strokeWith(ctx, pen, style, style.alpha * alpha, k);
@@ -844,6 +901,7 @@ function replay(
 }
 
 export interface Frame {
+  accelerateCanvas?: boolean;
   view: View;
   /** The canvas size in CSS pixels. */
   width: number;
@@ -1049,6 +1107,7 @@ export function paintFrame(
       ox + (part.x + dx) * k,
       oy + (part.y + dy) * k,
       1,
+      frame.accelerateCanvas !== false,
     );
   };
   for (const part of scene.parts)
@@ -1086,6 +1145,7 @@ export function paintFrame(
       ox + ghost.x * k,
       oy + ghost.y * k,
       ghost.alpha,
+      frame.accelerateCanvas !== false,
     );
   ctx.restore();
 }

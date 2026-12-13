@@ -5,6 +5,7 @@ import {
   useEditor,
   useNotices,
   useSelection,
+  useSettings,
   useSimulation,
   useSimulationState,
   useView,
@@ -17,6 +18,7 @@ export function CanvasRegion({ placement }: { placement: PlacementState }) {
   const view = useView();
   const { doc, circuit } = view;
   const selection = useSelection();
+  const accelerateCanvas = useSettings((state) => state.accelerateCanvas);
   const tool = useEditor((state) => state.tool);
   const place = useEditor((state) => state.place);
   const fitToken = useEditor((state) => state.fitToken);
@@ -36,6 +38,7 @@ export function CanvasRegion({ placement }: { placement: PlacementState }) {
   return (
     <Canvas
       key={`${doc.id}:${circuit.name}`}
+      accelerateCanvas={accelerateCanvas}
       doc={doc}
       circuit={circuit}
       tool={tool}

@@ -32,7 +32,18 @@ function savedGates(): GateOptions {
   return standardGates;
 }
 
+const canvasKey = "vibe.canvas.exactOrigins";
+function savedAcceleration() {
+  try {
+    return localStorage.getItem(canvasKey) !== "1";
+  } catch {
+    return true;
+  }
+}
+
 export interface SettingsState {
+  accelerateCanvas: boolean;
+  setCanvasAcceleration(enabled: boolean): void;
   gates: GateOptions;
   saveGates(gates: GateOptions): void;
   /** Keyboard shortcut bindings, persisted in localStorage `vibe.shortcuts`. */
@@ -66,6 +77,16 @@ function savedBindings(): Bindings {
 export function createSettingsStore() {
   const bindings = savedBindings();
   return createStore<SettingsState>()((set) => ({
+    accelerateCanvas: savedAcceleration(),
+    setCanvasAcceleration: (enabled) => {
+      try {
+        if (enabled) localStorage.removeItem(canvasKey);
+        else localStorage.setItem(canvasKey, "1");
+      } catch {
+        // A blocked storage area only limits the choice to this window.
+      }
+      set({ accelerateCanvas: enabled });
+    },
     gates: savedGates(),
     saveGates: ({ twoInputOnly, nandOnly }) => {
       const gates = { twoInputOnly, nandOnly };

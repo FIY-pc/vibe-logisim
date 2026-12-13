@@ -46,6 +46,7 @@ import type { PlacementState } from "./usePlacement";
 import { usePlacementQueue } from "./usePlacementQueue";
 
 interface Props {
+  accelerateCanvas?: boolean;
   doc: Document;
   circuit: Circuit;
   tool: Tool;
@@ -118,6 +119,7 @@ const segments = (points: Point[]) =>
   points.slice(1).map((to, i) => ({ from: points[i], to }));
 
 export function Canvas({
+  accelerateCanvas = true,
   doc,
   circuit,
   tool,
@@ -467,6 +469,7 @@ export function Canvas({
   const pictureFrame = useMemo<Frame>(() => {
     const moved = overlay?.move.length ? new Set(overlay.move) : null;
     return {
+      accelerateCanvas,
       view,
       width: size.width,
       height: size.height,
@@ -484,7 +487,7 @@ export function Canvas({
       ghosts,
       live,
     };
-  }, [view, size, scene, paintable, overlay, ghosts, live]);
+  }, [view, size, scene, paintable, overlay, ghosts, live, accelerateCanvas]);
 
   const visitSignal = (peer: ConnectionPeer, previousSignal = signal) => {
     const component = circuit.components.find(

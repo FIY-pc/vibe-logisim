@@ -8,6 +8,8 @@ import { verifySourceEditor } from "./source-editor";
 import { verifyEditorRequestLifetimes } from "./editor-request-lifetimes";
 import { verifyLogicDialog } from "./logic";
 import { verifyDocumentLoadError } from "./document-load-error";
+import { verifyCanvasPaths } from "./canvas-paths";
+import { createSettingsStore } from "../../../apps/workbench/src/shared/settings";
 import { verifyStraightWires } from "./straight-wires";
 import { verifyClassroomUI } from "./classroom";
 import { verifyAISettings } from "./ai-settings";
@@ -44,7 +46,13 @@ let observedFocus: any = null;
 let templateHandler: ((request: any) => any) | null = null;
 import { usePlacement } from "../../../apps/workbench/src/editor/usePlacement";
 import { PlacementInspector } from "../../../apps/workbench/src/editor/PlacementInspector";
-import { clickMenuItem, openMenu, pickOption, Workbench } from "./workbench";
+import {
+  clickMenuItem,
+  menuItem,
+  openMenu,
+  pickOption,
+  Workbench,
+} from "./workbench";
 const noPlacement = {
   tool: null,
   template: null,
@@ -428,6 +436,15 @@ const latestMutationDocument = {
   }
   return saveTransport(request);
 };
+for (const enabled of [true, false]) {
+  await openMenu("更多");
+  assert.equal(
+    menuItem("加速画布绘制").getAttribute("aria-checked"),
+    String(enabled),
+  );
+  await clickMenuItem("加速画布绘制");
+  assert.equal(createSettingsStore().getState().accelerateCanvas, !enabled);
+}
 await openMenu("更多");
 await clickMenuItem("保存");
 await act(async () => hostChange(change(latestMutationDocument, "r2")));
@@ -1400,6 +1417,7 @@ await verifyMenusUI();
 await verifyDialogFoundation();
 await verifyDialogControls();
 await verifyRestoredInteractions();
+verifyCanvasPaths();
 await verifyStraightWires();
 await verifyFilesUI();
 await verifyFileClipboard();
