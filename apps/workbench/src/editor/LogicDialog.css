@@ -155,6 +155,8 @@
   font-size: inherit;
 }
 .logic-expression .cm-placeholder {
+  /* A multiline example must not stretch the empty line's native caret. */
+  max-height: 1lh;
   color: var(--muted);
 }
 .logic-expression .cm-content {
