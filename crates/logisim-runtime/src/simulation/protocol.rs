@@ -608,7 +608,7 @@ pub(crate) mod tests {
         assert!(!trace.full && trace.signals.is_empty());
         assert_eq!(trace.samples[0].values, ["1", "0000 x01x"]);
         assert_eq!(frame.paint.wires, [([0, 0, 10, 0], 0x00d2_00ff)]);
-        assert_eq!(frame.paint.components[0].0, "a");
+        assert_eq!(frame.paint.components[0].0, ["a"]);
         assert_eq!(frame.timing.encode_ms, 2.5);
         let Line::Frame(frame) = parse(&frame_line(true, 1)).unwrap() else {
             panic!("not a frame")

@@ -13,7 +13,9 @@ import java.awt.font.TextLayout;
 import java.awt.geom.Arc2D;
 import java.awt.geom.QuadCurve2D;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
@@ -30,7 +32,7 @@ import java.util.regex.Pattern;
  * <pre>
  * {"wires": [[x1, y1, x2, y2, color], …],   each wire as CircuitWires.draw stroked it
  *  "dots": [[x, y, color], …],              each junction it filled
- *  "components": {id: [op, …], …}}          each component, relative to its location
+ *  "components": [[[id, …], [op, …]], …]}  identical drawings in component space
  * </pre>
  *
  * The ops are the editor's symbol ops; a live circuit answers connection
@@ -197,17 +199,29 @@ final class CircuitPaint {
                     break;
             }
         }
-        out.append("],\"dots\":[").append(junctions).append("],\"components\":{");
-        boolean component = false;
+        // Most changed components reuse a handful of drawings. Group
+        // exact op strings within this frame only. A subscriber can start on
+        // any full frame without a second dictionary or a reset handshake.
+        Map<String, ArrayList<String>> groups = new LinkedHashMap<>();
         for (int i = 0; i < now.ids.length; i++) {
             String ops = now.ops[i];
             if (ops == null || ops.equals(components.put(now.ids[i], ops))) continue;
-            if (component) out.append(',');
-            component = true;
-            RecordingGraphics2D.str(out, now.ids[i]);
-            out.append(":[").append(ops).append(']');
+            groups.computeIfAbsent(ops, ignored -> new ArrayList<>()).add(now.ids[i]);
         }
-        return out.append("}}").toString();
+        out.append("],\"dots\":[").append(junctions).append("],\"components\":[");
+        boolean first = true;
+        for (Map.Entry<String, ArrayList<String>> group : groups.entrySet()) {
+            if (!first) out.append(',');
+            first = false;
+            out.append("[[");
+            ArrayList<String> ids = group.getValue();
+            for (int i = 0; i < ids.size(); i++) {
+                if (i > 0) out.append(',');
+                RecordingGraphics2D.str(out, ids.get(i));
+            }
+            out.append("],[").append(group.getKey()).append("]]");
+        }
+        return out.append("]}").toString();
     }
 
     /** The index of the bracket that closes the op opening at `open`. */
