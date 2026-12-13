@@ -14,23 +14,27 @@ import {
 
 /** A palette choice may specialize a native tool without renaming its factory. */
 export const paletteKey = (tool: CatalogTool | null) =>
-  tool && JSON.stringify([tool.library, tool.name, tool.pinRole]);
+  tool && JSON.stringify([tool.library, tool.name, tool.pinRole, tool.builtin]);
 
 export function catalogGroup(
   doc: Pick<Document, "libraries">,
   group: XmlNode,
+  preview?: "TTL",
 ): CatalogGroup {
   const { id, label } = group.attributes;
   const descriptor = libraryDescriptor(doc, id);
-  const builtin = builtinName(descriptor);
+  const builtin = preview ?? builtinName(descriptor);
+  const optional = builtin === "TTL" ? { builtin: "TTL" as const } : {};
   return {
     id,
+    ...optional,
     label: builtin
       ? libraryLabels[builtin]
       : label + externalSuffix(id, descriptor),
     tools: group.children.flatMap<CatalogTool>(({ attributes }) => {
       const tool = {
         ...attributes,
+        ...optional,
         name: attributes.name,
         label:
           builtin && Object.hasOwn(componentLabels, attributes.name)

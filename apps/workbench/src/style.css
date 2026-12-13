@@ -267,14 +267,33 @@
 .palette summary {
   font-size: var(--font-size-2);
   padding: var(--space-2);
+  color: var(--text);
+  cursor: pointer;
+  line-height: var(--space-5);
+  border-radius: var(--radius-2);
+}
+.palette summary:hover {
+  background: var(--gray-3);
+}
+.palette .group-count {
+  margin-inline-start: auto;
+  font-size: var(--font-size-1);
   color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.palette-error {
+  padding: var(--space-2);
+  font-size: var(--font-size-2);
+  overflow-wrap: anywhere;
+  color: var(--danger);
 }
 .palette button {
   width: 100%;
   justify-content: start;
   text-align: left;
   font-size: var(--font-size-2);
-  height: var(--control-height);
+  height: auto;
+  min-height: var(--control-height);
 }
 .palette img {
   width: 22px;
@@ -357,6 +376,19 @@
   padding: 2px 7px;
   background: var(--accent-soft);
   color: var(--accent);
+}
+.placing.ui-button {
+  min-width: 0;
+  max-width: min(44%, 25em);
+}
+.placing span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.canvas[aria-busy="true"] {
+  cursor: progress;
 }
 .canvas {
   position: relative;
@@ -695,10 +727,10 @@
   overflow-x: hidden;
 }
 .palette button span {
-  white-space: nowrap;
+  white-space: normal;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
 } /* The plain dialog: title, body, buttons. Dialogs built on it set their own
  * width, which wins whatever order the style sheets load in. */
 .message.assistant {

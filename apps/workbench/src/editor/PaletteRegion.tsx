@@ -1,3 +1,7 @@
+import { useEffect, useState } from "react";
+import { command } from "../shared/transport";
+import { catalogGroup } from "./palette";
+import type { CatalogGroup, Circuit, Document, XmlNode } from "../shared/types";
 import { Plus } from "lucide-react";
 import { Button } from "../design/ui";
 import type { BuiltinLibrary } from "../generated/BuiltinLibrary";
@@ -6,7 +10,61 @@ import { ComponentPalette } from "./ComponentPalette";
 import { useEditor, useSettings, useView } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 
-const available: BuiltinLibrary[] = ["TTL", "Wiring", "Gates"];
+const available: BuiltinLibrary[] = ["Wiring", "Gates"];
+
+/** Declared parts come directly from the document catalog. Only ask for
+ * additional tools when the student expands the group or searches. */
+function useTtlCatalog(
+  doc: Document | null,
+  circuit: Circuit | undefined,
+  query: string,
+) {
+  const scope = JSON.stringify([doc?.id, doc?.paletteIdentity, circuit?.name]);
+  const [expanded, expand] = useState("");
+  const [answer, setAnswer] = useState<{
+    scope: string;
+    group?: CatalogGroup;
+    error?: string;
+  }>();
+  const missing =
+    !!doc && !doc.libraries.some((lib) => lib.descriptor === "#TTL");
+  const needed = missing && (!!query || expanded === scope);
+  const result = answer?.scope === scope ? answer : undefined;
+  useEffect(() => {
+    if (!needed || !doc || !circuit || result) return;
+    let live = true;
+    void command<XmlNode>({
+      op: "builtinCatalog",
+      library: "TTL",
+      id: doc.id,
+      revision: doc.revision,
+      circuit: circuit.name,
+    })
+      .then((group) => {
+        if (live) setAnswer({ scope, group: catalogGroup(doc, group, "TTL") });
+      })
+      .catch((error) => {
+        if (live)
+          setAnswer({
+            scope,
+            error: error instanceof Error ? error.message : String(error),
+          });
+      });
+    return () => {
+      live = false;
+    };
+  }, [scope, needed, doc?.revision, result]);
+  if (!missing) return;
+  return {
+    group: result?.group,
+    loading: needed && !result,
+    error: result?.error,
+    load: () => {
+      expand(scope);
+      if (result?.error) setAnswer(undefined);
+    },
+  };
+}
 
 /** The component palette in the rail; choosing a component starts placing it. */
 export function PaletteRegion() {
@@ -17,16 +75,32 @@ export function PaletteRegion() {
   const place = useEditor((state) => state.place);
   const shortcuts = useSettings((state) => state.labels);
   const { setSearch, searchInput } = stores.editor.getState();
-  const { doc } = view;
+  const { doc, circuit } = view;
   const query = search.trim().toLowerCase();
+  const ttl = useTtlCatalog(doc, circuit, query);
+  // Keep the group in the same position after the first drop and undo.
+  const groups = catalog.filter((group) => group.builtin !== "TTL");
+  const chips = ttl
+    ? [
+        ttl.group ?? {
+          id: "",
+          builtin: "TTL" as const,
+          label: libraryLabels.TTL,
+          tools: [],
+        },
+      ]
+    : catalog.filter((group) => group.builtin === "TTL");
+  const gates = groups.findIndex(
+    (group) => group.label === libraryLabels.Gates,
+  );
+  groups.splice(gates < 0 ? 0 : gates + 1, 0, ...chips);
   const missing = doc
     ? available.filter(
         (library) =>
           !doc.libraries.some((l) => l.descriptor === "#" + library) &&
-          ((library + " " + libraryLabels[library])
+          (library + " " + libraryLabels[library])
             .toLowerCase()
-            .includes(query) ||
-            (library === "TTL" && /^74/.test(query))),
+            .includes(query),
       )
     : [];
   const addLibrary = (library: BuiltinLibrary) => {
@@ -49,7 +123,10 @@ export function PaletteRegion() {
   };
   return (
     <ComponentPalette
-      catalog={catalog}
+      key={doc?.id}
+      scope={JSON.stringify([doc?.id, doc?.revision, circuit?.name])}
+      catalog={groups}
+      ttl={ttl}
       additions={missing.map((library) => (
         <Button
           key={library}

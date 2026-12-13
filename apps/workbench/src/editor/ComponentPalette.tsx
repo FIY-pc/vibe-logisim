@@ -1,4 +1,11 @@
-import { Children, useRef, type ReactNode, type RefObject } from "react";
+import {
+  Children,
+  useRef,
+  useEffect,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { Search, X } from "lucide-react";
 import type { CatalogGroup, CatalogTool } from "../shared/types";
 import { fullText, tip } from "../shared/Tooltips";
@@ -27,7 +34,9 @@ export function PinIcon({ output }: { output: boolean }) {
 
 export function ComponentPalette({
   catalog,
+  scope,
   additions,
+  ttl,
   search,
   onSearch,
   inputRef,
@@ -36,7 +45,14 @@ export function ComponentPalette({
   onSelect,
 }: {
   catalog: CatalogGroup[];
+  scope?: string;
   additions?: ReactNode;
+  ttl?: {
+    loading: boolean;
+    error?: string;
+    load: () => void;
+    group?: CatalogGroup;
+  };
   search: string;
   onSearch: (s: string) => void;
   inputRef: RefObject<HTMLInputElement | null>;
@@ -44,6 +60,12 @@ export function ComponentPalette({
   place: CatalogTool | null;
   onSelect: (t: CatalogTool) => void;
 }) {
+  // The catalog briefly disappears when the document learns a new library
+  // or the list of legal subcircuits changes. Keep the browsed group open.
+  const [expanded, setExpanded] = useState(() => new Set<string>());
+  const groupKey = (g: CatalogGroup) =>
+    JSON.stringify([g.builtin, g.builtin ? g.label : g.id]);
+  const deferred = useRef<{ query: string; scope?: string } | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const query = search.trim().toLowerCase();
   const active = paletteKey(place);
@@ -62,7 +84,25 @@ export function ComponentPalette({
             ].some((value) => value?.toLowerCase().includes(query)),
           ),
     }))
-    .filter((group) => group.tools.length);
+    .filter(
+      (group) =>
+        group.tools.length ||
+        (group.builtin === "TTL" &&
+          ttl &&
+          !ttl.group &&
+          (!query || ttl.error || /^(74|ttl)/.test(query))),
+    );
+  const available = groups.flatMap((g) => g.tools).filter((t) => !t.disabled);
+  const waitForTtl = ttl?.loading && /^(74|ttl)/.test(query);
+  const match =
+    available.find(
+      (t) => t.builtin === "TTL" && t.name.toLowerCase() === query,
+    ) ??
+    available.find((t) =>
+      [t.label, t.name].some((n) => n.toLowerCase() === query),
+    ) ??
+    available[0];
+
   const buttons = () => [
     ...(list.current?.querySelectorAll<HTMLButtonElement>(
       "details[open] button:not(:disabled)",
@@ -74,10 +114,22 @@ export function ComponentPalette({
       ?.querySelector<HTMLElement>(".canvas")
       ?.focus({ preventScroll: true });
   const choose = (tool: CatalogTool) => {
+    deferred.current = null;
     onSelect(tool);
     // Leave text entry so R, Escape and the other tool keys work immediately.
     focusCanvas();
   };
+  useEffect(() => {
+    if (!deferred.current) return;
+    if (
+      deferred.current.query !== query ||
+      deferred.current.scope !== scope ||
+      document.activeElement !== inputRef.current
+    ) {
+      deferred.current = null;
+    } else if (match && !waitForTtl) choose(match);
+    else if (!ttl?.loading) deferred.current = null;
+  }, [query, match, ttl?.loading, scope, waitForTtl]);
   return (
     <>
       <div className="palette-search">
@@ -85,7 +137,13 @@ export function ComponentPalette({
         <input
           ref={inputRef}
           value={search}
-          onChange={(e) => onSearch(e.target.value)}
+          onChange={(e) => {
+            deferred.current = null;
+            onSearch(e.target.value);
+          }}
+          onBlur={() => {
+            deferred.current = null;
+          }}
           placeholder="搜索元件或型号"
           aria-label="搜索元件"
           onKeyDown={(e) => {
@@ -101,14 +159,8 @@ export function ComponentPalette({
                 ?.focus();
             } else if (e.key === "Enter" && query) {
               e.preventDefault();
-              const available = groups
-                .flatMap((g) => g.tools)
-                .filter((t) => !t.disabled);
-              const match =
-                available.find((t) =>
-                  [t.label, t.name].some((n) => n.toLowerCase() === query),
-                ) ?? available[0];
-              if (match) choose(match);
+              if (match && !waitForTtl) choose(match);
+              else if (ttl?.loading) deferred.current = { query, scope };
             }
           }}
         />
@@ -147,10 +199,44 @@ export function ComponentPalette({
       >
         {groups.map((group) => (
           <details
-            key={JSON.stringify([group.id, query])}
-            open={!!query || group.tools.some((tool) => tool.pinRole)}
+            key={JSON.stringify([groupKey(group), query])}
+            open={!!query || expanded.has(groupKey(group))}
+            onToggle={(e) => {
+              if (query) return;
+              const id = groupKey(group);
+              const open = e.currentTarget.open;
+              setExpanded((previous) => {
+                if (previous.has(id) === open) return previous;
+                const updated = new Set(previous);
+                if (open) updated.add(id);
+                else updated.delete(id);
+                return updated;
+              });
+              if (
+                e.currentTarget.open &&
+                group.builtin === "TTL" &&
+                !ttl?.error
+              )
+                ttl?.load();
+            }}
           >
-            <summary>{group.label}</summary>
+            <summary>
+              {group.label}
+              {!!group.tools.length && (
+                <span className="group-count">{group.tools.length}</span>
+              )}
+            </summary>
+            {group.builtin === "TTL" && ttl?.loading && (
+              <p role="status" className="quiet-empty">
+                正在读取型号…
+              </p>
+            )}
+            {group.builtin === "TTL" && ttl?.error && (
+              <div className="palette-error" role="alert">
+                {ttl.error}
+                <button onClick={ttl.load}>重新读取</button>
+              </div>
+            )}
             {group.tools.map((t) => (
               <button
                 key={paletteKey(t)}
@@ -176,7 +262,7 @@ export function ComponentPalette({
           groups.length === 0 &&
           !Children.count(additions) && (
             <p className="quiet-empty" role="status">
-              找不到匹配的元件
+              {ttl?.loading ? "正在搜索…" : "找不到匹配的元件"}
             </p>
           )}
         {additions}

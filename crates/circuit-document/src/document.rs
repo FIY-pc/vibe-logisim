@@ -220,6 +220,16 @@ pub enum Edit {
         #[serde(default)]
         attributes: BTreeMap<String, String>,
     },
+    /// One placement, declaring a missing built-in in the same change.
+    /// This operation is deliberately outside the general batch format.
+    #[schemars(skip)] // This placement is a desktop command only.
+    PlaceBuiltin {
+        library: BuiltinLibrary,
+        name: String,
+        location: Point,
+        #[serde(default)]
+        attributes: BTreeMap<String, String>,
+    },
     /// Components and wires by an offset. The host keeps what the moved ends
     /// touch connected the way Logisim's move gesture does; `detach` leaves
     /// it behind instead (Logisim's shift-drag). The document alone only
@@ -600,6 +610,10 @@ impl Document {
     pub fn revision(&self) -> String {
         self.source.revision.clone()
     }
+    /// Resolve a unique built-in library or report it missing.
+    pub fn builtin_id(&self, library: BuiltinLibrary) -> Result<Option<String>> {
+        editing::builtin_id(&self.source.tree, library.descriptor())
+    }
     /// What the component palette is built from: the project version and its
     /// libraries. Editing a circuit leaves it unchanged, so the UI keeps its
     /// icons instead of asking the native side to redraw them.
@@ -851,6 +865,7 @@ impl Document {
             edit,
             Edit::Wire { .. }
                 | Edit::Place { .. }
+                | Edit::PlaceBuiltin { .. }
                 | Edit::Delete { .. }
                 | Edit::Attributes { .. }
                 | Edit::Batch { .. }
@@ -901,7 +916,8 @@ impl Document {
             let mut sheet = None;
             for item in items {
                 match item {
-                    Edit::Place { location, name, .. } => {
+                    Edit::Place { location, name, .. }
+                    | Edit::PlaceBuiltin { location, name, .. } => {
                         let sheet = sheet.get_or_insert_with(|| {
                             editing::find(tree, circuit)
                                 .and_then(|c| editing::Sheet::new(tree, c))
@@ -1262,6 +1278,19 @@ fn edit_title(edit: &Edit, circuit: &str, doc: &Document) -> String {
             _ => "绘制导线".into(),
         },
         Edit::Place { name, .. } => format!("放置 {name}"),
+        Edit::PlaceBuiltin { name, library, .. } => {
+            let desc = library.descriptor();
+            if doc
+                .source
+                .tree
+                .named(doc.source.tree.root(), "lib")
+                .any(|item| doc.source.tree.get(item, "desc") == desc)
+            {
+                format!("放置 {name}")
+            } else {
+                format!("放置 {name} 并添加元件库 {desc}")
+            }
+        }
         Edit::Move { ids, .. } => format!("移动 {} 个对象", ids.len()),
         Edit::Delete { ids } => format!("删除 {} 个对象", ids.len()),
         Edit::Attributes { id, values } => {

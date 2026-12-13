@@ -17,6 +17,8 @@ export interface XmlNode {
   exited?: boolean;
 }
 export interface CatalogTool {
+  /** Optional library provided by the runtime, even before its first use. */
+  builtin?: "TTL";
   /** Palette preset only. Both roles place an ordinary Pin. */
   pinRole?: "input" | "output";
   /** A direct toolbar choice places one part unless repetition was requested. */
@@ -30,6 +32,7 @@ export interface CatalogTool {
   disabled?: string;
 }
 export interface CatalogGroup {
+  builtin?: "TTL";
   id: string;
   label: string;
   tools: CatalogTool[];

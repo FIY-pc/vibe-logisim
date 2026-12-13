@@ -5,15 +5,14 @@ import type {
   Document,
   Edit,
   Point,
-  XmlNode,
 } from "../shared/types";
-import type { PlacementState } from "./usePlacement";
+import type { PlacementState, PlacementTemplate } from "./usePlacement";
 
 export interface PlacementPreview {
   key: number;
   name: string;
   point: Point;
-  template: XmlNode;
+  template: PlacementTemplate;
   /** The revision the placement made, once committed. */
   committed: string | null;
 }
@@ -122,7 +121,7 @@ export function usePlacementQueue({
       ) ||
       queue.current.some(
         (item) =>
-          item.edit.kind === "place" &&
+          (item.edit.kind === "place" || item.edit.kind === "placeBuiltin") &&
           item.edit.name === place.name &&
           item.edit.location.x === point.x &&
           item.edit.location.y === point.y,
@@ -147,9 +146,10 @@ export function usePlacementQueue({
       key,
       revision: doc.revision,
       edit: {
-        kind: "place",
+        ...(template.preview
+          ? { kind: "placeBuiltin" as const, library: template.preview.library }
+          : { kind: "place" as const, library: place.library || null }),
         name: place.name,
-        library: place.library || null,
         location: point,
         attributes: { ...placement.attributes },
       },

@@ -2,9 +2,17 @@ import { paletteKey } from "./palette";
 import { useEffect, useState } from "react";
 import { command } from "../shared/transport";
 import type { CatalogTool, Circuit, Document, XmlNode } from "../shared/types";
+import { libraryDescriptor } from "./componentLabels";
+import type { SymbolPicture } from "./symbols";
+
+/** A picture made on a private snapshot must never be requested against,
+ * or cached as a symbol of, a real library in the open revision. */
+export type PlacementTemplate = XmlNode & {
+  preview?: { library: "TTL"; picture: SymbolPicture };
+};
 export interface PlacementState {
   tool: CatalogTool | null;
-  template: XmlNode | null;
+  template: PlacementTemplate | null;
   attributes: Record<string, string>;
   loading: boolean;
   error: string;
@@ -22,8 +30,10 @@ export function usePlacement(
   circuit: Circuit | undefined,
   tool: CatalogTool | null,
 ): PlacementState {
-  const preference = `${doc?.id}:${paletteKey(tool)}`;
-  const scope = `${preference}:${circuit?.name}:${doc?.paletteIdentity}`;
+  const preference = JSON.stringify([doc?.id, paletteKey(tool)]);
+  const scopeOf = (identity?: string) =>
+    JSON.stringify([preference, circuit?.name, identity]);
+  const scope = scopeOf(doc?.paletteIdentity);
   const [preferences, setPreferences] = useState<
     Record<string, Record<string, string>>
   >({});
@@ -38,7 +48,8 @@ export function usePlacement(
   const [result, setResult] = useState<{
     scope: string;
     attributes: string;
-    template: XmlNode;
+    template: PlacementTemplate;
+    declaredScope?: string;
   } | null>(null);
   const [status, setStatus] = useState({
     scope: "",
@@ -48,26 +59,51 @@ export function usePlacement(
   });
   const [repeat, setRepeat] = useState<boolean>();
   const [retryVersion, setRetryVersion] = useState(0);
+  // After the first drop we can keep placing immediately, but only if
+  // the committed palette matches the exact file projection we previewed.
   const template =
-    result?.scope === scope && result.attributes === attributeKey
+    (result?.scope === scope || result?.declaredScope === scope) &&
+    result.attributes === attributeKey
       ? result.template
       : null;
   useEffect(() => {
-    if (!doc || !circuit || !tool) return;
+    if (!doc || !circuit || !tool || template) return;
     let live = true;
     setStatus({ scope, attributes: attributeKey, loading: true, error: "" });
-    void command<XmlNode>({
-      op: "template",
+    const target = {
       id: doc.id,
       revision: doc.revision,
       circuit: circuit.name,
-      library: tool.library || undefined,
       name: tool.name,
       attributes,
-    })
-      .then((template) => {
+    };
+    const load =
+      tool.builtin &&
+      libraryDescriptor(doc, tool.library) !== "#" + tool.builtin
+        ? command<{
+            template: XmlNode;
+            picture: SymbolPicture;
+            paletteIdentity: string;
+          }>({
+            op: "builtinTemplate",
+            ...target,
+            library: tool.builtin,
+          }).then(({ template, picture, paletteIdentity }) => ({
+            template: {
+              ...template,
+              preview: { library: "TTL" as const, picture },
+            },
+            declaredScope: scopeOf(paletteIdentity),
+          }))
+        : command<XmlNode>({
+            op: "template",
+            ...target,
+            library: tool.library || undefined,
+          }).then((template) => ({ template }));
+    void load
+      .then((answer) => {
         if (live) {
-          setResult({ scope, attributes: attributeKey, template });
+          setResult({ scope, attributes: attributeKey, ...answer });
           setStatus({
             scope,
             attributes: attributeKey,
@@ -89,7 +125,7 @@ export function usePlacement(
       live = false;
     };
     // A placement default depends on the tools and circuit, not on the edits.
-  }, [scope, attributeKey, retryVersion]);
+  }, [scope, attributeKey, retryVersion, template]);
   const change = (values: Record<string, string>) =>
     setPreferences((previous) => ({ ...previous, [preference]: values }));
   const rotate = () => {
@@ -113,12 +149,13 @@ export function usePlacement(
     attributes,
     loading: Boolean(
       tool &&
+      !template &&
       (status.scope !== scope ||
         status.attributes !== attributeKey ||
         status.loading),
     ),
     error:
-      status.scope === scope && status.attributes === attributeKey
+      !template && status.scope === scope && status.attributes === attributeKey
         ? status.error
         : "",
     repeat: repeat ?? !tool?.quick,

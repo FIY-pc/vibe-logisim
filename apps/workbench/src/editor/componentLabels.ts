@@ -146,7 +146,7 @@ export const componentLabels: Record<string, string> = {
 };
 /** The built-in libraries by their native names, as the palette groups them. */
 export const libraryLabels: Record<string, string> = {
-  TTL: "TTL",
+  TTL: "74 系列 · TTL",
   Wiring: "线路",
   Gates: "逻辑门",
   Plexers: "复用器",

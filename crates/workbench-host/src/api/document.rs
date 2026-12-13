@@ -15,7 +15,9 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf};
-use vibe_circuit_document::{Document, DocumentChange, DocumentView, Edit, EditOutcome, Point};
+use vibe_circuit_document::{
+    BuiltinLibrary, Document, DocumentChange, DocumentView, Edit, EditOutcome, Point,
+};
 use vibe_logisim_runtime::{ConnectionSeeds, SymbolSource, Viewport, timing};
 
 /// The objects a gesture leaves selected.
@@ -225,6 +227,23 @@ pub enum DocumentRequest {
         #[ts(optional)]
         point: Option<ConnectionPoint>,
     },
+    /// Read one optional built-in group without modifying the open file.
+    BuiltinCatalog {
+        id: String,
+        revision: String,
+        circuit: String,
+        library: BuiltinLibrary,
+    },
+    /// The native template and vector picture for a palette-only part.
+    BuiltinTemplate {
+        id: String,
+        revision: String,
+        circuit: String,
+        library: BuiltinLibrary,
+        name: String,
+        #[serde(default)]
+        attributes: BTreeMap<String, String>,
+    },
     Template {
         id: String,
         revision: String,
@@ -422,6 +441,8 @@ impl DocumentRequest {
         "observeEdits",
         "symbols",
         "connections",
+        "builtinCatalog",
+        "builtinTemplate",
         "template",
         "properties",
         "catalog",
@@ -468,10 +489,19 @@ impl DocumentRequest {
                 .stage(Stage::Save)
                 .history(Action::document("save", "保存版本", id))
                 .agent(),
-            Self::Edit { id, edit, .. } => Meta::new(AutoSave)
-                .stage(Stage::Edit)
-                .history(Action::edit(id, edit))
-                .agent(),
+            Self::Edit { id, edit, .. } => {
+                let meta = Meta::new(AutoSave)
+                    .stage(Stage::Edit)
+                    .history(Action::edit(id, edit));
+                if matches!(edit, Edit::PlaceBuiltin { .. }) {
+                    meta
+                } else {
+                    meta.agent()
+                }
+            }
+            Self::BuiltinCatalog { .. } | Self::BuiltinTemplate { .. } => {
+                Meta::new(Read).stage(Stage::Library)
+            }
             Self::MovePreview { .. } => Meta::new(Read),
             Self::Undo { id, .. } => Meta::new(AutoSave)
                 .stage(Stage::Edit)
@@ -681,6 +711,32 @@ fn serialized_component(reply: &Value) -> Result<&Value> {
         .ok_or("元件序列化失败")?)
 }
 
+fn placed_values(template: &Value) -> Result<(String, BTreeMap<String, String>)> {
+    let component = serialized_component(template)?;
+    let name = component["attributes"]["name"]
+        .as_str()
+        .ok_or("元件名称缺失")?
+        .to_owned();
+    Ok((name, component_attributes(component).unwrap_or_default()))
+}
+
+/// Match both the library descriptor and its unique id. For a missing
+/// library use the document's normal allocator on a private snapshot.
+/// Its separate native cache slot leaves the open revision and run intact.
+fn builtin_palette(
+    doc: Document,
+    circuit: &str,
+    library: BuiltinLibrary,
+) -> Result<(Document, String)> {
+    if let Some(id) = doc.builtin_id(library)? {
+        return Ok((doc, id));
+    }
+    let mut projected = doc.preview(&doc.revision(), circuit, Edit::AddLibrary { library })?;
+    projected.id = format!("{}:palette:{}", doc.id, library.descriptor());
+    let id = projected.builtin_id(library)?.ok_or("无法确定元件库。")?;
+    Ok((projected, id))
+}
+
 impl Host {
     /// Adds the width conflicts of the circuits an edit, undo or redo changed,
     /// read from the native runtime at the new revision, so the canvas draws
@@ -714,6 +770,29 @@ impl Host {
                 .collect()
         });
     }
+    async fn builtin_catalog(
+        &self,
+        doc: Document,
+        circuit: &str,
+        library: BuiltinLibrary,
+    ) -> Result<Value> {
+        let (palette, id) = builtin_palette(doc, circuit, library)?;
+        let revision = palette.snapshot();
+        let palette = self.native.lock().await.catalog(&revision, circuit).await?;
+        let group = palette["children"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|g| {
+                g["attributes"]["id"] == id
+                    && g["children"].as_array().is_some_and(|tools| {
+                        tools.iter().any(|t| t["attributes"]["disabled"].is_null())
+                    })
+            });
+        Ok(group
+            .ok_or_else(|| format!("当前运行时无法提供 {} 元件库。", library.descriptor()))?
+            .clone())
+    }
     /// A place or attributes edit as the native runtime resolves it against
     /// the revision the caller saw: canonical name and attribute values,
     /// checked (placement conflicts, invalid values). A placement also
@@ -729,31 +808,7 @@ impl Host {
             Edit::AddLibrary { library } => {
                 let doc = self.checked_document(id, revision).await?;
                 crate::documents::interfaces::source_ready(&doc)?;
-                let next = doc
-                    .preview(revision, circuit, Edit::AddLibrary { library })?
-                    .snapshot();
-                let library_id = next
-                    .libraries()
-                    .into_iter()
-                    .find(|(_, desc)| desc == library.descriptor())
-                    .ok_or("无法确定新增元件库。")?
-                    .0;
-                let palette = self.native.lock().await.catalog(&next, circuit).await?;
-                if !palette["children"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|group| {
-                        group["attributes"]["id"] == library_id
-                            && group["children"].as_array().is_some_and(|tools| {
-                                tools.iter().any(|t| t["attributes"]["disabled"].is_null())
-                            })
-                    })
-                {
-                    return Err(
-                        format!("当前运行时无法提供 {} 元件库。", library.descriptor()).into(),
-                    );
-                }
+                self.builtin_catalog(doc, circuit, library).await?;
                 Ok((Edit::AddLibrary { library }, None))
             }
             Edit::Place {
@@ -777,17 +832,51 @@ impl Host {
                         attributes,
                     )
                     .await?;
-                let component = serialized_component(&template)?;
-                let resolved = Edit::Place {
-                    name: component["attributes"]["name"]
-                        .as_str()
-                        .ok_or("元件名称缺失")?
-                        .into(),
-                    library,
-                    location,
-                    attributes: component_attributes(component).unwrap_or_default(),
-                };
-                Ok((resolved, Some(template)))
+                let (name, attributes) = placed_values(&template)?;
+                Ok((
+                    Edit::Place {
+                        name,
+                        library,
+                        location,
+                        attributes,
+                    },
+                    Some(template),
+                ))
+            }
+            Edit::PlaceBuiltin {
+                name,
+                library,
+                location,
+                attributes,
+            } => {
+                let doc = self.checked_document(id, revision).await?;
+                crate::documents::interfaces::source_ready(&doc)?;
+                let (palette, lib) = builtin_palette(doc, circuit, library)?;
+                let snapshot = palette.snapshot();
+                let _template = timing::span("edit.template");
+                let template = self
+                    .native
+                    .lock()
+                    .await
+                    .template(
+                        &snapshot,
+                        circuit,
+                        Some(lib),
+                        name,
+                        Some(location),
+                        attributes,
+                    )
+                    .await?;
+                let (name, attributes) = placed_values(&template)?;
+                Ok((
+                    Edit::PlaceBuiltin {
+                        name,
+                        library,
+                        location,
+                        attributes,
+                    },
+                    Some(template),
+                ))
             }
             Edit::Attributes {
                 id: component_id,
@@ -1205,6 +1294,58 @@ impl Host {
                     .connections(&revision, &circuit, &seeds)
                     .await?;
                 return Ok(Reply::Text(text));
+            }
+            DocumentRequest::BuiltinCatalog {
+                id,
+                revision,
+                circuit,
+                library,
+            } => {
+                let doc = self.checked_document(&id, &revision).await?;
+                self.builtin_catalog(doc, &circuit, library).await
+            }
+            DocumentRequest::BuiltinTemplate {
+                id,
+                revision,
+                circuit,
+                library,
+                name,
+                attributes,
+            } => {
+                let doc = self.checked_document(&id, &revision).await?;
+                let (palette, lib) = builtin_palette(doc, &circuit, library)?;
+                let snapshot = palette.snapshot();
+                let mut native = self.native.lock().await;
+                let template = native
+                    .template(
+                        &snapshot,
+                        &circuit,
+                        Some(lib.clone()),
+                        name,
+                        None,
+                        attributes,
+                    )
+                    .await?;
+                let (name, attributes) = placed_values(&template)?;
+                let symbol = SymbolSource::Made {
+                    library: Some(lib),
+                    name,
+                    attributes,
+                };
+                let response = native.symbols(&snapshot, &circuit, &[symbol]).await?;
+                let mut drawings: Value =
+                    serde_json::from_str(response.get()).map_err(|e| e.to_string())?;
+                let picture = drawings["symbols"][0].take();
+                if !picture["ops"].is_array() {
+                    return Err(picture["error"]
+                        .as_str()
+                        .unwrap_or("无法绘制元件预览")
+                        .to_string()
+                        .into());
+                }
+                Ok(
+                    json!({"template":template,"picture":picture,"paletteIdentity":palette.palette_identity()}),
+                )
             }
             DocumentRequest::Template {
                 id,

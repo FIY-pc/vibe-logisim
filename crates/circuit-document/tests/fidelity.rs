@@ -1274,6 +1274,74 @@ fn optional_library_addition_is_a_single_reversible_declaration() {
 }
 
 #[test]
+fn placing_a_builtin_declares_it_once_and_undo_restores_the_exact_file() {
+    use vibe_circuit_document::BuiltinLibrary;
+    let place = |x| Edit::PlaceBuiltin {
+        name: "7400".into(),
+        library: BuiltinLibrary::Ttl,
+        location: p(x, 420),
+        attributes: BTreeMap::new(),
+    };
+    for original in [
+        CLASSIC,
+        NEWER,
+        r#"<project><circuit name="main"/></project>"#,
+    ] {
+        let original = original.replace("lib=\"0\" map=", "lib=\"2\" map=");
+        let mut doc = open(&original);
+        let start = doc.revision();
+        let catalog = doc
+            .preview(
+                &start,
+                "main",
+                Edit::AddLibrary {
+                    library: BuiltinLibrary::Ttl,
+                },
+            )
+            .unwrap();
+        let id = catalog.view().unwrap().libraries.last().unwrap().id.clone();
+        let predicted = doc.preview(&start, "main", place(400)).unwrap();
+        assert_eq!(text(&doc), original);
+        assert!(
+            doc.edit(
+                &start,
+                "main",
+                Edit::Batch {
+                    edits: vec![place(400)]
+                }
+            )
+            .is_err()
+        );
+        assert!(doc.edit(&start, "missing", place(400)).is_err());
+        assert_eq!(text(&doc), original);
+        let result = doc.edit(&start, "main", place(400)).unwrap();
+        assert_eq!(result.changed_circuits, ["main"]);
+        assert_eq!(result.components.len(), 1);
+        assert!(result.title.contains("#TTL"));
+        assert_eq!(doc.bytes(), predicted.bytes());
+        let main = doc.circuit_view("main").unwrap().unwrap();
+        let chip = main
+            .components
+            .iter()
+            .find(|c| c.id == result.components[0])
+            .unwrap();
+        assert_eq!(chip.name, "7400");
+        assert_eq!(chip.library.as_ref(), Some(&id));
+        assert!(doc.edit(&start, "main", place(600)).is_err());
+        let once = doc.revision();
+        let result = doc.edit(&once, "main", place(600)).unwrap();
+        assert_eq!(result.title, "放置 7400");
+        assert_eq!(text(&doc).matches("#TTL").count(), 1);
+        doc.undo(&doc.revision()).unwrap();
+        assert_eq!(doc.revision(), once);
+        doc.undo(&doc.revision()).unwrap();
+        assert_eq!(text(&doc), original);
+        assert!(!doc.view().unwrap().can_undo);
+        doc.redo(&doc.revision()).unwrap();
+        assert_eq!(doc.revision(), once);
+    }
+}
+#[test]
 fn prepared_edit_belongs_to_one_open_revision_and_keeps_its_undo_title() {
     let mut doc = open(NEWER);
     let old = doc.revision();

@@ -393,6 +393,62 @@ pub(crate) fn insert_run(
     Ok(Some((count, out.finish()?)))
 }
 
+/// A descriptor and its library id must both be unambiguous, even for
+/// imported XML. The projected catalog and the committed drop share this rule.
+pub(crate) fn builtin_id(tree: &Tree, descriptor: &str) -> Result<Option<String>> {
+    let root = tree.root();
+    let mut existing = tree
+        .named(root, "lib")
+        .filter(|&n| tree.get(n, "desc") == descriptor);
+    let Some(n) = existing.next() else {
+        return Ok(None);
+    };
+    let id = tree.get(n, "name").into_owned();
+    if existing.next().is_some()
+        || id.is_empty()
+        || tree
+            .named(root, "lib")
+            .any(|m| m != n && tree.get(m, "name") == id)
+    {
+        return Err(Error::InvalidCommand(format!(
+            "无法唯一确定元件库 {descriptor}。"
+        )));
+    }
+    Ok(Some(id))
+}
+
+/// Allocate from the original tree so a preview and the placement always
+/// agree, even in a file that refers to an undeclared library.
+fn insert_library(tree: &Tree, desc: &str, out: &mut Splices<'_>) -> String {
+    let root = tree.root();
+    // Reserve references as well as existing library definitions.
+    // An orphaned toolbar or component must never bind by accident.
+    let mut ids = HashSet::new();
+    let mut nodes = vec![root];
+    while let Some(n) = nodes.pop() {
+        if tree.tag(n) == "lib" {
+            ids.insert(tree.get(n, "name"));
+        }
+        if let Some(id) = tree.attr(n, "lib") {
+            ids.insert(id);
+        }
+        nodes.extend_from_slice(tree.children(n));
+    }
+    let id = (0..=ids.len())
+        .map(|n| n.to_string())
+        .find(|id| !ids.contains(id.as_str()))
+        .unwrap();
+    let item = Element::new("lib")
+        .attr("desc", desc)
+        .attr("name", id.as_str());
+    if let Some(last) = tree.named(root, "lib").last() {
+        out.insert_after(last, &[item]);
+    } else {
+        out.insert_before(tree.children(root)[0], &[item]);
+    }
+    id
+}
+
 /// The file after `edit`, or `None` when the edit changes nothing.
 pub(crate) fn apply(tree: &Tree, circuit: &str, edit: Edit) -> Result<Option<String>> {
     let root = tree.root();
@@ -406,29 +462,19 @@ pub(crate) fn apply(tree: &Tree, circuit: &str, edit: Edit) -> Result<Option<Str
                     "元件库 {desc} 已在当前文件中。"
                 )));
             }
-            // Reserve references as well as existing library definitions.
-            // An orphaned toolbar or component must never bind by accident.
-            let mut ids = HashSet::new();
-            let mut nodes = vec![root];
-            while let Some(n) = nodes.pop() {
-                if tree.tag(n) == "lib" {
-                    ids.insert(tree.get(n, "name"));
-                }
-                if let Some(id) = tree.attr(n, "lib") {
-                    ids.insert(id);
-                }
-                nodes.extend_from_slice(tree.children(n));
-            }
-            let id = (0..=ids.len())
-                .map(|n| n.to_string())
-                .find(|id| !ids.contains(id.as_str()))
-                .unwrap();
-            let item = Element::new("lib").attr("desc", desc).attr("name", id);
-            if let Some(last) = tree.named(root, "lib").last() {
-                out.insert_after(last, &[item]);
-            } else {
-                out.insert_before(tree.children(root)[0], &[item]);
-            }
+            insert_library(tree, desc, &mut out);
+        }
+        Edit::PlaceBuiltin {
+            library,
+            name,
+            location,
+            attributes,
+        } => {
+            let descriptor = library.descriptor();
+            let id = builtin_id(tree, descriptor)?
+                .unwrap_or_else(|| insert_library(tree, descriptor, &mut out));
+            let part = placed_element(&name, Some(&id), location, &attributes);
+            insert_parts(tree, node, &[part], &mut out);
         }
         Edit::AddCircuit { name } => {
             check_name(tree, &name)?;

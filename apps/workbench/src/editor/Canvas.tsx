@@ -15,7 +15,6 @@ import type {
   Edit,
   Point,
   Tool,
-  XmlNode,
 } from "../shared/types";
 import type { DocumentRevision } from "../shared/notices";
 import { CanvasPicture } from "./CanvasPicture";
@@ -42,7 +41,7 @@ import { buildScene, program, type Frame, type Live } from "./paint";
 import { symbolId, templateKey, useSymbols, type SymbolEntry } from "./symbols";
 import { useMovePreview } from "./useMovePreview";
 import { useConnections, type ConnectionSeeds } from "./useConnections";
-import type { PlacementState } from "./usePlacement";
+import type { PlacementState, PlacementTemplate } from "./usePlacement";
 import { usePlacementQueue } from "./usePlacementQueue";
 
 interface Props {
@@ -189,12 +188,14 @@ export function Canvas({
   });
 
   // The picture: every kind's recorded drawing, asked for once per document.
-  const ghostKey = place ? templateKey(template) : null;
+  const ghostKey = place && !template?.preview ? templateKey(template) : null;
   const extra = useMemo(() => {
     const keys = new Map<string, SymbolKey>();
     for (const key of [
       ghostKey,
-      ...previews.map((p) => templateKey(p.template)),
+      ...previews.map((p) =>
+        p.template.preview ? null : templateKey(p.template),
+      ),
     ])
       if (key) keys.set(symbolId(key), key);
     return [...keys.values()];
@@ -299,6 +300,19 @@ export function Canvas({
     ids: string[];
     origin: View;
   } | null>(null);
+  // A selection can reveal controls or warnings. Use the pointer's actual
+  // travel and initial scale throughout the drag: a layout change can alter
+  // the canvas' origin or zoom even when the pointer hasn't moved at all.
+  const offset = (e: { clientX: number; clientY: number }): Point => {
+    if (!drag) return still;
+    const dx = e.clientX - drag.client.x,
+      dy = e.clientY - drag.client.y;
+    if (Math.hypot(dx, dy) <= 3) return still;
+    return {
+      x: drag.axis === "x" ? 0 : snap(dx / drag.origin.scale) || 0,
+      y: drag.axis === "y" ? 0 : snap(dy / drag.origin.scale) || 0,
+    };
+  };
   const [delta, setDelta] = useState<Point>(still);
   // Shift while dragging moves without keeping connections, as in Logisim.
   const [detach, setDetach] = useState(false);
@@ -458,7 +472,8 @@ export function Canvas({
   }, []);
 
   // The frame the canvas paints: the scene, what gestures show changed, ghosts.
-  const ghostOf = (node: XmlNode | null) => {
+  const ghostOf = (node: PlacementTemplate | null) => {
+    if (node?.preview) return program(node.preview.picture);
     const key = templateKey(node);
     const entry = key ? (symbols.get(key) ?? symbols.latest(key)) : undefined;
     return entry?.picture ? program(entry.picture) : null;
@@ -759,6 +774,7 @@ export function Canvas({
         (heldSpace ? "pan" : portHover || wire.length ? "wire" : tool)
       }
       tabIndex={0}
+      aria-busy={!!place && placement.loading}
       aria-label="电路画布"
       aria-description="选择时拖动端口连线，拖动元件主体移动。按住 Shift 拖动可断开原连接。"
       onContextMenu={(e) => {
@@ -907,10 +923,7 @@ export function Canvas({
             y: drag.origin.y - (e.clientY - drag.client.y) / drag.origin.scale,
           });
         else if (drag) {
-          setDelta({
-            x: drag.axis === "x" ? 0 : p.x - drag.start.x,
-            y: drag.axis === "y" ? 0 : p.y - drag.start.y,
-          });
+          setDelta(offset(e));
           setDetach(e.shiftKey);
         }
       }}
@@ -940,11 +953,7 @@ export function Canvas({
         if (drag?.mode === "move") {
           // Webviews may coalesce pointer moves. Use the release point for
           // the commit, and never display an older route at a newer offset.
-          const p = point(e);
-          const end = {
-            x: drag.axis === "x" ? 0 : p.x - drag.start.x,
-            y: drag.axis === "y" ? 0 : p.y - drag.start.y,
-          };
+          const end = offset(e);
           if (end.x || end.y)
             commit(
               {
@@ -969,7 +978,8 @@ export function Canvas({
             );
         }
         if (drag?.mode === "box") {
-          const p = point(e);
+          const end = offset(e);
+          const p = { x: drag.start.x + end.x, y: drag.start.y + end.y };
           selectObjects(
             insideBox(scene, circuit, {
               x: Math.min(p.x, drag.start.x),

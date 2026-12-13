@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { act, useRef, useState } from "react";
 import { createRoot } from "./themed-root";
+import { differentPinout } from "../../../apps/workbench/src/editor/PartWarning";
 import { ComponentPalette } from "../../../apps/workbench/src/editor/ComponentPalette";
 import {
   catalogGroup,
@@ -59,6 +60,18 @@ export async function verifyPinPresets(doc: Document) {
     ).at(0)?.library,
     "8",
   );
+  const chip = {
+    ...group,
+    attributes: { id: "8", label: "TTL" },
+    children: [
+      { ...group.children[0], attributes: { name: "7402", label: "7402" } },
+    ],
+  };
+  const builtIn = catalogGroup(doc, chip, "TTL");
+  const external = catalogGroup(documentLibraries, chip);
+  const otherDoc = { ...doc, ...documentLibraries };
+  assert.equal(differentPinout(otherDoc, external.tools[0]), false);
+  assert.equal(differentPinout(doc, builtIn.tools[0]), true);
   const element = document.createElement("div");
   document.body.append(element);
   const root = createRoot(element);
@@ -147,6 +160,56 @@ export async function verifyPinPresets(doc: Document) {
       facing: "east",
       width: "8",
     });
+    const selected: CatalogTool[] = [];
+    const searchId = { current: null };
+    const showChips = async (scope: string, loading: boolean) => {
+      await act(async () =>
+        root.render(
+          <ComponentPalette
+            scope={scope}
+            catalog={[external, loading ? { ...builtIn, tools: [] } : builtIn]}
+            ttl={{
+              loading,
+              group: loading ? undefined : builtIn,
+              load: () => {},
+            }}
+            inputRef={searchId}
+            search="7402"
+            onSearch={() => {}}
+            shortcut="A"
+            place={null}
+            onSelect={(t) => selected.push(t)}
+          />,
+        ),
+      );
+    };
+    const enter = async () => {
+      const query = element.querySelector("input")!;
+      query.focus();
+      await act(async () => {
+        query.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Enter",
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+    };
+    await showChips("A", true);
+    await enter();
+    assert.deepEqual(selected, []);
+    await showChips("B", false);
+    assert.deepEqual(selected, []);
+    await showChips("B", true);
+    await enter();
+    await showChips("B", false);
+    assert.deepEqual(selected, [builtIn.tools[0]]);
+    await showChips("B", true);
+    await enter();
+    element.querySelector("input")!.blur();
+    await showChips("B", false);
+    assert.equal(selected.length, 1);
   } finally {
     await act(async () => root.unmount());
     element.remove();

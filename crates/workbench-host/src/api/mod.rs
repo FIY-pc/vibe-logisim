@@ -219,6 +219,15 @@ mod tests {
         let symbols = Request::from_value(serde_json::json!({"op":"symbols","id":"a","revision":"r","circuit":"main","symbols":[]})).unwrap();
         assert_eq!(symbols.meta().effect, Effect::Read);
         assert!(!symbols.meta().agent);
+        for op in ["builtinCatalog", "builtinTemplate"] {
+            let request=Request::from_value(serde_json::json!({"op":op,"id":"a","revision":"r","circuit":"main","library":"TTL","name":"7400","attributes":{}})).unwrap();
+            assert_eq!(request.meta().effect, Effect::Read);
+            assert!(!request.meta().agent);
+        }
+        let placement=Request::from_value(serde_json::json!({"op":"edit","id":"a","revision":"r","circuit":"main","edit":{"kind":"placeBuiltin","library":"TTL","name":"7400","location":{"x":100,"y":100}}})).unwrap();
+        assert_eq!(placement.meta().effect, Effect::AutoSave);
+        assert!(!placement.meta().agent);
+        assert!(placement.meta().history.is_some());
         let create = Request::from_value(
             serde_json::json!({"op":"folderCreate","folder_id":"f","path":"a.circ"}),
         )

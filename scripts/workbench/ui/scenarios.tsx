@@ -913,9 +913,31 @@ assert.deepEqual(edits.pop(), {
     { x: 210, y: 100 },
   ],
 });
+const movingCanvas = document.querySelector<HTMLElement>(".canvas")!;
+const beforeBounds = movingCanvas.getBoundingClientRect;
+const initialBounds = beforeBounds.call(movingCanvas);
 await pointer("pointerdown", 90);
+movingCanvas.getBoundingClientRect = () => ({
+  ...initialBounds,
+  top: initialBounds.top + 32,
+  left: initialBounds.left + 24,
+});
+await pointer("pointerup", 90);
+assert.deepEqual(
+  edits,
+  [],
+  "Revealing a context row during selection must never move the part",
+);
+movingCanvas.getBoundingClientRect = beforeBounds;
+await pointer("pointerdown", 90);
+movingCanvas.getBoundingClientRect = () => ({
+  ...initialBounds,
+  top: initialBounds.top + 32,
+  left: initialBounds.left + 24,
+});
 await pointer("pointermove", 110);
 await pointer("pointerup", 120);
+movingCanvas.getBoundingClientRect = beforeBounds;
 assert.deepEqual(edits.pop(), {
   kind: "move",
   ids: ["c0"],

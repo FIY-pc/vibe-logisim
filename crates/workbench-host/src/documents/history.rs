@@ -56,7 +56,7 @@ impl Action {
     }
     pub(crate) fn edit(id: &str, edit: &Edit) -> Self {
         let title = match edit {
-            Edit::Place { .. } => "放置元件",
+            Edit::Place { .. } | Edit::PlaceBuiltin { .. } => "放置元件",
             Edit::Wire { .. } => "绘制导线",
             Edit::Move { .. } => "移动对象",
             Edit::Attributes { .. } => "修改元件属性",
