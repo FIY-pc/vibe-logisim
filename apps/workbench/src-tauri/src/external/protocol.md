@@ -222,9 +222,10 @@ record if its identity is missing or the file was replaced, even when the
 bytes match after Undo. Restoring a prior version from disk invalidates any
 pending review for the replaced source.
 
-The desktop blocks application while the file is being simulated. Stopping a
-run inside a nested instance exits that instance, invalidating the suggestion.
-Inspect the definition again before resubmitting. Editing, undoing, changing
-pages or withdrawing suggestion permission also invalidates a pending review.
+The desktop blocks application while the file is being simulated. Closing the
+review and stopping the run keeps the current instance selected. Reopen the
+review to apply the same suggestion if its target is still current. Editing,
+undoing, switching pages or instances, or withdrawing suggestion permission
+invalidates the pending review.
 Disconnecting discards it. No tool in this connection can stop a simulation,
 approve, save or undo changes.

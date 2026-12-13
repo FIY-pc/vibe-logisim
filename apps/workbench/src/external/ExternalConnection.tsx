@@ -362,7 +362,6 @@ function Connection() {
           client={review.client}
           file={review.file}
           path={review.path}
-          nested={instance.length > 0}
           documentId={review.documentId}
           review={review.data}
           current={

@@ -54,7 +54,6 @@ export function ProposalReview({
   documentId,
   file,
   path,
-  nested,
   client,
   review,
   current,
@@ -65,7 +64,6 @@ export function ProposalReview({
   documentId: string;
   file: string;
   path: string | null;
-  nested: boolean;
   client: string;
   review: Review;
   current: boolean;
@@ -138,9 +136,7 @@ export function ProposalReview({
               <>
                 {running ? (
                   <span role="status">
-                    {nested
-                      ? "停止仿真会退出当前实例，请在电路定义页重新提交建议。"
-                      : "请先停止此文件的仿真。关闭预览会保留建议。"}
+                    请先结束本次仿真。关闭预览会保留建议。
                   </span>
                 ) : savesDraft ? (
                   <span role="alert">

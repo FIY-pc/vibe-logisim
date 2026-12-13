@@ -49,7 +49,14 @@ export async function verifyExternal() {
     path: "C:\\course\\lab1\\sample.circ",
     main: "main",
     revision: "r1",
-    circuits: [{ name: "main", components: [], wires: [] }],
+    circuits: [
+      { name: "main", components: [], wires: [] },
+      {
+        name: "parent",
+        components: [{ id: "child", name: "main" }],
+        wires: [],
+      },
+    ],
   };
   documents.getState().update(doc);
   const calls: any[] = [];
@@ -357,6 +364,13 @@ export async function verifyExternal() {
           preview,
         }),
       );
+    await act(async () =>
+      editor.setState({
+        circuitName: doc.main,
+        ancestors: [{ circuit: "parent", id: "child" }],
+      }),
+    );
+    assert.deepEqual(calls.at(-1).view.instance, ["child"]);
     await offer("candidate");
     assert.equal(
       node.querySelector(".external-trigger")?.textContent,
@@ -393,7 +407,7 @@ export async function verifyExternal() {
       documentId: doc.id,
       documentName: doc.name,
       documentPath: doc.path,
-      rootCircuit: doc.main,
+      rootCircuit: "parent",
       revision: doc.revision,
       runtime: "current" as const,
       startedAt: 17,
@@ -401,7 +415,7 @@ export async function verifyExternal() {
     };
     const liveFrame = {
       circuit: doc.main,
-      instancePath: [],
+      instancePath: ["child"],
       commandSequence: 3,
     } as any;
     await act(async () => {
@@ -419,9 +433,25 @@ export async function verifyExternal() {
     assert.equal(simulation.getState().run?.documentName, "copy.circ");
     assert.equal(simulation.getState().run?.revision, "r2");
     assert.equal(simulation.getState().frame, liveFrame);
+    const applyDraft = () =>
+      [
+        ...document.querySelectorAll<HTMLButtonElement>(
+          ".external-review button",
+        ),
+      ].find((b) => b.textContent === "应用到草稿")!;
+    assert(applyDraft().disabled);
+    assert(
+      document
+        .querySelector(".external-review")
+        ?.textContent?.includes("关闭预览会保留建议"),
+    );
     await click("应用到草稿");
     assert(!calls.some((c) => c.name === "external_apply"));
     await act(async () => simulation.setState({ run: null, frame: null }));
+    assert(!applyDraft().disabled);
+    assert.deepEqual(editor.getState().ancestors, [
+      { circuit: "parent", id: "child" },
+    ]);
     await offer(null);
     await click("应用到草稿");
     assert(!calls.some((c) => c.name === "external_apply"));
