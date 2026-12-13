@@ -14,8 +14,14 @@ export function useTableHistory(
   const current = { inputs, outputs, columns };
   return {
     commit(patch: Partial<Table>) {
-      setPast([...past.slice(-49), current]);
-      setFuture([]);
+      if (
+        (patch.inputs ?? inputs) !== inputs ||
+        (patch.outputs ?? outputs) !== outputs ||
+        (patch.columns ?? columns) !== columns
+      ) {
+        setPast([...past.slice(-49), current]);
+        setFuture([]);
+      }
       change({ ...patch, mode: "table" });
     },
     undo: past.length

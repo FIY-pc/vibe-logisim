@@ -1,20 +1,20 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 
+import type { LogicDraft } from "../generated/LogicDraft";
+
 const pageSize = 16;
 
 /** Keep a single tab stop for the editable cells. Arrows and page keys
  * follow the selected column across page changes. The page buttons keep
  * focus themselves, so a repeated press there remains predictable. */
-export function useTableCursor(
-  rows: number,
-  count: number,
-  problem?: { column: number },
-) {
+export function useTableCursor({ inputs, outputs }: LogicDraft) {
+  const rows = 2 ** Math.min(inputs.length, 10);
+  const count = outputs.length;
   const [cursor, setCursor] = useState({ row: 0, column: 0 });
   const active = useRef<HTMLButtonElement>(null);
   const pending = useRef(false);
   const row = Math.min(rows - 1, cursor.row);
-  const column = Math.min(count - 1, cursor.column);
+  const column = Math.max(0, Math.min(count - 1, cursor.column));
   const first = row - (row % pageSize);
   const last = Math.min(first + pageSize, rows);
 
@@ -31,9 +31,6 @@ export function useTableCursor(
     active.current?.focus({ preventScroll: true });
     active.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [cursor]);
-  useLayoutEffect(() => {
-    if (problem) go(0, problem.column);
-  }, [problem]);
 
   function navigate(event: KeyboardEvent, r: number, c: number) {
     if (event.altKey) return;
@@ -70,11 +67,13 @@ export function useTableCursor(
     event.preventDefault();
   }
   return {
+    rows,
     first,
     last,
     row,
     column,
     go,
+    restore: () => go(row, column),
     navigate,
     page(delta: number) {
       setCursor({ row: first + delta * pageSize, column });

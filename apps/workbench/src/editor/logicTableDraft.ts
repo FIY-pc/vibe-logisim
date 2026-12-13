@@ -96,8 +96,17 @@ export function tableValues(
   inputs: string[],
   edits: ColumnEdit[],
 ) {
-  const columns = { ...fields.columns };
-  for (const [name, value] of edits) columns[columnKey(inputs, name)] = value;
+  let columns = fields.columns;
+  for (const [name, value] of edits) {
+    const key = columnKey(inputs, name);
+    if (
+      columns[key] === value ||
+      (columns[key] === undefined && /^x+$/.test(value))
+    )
+      continue;
+    if (columns === fields.columns) columns = { ...columns };
+    columns[key] = value;
+  }
   return columns;
 }
 

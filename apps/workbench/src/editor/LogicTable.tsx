@@ -1,6 +1,6 @@
 import { isComposing } from "../shared/shortcuts";
 import { useRef } from "react";
-import { useTableCursor } from "./useTableCursor";
+import type { useTableCursor } from "./useTableCursor";
 import { tip } from "../shared/Tooltips";
 import { Button, IconButton } from "../design/ui";
 import { ChevronLeft, ChevronRight, Undo2, Redo2 } from "lucide-react";
@@ -16,7 +16,7 @@ export function LogicTable({
   redo,
   onChange,
   onError,
-  problem,
+  cursor,
   review,
 }: {
   draft: LogicDraft;
@@ -24,7 +24,7 @@ export function LogicTable({
   redo?: () => void;
   onChange?: (edits: ColumnEdit[]) => void;
   onError?: (message: string) => void;
-  problem?: { column: number };
+  cursor: ReturnType<typeof useTableCursor>;
   review?: {
     specified: Column[];
     selectedRows: number[];
@@ -32,9 +32,7 @@ export function LogicTable({
   };
 }) {
   const { inputs, outputs } = draft;
-  const rows = 2 ** Math.min(inputs.length, 10);
-  const cursor = useTableCursor(rows, outputs.length, problem);
-  const { first, last } = cursor;
+  const { rows, first, last } = cursor;
   const frame = useRef<HTMLDivElement>(null);
   function page(delta: number) {
     cursor.page(delta);

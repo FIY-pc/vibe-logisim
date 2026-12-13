@@ -32,6 +32,7 @@ import { LogicPreviewPanel } from "./LogicPreviewPanel";
 import { LogicComparePanel } from "./LogicComparePanel";
 import { LogicTable } from "./LogicTable";
 import { tableDiffers, tableHeaderIssue, tableValues } from "./logicTableDraft";
+import { useTableCursor } from "./useTableCursor";
 import { useTableHistory } from "./useTableHistory";
 import {
   emptyLogic,
@@ -185,7 +186,10 @@ function LogicDialog({
   const inputNames = useRef<HTMLInputElement>(null);
   const outputNames = useRef<HTMLInputElement>(null);
   const headerIssue = table && tableHeaderIssue(fields);
-  const [problemColumn, setProblemColumn] = useState<{ column: number }>();
+  // Review unmounts the editable table. Keep its cursor with the draft,
+  // independent of any paging in the read-only results.
+  const grid = tableDraft(fields);
+  const cursor = useTableCursor(grid);
   const editButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (sheet) inputNames.current?.focus();
@@ -260,7 +264,6 @@ function LogicDialog({
     setPending(undefined);
     setReview(undefined);
     setComparison(undefined);
-    setProblemColumn(undefined);
     setSelection(undefined);
     setError("");
     if (patch.text !== undefined) setOversize(false);
@@ -302,7 +305,7 @@ function LogicDialog({
         (o) => !/[01]/.test(o.column ?? ""),
       );
       if (column !== -1) {
-        setProblemColumn({ column });
+        cursor.go(0, column);
         setError(
           "输出「" + grid.outputs[column].name + "」至少要指定一行 0 或 1。",
         );
@@ -510,13 +513,16 @@ function LogicDialog({
   }
   function editAgain() {
     change({});
-    requestAnimationFrame(() => {
-      if (table) {
-        panel.current
-          ?.querySelector<HTMLElement>("td.logic-output button")
-          ?.focus();
-      } else input.current?.focus();
-    });
+    if (table) cursor.restore();
+  }
+  function keepDraft() {
+    if (table) {
+      setPasteError("");
+      cursor.restore();
+    } else {
+      setOversize(false);
+      input.current?.focus();
+    }
   }
   function tableFromReview() {
     if (!review || applying) return;
@@ -531,13 +537,8 @@ function LogicDialog({
       outputs: review.result.functions.map((f) => f.name).join(" "),
       columns: tableValues(fields, inputs, values),
     });
-    requestAnimationFrame(() =>
-      panel.current
-        ?.querySelector<HTMLElement>("td.logic-output button")
-        ?.focus(),
-    );
+    cursor.go(0, 0);
   }
-  const grid = tableDraft(fields);
   const different =
     !!review &&
     !table &&
@@ -656,9 +657,7 @@ function LogicDialog({
             </Button>
           )}
           {blocked ? (
-            <Button
-              onClick={() => (table ? setPasteError("") : setOversize(false))}
-            >
+            <Button onClick={keepDraft}>
               {table ? "沿用原表" : "沿用原式"}
             </Button>
           ) : checked ? (
@@ -804,7 +803,7 @@ function LogicDialog({
                 ) : table ? (
                   <LogicTable
                     draft={grid}
-                    problem={problemColumn}
+                    cursor={cursor}
                     onError={(message) => {
                       change({});
                       setPasteError(message);

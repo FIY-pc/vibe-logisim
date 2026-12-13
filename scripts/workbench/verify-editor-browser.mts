@@ -12,6 +12,7 @@ import { pathToFileURL } from "node:url";
 import { chromium, type Browser } from "playwright";
 import type { DocumentView } from "../../apps/workbench/src/generated/DocumentView.ts";
 import type { DocumentRequest } from "../../apps/workbench/src/generated/DocumentRequest.ts";
+import { verifyLogic } from "./browser/logic.mts";
 import { verifyEditor } from "./browser/editor.mts";
 
 const root = path.resolve(import.meta.dirname, "../..");
@@ -102,7 +103,10 @@ try {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto(server.resolvedUrls.local[0]);
-  await verifyEditor(page, () => command({ op: "read", id: doc.id }));
+  const read = () => command({ op: "read", id: doc.id });
+  await verifyLogic(page, read);
+  await page.reload();
+  await verifyEditor(page, read);
   assert.deepEqual(errors, []);
 } finally {
   await browser?.close();
