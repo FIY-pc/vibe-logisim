@@ -150,3 +150,66 @@ async fn independent_windows_cannot_overwrite_each_others_project_approval() {
         PAIR.replace("val=\"A\"", &format!("val=\"{winner}\""))
     );
 }
+
+#[tokio::test]
+#[ignore = "starts JVMs"]
+async fn a_project_confirmation_discloses_and_preserves_another_pages_draft() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    fs::create_dir(&project).unwrap();
+    let file = project.join("pages.circ");
+    let original = PAIR.replace(
+        "</project>",
+        r#"<circuit name="other"></circuit></project>"#,
+    );
+    fs::write(&file, &original).unwrap();
+    let host = desktop(root.path());
+    open(&host, &file).await;
+    let v = view(&host, 0).await;
+    host.dispatch(DocumentRequest::Edit {
+        id: v.id.clone(),
+        revision: v.revision.clone(),
+        circuit: "other".into(),
+        edit: Edit::Wire {
+            points: vec![Point { x: 50, y: 70 }, Point { x: 130, y: 70 }],
+        },
+    })
+    .await
+    .unwrap();
+    let draft = view(&host, 1).await;
+    assert_ne!(draft.revision, v.revision);
+    host.dispatch(FolderRequest::FolderOpen { path: project })
+        .await
+        .unwrap();
+    let id = connect(&host).await.id;
+    host.external_allow_proposals(id, true).unwrap();
+    let before = host.external_call(id, inspect()).await.unwrap();
+    assert_eq!(before["dirty"], true);
+    let result = host
+        .external_call(id, propose(before["snapshot"].as_str().unwrap()))
+        .await
+        .unwrap();
+    let token = serde_json::from_value(result["id"].clone()).unwrap();
+    let review = json!(host.external_review(id, token).await.unwrap());
+    assert_eq!(review["circuit"], "main");
+    assert_eq!(review["autoSave"], true);
+    assert_eq!(review["hadUnsavedChanges"], true);
+    assert_eq!(result["hadUnsavedChanges"], true);
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
+    let applied = host
+        .external_apply(id, token, view(&host, 2).await)
+        .await
+        .unwrap();
+    assert!(applied.saved);
+    let saved = Document::open(&file).unwrap();
+    assert_eq!(saved.circuit_view("other").unwrap().unwrap().wires.len(), 1);
+    assert_eq!(saved.circuit_view("main").unwrap().unwrap().wires.len(), 3);
+    host.dispatch(DocumentRequest::Undo {
+        id: v.id,
+        revision: saved.revision(),
+    })
+    .await
+    .unwrap();
+    assert_eq!(Document::open(&file).unwrap().revision(), draft.revision);
+    host.shutdown().await;
+}

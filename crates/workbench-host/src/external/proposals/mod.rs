@@ -92,6 +92,7 @@ pub struct Review {
     circuit: String,
     reason: String,
     auto_save: bool,
+    had_unsaved_changes: bool,
     delta: Delta,
     pictures: picture::Pictures,
     checks: Option<Value>,
@@ -159,6 +160,7 @@ impl Host {
             // The rendered file, patch and source paths stay on the desktop.
             let result = json!({"id":r.id, "state":"pending","circuit":r.circuit,
                 "autoSaveOnApproval":r.auto_save,
+                "hadUnsavedChanges":r.had_unsaved_changes,
                 "removedSegments":r.delta.removed.len(),"addedSegments":r.delta.added.len(),
                 "attributes":r.delta.attributes.len(),"checks":r.checks,"timing":r.timing,
                 "widthConflictsBefore":r.pictures.width_before,

@@ -18,6 +18,7 @@ export interface Review extends CheckResults {
   circuit: string;
   reason: string;
   autoSave: boolean;
+  hadUnsavedChanges: boolean;
   delta: {
     added: Segment[];
     removed: Segment[];
@@ -76,6 +77,7 @@ export function ProposalReview({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const { pictures, delta, autoSave } = review;
+  const savesDraft = autoSave && review.hadUnsavedChanges;
   async function decide(apply: boolean) {
     if (!current || busy || (apply && running)) return;
     setBusy(true);
@@ -134,6 +136,10 @@ export function ProposalReview({
                       ? "停止仿真会退出当前实例，请在电路定义页重新提交建议。"
                       : "请先停止此文件的仿真。关闭预览会保留建议。"}
                   </span>
+                ) : savesDraft ? (
+                  <span role="alert">
+                    这份文件还有未保存的改动，应用时会一同写回。撤销建议后，原有改动仍保存在磁盘上。
+                  </span>
                 ) : autoSave ? (
                   "应用后将自动写回工程文件，撤销也会写回。"
                 ) : (
@@ -155,7 +161,11 @@ export function ProposalReview({
             disabled={busy || running || !current}
             onClick={() => void decide(true)}
           >
-            {autoSave ? "应用并写回" : "应用到草稿"}
+            {savesDraft
+              ? "应用并保存整份文件"
+              : autoSave
+                ? "应用并写回"
+                : "应用到草稿"}
           </Button>
         </>
       }

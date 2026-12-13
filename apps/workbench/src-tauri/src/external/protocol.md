@@ -177,8 +177,11 @@ next inspection for `applied`, `declined` or `expired`. An applied receipt recor
 the resulting revision and whether the project file was written. Compare
 the revision with the current inspection to detect later changes or undo.
 Standalone files keep the change in the draft. Files inside an open project
-are saved automatically on apply and undo. A failed write leaves the change
-in the draft with a desktop warning.
+are saved automatically on apply and undo. The pending reply includes
+`autoSaveOnApproval` and `hadUnsavedChanges`. When both are true the
+desktop warns that approval also saves earlier edits on any page in this
+file. Undo removes the suggestion and writes the earlier edits back.
+A failed write leaves the change in the draft with a desktop warning.
 
 The desktop blocks application while the file is being simulated. Stopping a
 run inside a nested instance exits that instance, invalidating the suggestion.

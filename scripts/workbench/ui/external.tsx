@@ -65,7 +65,8 @@ export async function verifyExternal() {
       return {
         id: args.token,
         circuit: "main",
-        autoSave: false,
+        autoSave: args.token === "project",
+        hadUnsavedChanges: args.token === "project",
         reason: "<em>local</em>",
         checks:
           args.token === "next"
@@ -376,6 +377,18 @@ export async function verifyExternal() {
     assert(!workbench.stores.shell.getState().pending);
     assert.equal(apply[0].token, "next");
     assert.equal(apply[0].view.revision, "r1");
+    await offer("project");
+    await click("审阅建议");
+    await click("查看改动");
+    const warning = document.querySelector('.external-review [role="alert"]');
+    assert(warning?.textContent?.includes("还有未保存的改动"));
+    assert(warning.textContent?.includes("原有改动仍保存在磁盘上"));
+    await click("应用并保存整份文件");
+    assert.equal(
+      calls.filter((c) => c.name === "external_apply").at(-1).token,
+      "project",
+    );
+    await offer(null);
     await click("可提建议");
     await click("断开连接");
     await click("生成本次连接命令");

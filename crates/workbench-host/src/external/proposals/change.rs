@@ -320,6 +320,7 @@ impl Context {
             circuit: name.into(),
             reason: request.reason,
             auto_save: self.auto_save,
+            had_unsaved_changes: self.doc.dirty(),
             delta,
             pictures,
             checks,
