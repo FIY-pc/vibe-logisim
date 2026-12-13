@@ -657,3 +657,54 @@ fn saving_records_the_identity_visible_after_the_write_handle_closes() {
         previous = Some(published);
     }
 }
+
+#[test]
+fn save_as_keeps_basename_fallbacks_on_reopen_undo_and_redo() {
+    use std::{fs, path::Path};
+    use vibe_circuit_document::EMPTY_CIRCUIT;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("main.circ");
+    let copies = root.join("copies");
+    fs::create_dir(&copies).unwrap();
+    let copy = copies.join("copy.circ");
+    let other = root.join("missing").join("logic.circ");
+    let xml = EMPTY_CIRCUIT.replace(
+        "<main ",
+        &format!(r#"<lib name="100" desc="file#{}"/><lib name="101" desc="jar#old\more\io.jar#example.IO"/><main "#, other.display()),
+    );
+    fs::write(&path, &xml).unwrap();
+    fs::write(root.join("logic.circ"), EMPTY_CIRCUIT).unwrap();
+    fs::write(root.join("io.jar"), b"original").unwrap();
+    fs::write(copies.join("io.jar"), b"different").unwrap();
+    let mut doc = Document::open(&path).unwrap();
+    let edit = Edit::Wire {
+        points: vec![Point { x: 10, y: 10 }, Point { x: 50, y: 10 }],
+    };
+    doc.edit(&doc.revision(), "main", edit).unwrap();
+    doc.undo(&doc.revision()).unwrap();
+    let relocated = doc.bytes_at_path(Some(&copy)).unwrap();
+    doc.save(&doc.revision(), Some(&copy)).unwrap();
+    let check = |d: &Document| {
+        let descs = d.library_descriptors();
+        assert!(descs.contains(&format!(
+            "file#{}",
+            Path::new("..").join("logic.circ").display()
+        )));
+        assert!(descs.contains(&format!(
+            "jar#{}#example.IO",
+            Path::new("..").join("io.jar").display()
+        )));
+    };
+    assert_eq!(
+        std::str::from_utf8(doc.bytes()).unwrap(),
+        std::str::from_utf8(&relocated).unwrap()
+    );
+    check(&Document::open(&copy).unwrap());
+    doc.redo(&doc.revision()).unwrap();
+    check(&doc);
+    doc.undo(&doc.revision()).unwrap();
+    check(&doc);
+    assert_eq!(fs::read_to_string(&path).unwrap(), xml);
+    assert_eq!(fs::read(copies.join("io.jar")).unwrap(), b"different");
+}

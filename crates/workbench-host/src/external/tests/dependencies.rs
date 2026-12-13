@@ -509,7 +509,14 @@ async fn save_as_retires_the_grant_but_keeps_the_same_running_source() {
 #[tokio::test]
 #[ignore = "starts JVMs"]
 async fn moving_a_running_file_only_follows_a_rebase_to_the_same_libraries() {
-    for (absolute, fallback) in [(false, false), (false, true), (true, false), (true, true)] {
+    for (absolute, fallback, replaced) in [
+        (false, false, false),
+        (false, true, false),
+        (true, false, false),
+        (true, true, false),
+        (false, false, true),
+        (true, false, true),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         write_project(root);
@@ -517,8 +524,8 @@ async fn moving_a_running_file_only_follows_a_rebase_to_the_same_libraries() {
         let copies = root.join("copies");
         fs::create_dir(&copies).unwrap();
         let copy = copies.join("copy.circ");
-        // A missing absolute reference also falls back to the file next
-        // to each copy. In this case both roots have identical bytes.
+        // The loader falls back to a file beside the original even for
+        // a missing absolute reference. Never switch to the other copy.
         let mut reference = if absolute {
             root.to_path_buf()
         } else {
@@ -553,6 +560,9 @@ async fn moving_a_running_file_only_follows_a_rebase_to_the_same_libraries() {
         .await
         .unwrap();
         let (run, frame, trace) = host.simulation.frame().unwrap();
+        if replaced {
+            replace_and_restore(&root.join("nested.circ"));
+        }
         host.dispatch(DocumentRequest::Save {
             id: v.id.clone(),
             revision: v.revision.clone(),
@@ -562,7 +572,16 @@ async fn moving_a_running_file_only_follows_a_rebase_to_the_same_libraries() {
         .await
         .unwrap();
         let saved = view(&host, 1).await;
-        assert_eq!(saved.revision == v.revision, absolute);
+        assert_eq!(saved.revision == v.revision, absolute && !fallback);
+        let reopened = Document::open(&copy).unwrap();
+        let loaded = vibe_logisim_runtime::revision_dependencies(&reopened.snapshot()).unwrap();
+        let root_path = root.canonicalize().unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert!(
+            loaded
+                .keys()
+                .all(|p| p.canonicalize().unwrap().parent() == Some(root_path.as_path()))
+        );
         assert_eq!(host.external_call(shared, inspect()).await, Err(CLOSED));
         assert_eq!(fs::read(&original).unwrap(), bytes);
         let fresh = connect(&host).await.id;
@@ -577,8 +596,8 @@ async fn moving_a_running_file_only_follows_a_rebase_to_the_same_libraries() {
             )
             .await
             .unwrap();
-        assert_eq!(signals["available"], !fallback);
-        if fallback {
+        assert_eq!(signals["available"], !replaced);
+        if replaced {
             assert!(host.simulation.frame().is_none());
         } else {
             let (new, new_frame, new_trace) = host.simulation.frame().unwrap();

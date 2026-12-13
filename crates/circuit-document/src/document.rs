@@ -484,9 +484,32 @@ fn validate_project(tree: &Tree) -> Result<()> {
     Ok(())
 }
 
-/// Replaces the relative file of every `file#` and `jar#` library with
-/// `rewrite(file)`; `None` when there is none. Only those `desc` values change.
-fn rewrite_libraries(tree: &Tree, rewrite: impl Fn(&Path) -> PathBuf) -> Result<Option<String>> {
+/// Resolve a recorded library name as the native loader does. If the
+/// literal file is missing, try the basename beside the referring file,
+/// including names from a different OS. The fallback may also be missing.
+/// Keep the opened name, since nested references resolve beside it.
+pub fn library_file_path(directory: &Path, name: &str) -> PathBuf {
+    let path = directory.join(name);
+    if path.is_file() {
+        return path;
+    }
+    directory.join(name.rsplit(['/', '\\']).next().unwrap_or(name))
+}
+
+// Resolve each name once across a draft and its undo and redo steps.
+// A change on disk during Save As must not split their library bindings.
+type LibraryRewrites = HashMap<String, Option<PathBuf>>;
+
+/// Rewrite only the file part of external library descriptors. Move
+/// relative references and any resolved fallback, including one used
+/// in place of a stale absolute reference. Leave unresolved names intact
+/// except for making their original base directory explicit.
+fn rewrite_libraries(
+    tree: &Tree,
+    from: &Path,
+    paths: &mut LibraryRewrites,
+    rewrite: impl Fn(&Path) -> PathBuf,
+) -> Result<Option<String>> {
     let mut out = Splices::new(tree);
     for lib in tree.named(tree.root(), "lib") {
         let desc = tree.get(lib, "desc");
@@ -494,13 +517,24 @@ fn rewrite_libraries(tree: &Tree, rewrite: impl Fn(&Path) -> PathBuf) -> Result<
             let Some(rest) = desc.strip_prefix(prefix) else {
                 continue;
             };
-            let (file, suffix) = rest
-                .split_once('#')
-                .map(|(file, suffix)| (file, format!("#{suffix}")))
-                .unwrap_or((rest, String::new()));
-            let file = Path::new(file);
-            if file.is_relative() {
-                let next = rewrite(file);
+            let suffix_start = if prefix == "jar#" {
+                rest.find('#').unwrap_or(rest.len())
+            } else {
+                rest.len()
+            };
+            let (file, suffix) = rest.split_at(suffix_start);
+            let next = paths.entry(file.to_owned()).or_insert_with(|| {
+                let literal = from.join(file);
+                let loaded = library_file_path(from, file);
+                if loaded != literal && loaded.is_file() {
+                    Some(rewrite(&loaded))
+                } else if Path::new(file).is_relative() {
+                    Some(rewrite(&literal))
+                } else {
+                    None
+                }
+            });
+            if let Some(next) = next {
                 out.set(lib, "desc", &format!("{prefix}{}{suffix}", next.display()));
             }
             break;
@@ -515,18 +549,22 @@ fn rewrite_libraries(tree: &Tree, rewrite: impl Fn(&Path) -> PathBuf) -> Result<
 
 // Keep relative library references meaningful when Save As changes the source
 // directory. History uses the same base so undo cannot resurrect broken paths.
-fn rebase_libraries(bytes: &[u8], from: &Path, to: &Path) -> Result<Vec<u8>> {
+fn rebase_libraries(
+    bytes: &[u8],
+    from: &Path,
+    to: &Path,
+    paths: &mut LibraryRewrites,
+) -> Result<Vec<u8>> {
     if from == to {
         return Ok(bytes.to_vec());
     }
     let source = Source::new(bytes.to_vec())?;
-    let rebased = rewrite_libraries(&source.tree, |file| {
-        let absolute = from.join(file);
+    let rebased = rewrite_libraries(&source.tree, from, paths, |absolute| {
         let base: Vec<_> = to.components().collect();
         let target: Vec<_> = absolute.components().collect();
         let common = base.iter().zip(&target).take_while(|(a, b)| a == b).count();
         if common == 0 {
-            return absolute;
+            return absolute.to_path_buf();
         }
         let mut relative = PathBuf::new();
         for _ in common..base.len() {
@@ -610,7 +648,12 @@ impl Document {
         let Some(directory) = self.path.as_deref().and_then(Path::parent) else {
             return Ok(Cow::Borrowed(self.bytes()));
         };
-        let rewritten = rewrite_libraries(&self.source.tree, |file| directory.join(file))?;
+        let rewritten = rewrite_libraries(
+            &self.source.tree,
+            directory,
+            &mut LibraryRewrites::new(),
+            Path::to_path_buf,
+        )?;
         Ok(rewritten.map_or(Cow::Borrowed(self.bytes()), |text| {
             Cow::Owned(text.into_bytes())
         }))
@@ -633,7 +676,18 @@ impl Document {
             self.path.as_deref().and_then(Path::parent),
             path.and_then(Path::parent),
         ) {
-            (Some(from), Some(to)) => rebase_libraries(self.bytes(), from, to),
+            (Some(from), Some(to)) if from != to => {
+                // Match Save As for existing destinations, including
+                // Windows verbatim paths. History can also refer to a
+                // directory that no longer exists.
+                let target = to.canonicalize().ok();
+                rebase_libraries(
+                    self.bytes(),
+                    from,
+                    target.as_deref().unwrap_or(to),
+                    &mut LibraryRewrites::new(),
+                )
+            }
             _ => Ok(self.bytes().to_vec()),
         }
     }
@@ -1102,7 +1156,8 @@ impl Document {
         // the draft and in every undo and redo step.
         let rebased = match self.path.as_ref().and_then(|p| p.parent()) {
             Some(previous) if previous != parent => {
-                let bytes = rebase_libraries(self.bytes(), previous, &parent)?;
+                let mut paths = LibraryRewrites::new();
+                let bytes = rebase_libraries(self.bytes(), previous, &parent, &mut paths)?;
                 let source = if bytes != self.bytes() {
                     let mut rebased = Source::new(bytes)?;
                     rebased.rebased_from = Some(self.revision_identity());
@@ -1110,12 +1165,18 @@ impl Document {
                 } else {
                     self.source.clone()
                 };
-                let rebase = |steps: &[Step]| {
+                let mut rebase = |steps: &[Step]| {
                     steps
                         .iter()
                         .map(|step| {
                             Ok(Step {
-                                bytes: rebase_libraries(&step.bytes, previous, &parent)?.into(),
+                                bytes: rebase_libraries(
+                                    &step.bytes,
+                                    previous,
+                                    &parent,
+                                    &mut paths,
+                                )?
+                                .into(),
                                 title: step.title.clone(),
                             })
                         })

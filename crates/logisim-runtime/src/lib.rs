@@ -1126,14 +1126,8 @@ fn library_file(directory: Option<&Path>, desc: &str) -> Option<(PathBuf, bool)>
     let Some(directory) = directory else {
         return Some((PathBuf::from(name), circuit));
     };
-    let path = directory.join(name);
-    if path.is_file() {
-        return Some((path, circuit));
-    }
-    // Match the native loader's basename fallback for moved files.
-    let base = name.replace('\\', "/");
     Some((
-        directory.join(base.rsplit('/').next().unwrap_or(name)),
+        vibe_circuit_document::library_file_path(directory, name),
         circuit,
     ))
 }

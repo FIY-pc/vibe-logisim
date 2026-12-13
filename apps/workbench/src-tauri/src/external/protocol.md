@@ -35,8 +35,10 @@ the same bytes and the user saves again before the next tool call.
 Saving an unchanged running source under another name keeps the live
 simulation. Only a new grant can read that frame, and its loaded libraries
 must still match. Save As verifies the same files and contents at every
-level, even when the document bytes did not change. The loader can resolve
-a missing absolute reference beside the new file instead.
+level, even when the document bytes did not change. When the loader
+found a missing reference by its basename next to the original, a copy
+in another directory points back to that file. Undo and redo keep the
+same library base.
 Closing and reopening identical bytes does not transfer a run or any
 pending approval.
 These limits apply to this connection. The client controls its own tools,
