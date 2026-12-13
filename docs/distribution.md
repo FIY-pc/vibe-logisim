@@ -49,6 +49,8 @@ Java 桥接以 JAR 分发，避免“完整运行时摘要 + Java 包目录”�
 | `third-party/`             | 依赖许可证、包信息与 Logisim 对应源码  |
 | `product.json`             | 平台、运行时版本及来源摘要             |
 
+工作台的 PDF 阅读器和引用预览共用一套离线文件。前端构建检查锁定的阅读器版本与类型定义一致，开发服务器和桌面包都从 `/pdf-viewer/` 加载模块、worker、字体、字符映射和解码器。
+
 包内 Node 的资料读取使用 PDF.js 的 legacy 模块和同目录 worker，保留字符映射、标准字体、ICC 与 WASM 目录及其许可证。Linux glibc x64 包只需对应的原生画布库。构建时把资料读取进程和这些依赖一起移到带空格与中文的临时目录，用包内 Node 读取含中文的 PDF、纯图像页和 PNG，并检查图像尺寸和像素。
 
 资源整体可移动，缺失时明确失败。应用状态使用 Tauri 应用数据目录，工程源文件属于用户选择的文件夹。`VIBE_WORKBENCH_STATE` 可指定独立状态目录；`VIBE_WORKBENCH_RESOURCES` 可指定完整资源目录。它们都支持含空格和非 ASCII 字符的路径。
