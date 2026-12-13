@@ -3,6 +3,7 @@
 mod hierarchy;
 mod model;
 mod projection;
+mod terminals;
 mod timing;
 mod trace;
 mod ttl;
@@ -23,11 +24,11 @@ struct Plan {
     circuit: Circuit,
     timing: timing::Timing,
     ports: BTreeMap<String, Vec<Vec<u32>>>,
-    drives: BTreeMap<u32, Source>,
+    drives: terminals::Drives,
     /// For a terminal three-state driver, the enable source and inactive level.
     disabled: BTreeMap<Id, (Source, Bit)>,
     inputs: BTreeMap<String, (Id, u8)>,
-    outputs: BTreeMap<String, Vec<Option<Source>>>,
+    outputs: BTreeMap<String, Vec<terminals::Driver>>,
 }
 
 #[derive(Serialize)]
@@ -178,6 +179,7 @@ impl Evaluation {
             return Err("时序电路的逐行重置使用原版仿真".into());
         }
         let mut evaluator = plan.compiled.evaluator();
+        let mut cache = plan.drives.cache();
         let mut inputs = BTreeMap::new();
         let mut result = Vec::new();
         for row in rows {
@@ -201,28 +203,9 @@ impl Evaluation {
                     .map(|value| value.bit(source.bit))
             };
             let mut outputs = BTreeMap::new();
+            cache.fill(None);
             for (name, sources) in &plan.outputs {
-                let mut bits = [Bit::Unknown; 32];
-                for (bit, source) in bits.iter_mut().zip(sources) {
-                    if let Some(source) = source {
-                        *bit = read(source).ok_or("缺少输出驱动值")?;
-                        // Only the proven inactive control may release an
-                        // output. An undefined data bit is not proof of this.
-                        if *bit == Bit::Unknown
-                            && let Some((control, off)) = plan.disabled.get(&source.port.0)
-                            && read(control) == Some(*off)
-                        {
-                            continue;
-                        }
-                        if matches!(bit, Bit::Error | Bit::Unknown) {
-                            return Err("驱动值未定义或冲突".into());
-                        }
-                    }
-                }
-                outputs.insert(
-                    name.clone(),
-                    Value::from_bits(bits.into_iter().take(sources.len())).into(),
-                );
+                outputs.insert(name.clone(), plan.signal(sources, &mut cache, read)?);
             }
             result.push(outputs);
         }

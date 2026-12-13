@@ -1,8 +1,8 @@
 //! One new simulation per trace. ITA observes after every individual
 //! event settles, even when several events have the same tick.
-use super::{Evaluation, Result, Signal};
-use logisim_core::{Bit, Id, Value};
-use logisim_sim::{Simulator, combinational::Source};
+use super::{Evaluation, Result, Signal, terminals::Driver};
+use logisim_core::Id;
+use logisim_sim::Simulator;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -34,20 +34,6 @@ pub struct Sample {
     tick: u32,
     oscillating: bool,
     signals: BTreeMap<String, Signal>,
-}
-
-fn read(simulator: &Simulator, sources: &[Source]) -> Result<Signal> {
-    let mut bits = [Bit::Unknown; 32];
-    for (bit, source) in bits.iter_mut().zip(sources) {
-        *bit = simulator
-            .drive_value(source.port.0, source.port.1)
-            .ok_or("缺少观察端口的驱动值")?
-            .bit(source.bit);
-        if matches!(bit, Bit::Unknown | Bit::Error) {
-            return Err("观察值未定义或冲突".into());
-        }
-    }
-    Ok(Value::from_bits(bits.into_iter().take(sources.len())).into())
 }
 
 fn settle(simulator: &mut Simulator) -> Result<()> {
@@ -93,9 +79,11 @@ impl Evaluation {
                 .ok_or("无法确认观察端口")?;
             let sources = bits
                 .iter()
-                .map(|bit| plan.drives.get(bit).copied())
-                .collect::<Option<Vec<_>>>()
-                .ok_or("观察端口悬空")?;
+                .map(|bit| match plan.drives.driver(bit) {
+                    Driver::Floating => Err("观察端口悬空"),
+                    source => Ok(source),
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()?;
             if signals.insert(watch.key(), sources).is_some() {
                 return Err("观察端口重复".into());
             }
@@ -112,6 +100,7 @@ impl Evaluation {
         }
         settle(&mut simulator)?;
         let mut samples = Vec::with_capacity(schedule.len());
+        let mut cache = plan.drives.cache();
         for (tick, changes) in schedule.into_iter().enumerate() {
             if tick != 0 && simulator.has_clocks() {
                 if !simulator.tick() {
@@ -124,8 +113,14 @@ impl Evaluation {
                 settle(&mut simulator)?;
             }
             let mut values = BTreeMap::new();
+            cache.fill(None);
             for (name, sources) in &signals {
-                values.insert(name.clone(), read(&simulator, sources)?);
+                let signal = plan.signal(sources, &mut cache, |src| {
+                    simulator
+                        .drive_value(src.port.0, src.port.1)
+                        .map(|value| value.bit(src.bit))
+                })?;
+                values.insert(name.clone(), signal);
             }
             samples.push(Sample {
                 tick: tick as u32,

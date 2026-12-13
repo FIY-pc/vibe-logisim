@@ -366,7 +366,6 @@ export async function verifyEvaluation(
           inputs: { A: i & 1, B: i >> 1 },
           expected: both ? undefined : { X: i & 1, Y: i >> 1 },
         })),
-        both ? "compatibility" : "rust",
       );
       assert.deepEqual(rows[1].outputs.Z, { bits: "x", value: null });
       if (both) assert.deepEqual(rows[1].outputs.X, { bits: "E", value: null });
@@ -374,6 +373,70 @@ export async function verifyEvaluation(
       assert.equal(await readFile(doc.path!, "utf8"), xml);
       await close(doc);
     }
+    // The probes see the resolved bus, including driver-side probes.
+    // Requested input values remain separate from the wire reading.
+    const shared =
+      [300, 380]
+        .map(
+          (y, i) =>
+            `<comp lib="1" name="Controlled Buffer" loc="(300,${y})"><a name="width" val="4"/></comp>` +
+            pin(`280,${y}`, "D" + i, false, 4) +
+            pin(`290,${y + 10}`, "EN" + i),
+        )
+        .join("") +
+      wire("300,300", "300,380") +
+      wire("300,300", "360,300") +
+      pin("360,300", "Y", true, 4);
+    const drivers = await open("shared.circ", project(version, shared));
+    const busRows = [0, 1, 3, 2, 0].map((mask) => ({
+      inputs: { D0: 10, D1: 12, EN0: mask & 1, EN1: mask >> 1 },
+    }));
+    const signals = ["xxxx", "1010", "1EE0", "1100", "xxxx"];
+    const measured = await compare(drivers, busRows);
+    assert.deepEqual(
+      measured.map((r: any) => r.outputs.Y.bits),
+      signals,
+    );
+    assert.equal(measured[2].outputs.Y.value, null);
+    const watch = drivers.circuits[0].components.find(
+      (c) => c.name === "Controlled Buffer",
+    )!;
+    const program = {
+      op: "trace",
+      ...scope(drivers),
+      inputs: busRows[0].inputs,
+      ticks: busRows.length - 1,
+      watches: [{ component: watch.id, port: 0, name: "wire" }],
+      events: busRows.flatMap(({ inputs }, tick) =>
+        (["EN0", "EN1"] as const).map((input) => ({
+          input,
+          tick,
+          value: inputs[input],
+        })),
+      ),
+    };
+    const automatic = await command({ ...program, engine: "auto" });
+    assert.equal(automatic.engine, "rust", automatic.fallbackReason);
+    assert.deepEqual(
+      automatic.samples.map((s: any) => s.signals.wire.bits),
+      signals,
+    );
+    assert.deepEqual(
+      automatic.samples,
+      (await command({ ...program, engine: "compatibility" })).samples,
+    );
+    await close(drivers);
+    const usingShared = await open(
+      "shared-load.circ",
+      project(
+        version,
+        shared +
+          '<comp lib="1" name="NOT Gate" loc="(390,300)"><a name="width" val="4"/></comp>' +
+          pin("390,300", "inverted", true, 4),
+      ),
+    );
+    await compare(usingShared, busRows, "compatibility");
+    await close(usingShared);
     // Co-located pins also exercise bare end connections. Compare signed
     // and unsigned order across the high bit; GT and LT both drive a port.
     for (const mode of ["unsigned", "twosComplement"]) {

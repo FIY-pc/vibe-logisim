@@ -6,6 +6,7 @@
 use super::{
     Plan, Result,
     hierarchy::{Element, Expanded},
+    terminals::{Driver, Drives},
     timing::Timing,
 };
 use logisim_core::{Arithmetic, Bit, Circuit, Component, Kind, Point};
@@ -88,7 +89,7 @@ pub(super) fn compile(expanded: Expanded<'_>) -> Result<Plan> {
     let mut inputs = BTreeMap::new();
     let mut outputs = BTreeMap::new();
     let mut names = BTreeSet::new();
-    let mut drives = BTreeMap::new();
+    let mut drives = Drives::default();
     let mut reads = BTreeMap::<Port, &[u32]>::new();
     let mut logic = BTreeSet::new();
     let mut optional = BTreeSet::new();
@@ -128,9 +129,7 @@ pub(super) fn compile(expanded: Expanded<'_>) -> Result<Plan> {
                         port,
                         bit: bit as u8,
                     };
-                    if drives.insert(net, source).is_some() {
-                        return Err("同一位有多个驱动端".into());
-                    }
+                    drives.add(net, source);
                 }
             } else if component.kind != Kind::Pin && !component.kind.is_sequential() {
                 if i == 3
@@ -156,7 +155,10 @@ pub(super) fn compile(expanded: Expanded<'_>) -> Result<Plan> {
     for (part, &id) in parts.iter().zip(&ids) {
         if part.component.kind.is_controlled() {
             // Direction, width and port count have been checked above.
-            let control = drives.get(&part.ends[2].bits[0]).ok_or("三态使能端悬空")?;
+            let control = drives
+                .single
+                .get(&part.ends[2].bits[0])
+                .ok_or("三态使能端悬空")?;
             let off = if part.component.bus.negate_control {
                 Bit::One
             } else {
@@ -165,19 +167,25 @@ pub(super) fn compile(expanded: Expanded<'_>) -> Result<Plan> {
             disabled.insert(id, (*control, off));
         }
     }
-    // Disabled outputs may be observed directly, but their effect on a
-    // downstream gate, a child, or a state input must stay with the runtime.
-    if !disabled.is_empty()
-        && parts
+    // Child boundaries, controls and storage inputs all count as loads.
+    // In particular a multiply driven carry must not look like a missing
+    // (optional) carry when checking the compiled arithmetic below.
+    if drives.has_shared() || !disabled.is_empty() {
+        for net in parts
             .iter()
             .filter(|p| p.component.kind != Kind::Pin)
             .flat_map(|p| &p.ends)
             .filter(|e| e.direction == "input")
             .flat_map(|e| &e.bits)
-            .filter_map(|net| drives.get(net))
-            .any(|source| disabled.contains_key(&source.port.0))
-    {
-        return Err("三态输出接入其他逻辑，需要原版仿真".into());
+        {
+            match drives.driver(net) {
+                Driver::Shared(_) => return Err("多驱动信号接入其他逻辑，需要原版仿真".into()),
+                Driver::Single(source) if disabled.contains_key(&source.port.0) => {
+                    return Err("三态输出接入其他逻辑，需要原版仿真".into());
+                }
+                _ => (),
+            }
+        }
     }
 
     let compiled = CompiledCircuit::new(&wiring.circuit);
@@ -202,13 +210,13 @@ pub(super) fn compile(expanded: Expanded<'_>) -> Result<Plan> {
             // A completely floating carry/borrow or high operand is
             // treated as zero by both runtimes. Never fill a partial bus.
             if optional.contains(&input.port)
-                && bits.iter().all(|bit| !drives.contains_key(bit))
+                && bits.iter().all(|bit| !drives.single.contains_key(bit))
                 && input.bits.iter().all(|bit| bit.sources.is_empty())
             {
                 continue;
             }
             for (net, bit) in bits.iter().zip(&input.bits) {
-                let source = drives.get(net).ok_or("逻辑输入悬空")?;
+                let source = drives.single.get(net).ok_or("逻辑输入悬空")?;
                 if bit.sources.as_slice() != [*source] {
                     return Err("计算图位连接不同".into());
                 }
@@ -218,18 +226,11 @@ pub(super) fn compile(expanded: Expanded<'_>) -> Result<Plan> {
     if !logic.is_empty() || !reads.is_empty() {
         return Err("计算图缺少元件或端口".into());
     }
-    // Output pins observe a resolved net. Only single-driver nets reach
-    // here. A bare output has no driver and must stay unknown.
     let outputs = outputs
         .into_iter()
-        .map(|(name, bits)| {
-            (
-                name,
-                bits.iter().map(|bit| drives.get(bit).copied()).collect(),
-            )
-        })
+        .map(|(name, bits)| (name, bits.iter().map(|bit| drives.driver(bit)).collect()))
         .collect();
-    let timing = Timing::check(parts, &ids, &drives)?;
+    let timing = Timing::check(parts, &ids, &drives.single)?;
     super::timing::check_propagation(parts, &ids, &compiled)?;
     Ok(Plan {
         compiled,
