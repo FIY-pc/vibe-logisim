@@ -185,6 +185,54 @@ try {
   await evaluate(local, true);
   await render(local);
   await verifyEvaluation(command, open, client);
+  // Reusing a child many times used to enqueue invalidations on all
+  // previous rows. Exercise the full batch on fresh, independent states.
+  {
+    const repeated = await open(
+      "repeated.circ",
+      project(
+        '<circuit name="main">' +
+          Array.from({ length: 10 }, (_, bit) => {
+            const y = 100 + bit * 100;
+            return [
+              pin(100, y, "a" + bit),
+              wire(100, y, 240, y),
+              `<comp name="cell" loc="(300,${y})"/>`,
+              wire(300, y, 400, y),
+              `<comp name="cell" loc="(460,${y})"/>`,
+              wire(460, y, 560, y),
+              pin(560, y, "b" + bit, true),
+            ].join("");
+          }).join("") +
+          "</circuit>" +
+          inverter("cell"),
+      ),
+    );
+    const word = (prefix: string, n: number) =>
+      Object.fromEntries(
+        Array.from({ length: 10 }, (_, bit) => [prefix + bit, (n >> bit) & 1]),
+      );
+    const rows = Array.from({ length: 1024 }, (_, n) => ({
+      inputs: word("a", n),
+      expected: word("b", n),
+    }));
+    const verifyRows = (vectors: typeof rows) =>
+      command({ op: "simulate", ...scope(repeated), vectors });
+    assert.equal((await verifyRows(rows)).passed, rows.length);
+    await assert.rejects(
+      verifyRows([
+        ...rows.slice(0, 3),
+        { ...rows[3], inputs: { ...rows[3].inputs, a0: 2 } },
+      ]),
+      /vectors\[3\]\.inputs/,
+    );
+    assert.equal((await verifyRows(rows.slice(-2))).passed, 2);
+    await command({
+      op: "close",
+      id: repeated.id,
+      revision: repeated.revision,
+    });
+  }
   // Files saved by 2.15 builds run on the bundled 2.15 runtime, which accepts
   // level-triggered flip-flops that ITA 2.16 rejects.
   const legacy = await open(
