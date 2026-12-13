@@ -75,6 +75,7 @@
   color: var(--text);
 }
 .rail-section-content {
+  scroll-padding-block: var(--space-2);
   min-height: 0;
   flex: 1;
   display: flex;

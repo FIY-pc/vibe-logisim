@@ -100,10 +100,22 @@ export function createShellStore() {
   return createStore<ShellState>()((set, get) => {
     const measure = () => {
       const narrow = window.innerWidth <= 1000;
-      // Crossing the narrow breakpoint closes any drawer.
+      if (narrow === get().narrow) return;
+      // A field that is still being edited must stay visible across the
+      // breakpoint. Otherwise use the existing wide layout or no drawer.
+      const field = document.activeElement?.closest(
+        'input,textarea,select,[contenteditable="true"],[role="combobox"]',
+      );
+      const side = field?.closest("#workspace-projects")
+        ? "rail"
+        : field?.closest("#workspace-review")
+          ? "review"
+          : null;
       set((state) => ({
         narrow,
-        drawer: narrow === state.narrow ? state.drawer : null,
+        drawer: narrow ? side : null,
+        visible:
+          !narrow && side ? { ...state.visible, [side]: true } : state.visible,
       }));
     };
     return {

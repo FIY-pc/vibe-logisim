@@ -208,7 +208,10 @@ export function createEditorActions(stores: Stores) {
     const dialog =
       canvas.ownerDocument.activeElement?.closest<HTMLElement>(modalSelector);
     if (dialog) returnFocusTo(dialog, canvas);
-    else canvas.focus({ preventScroll: true });
+    else if (canvas.closest("[inert]")) {
+      // Closing a narrow drawer removes inert in the next React commit.
+      queueMicrotask(() => canvas.focus({ preventScroll: true }));
+    } else canvas.focus({ preventScroll: true });
   };
   const chooseTool = (tool: Tool) => {
     editor.getState().setTool(tool);

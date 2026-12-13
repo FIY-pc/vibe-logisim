@@ -67,6 +67,7 @@ export async function verifyEditor(
   );
   await button("适合窗口").click();
   await pointerGestures(page, read);
+  await drawers(page, read);
 }
 
 async function pointerGestures(page: Page, read: () => Promise<DocumentView>) {
@@ -198,5 +199,98 @@ async function pointerGestures(page: Page, read: () => Promise<DocumentView>) {
   assert.deepEqual(edits, ["place", "move", "wire"]);
   console.log(
     "Pan preview, release outside and return, Escape, multi-segment wire OK",
+  );
+}
+
+async function drawers(page: Page, read: () => Promise<DocumentView>) {
+  const doc = await read();
+  const key = (key: string) => page.keyboard.press(key);
+  const rail = page.locator("#workspace-projects");
+  const shade = page.locator(".workspace-shade");
+  const canvas = page.locator(".canvas");
+  const focused = () => page.locator(".canvas:focus").waitFor();
+  const ownsFocus = (root: typeof rail) =>
+    root.evaluate((el) => el.contains(document.activeElement));
+  await page.setViewportSize({ width: 900, height: 640 });
+  await rail.waitFor({ state: "hidden" });
+  await key("1");
+  const [x, y] = await canvas.locator(":scope > svg").evaluate((svg, point) => {
+    const p = new DOMPoint(point.x, point.y).matrixTransform(
+      (svg as SVGGraphicsElement).getScreenCTM()!,
+    );
+    return [p.x, p.y];
+  }, doc.circuits[0].components[0].location);
+  await page.mouse.click(x - 12, y);
+  await canvas.locator(".selection-outline").waitFor();
+  await key("Control+b");
+  await shade.waitFor();
+  assert(await ownsFocus(rail), "Project drawer must own focus before Delete");
+  await key("Delete");
+  await key("Tab");
+  assert(await ownsFocus(rail));
+  await key("Escape");
+  await shade.waitFor({ state: "hidden" });
+  await focused();
+  await canvas.locator(".selection-outline").waitFor();
+  await key("Control+b");
+  const label = rail.getByRole("textbox", { name: "标签", exact: true });
+  await label.fill("draft");
+  await page.setViewportSize({ width: 1300, height: 720 });
+  await page.locator("#workspace-projects:not(.workspace-drawer)").waitFor();
+  await key("2");
+  assert.equal(await label.inputValue(), "draft2");
+  await page.setViewportSize({ width: 780, height: 690 });
+  await shade.waitFor();
+  await page.setViewportSize({ width: 760, height: 540 });
+  await shade.waitFor();
+  await key("1");
+  assert.equal(await label.inputValue(), "draft21");
+  await page.waitForFunction(() => {
+    const field = document.activeElement!;
+    const bounds = field.getBoundingClientRect();
+    return (
+      bounds.bottom <= innerHeight - 2 &&
+      bounds.top >= 0 &&
+      document.elementFromPoint(bounds.left + 2, bounds.bottom - 2) === field
+    );
+  });
+  await key("Escape");
+  assert.equal(await label.inputValue(), "");
+  await key("Escape");
+  await shade.waitFor({ state: "hidden" });
+  await focused();
+  await key("a");
+  const field = page.getByLabel("搜索元件", { exact: true });
+  await field.fill("输出");
+  await key("Escape");
+  assert(await ownsFocus(rail));
+  assert.equal(await field.inputValue(), "");
+  await key("Escape");
+  await shade.waitFor({ state: "hidden" });
+  await focused();
+  await key("a");
+  await field.fill("输出");
+  await key("Enter");
+  await focused();
+  await key("Escape");
+  const changes = page.getByRole("button", { name: "改动", exact: true });
+  await changes.click();
+  assert(await ownsFocus(page.locator("#workspace-review")));
+  await key("Escape");
+  await shade.waitFor({ state: "hidden" });
+  assert(await ownsFocus(changes));
+  await key("Control+b");
+  await shade.click({ position: { x: 600, y: 100 } });
+  await shade.waitFor({ state: "hidden" });
+  assert.equal((await read()).revision, doc.revision);
+  await key("Control+,");
+  await page.getByRole("switch", { name: "显示项目栏" }).click();
+  await key("Escape");
+  await page.locator("#workspace-projects:focus").waitFor();
+  await key("Escape");
+  await shade.waitFor({ state: "hidden" });
+  await page.setViewportSize({ width: 1366, height: 768 });
+  console.log(
+    "Narrow drawers own focus, protect selection and return the next key",
   );
 }

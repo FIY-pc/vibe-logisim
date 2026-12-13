@@ -76,7 +76,7 @@ export function PropertyField({
           : multiline
             ? "Ctrl+Enter 提交 · Escape 取消"
             : "Enter 提交 · Escape 取消"),
-    onKeyDown: (e: React.KeyboardEvent) => {
+    onKeyDown: (e: React.KeyboardEvent<HTMLElement>) => {
       if (multiline && e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         void submit();
@@ -87,7 +87,10 @@ export function PropertyField({
         setValue(committed);
         setError("");
         onCancel?.();
-        (e.currentTarget as HTMLElement).blur();
+        const drawer =
+          e.currentTarget.closest<HTMLElement>(".workspace-drawer");
+        if (drawer) drawer.focus({ preventScroll: true });
+        else e.currentTarget.blur();
       }
     },
   };

@@ -13,6 +13,8 @@ import * as Tabs from "@radix-ui/react-tabs";
 import { layoutLimits as limits, type ResourceTab } from "./store";
 import { useShell } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
+import { focusOrigin, modalSelector, returnFocusTo } from "../shared/Dialog";
+
 /** The workspace frame's layout, read from the shell store. */
 export function useWorkspaceLayout() {
   const {
@@ -46,6 +48,65 @@ export function useWorkspaceLayout() {
   };
 }
 export type WorkspaceLayout = ReturnType<typeof useWorkspaceLayout>;
+
+function useDrawerFocus(
+  group: React.RefObject<HTMLDivElement | null>,
+  drawer: string | null,
+) {
+  const previous = useRef<HTMLElement | null>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const root = group.current;
+    if (!root) return;
+    const active = root.ownerDocument.activeElement;
+    const next = drawer ? root.querySelector<HTMLElement>("#" + drawer) : null;
+    const last = previous.current;
+    previous.current = next;
+    if (next) {
+      if (active && next.contains(active)) return;
+      const dialog = active?.closest<HTMLElement>(modalSelector);
+      if (dialog) {
+        // Settings can reveal a drawer while its own focus scope is active.
+        returnFocusTo(dialog, next);
+      } else {
+        if (!last || active?.matches('[aria-controls="workspace-review"]'))
+          opener.current = focusOrigin(active);
+        next.focus({ preventScroll: true });
+      }
+    } else if (last) {
+      const target = opener.current;
+      opener.current = null;
+      if (
+        active !== document.body &&
+        (!last.contains(active) || last.getClientRects().length)
+      )
+        return;
+      if (target?.isConnected && !target.closest("[hidden],[inert]"))
+        target.focus({ preventScroll: true });
+      if (
+        document.activeElement === document.body ||
+        last.contains(document.activeElement)
+      )
+        root
+          .querySelector<HTMLElement>(".canvas")
+          ?.focus({ preventScroll: true });
+    }
+  }, [drawer, group]);
+
+  useLayoutEffect(() => {
+    const panel = drawer ? group.current?.querySelector("#" + drawer) : null;
+    if (!panel) return;
+    // The edited field can end up below the split, even when only height changes.
+    const observer = new ResizeObserver(() => {
+      const active = document.activeElement;
+      if (active && active !== panel && panel.contains(active))
+        active.scrollIntoView({ block: "nearest", inline: "nearest" });
+    });
+    observer.observe(panel);
+    return () => observer.disconnect();
+  }, [drawer, group]);
+}
+
 /** Panel geometry belongs to the resize library; the shell owns visibility and
  * the user's preferred pixel widths. Keep children mounted across drawer mode. */
 export function WorkspacePanels({
@@ -69,17 +130,45 @@ export function WorkspacePanels({
   const previousFrame = useRef("");
   const railOpen = railAvailable && !layout.narrow && layout.showExplorer;
   const reviewOpen = reviewAvailable && !layout.narrow && layout.showRight;
+  const drawer = !layout.narrow
+    ? null
+    : railAvailable && layout.showExplorer
+      ? "workspace-projects"
+      : reviewAvailable && layout.showRight
+        ? "workspace-review"
+        : null;
+  // The titlebar stays available above the shade. Keep both panels mounted
+  // (including unfinished fields), but exclude the covered editor from Tab
+  // navigation and from pointer or keyboard edits.
+  useDrawerFocus(group, drawer);
   return (
-    <div className="workspace" ref={layout.workspace}>
-      {layout.narrow &&
-        ((railAvailable && layout.showExplorer) ||
-          (reviewAvailable && layout.showRight)) && (
-          <button
-            className="workspace-shade"
-            aria-label="关闭侧栏"
-            onClick={layout.closeDrawers}
-          />
-        )}
+    <div
+      className="workspace"
+      ref={layout.workspace}
+      onKeyDown={
+        drawer
+          ? (event) => {
+              if (
+                event.key !== "Escape" ||
+                event.defaultPrevented ||
+                event.nativeEvent.isComposing ||
+                event.nativeEvent.keyCode === 229 ||
+                !event.currentTarget.contains(event.target as Node)
+              )
+                return;
+              event.preventDefault();
+              layout.closeDrawers();
+            }
+          : undefined
+      }
+    >
+      {drawer && (
+        <button
+          className="workspace-shade"
+          aria-label="关闭侧栏"
+          onClick={layout.closeDrawers}
+        />
+      )}
       <Group
         id="workspace-columns"
         elementRef={group}
@@ -153,6 +242,7 @@ export function WorkspacePanels({
         <Panel
           id="editor"
           className="workspace-center"
+          inert={!!drawer}
           minSize={layout.narrow ? 0 : 440}
         >
           {children}
@@ -265,6 +355,7 @@ export function WorkspaceRail({
   return (
     <aside
       id="workspace-projects"
+      tabIndex={layout.narrow ? -1 : undefined}
       className={`explorer workspace-rail${layout.narrow ? " workspace-drawer" : ""}`}
       style={{ display: layout.showExplorer ? undefined : "none" }}
       aria-label="项目栏"

@@ -17,12 +17,14 @@ import { useFiles, useShell, useView } from "../app/hooks";
 
 /** The window's title bar: panel toggles, the file title and the menus. */
 export function Titlebar({ feedback }: { feedback: FeedbackController }) {
-  const { showRight, setShowRight } = useWorkspaceLayout();
+  const { showRight, setShowRight, narrow } = useWorkspaceLayout();
   const { doc } = useView();
   const reading = useFiles(readingOnly);
   const right = useShell((state) => state.right);
   const setRight = useShell((state) => state.setRight);
-  const toggle = (tab: "chat" | "changes") => {
+  const toggle = (tab: "chat" | "changes", trigger: HTMLButtonElement) => {
+    // A pointer click on WebKit need not focus a button before opening a drawer.
+    if (narrow) trigger.focus({ preventScroll: true });
     setRight(tab);
     setShowRight(!showRight || right !== tab);
   };
@@ -55,7 +57,7 @@ export function Titlebar({ feedback }: { feedback: FeedbackController }) {
             aria-controls="workspace-review"
             data-tip="改动与恢复"
             aria-expanded={showRight && right === "changes"}
-            onClick={() => toggle("changes")}
+            onClick={(event) => toggle("changes", event.currentTarget)}
           >
             <History size={16} />
             <span>改动</span>
@@ -69,7 +71,7 @@ export function Titlebar({ feedback }: { feedback: FeedbackController }) {
           aria-label="AI 助手"
           aria-controls="workspace-review"
           aria-expanded={showRight && right === "chat"}
-          onClick={() => toggle("chat")}
+          onClick={(event) => toggle("chat", event.currentTarget)}
         >
           <MessagesSquare size={16} />
           <span>AI 助手</span>
