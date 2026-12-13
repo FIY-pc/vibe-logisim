@@ -62,13 +62,52 @@ for (const [entry, out] of entries) {
 }
 const packages = new Set<string>(),
   index: unknown[] = [];
-// PDF.js resolves its worker and native canvas at runtime, outside esbuild.
+// The material worker imports the legacy Node build. It resolves the
+// matching worker relative to that build and the data directories relative
+// to package.json. Keep the license files inside those directories too.
+const pdf = "pdfjs-dist";
+const pdfRoot = path.join(root, "node_modules", pdf);
+packages.add(pdfRoot);
+for (const file of [
+  "package.json",
+  "LICENSE",
+  "legacy/build/pdf.mjs",
+  "legacy/build/pdf.worker.mjs",
+  "cmaps",
+  "iccs",
+  "standard_fonts",
+  "wasm",
+])
+  await cp(
+    path.join(pdfRoot, file),
+    path.join(output, "node_modules", pdf, file),
+    {
+      recursive: true,
+      filter: (file) => !file.endsWith(".map"),
+    },
+  );
+
+// The Linux desktop and its bundled Node both target glibc x64. npm may
+// also install a second Skia binary for musl. Keep other targets unchanged.
+const glibc =
+  process.platform === "linux" &&
+  process.arch === "x64" &&
+  Boolean(
+    (
+      process.report.getReport() as {
+        header?: { glibcVersionRuntime?: string };
+      }
+    ).header?.glibcVersionRuntime,
+  );
+const bindings = (
+  await readdir(path.join(root, "node_modules/@napi-rs"))
+).filter(
+  (name) =>
+    name.startsWith("canvas-") && !(glibc && name === "canvas-linux-x64-musl"),
+);
 for (const name of [
-  "pdfjs-dist",
   "@napi-rs/canvas",
-  ...(await readdir(path.join(root, "node_modules/@napi-rs")))
-    .filter((name) => name.startsWith("canvas-"))
-    .map((name) => "@napi-rs/" + name),
+  ...bindings.map((name) => "@napi-rs/" + name),
 ]) {
   const directory = path.join(root, "node_modules", name);
   packages.add(directory);
