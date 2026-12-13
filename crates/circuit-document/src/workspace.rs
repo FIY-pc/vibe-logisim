@@ -3,6 +3,18 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
+
+fn same_destination(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    #[cfg(windows)]
+    if let (Some(a), Some(b)) = (a.to_str(), b.to_str()) {
+        return a.to_lowercase() == b.to_lowercase();
+    }
+    false
+}
+
 #[derive(Default)]
 pub struct Workspace {
     pub documents: BTreeMap<String, Document>,
@@ -17,13 +29,26 @@ impl Workspace {
         self.documents.insert(document.id.clone(), document);
         Ok(view)
     }
+    /// An open document keeps its destination even while its source is missing.
+    /// The caller resolves the parent, since the final component may not exist.
+    pub fn at_path(&self, path: &Path) -> Option<&Document> {
+        self.documents.values().find(|doc| {
+            doc.path
+                .as_deref()
+                .is_some_and(|p| same_destination(p, path))
+        })
+    }
+    pub fn has_open_at_or_below(&self, path: &Path) -> bool {
+        self.documents.values().any(|doc| {
+            doc.path.as_deref().is_some_and(|p| {
+                p.ancestors()
+                    .any(|ancestor| same_destination(ancestor, path))
+            })
+        })
+    }
     pub fn open(&mut self, path: &Path) -> Result<DocumentView> {
         let path = path.canonicalize()?;
-        if let Some(doc) = self
-            .documents
-            .values()
-            .find(|d| d.path.as_deref() == Some(path.as_path()))
-        {
+        if let Some(doc) = self.at_path(&path) {
             let view = doc.view()?;
             self.active = Some(doc.id.clone());
             return Ok(view);
@@ -58,18 +83,23 @@ impl Workspace {
         target: Option<&Path>,
         target_revision: Option<&str>,
     ) -> Result<DocumentView> {
-        if let Some(path) = target {
+        let destination = target.map(crate::document::save_destination).transpose()?;
+        if let Some(path) = &destination {
             let canonical = path.canonicalize().ok();
-            if self
-                .documents
-                .values()
-                .any(|d| d.id != id && canonical.is_some() && d.path == canonical)
-            {
+            if self.documents.values().any(|d| {
+                d.id != id
+                    && d.path.as_ref().is_some_and(|open| {
+                        same_destination(open, path)
+                            || canonical
+                                .as_ref()
+                                .is_some_and(|resolved| same_destination(open, resolved))
+                    })
+            }) {
                 return Err(Error::InvalidCommand("目标文件已在另一个文档中打开".into()));
             }
         }
         let d = self.get_mut(id)?;
-        d.save_checked(revision, target, target_revision)?;
+        d.save_checked(revision, destination.as_deref(), target_revision)?;
         let view = d.view()?;
         // Save As transfers the current document's identity to its new source.
         self.identities.retain(|_, known| known != id);
@@ -83,8 +113,9 @@ impl Workspace {
         self.get_mut(id)?.save_checked(revision, None, None)
     }
     pub fn close(&mut self, id: &str, discard: bool) -> Result<()> {
-        if self.get(id)?.dirty() && !discard {
-            return Err(Error::InvalidCommand("还有未保存的修改".into()));
+        let doc = self.get(id)?;
+        if !discard {
+            doc.check_close()?;
         }
         if let Some(path) = self.get(id)?.path.clone() {
             self.identities.insert(path, id.into());

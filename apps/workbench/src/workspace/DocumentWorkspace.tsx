@@ -1,10 +1,18 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import * as Tabs from "@radix-ui/react-tabs";
 import { Group, Panel, Separator, useGroupRef } from "react-resizable-panels";
-import { CircuitBoard, Columns2, FileText, Square, X } from "lucide-react";
+import {
+  AlertTriangle,
+  CircuitBoard,
+  Columns2,
+  FileText,
+  Square,
+  X,
+} from "lucide-react";
 import { IconButton } from "../design/ui";
 import { useDocuments, useFiles, useShell, useView } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
+import { requiresCopy } from "./documents";
 import { FilePreviewRegion } from "./FilePreviewRegion";
 import { readerKey } from "./reader/types";
 
@@ -22,6 +30,7 @@ export function DocumentWorkspace({ children }: { children: ReactNode }) {
   const view = useView();
   const { doc } = view;
   const docs = useDocuments((state) => state.docs);
+  const sourceStatuses = useDocuments((state) => state.sourceStatuses);
   const readers = useFiles((state) => state.readers);
   const preview = useFiles((state) => state.preview);
   const focus = useFiles((state) => state.editorFocus);
@@ -124,7 +133,15 @@ export function DocumentWorkspace({ children }: { children: ReactNode }) {
                   value={`circuit:${item.id}`}
                   title={item.path || item.name}
                 >
-                  <CircuitBoard size={16} />
+                  {requiresCopy({ sourceStatuses }, item) ? (
+                    <AlertTriangle
+                      size={16}
+                      aria-label="原文件已变化或无法读取"
+                      color="var(--amber-11)"
+                    />
+                  ) : (
+                    <CircuitBoard size={16} />
+                  )}
                   <span className="document-tab-name">{item.name}</span>
                   {item.dirty && (
                     <span

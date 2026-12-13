@@ -5,12 +5,14 @@ import { Menu, MenuItem, MenuSeparator, MenuSub } from "../shared/Menu";
 import { bindingLabel } from "../shared/shortcuts";
 import { desktop } from "../shared/transport";
 import {
+  useDocuments,
   useFiles,
   useNotices,
   useSettings,
   useShell,
   useView,
 } from "../app/hooks";
+import { requiresCopy, sourceStatusOf } from "./documents";
 import { readerKey } from "./reader/types";
 import { readingOnly } from "./filesStore";
 import { useWorkbench } from "../app/provider";
@@ -24,6 +26,8 @@ export function FileMenu() {
   );
   const reading = useFiles(readingOnly);
   const { doc } = view;
+  const status = useDocuments((state) => sourceStatusOf(state, doc));
+  const copy = useDocuments((state) => requiresCopy(state, doc));
   const pending = useShell((state) => state.pending);
   const folder = useFiles((state) => state.folder);
   const recentProjects = useFiles((state) => state.recentProjects);
@@ -85,7 +89,7 @@ export function FileMenu() {
       </MenuSub>
       {folder && (
         <MenuItem disabled={busy} onSelect={() => void workspace.closeFolder()}>
-          关闭文件夹
+          关闭工作区
         </MenuItem>
       )}
       {!reading && doc && (
@@ -96,17 +100,24 @@ export function FileMenu() {
             disabled={busy}
             onSelect={() => save()}
           >
-            保存
+            {copy ? (desktop() ? "另存副本…" : "下载副本") : "保存"}
           </MenuItem>
+          {!copy && (
+            <MenuItem
+              shortcut={bindingLabel("Mod+Shift+S")}
+              disabled={busy}
+              onSelect={() => save(true)}
+            >
+              {desktop() ? "另存为…" : "下载副本"}
+            </MenuItem>
+          )}
           <MenuItem
-            shortcut={bindingLabel("Mod+Shift+S")}
-            disabled={busy}
-            onSelect={() => save(true)}
-          >
-            {desktop() ? "另存为…" : "下载副本"}
-          </MenuItem>
-          <MenuItem
-            disabled={!doc.path || busy}
+            disabled={
+              !doc.path ||
+              busy ||
+              status?.state === "missing" ||
+              status?.state === "unreadable"
+            }
             onSelect={() => void workspace.requestReload(view).catch(onError)}
           >
             重新载入

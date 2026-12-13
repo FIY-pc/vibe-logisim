@@ -637,6 +637,20 @@ impl Document {
             Ok(())
         }
     }
+    /// A saved digest only describes the last save. A copy whose source
+    /// has since disappeared or diverged still needs an explicit decision.
+    pub fn check_close(&self) -> Result<()> {
+        if self.dirty() {
+            return Err(Error::InvalidCommand("还有未保存的修改".into()));
+        }
+        if !matches!(self.source_status(), SourceStatus::Unchanged { .. }) {
+            return Err(Error::InvalidCommand(format!(
+                "「{}」的源文件已变化或无法读取，请先另存副本或确认放弃",
+                self.name()
+            )));
+        }
+        Ok(())
+    }
     pub fn source_status(&self) -> SourceStatus {
         let Some(path) = &self.path else {
             return SourceStatus::Untitled;
@@ -1028,13 +1042,8 @@ impl Document {
         let target = target
             .or(self.path.as_deref())
             .ok_or_else(|| Error::InvalidCommand("请先选择保存位置".into()))?;
-        let parent = target.parent().unwrap_or(Path::new("."));
-        let parent = parent.canonicalize()?;
-        let target = parent.join(
-            target
-                .file_name()
-                .ok_or_else(|| Error::InvalidCommand("无效文件名".into()))?,
-        );
+        let target = save_destination(target)?;
+        let parent = target.parent().expect("resolved parent").to_path_buf();
         if self.path.as_deref() == Some(target.as_path()) {
             let current = std::fs::read(&target).map_err(|e| {
                 if e.kind() == std::io::ErrorKind::NotFound {
@@ -1139,6 +1148,20 @@ impl Document {
             });
         }
     }
+}
+
+/// Resolve the parent, keeping the final path component. Atomic saves
+/// replace this directory entry, even for a missing file or a symlink.
+pub(crate) fn save_destination(target: &Path) -> Result<PathBuf> {
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    Ok(parent.canonicalize()?.join(
+        target
+            .file_name()
+            .ok_or_else(|| Error::InvalidCommand("无效文件名".into()))?,
+    ))
 }
 
 /// Where `path` is after `from` moved to `to`: `to` itself when `path` is

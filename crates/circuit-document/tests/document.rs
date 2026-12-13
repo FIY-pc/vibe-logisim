@@ -352,6 +352,24 @@ fn save_as_overwrite_checks_target_and_open_document_identity() {
             .save_checked(&doc.id, &doc.revision, Some(&target), Some(&expected))
             .is_err()
     );
+    std::fs::remove_file(&target).unwrap();
+    let alias = directory.path().join(".").join("target.circ");
+    assert!(
+        workspace
+            .save(&doc.id, &doc.revision, Some(&alias))
+            .is_err()
+    );
+    assert!(!target.exists());
+    assert_eq!(
+        workspace.get(&doc.id).unwrap().path,
+        Some(source.canonicalize().unwrap())
+    );
+    assert_eq!(workspace.get(&open.id).unwrap().path, open.path);
+    assert_eq!(workspace.get(&open.id).unwrap().bytes(), original);
+    assert!(workspace.close(&open.id, false).is_err());
+    std::fs::write(&target, b"other").unwrap();
+    assert!(workspace.close(&open.id, false).is_err());
+    std::fs::write(&target, &original).unwrap();
     workspace.close(&open.id, false).unwrap();
     let saved = workspace
         .save_checked(&doc.id, &doc.revision, Some(&target), Some(&expected))

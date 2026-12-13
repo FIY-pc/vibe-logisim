@@ -8,8 +8,8 @@ mod simulation;
 mod state_paths_tests;
 use api::Effect;
 pub use api::{
-    AgentRequest, AppRequest, DocumentRequest, EditResult, ErrorCode, Event, Events, FolderRequest,
-    HistoryTarget, HostError, MovePreview, Request, Selection, SimulationRequest,
+    AgentRequest, AppRequest, DocumentRequest, EditResult, ErrorCode, Event, Events, FolderDiscard,
+    FolderRequest, HistoryTarget, HostError, MovePreview, Request, Selection, SimulationRequest,
     TraceProgramInput, Warning,
 };
 use app::{diagnostics, feedback};
@@ -337,12 +337,12 @@ impl Host {
                 }
                 self.validate_circ_bytes(&path, bytes).await?;
             }
-            _ if files => self.follow_files(false).await,
+            _ if files => self.follow_files().await,
             _ => {}
         }
         let reply = self.apply_gated(request, meta).await;
         if folder_write {
-            self.follow_files(true).await;
+            self.follow_files().await;
         }
         reply
     }

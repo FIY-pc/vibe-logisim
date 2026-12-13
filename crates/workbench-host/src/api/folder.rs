@@ -11,6 +11,29 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf};
 
+/// A boolean preserves the original all-or-none request. The desktop names
+/// the drafts and disconnected copies actually shown in the confirmation.
+/// A source lost while the dialog was open still blocks the entire close.
+#[derive(Debug, Deserialize, Serialize, ts_rs::TS)]
+#[serde(untagged)]
+pub enum FolderDiscard {
+    All(bool),
+    Selected(Vec<String>),
+}
+impl Default for FolderDiscard {
+    fn default() -> Self {
+        Self::All(false)
+    }
+}
+impl FolderDiscard {
+    fn includes(&self, id: &String) -> bool {
+        match self {
+            Self::All(value) => *value,
+            Self::Selected(ids) => ids.contains(id),
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize, ts_rs::TS)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum FolderRequest {
@@ -25,7 +48,7 @@ pub enum FolderRequest {
         folder_id: String,
         documents: BTreeMap<String, String>,
         #[serde(default)]
-        discard: bool,
+        discard: FolderDiscard,
     },
     FolderList {
         #[serde(default)]
@@ -225,11 +248,8 @@ impl Host {
                 for (id, revision) in &documents {
                     let document = workspace.get(id)?;
                     document.check(revision)?;
-                    if document.dirty() && !discard {
-                        return Err(HostError::new(
-                            ErrorCode::InvalidCommand,
-                            "还有未保存的修改，请先保存或确认放弃",
-                        ));
+                    if !discard.includes(id) {
+                        document.check_close()?;
                     }
                 }
                 recent::preserve_legacy(&self.state)?;
@@ -525,6 +545,118 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_displaced_source_survives_folder_operations_and_restart() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let project = temp.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let file = project.join("old.circ");
+        let bytes = vibe_circuit_document::EMPTY_CIRCUIT.as_bytes();
+        std::fs::write(&file, bytes).unwrap();
+        let host = Host::new(temp.path().into(), state.clone(), None).unwrap();
+        let folder_id = open_folder(&host, &project).await;
+        let opened = host
+            .dispatch(DocumentRequest::Open { path: file.clone() })
+            .await
+            .unwrap();
+        let id = opened["id"].as_str().unwrap().to_owned();
+        std::fs::remove_file(&file).unwrap();
+        for checkpoint in [None, Some(false)] {
+            assert!(
+                host.dispatch(FolderRequest::FolderCreate {
+                    folder_id: folder_id.clone(),
+                    path: "old.circ".into(),
+                    directory: false,
+                    checkpoint
+                })
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("已有打开")
+            );
+            assert!(!file.exists());
+        }
+        let incoming = temp.path().join("old.circ");
+        std::fs::write(&incoming, bytes).unwrap();
+        let plan = host
+            .dispatch(FolderRequest::FolderImportPrepare {
+                folder_id: folder_id.clone(),
+                sources: vec![incoming],
+                destination: String::new(),
+            })
+            .await
+            .unwrap();
+        let imported = host
+            .dispatch(FolderRequest::FolderImportApply {
+                folder_id: folder_id.clone(),
+                plan_id: plan["id"].as_str().unwrap().into(),
+                choices: vec![ImportChoice {
+                    index: 0,
+                    action: crate::folder::ImportAction::KeepBoth,
+                }],
+            })
+            .await
+            .unwrap();
+        assert_eq!(imported["imported"][0], "old (2).circ");
+        assert!(!file.exists());
+        let create = || FolderRequest::FolderCreate {
+            folder_id: folder_id.clone(),
+            path: "new.circ".into(),
+            directory: false,
+            checkpoint: None,
+        };
+        host.dispatch(create()).await.unwrap();
+        assert!(host.dispatch(create()).await.is_err());
+        let new_file = project.join("new.circ");
+        let other = host
+            .dispatch(DocumentRequest::Open {
+                path: new_file.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(documents(&host).await.len(), 2);
+        let history = host
+            .dispatch(FolderRequest::FolderHistory {
+                folder_id: folder_id.clone(),
+            })
+            .await
+            .unwrap();
+        host.dispatch(FolderRequest::FolderHistoryUndo {
+            folder_id: folder_id.clone(),
+            id: history[0]["id"].as_str().unwrap().into(),
+        })
+        .await
+        .unwrap();
+        assert!(!new_file.exists());
+        let open = documents(&host).await;
+        assert!(open.contains_key(&id));
+        assert!(!open.contains_key(other["id"].as_str().unwrap()));
+        assert!(
+            host.dispatch(FolderRequest::FolderClose {
+                folder_id,
+                documents: open,
+                discard: FolderDiscard::default()
+            })
+            .await
+            .is_err()
+        );
+        drop(host);
+        let host = Host::new(temp.path().into(), state, None).unwrap();
+        assert_eq!(host.workspace.lock().await.get(&id).unwrap().bytes(), bytes);
+        let copy = temp.path().join("copy.circ");
+        host.dispatch(DocumentRequest::Save {
+            id,
+            revision: opened["revision"].as_str().unwrap().into(),
+            path: Some(copy.clone()),
+            target_revision: None,
+        })
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(copy).unwrap(), bytes);
+        assert!(!file.exists());
+    }
+
+    #[tokio::test]
     async fn close_folder_rejects_the_whole_snapshot_without_partial_close() {
         let temp = tempfile::tempdir().unwrap();
         let project = temp.path().join("project");
@@ -554,10 +686,24 @@ mod tests {
             workspace.insert(dirty).unwrap();
             host.persist(&mut workspace).await;
         }
-        // A refused folder close must not run follow_files(close_missing=true),
-        // which would silently remove this otherwise clean document.
+        // The saved document now has no backing file. A refused folder
+        // close must keep this copy available for Save As.
         std::fs::remove_file(&clean_path).unwrap();
         let expected = documents(&host).await;
+        // The user only saw z in the prompt. Losing a during that
+        // prompt does not give us permission to discard a as well.
+        let selected = serde_json::from_value::<FolderRequest>(json!({
+            "op":"folderClose","folder_id":folder_id,"documents":expected,"discard":["z"]
+        }))
+        .unwrap();
+        assert!(
+            host.dispatch(selected)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("源文件")
+        );
+        assert_eq!(documents(&host).await, expected);
         let mut missing = expected.clone();
         missing.remove("z");
         let mut extra = expected.clone();
@@ -579,7 +725,7 @@ mod tests {
                 host.dispatch(FolderRequest::FolderClose {
                     folder_id: folder,
                     documents: snapshot,
-                    discard,
+                    discard: FolderDiscard::All(discard),
                 })
                 .await
                 .is_err()
@@ -641,7 +787,7 @@ mod tests {
                 .dispatch(FolderRequest::FolderClose {
                     folder_id,
                     documents: documents(&host).await,
-                    discard,
+                    discard: FolderDiscard::All(discard),
                 })
                 .await
                 .unwrap();
@@ -684,7 +830,7 @@ mod tests {
             host.dispatch(FolderRequest::FolderClose {
                 folder_id: "stale".into(),
                 documents: BTreeMap::new(),
-                discard: false,
+                discard: FolderDiscard::default(),
             })
             .await
             .is_err()
@@ -694,7 +840,7 @@ mod tests {
         host.dispatch(FolderRequest::FolderClose {
             folder_id: folder["id"].as_str().unwrap().into(),
             documents: BTreeMap::new(),
-            discard: false,
+            discard: FolderDiscard::default(),
         })
         .await
         .unwrap();

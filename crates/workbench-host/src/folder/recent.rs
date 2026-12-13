@@ -127,7 +127,7 @@ mod tests {
         host.dispatch(FolderRequest::FolderClose {
             folder_id: last["id"].as_str().unwrap().into(),
             documents: Default::default(),
-            discard: false,
+            discard: Default::default(),
         })
         .await
         .unwrap();

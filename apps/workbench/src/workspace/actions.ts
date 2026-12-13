@@ -7,6 +7,7 @@ import { chooseFolder, openFolderPath } from "./useFolderPicker";
 import type { Stores } from "../app/createWorkbench";
 import type { View } from "../app/view";
 
+import { requiresCopy } from "./documents";
 import { within, samePath } from "./paths";
 
 /** Opening, saving, reloading and closing documents, and the project folder. */
@@ -123,12 +124,17 @@ export function createWorkspaceActions(stores: Stores) {
       );
     }).catch(onError);
 
+  const needsCopy = (target: Document) =>
+    requiresCopy(documents.getState(), target);
+  const needsDecision = (target: Document) => target.dirty || needsCopy(target);
+
   /** Saves to the document's file, or asks where (outside the desktop app: downloads a copy). */
   const saveDocument = async (
     target: Document,
     saveAs = false,
   ): Promise<Document | null> => {
-    let path = saveAs ? null : target.path;
+    const copy = needsCopy(target);
+    let path = saveAs || copy ? null : target.path;
     let target_revision: string | undefined;
     if (!path) {
       if (!desktop()) {
@@ -147,8 +153,13 @@ export function createWorkspaceActions(stores: Stores) {
         setTimeout(() => URL.revokeObjectURL(url), 1000);
         return null;
       }
-      path = await savePath(target.path || target.name);
+      const name = copy
+        ? target.name.replace(/\.circ$/i, "") + "-副本.circ"
+        : target.path || target.name;
+      path = await savePath(name);
       if (!path) return null;
+      if (copy && target.path && samePath(path, target.path))
+        throw new Error("原文件已变化，请为副本选择另一个文件名。");
       const destination = await command<{ revision: string | null }>({
         op: "saveTarget",
         path,
@@ -163,14 +174,28 @@ export function createWorkspaceActions(stores: Stores) {
       target_revision,
     });
     documents.getState().mergeDocument(saved, target.revision);
+    if (notices.getState().errorRevision?.id === target.id)
+      notices.getState().clearFileError("save");
     return saved;
   };
 
   const save = ({ doc }: View, saveAs = false) => {
-    if (doc)
-      void busy(() => saveDocument(doc, saveAs)).catch((e) => {
-        onError(e);
-      });
+    if (!doc) return;
+    const opening = documents.getState().opening(doc.id);
+    void busy(() => saveDocument(doc, saveAs)).catch((e) => {
+      const state = documents.getState();
+      if (opening !== state.opening(doc.id)) return;
+      notices
+        .getState()
+        .onError(
+          "未保存「" +
+            doc.name +
+            "」 · " +
+            (e instanceof Error ? e.message : String(e)),
+          doc,
+          "save",
+        );
+    });
   };
 
   const closeDocument = async (target: Document, discard = false) => {
@@ -198,17 +223,29 @@ export function createWorkspaceActions(stores: Stores) {
 
   /** Closes a document, first asking what to do with unsaved changes. */
   const requestClose = (target: Document) => {
-    if (!target.dirty) {
+    if (!needsDecision(target)) {
       void closeDocument(target).catch(onError);
       return;
     }
+    const copy = needsCopy(target);
     notices.getState().setDecision({
       title: `关闭 ${target.name}？`,
-      message: "这个文档还有未保存的修改。",
+      message: copy
+        ? "原文件已变化或无法读取。关闭后将丢弃工作区中的这份副本。"
+        : "这个文档还有未保存的修改。",
       actions: [
-        { label: "不保存", run: () => closeDocument(target, true) },
         {
-          label: desktop() || target.path ? "保存并关闭" : "下载副本",
+          label: copy ? "放弃副本" : "不保存",
+          run: () => closeDocument(target, true),
+        },
+        {
+          label: copy
+            ? desktop()
+              ? "另存并关闭"
+              : "下载副本"
+            : desktop() || target.path
+              ? "保存并关闭"
+              : "下载副本",
           primary: true,
           run: async () => {
             const saved = await busy(() => saveDocument(target));
@@ -266,7 +303,7 @@ export function createWorkspaceActions(stores: Stores) {
     void refreshRecentProjects();
     shell.getState().revealFiles();
     for (const doc of documents.getState().docs)
-      if (doc.path && !doc.dirty && !within(next.path, doc.path))
+      if (doc.path && !needsDecision(doc) && !within(next.path, doc.path))
         void closeDocument(doc).catch(onError);
   };
   const openFolderAt = (path: string) =>
@@ -281,13 +318,15 @@ export function createWorkspaceActions(stores: Stores) {
       await documents.getState().refreshWorkspace();
       if (files.getState().folder?.id !== folder.id) return;
       const targets = documents.getState().docs;
+      const dirty = targets.filter(needsDecision);
+      const copies = dirty.filter(needsCopy);
       const finish = async (save: boolean) =>
         busy(async () => {
           const expected = {
             ...Object.fromEntries(targets.map((d) => [d.id, d.revision])),
           };
           if (save) {
-            for (const target of targets.filter((d) => d.dirty)) {
+            for (const target of dirty) {
               const saved = await saveDocument(target);
               // Cancelled Save As, or a browser download: keep every tab open.
               if (!saved) return false;
@@ -298,7 +337,7 @@ export function createWorkspaceActions(stores: Stores) {
             op: "folderClose",
             folder_id: folder.id,
             documents: expected,
-            discard: !save,
+            discard: save ? false : dirty.map((target) => target.id),
           });
           documents.getState().invalidate();
           if (files.getState().folder?.id !== folder.id) return;
@@ -311,19 +350,29 @@ export function createWorkspaceActions(stores: Stores) {
           stores.conversation.getState().pruneQuotations(undefined, []);
           stores.conversation.getState().setReferenceDrop(false);
         });
-      const dirty = targets.filter((d) => d.dirty);
       if (!dirty.length) {
         await finish(true);
         return;
       }
       notices.getState().setDecision({
         title: "关闭工作区？",
-        message: `以下文档尚未保存：${dirty.map((d) => d.name).join("、")}。`,
+        message: [
+          "关闭全部 " + targets.length + " 份文档。",
+          ...dirty.map(
+            (d) =>
+              d.name +
+              " · " +
+              (copies.includes(d) ? "原文件已变化或无法读取" : "未保存"),
+          ),
+          copies.length ? "保留副本需要选择另存位置。" : "",
+        ]
+          .filter(Boolean)
+          .join("\n"),
         actions: [
           { label: "不保存并关闭", run: () => finish(false) },
           {
             label:
-              desktop() || dirty.every((d) => d.path)
+              desktop() || dirty.every((d) => d.path && !copies.includes(d))
                 ? "保存并关闭"
                 : "下载副本",
             primary: true,

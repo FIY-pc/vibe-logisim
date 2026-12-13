@@ -1,6 +1,13 @@
 import { Button, IconButton } from "../design/ui";
 import { Save } from "lucide-react";
-import { useFiles, useSettings, useShell, useView } from "../app/hooks";
+import { requiresCopy } from "./documents";
+import {
+  useDocuments,
+  useFiles,
+  useSettings,
+  useShell,
+  useView,
+} from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 import { tip } from "../shared/Tooltips";
 import { readingOnly } from "./filesStore";
@@ -11,6 +18,7 @@ export function FileTitle() {
   const { actions } = useWorkbench();
   const view = useView();
   const { doc } = view;
+  const copy = useDocuments((s) => requiresCopy(s, doc));
   const setInfoTarget = useFiles((state) => state.setInfoTarget);
   const folder = useFiles((state) => state.folder);
   const locked = useShell((state) => state.pending > 0);
@@ -29,14 +37,20 @@ export function FileTitle() {
     );
   if (!doc) return null;
   const automatic = !!(folder && doc.path && within(folder.path, doc.path));
-  const status = doc.dirty
-    ? "未保存"
+  const status = copy
+    ? "工作区副本"
+    : doc.dirty
+      ? "未保存"
+      : automatic
+        ? "自动保存"
+        : doc.path
+          ? "手动保存"
+          : "未保存";
+  const hint = copy
+    ? "原文件不可用，请另存副本"
     : automatic
-      ? "自动保存"
-      : doc.path
-        ? "手动保存"
-        : "未保存";
-  const hint = automatic ? "项目内的修改和撤销都会写入文件" : "保存后写入文件";
+      ? "项目内的修改和撤销都会写入文件"
+      : "保存后写入文件";
   return (
     <div className="file-title">
       <Button
@@ -63,10 +77,10 @@ ${doc.path || doc.name}`}
       <IconButton
         variant="ghost"
         color="gray"
-        aria-label="保存"
+        aria-label={copy ? "另存副本" : "保存"}
         disabled={locked}
         {...tip(
-          `保存 ${doc.name}
+          `${copy ? "另存副本" : "保存"} ${doc.name}
 ${hint}`,
           shortcut,
         )}

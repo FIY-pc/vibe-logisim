@@ -57,6 +57,7 @@ export async function verifyDocumentLoadError() {
     order: ["main"],
   });
   const symbols: string[] = [];
+  let failLate!: (reason: Error) => void;
   globals.__subscribe = (handler: (event: any) => void) => {
     handlers.add(handler);
     return () => handlers.delete(handler);
@@ -71,6 +72,10 @@ export async function verifyDocumentLoadError() {
       };
     if (request.op === "symbols") {
       symbols.push(request.revision);
+      if (request.revision === "closing")
+        return new Promise((_, reject) => {
+          failLate = reject;
+        });
       if (request.revision === "broken")
         throw new HostError({
           code: "UNKNOWN",
@@ -116,6 +121,22 @@ export async function verifyDocumentLoadError() {
     );
     await settle();
     assert.match(errorBar() ?? "", /连接中断/);
+    await act(async () =>
+      emit({ topic: "change", data: reloaded("again", "closing", 175) }),
+    );
+    await settle();
+    assert(symbols.includes("closing"));
+    await act(async () =>
+      emit({ topic: "workspace", data: { documents: [], active: null } }),
+    );
+    await settle();
+    await act(async () => failLate(new Error("找不到文档")));
+    await settle();
+    assert.match(
+      errorBar() ?? "",
+      /连接中断/,
+      "a late failure cannot replace a live error after closing",
+    );
     console.log(
       "PASS: a revision that fails to load shows in the error bar and goes when the document moves to a later revision",
     );

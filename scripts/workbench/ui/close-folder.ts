@@ -99,12 +99,27 @@ export async function verifyCloseFolder() {
       op: "folderClose",
       folder_id: folder.id,
       documents: { draft: "saved", untitled: "saved" },
-      discard: true,
+      discard: ["draft", "untitled"],
     });
     assert.deepEqual(stores.documents.getState().docs, []);
     const before = calls.length;
     await actions.workspace.closeFolder();
     assert.equal(calls.length, before);
+    docs = [{ ...docs[0], dirty: false }];
+    reset();
+    stores.documents.getState().setSourceStatus("draft", { state: "missing" });
+    await actions.workspace.closeFolder();
+    const lost = stores.notices.getState().decision;
+    assert(lost?.message.includes("另存"));
+    assert(!calls.some((c) => c.op === "folderClose"));
+    stores.notices.getState().setDecision(null);
+    actions.workspace.requestClose(docs[0]);
+    assert(stores.notices.getState().decision?.message.includes("副本"));
+    assert(!calls.some((c) => c.op === "close"));
+    stores.notices.getState().setDecision(null);
+    actions.workspace.onFolder({ id: "other", path: "/other", name: "other" });
+    assert(!calls.some((c) => c.op === "close"));
+    assert.equal(stores.documents.getState().docs[0]?.id, "draft");
   } finally {
     g.__command = previous;
   }

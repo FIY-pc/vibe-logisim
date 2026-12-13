@@ -52,10 +52,9 @@ fn seen(path: &Path) -> Option<(u64, SystemTime)> {
 
 impl Host {
     /// Brings the open documents in line with their files (see the module).
-    /// With `close_missing` a document without unsaved changes whose file is
-    /// gone closes, as after a folder operation removed it; otherwise it stays
-    /// open and is reported `missing`.
-    pub(crate) async fn follow_files(&self, close_missing: bool) {
+    /// A missing source can be the user's only recoverable copy. Only
+    /// the operation that explicitly removed it may close its document.
+    pub(crate) async fn follow_files(&self) {
         let _follow = timing::span("follow");
         let open: Vec<(String, PathBuf, Option<String>, bool)> = {
             let workspace = self.workspace.lock().await;
@@ -74,7 +73,6 @@ impl Host {
         };
         self.stamps()
             .retain(|id, _| open.iter().any(|(open, ..)| open == id));
-        let mut closed = false;
         for (id, path, saved, dirty) in open {
             let now = seen(&path);
             let known = self.stamps().get(&id).cloned().filter(|stamp| {
@@ -113,13 +111,7 @@ impl Host {
                         SourceStatus::Modified { revision }
                     }
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    if close_missing && !dirty && self.close_clean(&id).await {
-                        closed = true;
-                        continue;
-                    }
-                    SourceStatus::Missing
-                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => SourceStatus::Missing,
                 Err(e) => SourceStatus::Unreadable {
                     message: e.to_string(),
                 },
@@ -134,9 +126,6 @@ impl Host {
                     problem,
                 },
             );
-        }
-        if closed {
-            self.emit_workspace(&*self.workspace.lock().await);
         }
     }
     /// Validates `.circ` bytes with both XML/document rules and the native
@@ -210,16 +199,6 @@ impl Host {
         self.emit(Event::Change(value(change)?));
         Ok(())
     }
-    /// Closes a document whose file is gone, unless it gained unsaved changes meanwhile.
-    async fn close_clean(&self, id: &str) -> bool {
-        let _gate = self.history_gate.lock().await;
-        let mut workspace = self.workspace.lock().await;
-        if !workspace.get(id).is_ok_and(|d| !d.dirty()) || workspace.close(id, false).is_err() {
-            return false;
-        }
-        self.persist(&mut workspace).await;
-        true
-    }
     /// Records the files the host itself just wrote or took (a save, a
     /// reload, a move, an opened file), so the next look does not read them
     /// again and does not take them for outside changes.
@@ -272,7 +251,7 @@ impl Host {
     /// The AI's refusal for a document whose file changed but did not load:
     /// its tools must not go on with the content the file no longer has.
     pub(crate) async fn unloaded_file(&self, id: &str) -> Option<HostError> {
-        self.follow_files(false).await;
+        self.follow_files().await;
         let problem = self.stamps().get(id)?.problem.clone()?;
         let name = self.workspace.lock().await.get(id).ok()?.name().to_owned();
         Some(HostError::new(

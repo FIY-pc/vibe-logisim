@@ -31,6 +31,18 @@ export function CanvasRegion({ placement }: { placement: PlacementState }) {
   const pressed = useSimulation((state) => state.pressed);
   const onError = useNotices((state) => state.onError);
   if (!doc || !circuit) return null;
+  const opening = stores.documents.getState().opening(doc.id);
+  const current = () => {
+    const docs = stores.documents.getState();
+    return (
+      docs.active === doc.id &&
+      docs.opening(doc.id) === opening &&
+      docs.docs.some(
+        (d) =>
+          d.id === doc.id && d.revision === doc.revision && d.path === doc.path,
+      )
+    );
+  };
   const { setZoom, setCanvasObservation, setPlace, setSignalView } =
     stores.editor.getState();
   const { editor: editing, simulation: simulating, navigation } = actions;
@@ -53,8 +65,13 @@ export function CanvasRegion({ placement }: { placement: PlacementState }) {
       }
       onPress={(component) => simulating.press(view, component)}
       onRelease={() => simulating.release()}
-      onError={onError}
-      onStale={() => stores.documents.getState().reread(doc.id)}
+      onError={(error, about) => {
+        // Background reads can settle after Save As has closed the workspace.
+        if (!about || current()) onError(error, about);
+      }}
+      onStale={() => {
+        if (current()) stores.documents.getState().reread(doc.id);
+      }}
       fitToken={fitToken}
       zoomRequest={zoomRequest}
       deleteRequest={deleteRequest}

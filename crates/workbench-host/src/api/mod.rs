@@ -16,7 +16,7 @@ pub use document::{
 };
 pub use error::{ErrorCode, HostError};
 pub use events::{Event, Events, Warning};
-pub use folder::FolderRequest;
+pub use folder::{FolderDiscard, FolderRequest};
 pub use simulation::SimulationRequest;
 
 use crate::{app::diagnostics::Stage, documents::history::Action};

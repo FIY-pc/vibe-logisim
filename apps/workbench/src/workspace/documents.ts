@@ -70,9 +70,24 @@ export interface DocumentsState {
 
 /** The host's last word on `doc`'s file. */
 export const sourceStatusOf = (
-  { sourceStatuses }: DocumentsState,
+  { sourceStatuses }: Pick<DocumentsState, "sourceStatuses">,
   doc: Document | null,
 ) => (doc ? sourceStatuses[doc.id] : undefined);
+
+/** A source can be missing or obsolete even when the last saved bytes
+ * equal the working copy. Retain the tab until its owner decides. */
+export function requiresCopy(
+  state: Pick<DocumentsState, "sourceStatuses">,
+  doc: Document | null,
+) {
+  const status = sourceStatusOf(state, doc);
+  return (
+    !!doc?.path &&
+    !!status &&
+    status.state !== "unchanged" &&
+    status.state !== "untitled"
+  );
+}
 
 export function createDocumentsStore({
   notices,
@@ -174,6 +189,8 @@ export function createDocumentsStore({
         if (active && docs.some((d) => d.id === active))
           locations.set(active, { circuitName, ancestors });
         const doc = docs.find((d) => d.id === id);
+        notices.getState().dropOutdatedError(doc ? [doc] : []);
+        notices.getState().clearFileError("open");
         const saved = doc && locations.get(doc.id);
         navigation.next();
         editor.setState({
