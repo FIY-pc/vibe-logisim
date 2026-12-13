@@ -3,6 +3,14 @@ import { verifyDiagnosticOffsets } from "./logic-diagnostics";
 import { verifyEditableTable } from "./logic-table";
 import { verifyLogicEntry } from "./logic-entry";
 import { act } from "react";
+import { EditorView } from "@codemirror/view";
+import { undo, redo } from "@codemirror/commands";
+import {
+  insertName,
+  assignedEnd,
+  availableReferences,
+  lineAt,
+} from "../../../apps/workbench/src/editor/logicInsertion";
 import { createRoot } from "./themed-root";
 import { createWorkbench } from "../../../apps/workbench/src/app/createWorkbench";
 import {
@@ -117,7 +125,14 @@ export async function verifyLogicDialog() {
   try {
     stores.documents.setState({ docs: [doc], active: doc.id });
     stores.editor.getState().setLogicTarget(target);
-    window.matchMedia ??= () => ({ matches: false }) as MediaQueryList;
+    window.matchMedia ??= () =>
+      ({
+        matches: false,
+        addListener() {},
+        removeListener() {},
+        addEventListener() {},
+        removeEventListener() {},
+      }) as unknown as MediaQueryList;
     globals.__command = async (request: any) => {
       if (request.op === "logicRead")
         return {
@@ -145,15 +160,15 @@ export async function verifyLogicDialog() {
       ),
     );
     const area = () =>
-      document.querySelector<HTMLTextAreaElement>(".logic-dialog textarea")!;
+      document.querySelector<HTMLElement>(".logic-dialog .cm-content");
+    const editor = () => EditorView.findFromDOM(area()!)!;
     assert(area());
     const change = async (text: string) =>
       act(async () => {
-        Object.getOwnPropertyDescriptor(
-          HTMLTextAreaElement.prototype,
-          "value",
-        )!.set!.call(area(), text);
-        area().dispatchEvent(new Event("input", { bubbles: true }));
+        editor().dispatch({
+          changes: { from: 0, to: editor().state.doc.length, insert: text },
+          selection: { anchor: text.length },
+        });
       });
     const check = async () =>
       act(async () => {
@@ -223,10 +238,45 @@ export async function verifyLogicDialog() {
       "Changing editors cannot flatten shared nets",
     );
     await click(".logic-settings", "表达式");
-    const field = document.querySelector<HTMLTextAreaElement>(
-      ".logic-dialog textarea",
-    )!;
-    assert.equal(field.value, text);
+    assert.equal(editor().state.sliceDoc(), text);
+    await click(".logic-operators", "^ 异或");
+    assert.equal(editor().state.sliceDoc(), text + " ^ ");
+    await check();
+    await back();
+    await act(async () => {
+      assert(undo(editor()));
+    });
+    assert.equal(editor().state.sliceDoc(), text);
+    await act(async () => {
+      assert(redo(editor()));
+      assert(undo(editor()));
+    });
+    await change("0".repeat(8193));
+    assert.equal(editor().state.sliceDoc(), text);
+    await check();
+    assert(!message());
+    await click(".logic-dialog", "沿用原式");
+    const input = "S = A\n\nC = A & B";
+    assert.equal(assignedEnd(input, "S"), 5);
+    assert.deepEqual(lineAt(input, { from: 6, to: 6 }), {
+      line: "",
+      start: 6,
+      end: 6,
+    });
+    assert.deepEqual(availableReferences(input, 7), ["S"]);
+    assert.deepEqual(insertName(input, { from: 6, to: 6 }, "Z", true), {
+      from: 6,
+      to: 6,
+      insert: "Z = ",
+    });
+    assert.equal(
+      insertName(input, { from: 5, to: 5 }, "B", false).insert,
+      " & B",
+    );
+    assert.equal(
+      insertName("S = A ? B", { from: 6, to: 7 }, " ^ ", false).insert,
+      "^",
+    );
     const previewAgain = async () => click(".logic-dialog", "预览并验证");
     const previewButton = [
       ...document.querySelectorAll<HTMLButtonElement>(".logic-dialog button"),

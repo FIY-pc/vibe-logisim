@@ -18,7 +18,7 @@ import { xml } from "@codemirror/lang-xml";
 import { tags } from "@lezer/highlight";
 
 // CSS variables follow the surrounding Radix Theme without rebuilding editor state.
-const theme = EditorView.theme({
+export const codeTheme = EditorView.theme({
   "&": {
     color: "var(--gray-12)",
     backgroundColor: "var(--color-background)",
@@ -107,7 +107,7 @@ const phrases = EditorState.phrases.of({
 /** Shared XML reading/editing tools. Host commands remain responsible for circuit validation. */
 export function xmlExtensions(label: string): Extension[] {
   return [
-    theme,
+    codeTheme,
     highlight,
     phrases,
     xml({ autoCloseTags: false }),

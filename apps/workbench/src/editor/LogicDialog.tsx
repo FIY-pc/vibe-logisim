@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type MouseEvent } from "react";
-import { ArrowRight, CircuitBoard, LoaderCircle } from "lucide-react";
+import { ArrowRight, LoaderCircle, PanelRightClose } from "lucide-react";
 import { useEditor, useSettings, useSimulation, useView } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 import { currentView } from "../app/view";
@@ -17,6 +17,7 @@ import {
   type SavedRequirement,
 } from "./logicEntry";
 import { diagnosticSelection, type LogicSelection } from "./logicDiagnostics";
+import type { ExpressionHandle, ExpressionSession } from "./LogicExpression";
 import { LogicSpecification } from "./LogicSpecification";
 import { DialogBody, DialogFrame } from "../shared/Dialog";
 import { command, desktop } from "../shared/transport";
@@ -31,7 +32,6 @@ import { useTableHistory } from "./useTableHistory";
 import {
   emptyLogic,
   expressionDraft,
-  halfAdder,
   hasTableDraft,
   tableDraft,
   type LogicFields,
@@ -130,6 +130,7 @@ function LogicDialog({
     circuit?.name === target.circuit &&
     path === doc.path;
   const [sheet, setSheet] = useState<LogicRead>();
+  const [showOriginal, setShowOriginal] = useState(false);
   const [picture, setPicture] = useState("");
   const [pictureFailed, setPictureFailed] = useState(false);
   const [fields, setFields] = useState<LogicFields>({
@@ -149,13 +150,15 @@ function LogicDialog({
   const [pasteError, setPasteError] = useState("");
   const [pending, setPending] = useState<"preview" | "apply" | "replay">();
   const applying = pending === "apply" || pending === "replay";
-  const input = useRef<HTMLTextAreaElement>(null);
+  const input = useRef<ExpressionHandle>(null);
+  const expressionSession = useRef<ExpressionSession>({});
+  const [oversize, setOversize] = useState(false);
   const panel = useRef<HTMLElement>(null);
   const sequence = useRef(0);
   const table = fields.mode === "table";
   const hasTable = hasTableDraft(fields);
   const tableEdits = useTableHistory(fields, change);
-  const blocked = table && !!pasteError;
+  const blocked = table ? !!pasteError : oversize;
   const generatingAvailable = sheet && canGenerate(sheet);
   const comparing = !!fields.compare;
   const open = comparing ? !!sheet?.comparable.length : !!generatingAvailable;
@@ -165,28 +168,15 @@ function LogicDialog({
   const [problemColumn, setProblemColumn] = useState<{ column: number }>();
   const editButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (!sheet) return;
-    (input.current ?? inputNames.current)?.focus();
-    const field = input.current;
-    if (field) {
-      const line = field.value.match(/^[^=\n]+=[ \t]*$/m);
-      const at = line ? (line.index ?? 0) + line[0].length : field.value.length;
-      field.setSelectionRange(at, at);
-    }
+    if (sheet) inputNames.current?.focus();
   }, [sheet]);
   useEffect(() => {
     if (!selection || !active) return;
-    const control = (
-      selection.field === "text"
-        ? input
-        : selection.field === "inputs"
-          ? inputNames
-          : outputNames
-    ).current;
-    if (!control) return;
-    control.focus();
-    control.setSelectionRange(selection.start, selection.end);
-    control.closest("label")?.scrollIntoView?.({ block: "nearest" });
+    const { field, start, end } = selection;
+    if (field === "text") return input.current?.select(start, end);
+    const control = (field === "inputs" ? inputNames : outputNames).current;
+    control?.focus();
+    control?.setSelectionRange(start, end);
   }, [selection, active]);
   useEffect(() => {
     if (!checked) return;
@@ -201,14 +191,6 @@ function LogicDialog({
         if (disposed) return;
         setFields(initialRequirement(target, info, gates, recent));
         setSheet(info);
-        if (!info.blank)
-          void command<{ image: string }>({ op: "render", ...request })
-            .then((r) => {
-              if (!disposed) setPicture(r.image);
-            })
-            .catch(() => {
-              if (!disposed) setPictureFailed(true);
-            });
       })
       .catch((e) => {
         if (!disposed) setError(message(e));
@@ -218,6 +200,26 @@ function LogicDialog({
       sequence.current++;
     };
   }, [target]);
+  useEffect(() => {
+    if (!showOriginal || !active || picture || checked || table) return;
+    let disposed = false;
+    setPictureFailed(false);
+    void command<{ image: string }>({
+      op: "render",
+      id,
+      revision,
+      circuit: target.circuit,
+    })
+      .then((r) => {
+        if (!disposed) setPicture(r.image);
+      })
+      .catch(() => {
+        if (!disposed) setPictureFailed(true);
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [showOriginal, active, picture, checked, table, target]);
   function change(patch: Partial<LogicFields>) {
     if (applying) return;
     sequence.current++;
@@ -227,6 +229,7 @@ function LogicDialog({
     setProblemColumn(undefined);
     setSelection(undefined);
     setError("");
+    if (patch.text !== undefined) setOversize(false);
     if (
       patch.columns ||
       patch.inputs !== undefined ||
@@ -483,11 +486,14 @@ function LogicDialog({
     !table &&
     hasTable &&
     tableDiffers(grid, review.draft.inputs, review.result.functions);
+  const compact = !checked && !table && !showOriginal;
   const feedback =
     !active && !applying
       ? "电路已改变，请关闭后重新打开。"
       : blocked
-        ? "未粘贴，原表未变。" + pasteError
+        ? table
+          ? "未粘贴，原表未变。" + pasteError
+          : "超过 8,192 个字符，原表达式未变。请缩短后重试。"
         : selection && !table
           ? ""
           : error;
@@ -562,7 +568,9 @@ function LogicDialog({
           <span className="logic-circuit">{target.circuit}</span>
         </>
       }
-      maxWidth={comparison ? "640px" : review ? "1180px" : "1100px"}
+      maxWidth={
+        comparison ? "640px" : review ? "1180px" : compact ? "680px" : "1100px"
+      }
       onClose={() => onClose(fields)}
       closeDisabled={applying}
       onKeyDown={(e) => {
@@ -619,7 +627,7 @@ function LogicDialog({
                 · 可一次撤销
               </span>
             ) : (
-              <span>预览不会修改电路或文件</span>
+              <span>预览不改动电路或文件 · {bindingLabel("Mod+Enter")}</span>
             )}
           </div>
           {!review && (
@@ -633,7 +641,11 @@ function LogicDialog({
             </Button>
           )}
           {blocked ? (
-            <Button onClick={() => setPasteError("")}>沿用原表</Button>
+            <Button
+              onClick={() => (table ? setPasteError("") : setOversize(false))}
+            >
+              {table ? "沿用原表" : "沿用原式"}
+            </Button>
           ) : checked ? (
             <Button
               ref={editButton}
@@ -695,7 +707,10 @@ function LogicDialog({
             ? "logic-body logic-compare"
             : review
               ? "logic-body logic-review"
-              : "logic-body"
+              : compact
+                ? "logic-body logic-compose" +
+                  (sheet?.blank ? " logic-empty" : "")
+                : "logic-body"
         }
       >
         {!sheet ? (
@@ -709,6 +724,13 @@ function LogicDialog({
                 sheet={sheet}
                 fields={fields}
                 input={input}
+                session={expressionSession}
+                showOriginal={showOriginal}
+                toggleOriginal={() => setShowOriginal(!showOriginal)}
+                onOverflow={() => {
+                  change({});
+                  setOversize(true);
+                }}
                 inputNames={inputNames}
                 outputNames={outputNames}
                 invalidHeader={
@@ -728,91 +750,90 @@ function LogicDialog({
                 }}
               />
             )}
-            <section
-              ref={panel}
-              className="logic-panel"
-              aria-label={comparison ? "核对结果" : "电路预览"}
-            >
-              {comparison ? (
-                <LogicComparePanel
-                  inputs={comparison.inputs}
-                  comparison={comparison.result}
-                  locate={active && !pending ? locate : undefined}
-                  replay={active && !pending ? replay : undefined}
-                  replayHint={replayHint}
-                  playing={pending === "replay"}
-                />
-              ) : review ? (
-                <LogicPreviewPanel
-                  key={review.result.previewId}
-                  target={target}
-                  draft={review.draft}
-                  preview={review.result}
-                  view={previewTab}
-                  setView={setPreviewTab}
-                  editTable={tableFromReview}
-                  different={different}
-                  applying={applying}
-                  table={table}
-                />
-              ) : headerIssue ? (
-                <div className="logic-wait">
-                  <strong role="alert">{headerIssue.message}</strong>
-                  <span>修正名称后可继续填写。原表中的值仍按名称保留。</span>
-                </div>
-              ) : table ? (
-                <LogicTable
-                  draft={grid}
-                  problem={problemColumn}
-                  onError={(message) => {
-                    change({});
-                    setPasteError(message);
-                  }}
-                  undo={tableEdits.undo}
-                  redo={tableEdits.redo}
-                  onChange={(edits) =>
-                    tableEdits.commit({
-                      columns: tableValues(fields, grid.inputs, edits),
-                    })
-                  }
-                />
-              ) : picture ? (
-                <>
-                  <div className="logic-row">
-                    <strong>当前电路</strong>
-                    <span className="logic-note">
-                      静态示意图 · 引脚数字不表示仿真结果
-                    </span>
+            {!compact && (
+              <section
+                ref={panel}
+                className="logic-panel"
+                aria-label={comparison ? "核对结果" : "电路预览"}
+              >
+                {comparison ? (
+                  <LogicComparePanel
+                    inputs={comparison.inputs}
+                    comparison={comparison.result}
+                    locate={active && !pending ? locate : undefined}
+                    replay={active && !pending ? replay : undefined}
+                    replayHint={replayHint}
+                    playing={pending === "replay"}
+                  />
+                ) : review ? (
+                  <LogicPreviewPanel
+                    key={review.result.previewId}
+                    target={target}
+                    draft={review.draft}
+                    preview={review.result}
+                    view={previewTab}
+                    setView={setPreviewTab}
+                    editTable={tableFromReview}
+                    different={different}
+                    applying={applying}
+                    table={table}
+                  />
+                ) : headerIssue ? (
+                  <div className="logic-wait">
+                    <strong role="alert">{headerIssue.message}</strong>
+                    <span>修正名称后可继续填写。原表中的值仍按名称保留。</span>
                   </div>
-                  <LogicPicture image={picture} />
-                </>
-              ) : (
-                <div className="logic-wait">
-                  <CircuitBoard size={36} aria-hidden />
-                  {sheet.blank ? (
-                    <>
-                      <strong>从表达式生成门和导线</strong>
-                      <span>预览时会验证每组输入，应用后可继续编辑。</span>
-                      {!fields.text.trim() && (
-                        <Button
-                          variant="soft"
-                          onClick={() => {
-                            change({ text: halfAdder });
-                            input.current?.focus();
-                          }}
-                        >
-                          填入半加器示例
-                        </Button>
-                      )}
-                    </>
-                  ) : pictureFailed ? (
-                    "未能读取原图，可通过预览重试。"
-                  ) : (
-                    "正在读取原图…"
-                  )}
-                </div>
-              )}
-            </section>
+                ) : table ? (
+                  <LogicTable
+                    draft={grid}
+                    problem={problemColumn}
+                    onError={(message) => {
+                      change({});
+                      setPasteError(message);
+                    }}
+                    undo={tableEdits.undo}
+                    redo={tableEdits.redo}
+                    onChange={(edits) =>
+                      tableEdits.commit({
+                        columns: tableValues(fields, grid.inputs, edits),
+                      })
+                    }
+                  />
+                ) : picture ? (
+                  <>
+                    <div className="logic-row">
+                      <Button
+                        variant="ghost"
+                        color="gray"
+                        onClick={() => setShowOriginal(false)}
+                      >
+                        <PanelRightClose aria-hidden />
+                        收起原图
+                      </Button>
+                      <span className="logic-note">
+                        静态示意图 · 引脚数字不表示仿真结果
+                      </span>
+                    </div>
+                    <LogicPicture image={picture} />
+                  </>
+                ) : (
+                  <div role="status" className="logic-wait">
+                    <Button
+                      variant="ghost"
+                      color="gray"
+                      onClick={() => setShowOriginal(false)}
+                    >
+                      收起原图
+                    </Button>
+                    {pictureFailed ? (
+                      <>未能读取原图。收起再展开可重试。</>
+                    ) : (
+                      "正在读取原图…"
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
           </>
         )}
       </DialogBody>
