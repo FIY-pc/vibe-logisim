@@ -220,10 +220,8 @@ impl Context {
         }
         if !request.attributes.is_empty() {
             let mut native = host.native.lock().await;
-            if native
-                .refresh_dependencies(&revision)
-                .map_err(|_| CHANGED)?
-                != self.dependencies
+            if native.refresh_snapshot(&revision).map_err(|_| CHANGED)?
+                != self.dependencies.libraries
             {
                 return Err(CHANGED);
             }
@@ -297,6 +295,9 @@ impl Context {
         } else {
             let before = vectors::check(host, &self.doc, &before, request.vectors.clone()).await?;
             let after = vectors::check(host, &candidate, &after, request.vectors).await?;
+            if before["omitted"] != 0 || after["omitted"] != 0 {
+                return Err("无法展示全部输入和核对结果，请减少向量数量。");
+            }
             Some(json!({"before":before,"after":after}))
         };
         let review = Review {

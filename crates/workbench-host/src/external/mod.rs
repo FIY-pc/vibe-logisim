@@ -13,7 +13,6 @@ pub use read::{Inspect, Signals};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
     path::PathBuf,
     sync::{Mutex, MutexGuard},
 };
@@ -23,11 +22,10 @@ use tokio::{
 };
 use uuid::Uuid;
 pub use vectors::{Vector, Vectors};
-use vibe_circuit_document::{Document, RevisionIdentity, Workspace};
-use vibe_logisim_runtime::revision_dependencies;
+use vibe_circuit_document::{Document, FileStamp, RevisionIdentity, Workspace};
+use vibe_logisim_runtime::LibrarySnapshot;
 
 type Result<T> = std::result::Result<T, &'static str>;
-type Dependencies = BTreeMap<PathBuf, String>;
 pub const INVITATION_EXPIRED: &str = "连接请求已过期，请重新连接。";
 const CLOSED: &str = "连接已关闭，请从工作台重新连接。";
 const CHANGED: &str = "文件、工程或依赖已改变，连接已关闭。";
@@ -85,6 +83,7 @@ pub struct Ticket {
 struct Session {
     id: Uuid,
     document: Uuid,
+    last_write: Option<FileStamp>,
     dependencies: Dependencies,
     view: View,
     snapshot: Uuid,
@@ -159,7 +158,14 @@ impl Access {
             slot.take().unwrap().close(CHANGED);
             return;
         };
-        if !peer.source.matches(doc) || peer.suggestions.save_changed(doc) {
+        let saved = peer.last_write.as_ref() != doc.last_write();
+        if saved {
+            // A save in this window rotates the snapshot while keeping the
+            // grant. A foreign replacement has no such matching handle.
+            peer.last_write = doc.last_write().cloned();
+            peer.dependencies.file = peer.last_write.clone();
+        }
+        if saved || !peer.source.matches(doc) || peer.suggestions.save_changed(doc) {
             peer.source = doc.revision_identity();
             peer.invalidate();
         }
@@ -170,13 +176,25 @@ fn peer(slot: &mut Option<Session>, id: Uuid) -> Result<&mut Session> {
     slot.as_mut().filter(|s| s.id == id).ok_or(CLOSED)
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct Dependencies {
+    file: Option<FileStamp>,
+    libraries: LibrarySnapshot,
+}
+
 fn dependencies(doc: &Document) -> Result<Dependencies> {
+    let file = doc
+        .path
+        .as_deref()
+        .map(FileStamp::entry)
+        .transpose()
+        .map_err(|_| CHANGED)?;
     source_ready(doc).map_err(|_| CHANGED)?;
-    let deps = revision_dependencies(&doc.snapshot()).map_err(|_| CHANGED)?;
-    if deps.values().any(|v| v == "missing") {
+    let libraries = LibrarySnapshot::read(&doc.snapshot()).map_err(|_| CHANGED)?;
+    if !libraries.complete() {
         return Err(CHANGED);
     }
-    Ok(deps)
+    Ok(Dependencies { file, libraries })
 }
 
 /// Owned data for one tool call. Reads never run the host's file follower,
@@ -237,6 +255,7 @@ impl Host {
                 .is_some_and(|path| path.starts_with(&folder.path))
         });
         let document = doc.instance();
+        let last_write = doc.last_write().cloned();
         let source = doc.revision_identity();
         let dependencies = tokio::task::spawn_blocking(move || dependencies(&doc))
             .await
@@ -248,6 +267,7 @@ impl Host {
             deadline,
             id,
             document,
+            last_write,
             dependencies,
             view,
             source,

@@ -10,13 +10,13 @@ use serde_json::{Value, json, value::RawValue};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
     process::{Child, ChildStdin},
 };
-use vibe_circuit_document::{Point, Revision, WireEdit, digest};
+use vibe_circuit_document::{FileStamp, Point, Revision, WireEdit, digest};
 use xmltree::{Element, XMLNode};
 #[derive(Clone, Copy)]
 pub struct Viewport {
@@ -106,7 +106,7 @@ struct Worker {
     input: ChildStdin,
     lines: Lines<BufReader<tokio::process::ChildStdout>>,
     runtime: PathBuf,
-    dependencies: BTreeMap<PathBuf, String>,
+    dependencies: LibrarySnapshot,
     /// Set while a reply is owed. A caller dropped mid-request leaves it set, and
     /// the unread reply would be taken by the next request.
     awaiting: bool,
@@ -371,37 +371,30 @@ pub struct Native {
 }
 
 /// A library file as a request last read it. Libraries rarely change, so a
-/// request reads one again only when its size, modification time or (on
-/// Unix) inode or change time differ.
+/// cached scan reads again on a change of file identity or metadata.
 struct Known {
-    stamp: Stamp,
+    stamp: FileStamp,
     digest: String,
     /// The `desc` of each top-level `<lib>` of a circuit file.
     libraries: Option<Vec<String>>,
 }
-#[derive(PartialEq, Eq)]
-struct Stamp {
-    len: u64,
-    modified: Option<SystemTime>,
-    inode: u64,
-    changed: (i64, i64),
+/// Process-local identity of the loaded library graph. Persistent
+/// artifacts keep their portable content fingerprints. A live grant or
+/// worker must also distinguish replacement by a byte-identical file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LibrarySnapshot {
+    contents: BTreeMap<PathBuf, String>,
+    files: BTreeMap<PathBuf, FileStamp>,
 }
-impl Stamp {
-    fn of(path: &Path) -> Result<Self> {
-        let metadata = std::fs::metadata(path).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        let (inode, changed) = {
-            use std::os::unix::fs::MetadataExt;
-            (metadata.ino(), (metadata.ctime(), metadata.ctime_nsec()))
-        };
-        #[cfg(not(unix))]
-        let (inode, changed) = (0, (0, 0));
-        Ok(Self {
-            len: metadata.len(),
-            modified: metadata.modified().ok(),
-            inode,
-            changed,
-        })
+impl LibrarySnapshot {
+    pub fn read(revision: &Revision) -> Result<Self> {
+        LibraryCache::default().snapshot(revision)
+    }
+    pub fn complete(&self) -> bool {
+        !self
+            .contents
+            .values()
+            .any(|fingerprint| fingerprint == "missing")
     }
 }
 /// A per-owner cache for repeated scans. For a conditional write use
@@ -410,6 +403,9 @@ impl Stamp {
 pub struct LibraryCache(HashMap<PathBuf, Known>);
 impl LibraryCache {
     pub fn scan(&mut self, revision: &Revision) -> Result<BTreeMap<PathBuf, String>> {
+        Ok(self.snapshot(revision)?.contents)
+    }
+    fn snapshot(&mut self, revision: &Revision) -> Result<LibrarySnapshot> {
         let descs = revision
             .libraries()
             .into_iter()
@@ -419,13 +415,16 @@ impl LibraryCache {
     }
 
     fn get(&mut self, path: &Path, circuit: bool) -> Result<&Known> {
-        let stamp = Stamp::of(path)?;
+        let stamp = FileStamp::at(path).map_err(|e| e.to_string())?;
         if !self
             .0
             .get(path)
             .is_some_and(|known| known.stamp == stamp && (!circuit || known.libraries.is_some()))
         {
             let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+            if stamp != FileStamp::at(path).map_err(|e| e.to_string())? {
+                return Err("读取时组件库已改变，请重试。".into());
+            }
             let known = Known {
                 stamp,
                 digest: digest(&bytes),
@@ -446,8 +445,8 @@ impl LibraryCache {
         &mut self,
         directory: Option<&Path>,
         descs: Vec<String>,
-    ) -> Result<BTreeMap<PathBuf, String>> {
-        let mut dependencies = BTreeMap::new();
+    ) -> Result<LibrarySnapshot> {
+        let mut snapshot = LibrarySnapshot::default();
         let mut visited = BTreeSet::new();
         let mut pending = vec![(directory.map(Path::to_path_buf), descs)];
         while let Some((directory, descs)) = pending.pop() {
@@ -458,7 +457,7 @@ impl LibraryCache {
                 if !path.is_absolute() || !path.is_file() {
                     // Let the native loader resolve runtime-specific plugin
                     // aliases and report missing files with its own context.
-                    dependencies.insert(path, "missing".into());
+                    snapshot.contents.insert(path, "missing".into());
                     continue;
                 }
                 // Logisim resolves the next relative descriptor beside the
@@ -467,16 +466,21 @@ impl LibraryCache {
                 // alone misses two aliases swapping their contents.
                 let target = path.canonicalize().map_err(|e| e.to_string())?;
                 let known = self.get(&target, circuit)?;
+                snapshot.files.insert(target.clone(), known.stamp.clone());
                 let fingerprint = if path == target {
                     known.digest.clone()
                 } else {
+                    snapshot.files.insert(
+                        path.clone(),
+                        FileStamp::entry(&path).map_err(|e| e.to_string())?,
+                    );
                     format!(
                         "{}@{}",
                         known.digest,
                         digest(target.as_os_str().as_encoded_bytes())
                     )
                 };
-                dependencies.insert(path.clone(), fingerprint);
+                snapshot.contents.insert(path.clone(), fingerprint);
                 if let Some(nested) = &known.libraries
                     && circuit
                     && visited.insert(path.clone())
@@ -488,7 +492,7 @@ impl LibraryCache {
                 }
             }
         }
-        Ok(dependencies)
+        Ok(snapshot)
     }
 }
 impl Native {
@@ -544,7 +548,7 @@ impl Native {
                 input,
                 lines,
                 runtime: runtime.into(),
-                dependencies: BTreeMap::new(),
+                dependencies: LibrarySnapshot::default(),
                 awaiting: false,
                 held: Vec::new(),
             };
@@ -569,8 +573,12 @@ impl Native {
         &mut self,
         revision: &Revision,
     ) -> Result<BTreeMap<PathBuf, String>> {
+        Ok(self.refresh_snapshot(revision)?.contents)
+    }
+    /// Refresh both byte digests and the identities of the files being used.
+    pub fn refresh_snapshot(&mut self, revision: &Revision) -> Result<LibrarySnapshot> {
         self.files = LibraryCache::default();
-        self.files.scan(revision)
+        self.files.snapshot(revision)
     }
     /// Answers `operation` on `revision`. The worker is brought to the
     /// revision on the way, from what it holds or whole, in the same round
@@ -580,7 +588,7 @@ impl Native {
             .facts()
             .runtime_for_version(revision.source_version().as_deref())?;
         let scan = timing::span("native.dependencies");
-        let dependencies = self.files.scan(revision)?;
+        let dependencies = self.files.snapshot(revision)?;
         drop(scan);
         // Logisim's LibraryManager also caches external files globally. Drop the
         // process when dependencies change, so geometry and verification cannot
@@ -1052,7 +1060,7 @@ pub fn library_dependencies(file: &Path) -> Result<BTreeMap<PathBuf, String>> {
         .libraries
         .clone()
         .unwrap_or_default();
-    files.dependencies(path.parent(), descs)
+    Ok(files.dependencies(path.parent(), descs)?.contents)
 }
 
 /// The file a library descriptor read in `directory` names and whether it
@@ -1169,6 +1177,7 @@ mod tests {
                     vec!["file#A.circ".into(), "file#B.circ".into()],
                 )
                 .unwrap()
+                .contents
         };
         let before = scan();
         assert_eq!(before.len(), 3);

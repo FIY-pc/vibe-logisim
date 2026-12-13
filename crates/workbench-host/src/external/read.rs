@@ -66,6 +66,7 @@ impl Context {
             .circuit_view(name)
             .map_err(|_| INVALID)?
             .ok_or(INVALID)?;
+        let libraries = self.doc.snapshot().libraries();
         let selected = &self.view.selection;
         let mut items = Vec::new();
         let mut total = 0;
@@ -104,8 +105,17 @@ impl Context {
                     })
                     .map(|(k, v)| (k.clone(), json!(v.chars().take(256).collect::<String>())))
                     .collect();
+                let origin = match &c.library {
+                    None if summary.circuits.contains(&c.name) => "local",
+                    Some(id) => match libraries.iter().find(|(key, _)| key == id) {
+                        Some((_, desc)) if desc.starts_with('#') => "builtIn",
+                        Some(_) => "library",
+                        None => "unknown",
+                    },
+                    None => "unknown",
+                };
                 json!({"kind":"component","id":c.id,"part":c.name,"location":c.location,
-                    "subcircuit":c.library.is_none() && summary.circuits.contains(&c.name), "attributes":attrs})
+                    "origin":origin,"subcircuit":origin=="local", "attributes":attrs})
             });
         }
         for w in &circuit.wires {
@@ -134,7 +144,7 @@ impl Context {
         let unavailable = || json!({"snapshot":query.snapshot,"available":false});
         let Some((run, frame, total)) = sim.signal_page(
             &self.doc,
-            &self.dependencies,
+            &self.dependencies.libraries,
             query.ids.as_deref(),
             offset,
             limit,

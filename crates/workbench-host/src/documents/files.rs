@@ -240,7 +240,9 @@ impl Host {
             // Another window can write after our save but before we
             // finish recording history. Never stamp their file as ours.
             let now = seen(path);
-            if now.is_none() || !matches!(document.source_status(), SourceStatus::Unchanged { .. })
+            if now.is_none()
+                || (document.last_write() != now.as_ref()
+                    && !matches!(document.source_status(), SourceStatus::Unchanged { .. }))
             {
                 self.stamps().remove(&document.id);
                 continue;

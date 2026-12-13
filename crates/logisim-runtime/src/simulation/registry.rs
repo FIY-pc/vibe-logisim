@@ -8,13 +8,14 @@ use super::{
     run::{Deadlines, Ended, Events, Io, OnEnd, Process, Run, now_ms},
 };
 use crate::{
+    LibrarySnapshot as Dependencies,
     process::{StderrCapture, java_path},
     runtime::Launcher,
     xml,
 };
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::VecDeque,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, Weak},
     time::Duration,
@@ -60,18 +61,16 @@ enum Spawner {
     Fake(Box<dyn Fn(&str) -> Io + Send + Sync>),
 }
 
-type Dependencies = BTreeMap<PathBuf, String>;
-
 async fn fingerprint(revision: &Revision) -> Option<Dependencies> {
     if revision
         .libraries()
         .iter()
         .all(|(_, desc)| desc.starts_with('#'))
     {
-        return Some(BTreeMap::new());
+        return Some(Dependencies::default());
     }
     let revision = revision.clone();
-    tokio::task::spawn_blocking(move || crate::revision_dependencies(&revision))
+    tokio::task::spawn_blocking(move || Dependencies::read(&revision))
         .await
         .ok()?
         .ok()
@@ -502,7 +501,7 @@ impl SimulationRegistry {
     pub fn signal_page(
         &self,
         doc: &Document,
-        dependencies: &BTreeMap<PathBuf, String>,
+        dependencies: &Dependencies,
         ids: Option<&[String]>,
         offset: usize,
         limit: usize,
@@ -618,9 +617,15 @@ impl SimulationRegistry {
             Element::parse(payload.as_slice()).map_err(|error| failed(error.to_string()))
         }
         .await;
-        if reply.is_ok() && dependencies.is_some() && fingerprint(revision).await == dependencies {
-            check.dependencies = dependencies;
-            *checks = Some(check);
+        if reply.is_ok() {
+            if fingerprint(revision).await != dependencies {
+                return Err(SimError::new(Code::TraceChanged)
+                    .with_message("校验期间组件库已改变，请重新核对。"));
+            }
+            if dependencies.is_some() {
+                check.dependencies = dependencies;
+                *checks = Some(check);
+            }
         }
         reply
     }
@@ -821,7 +826,7 @@ mod tests {
     async fn signal_pages_require_the_original_source_and_libraries() {
         let mut h = Harness::new(Deadlines::default());
         let _process = h.started("main").await;
-        let deps = BTreeMap::new();
+        let deps = Dependencies::default();
         let before = h.registry.frame().unwrap();
         let (_, page, total) = h
             .registry
@@ -837,7 +842,10 @@ mod tests {
             .unwrap();
         assert_eq!(total, 1);
         assert_eq!(page.components[0].id, "b");
-        let changed = BTreeMap::from([(PathBuf::from("part.circ"), "changed".into())]);
+        let mut changed = deps.clone();
+        changed
+            .contents
+            .insert(PathBuf::from("part.circ"), "changed".into());
         assert!(
             h.registry
                 .signal_page(&h.document, &changed, None, 0, 10)

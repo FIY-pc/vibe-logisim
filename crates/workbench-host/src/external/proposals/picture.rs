@@ -150,11 +150,7 @@ pub(super) async fn render(
     let original = ctx.doc.snapshot();
     let proposed = candidate.snapshot();
     let mut native = host.native.lock().await;
-    if native
-        .refresh_dependencies(&original)
-        .map_err(|_| CHANGED)?
-        != ctx.dependencies
-    {
+    if native.refresh_snapshot(&original).map_err(|_| CHANGED)? != ctx.dependencies.libraries {
         return Err(CHANGED);
     }
     let (a, old) = layout(&mut native, &original, name).await?;

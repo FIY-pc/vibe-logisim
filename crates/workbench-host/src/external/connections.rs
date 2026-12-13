@@ -120,10 +120,8 @@ impl Context {
         let revision = self.doc.snapshot();
         let (raw, conflicts) = {
             let mut native = host.native.lock().await;
-            if native
-                .refresh_dependencies(&revision)
-                .map_err(|_| CHANGED)?
-                != self.dependencies
+            if native.refresh_snapshot(&revision).map_err(|_| CHANGED)?
+                != self.dependencies.libraries
             {
                 return Err(CHANGED);
             }

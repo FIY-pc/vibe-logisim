@@ -280,6 +280,7 @@ fn replay(id: String, records: &[Found<'_>]) -> Result<Document> {
         name,
         source: Arc::new(Source::new(current.to_vec())?),
         saved_digest: saved,
+        last_write: None,
         undo,
         redo,
         pending: Some(Vec::new()),

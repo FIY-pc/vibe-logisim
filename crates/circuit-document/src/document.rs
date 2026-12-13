@@ -406,6 +406,8 @@ pub struct Document {
     pub(crate) name: String,
     pub(crate) source: Arc<Source>,
     pub(crate) saved_digest: Option<String>,
+    /// Only writes by this open document, never restored from a journal.
+    pub(crate) last_write: Option<Arc<crate::FileStamp>>,
     pub(crate) undo: Vec<Step>,
     pub(crate) redo: Vec<Step>,
     /// Changes the session journal has yet to record; `None` when it has to
@@ -564,6 +566,7 @@ impl Document {
             name,
             source: Arc::new(source),
             saved_digest,
+            last_write: None,
             undo: Vec::new(),
             redo: Vec::new(),
             pending: None,
@@ -600,6 +603,11 @@ impl Document {
     }
     pub fn saved_revision(&self) -> Option<&str> {
         self.saved_digest.as_deref()
+    }
+    /// The most recent in-process save, identified by the handle we
+    /// persisted, even if another writer has since replaced the path.
+    pub fn last_write(&self) -> Option<&crate::FileStamp> {
+        self.last_write.as_deref()
     }
     pub fn bytes_at_path(&self, path: Option<&Path>) -> Result<Vec<u8>> {
         match (
@@ -692,6 +700,7 @@ impl Document {
             },
         )?;
         self.instance = uuid::Uuid::new_v4();
+        self.last_write = None;
         self.saved_digest = Some(revision);
         self.record(Op::Saved(self.saved_digest.clone()));
         Ok(changed_circuits(&previous.tree, &self.source.tree))
@@ -816,6 +825,7 @@ impl Document {
             name: self.name.clone(),
             source: self.source.clone(),
             saved_digest: self.saved_digest.clone(),
+            last_write: self.last_write.clone(),
             undo: Vec::new(),
             redo: Vec::new(),
             pending: None,
@@ -1084,13 +1094,14 @@ impl Document {
         };
         temp.write_all(bytes)?;
         temp.as_file().sync_all()?;
-        if let Some(expected) = overwrite {
-            crate::file::replace(temp, &target, expected, in_place)?;
+        let written = if let Some(expected) = overwrite {
+            crate::file::replace(temp, &target, expected, in_place)?
         } else {
             // A competing writer may create the target after the existence check.
             temp.persist_noclobber(&target)
-                .map_err(|e| Error::Io(e.to_string()))?;
-        }
+                .map_err(|e| Error::Io(e.to_string()))?
+        };
+        self.last_write = crate::FileStamp::of(&written).ok().map(Arc::new);
         if let Some((source, undo, redo)) = rebased {
             self.source = source;
             self.undo = undo;

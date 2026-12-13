@@ -102,7 +102,9 @@ fn error(message: &str) -> CallToolResult {
 #[tool_router]
 impl Adapter {
     /// Inspect the shared document's current (possibly unsaved) circuit, selection and instance.
-    /// Call with {} first. Use snapshot on subsequent pages and for object IDs. Wire segments describe drawing geometry, not electrical connectivity.
+    /// Call with {} first. Use snapshot on subsequent pages and for object IDs. Inspect local
+    /// definitions by name. For library parts only the exposed interface is shared.
+    /// Wire segments describe drawing geometry. Use trace_connections for electrical connectivity.
     #[tool(annotations(read_only_hint = true, open_world_hint = false))]
     async fn inspect_circuit(
         &self,

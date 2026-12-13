@@ -31,6 +31,23 @@ impl FileStamp {
         Self::of(&File::open(path)?)
     }
 
+    /// Inspect the directory entry itself when a library is a symlink.
+    pub fn entry(path: &Path) -> io::Result<Self> {
+        #[cfg(unix)]
+        return Ok(Self::from_metadata(fs::symlink_metadata(path)?));
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+            Self::of(
+                &File::options()
+                    .read(true)
+                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                    .open(path)?,
+            )
+        }
+    }
+
     #[cfg(unix)]
     fn from_metadata(metadata: fs::Metadata) -> Self {
         use std::os::unix::fs::MetadataExt;
@@ -109,7 +126,7 @@ pub(super) fn replace(
     target: &Path,
     expected: &str,
     in_place: bool,
-) -> Result<()> {
+) -> Result<File> {
     let mut original = File::open(target).map_err(source_error)?;
     match original.try_lock() {
         Ok(()) => {}
@@ -131,7 +148,7 @@ pub(super) fn replace(
     if FileStamp::at(target).map_err(source_error)? != opened {
         return Err(Error::ExternalChange);
     }
-    temp.persist(target).map_err(|e| Error::Io(e.to_string()))?;
+    let written = temp.persist(target).map_err(|e| Error::Io(e.to_string()))?;
     drop(original);
-    Ok(())
+    Ok(written)
 }
