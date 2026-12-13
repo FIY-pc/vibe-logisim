@@ -285,6 +285,13 @@ impl SimulationRegistry {
         current.filter(|run| run.ended().is_none())
     }
 
+    // Pick the handle and check its identity together. A concurrent
+    // restart can end a command, but must never redirect it to a new run.
+    fn target(&self, id: Option<&str>) -> Option<Arc<Run>> {
+        self.current()
+            .filter(|run| id.is_none_or(|id| run.info().run_id == id))
+    }
+
     pub fn run(&self) -> Option<RunInfo> {
         self.current().map(|run| run.info())
     }
@@ -313,6 +320,21 @@ impl SimulationRegistry {
         pins: &std::collections::BTreeMap<String, bool>,
         frequency: Option<f64>,
     ) -> Result<(u64, u64), SimError> {
+        let (run, sequence) = self
+            .set_inputs_with_run(document, circuit, pins, frequency)
+            .await?;
+        Ok((run.started_at, sequence))
+    }
+
+    /// Return the exact run that accepted the assignment so the caller
+    /// can correlate it with asynchronous frames, even across a restart.
+    pub async fn set_inputs_with_run(
+        &self,
+        document: RunDocument,
+        circuit: &str,
+        pins: &std::collections::BTreeMap<String, bool>,
+        frequency: Option<f64>,
+    ) -> Result<(RunInfo, u64), SimError> {
         let line = protocol::input_vector(pins)?;
         let definition = document
             .view
@@ -344,7 +366,7 @@ impl SimulationRegistry {
         let run = self.start_run(document, circuit, frequency, true).await?;
         // A concurrent replacement can end this handle but cannot redirect it.
         let sequence = run.send(line).await?;
-        Ok((run.info().started_at, sequence))
+        Ok((run.info(), sequence))
     }
 
     async fn start_run(
@@ -416,6 +438,7 @@ impl SimulationRegistry {
         let before = fingerprint(&revision).await;
         let io = self.spawn(&runtime, &init, revision.bytes()).await?;
         let info = RunInfo {
+            run_id: uuid::Uuid::new_v4().to_string(),
             document_id: view.id,
             document_name: view.name,
             document_path: view.path.clone(),
@@ -504,6 +527,11 @@ impl SimulationRegistry {
     /// Sends a command to the run; returns the run's command sequence after
     /// it. A frame with at least that sequence shows its effect.
     pub async fn command(&self, command: Command) -> Result<u64, SimError> {
+        self.command_for(None, command).await
+    }
+
+    /// When supplied, only the identified run may receive the command.
+    pub async fn command_for(&self, id: Option<&str>, command: Command) -> Result<u64, SimError> {
         if let Command::Configure {
             frequency: Some(frequency),
             ..
@@ -512,7 +540,7 @@ impl SimulationRegistry {
             frequency_in_range(frequency)?;
         }
         let line = protocol::command_line(&command)?;
-        let run = self.current().ok_or(Code::SessionEnded)?;
+        let run = self.target(id).ok_or(Code::SessionEnded)?;
         run.send(line).await
     }
 
@@ -521,14 +549,29 @@ impl SimulationRegistry {
     /// runtime releases held buttons, clears the waveform and the shown memory
     /// page, and its next frame is full. Returns the command sequence after it.
     pub async fn navigate(&self, instance_path: Vec<String>) -> Result<u64, SimError> {
-        let run = self.current().ok_or(Code::SessionEnded)?;
+        self.navigate_for(None, instance_path).await
+    }
+
+    /// Do not navigate a replacement using a path from the previous run.
+    pub async fn navigate_for(
+        &self,
+        id: Option<&str>,
+        instance_path: Vec<String>,
+    ) -> Result<u64, SimError> {
+        let run = self.target(id).ok_or(Code::SessionEnded)?;
         let line = view_line(&run, &instance_path)?;
         run.send(line).await
     }
 
     /// Ends the run because the user stopped it. False when there is none.
     pub fn stop(&self) -> bool {
-        self.end(EndReason::Stopped)
+        self.stop_for(None)
+    }
+
+    /// A late stop for a previous run leaves its replacement running.
+    pub fn stop_for(&self, id: Option<&str>) -> bool {
+        self.target(id)
+            .is_some_and(|run| run.end(EndReason::Stopped, None, None))
     }
 
     pub fn end(&self, reason: EndReason) -> bool {
@@ -1178,6 +1221,36 @@ mod tests {
         assert!(h.registry.run().is_none());
         let quiet = timeout(Duration::from_millis(50), events.next()).await;
         assert!(quiet.is_err());
+    }
+
+    #[tokio::test]
+    async fn queued_controls_never_move_to_a_restart_of_the_same_file() {
+        let mut h = Harness::new(Deadlines::default());
+        let _first = h.started("main").await;
+        let first = h.registry.run().unwrap();
+        let mut replacement = h.started("main").await;
+        let actual = h.registry.run().unwrap();
+        assert_eq!(first.document_id, actual.document_id);
+        assert_eq!(first.revision, actual.revision);
+        assert_ne!(first.run_id, actual.run_id);
+        let old = Some(first.run_id.as_str());
+        let rejected = h
+            .registry
+            .command_for(old, Command::Tick)
+            .await
+            .unwrap_err();
+        assert_eq!(rejected.code, Code::SessionEnded);
+        let rejected = h.registry.navigate_for(old, vec![]).await.unwrap_err();
+        assert_eq!(rejected.code, Code::SessionEnded);
+        assert!(!h.registry.stop_for(old));
+        let registry = h.registry.clone();
+        let id = actual.run_id.clone();
+        let tick =
+            tokio::spawn(async move { registry.command_for(Some(&id), Command::Tick).await });
+        assert_eq!(replacement.command().await, "<tick/>");
+        assert!(replacement.line(&ack(2)).await);
+        assert_eq!(timeout(WAIT, tick).await.unwrap().unwrap().unwrap(), 2);
+        assert!(h.registry.stop_for(Some(&actual.run_id)));
     }
 
     #[tokio::test]

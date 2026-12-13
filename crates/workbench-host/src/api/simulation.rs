@@ -10,7 +10,8 @@ use vibe_logisim_runtime::simulation::{Command, MemoryPage, MemoryStorage, RunDo
 ///
 /// There is at most one run. The window drives it with `simulationStart`,
 /// `simulationCommand`, `simulationNavigate` and `simulationStop`, all
-/// addressed to the run there is, and follows it through `simulation` events:
+/// addressed to a specific `runId` (or the current run when omitted).
+/// Follow the run through `simulation` events:
 /// every subscription starts with the run's whole state (`run`, then a full
 /// `frame`), then gets each frame with what changed, then `ended`. Replies
 /// never carry run state. None of these requests changes a document:
@@ -36,6 +37,7 @@ pub enum SimulationRequest {
         frequency: Option<f64>,
     },
     /// Explicitly replay one binary assignment at this root. Starts if idle.
+    /// Returns the run ID, start time and command sequence of the assignment.
     SimulationInputs {
         document_id: String,
         revision: String,
@@ -48,6 +50,9 @@ pub enum SimulationRequest {
     /// Sends a command to the run. Returns `{commandSequence}`: a frame with
     /// at least that sequence shows its effect.
     SimulationCommand {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        run_id: Option<String>,
         command: Command,
     },
     /// Shows a subcircuit instance of the run, keeping its state: the path
@@ -55,10 +60,17 @@ pub enum SimulationRequest {
     /// to the root. Releases held buttons, clears the waveform and the shown
     /// memory page; the next frame is whole. Returns `{commandSequence}`.
     SimulationNavigate {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        run_id: Option<String>,
         instance_path: Vec<String>,
     },
-    /// Ends the run. Returns `{"stopped": false}` when there was none.
-    SimulationStop,
+    /// Ends the run. Returns `{"stopped": false}` when no run matched.
+    SimulationStop {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        run_id: Option<String>,
+    },
     /// A page of a ROM's stored contents (`MemoryPage` with `design`
     /// storage), read through the editor worker. A RAM's contents belong to a
     /// run: send the run a `memory` command and read the page from its frames.
@@ -167,7 +179,7 @@ impl SimulationRequest {
             | Self::SimulationInputs { .. }
             | Self::SimulationCommand { .. }
             | Self::SimulationNavigate { .. } => Meta::new(Read).stage(Stage::Simulation),
-            Self::SimulationStop => Meta::new(Read),
+            Self::SimulationStop { .. } => Meta::new(Read),
             Self::ObservationList { .. }
             | Self::ObservationGet { .. }
             | Self::ObservationImage { .. } => Meta::new(Read).agent(),
@@ -205,21 +217,34 @@ impl Host {
             } => {
                 let _starting = self.simulation_start.lock().await;
                 let (revision, view) = self.revision_view(&document_id, &revision).await?;
-                let (started_at, sequence) = self
+                let (run, sequence) = self
                     .simulation
-                    .set_inputs(RunDocument { revision, view }, &circuit, &pins, frequency)
+                    .set_inputs_with_run(RunDocument { revision, view }, &circuit, &pins, frequency)
                     .await?;
-                value(json!({"startedAt":started_at,"commandSequence":sequence}))
+                value(
+                    json!({"startedAt":run.started_at,"runId":run.run_id,"commandSequence":sequence}),
+                )
             }
-            SimulationRequest::SimulationCommand { command } => {
-                let sequence = self.simulation.command(command).await?;
+            SimulationRequest::SimulationCommand { run_id, command } => {
+                let sequence = self
+                    .simulation
+                    .command_for(run_id.as_deref(), command)
+                    .await?;
                 value(json!({"commandSequence": sequence}))
             }
-            SimulationRequest::SimulationNavigate { instance_path } => {
-                let sequence = self.simulation.navigate(instance_path).await?;
+            SimulationRequest::SimulationNavigate {
+                run_id,
+                instance_path,
+            } => {
+                let sequence = self
+                    .simulation
+                    .navigate_for(run_id.as_deref(), instance_path)
+                    .await?;
                 value(json!({"commandSequence": sequence}))
             }
-            SimulationRequest::SimulationStop => value(json!({"stopped": self.simulation.stop()})),
+            SimulationRequest::SimulationStop { run_id } => {
+                value(json!({"stopped": self.simulation.stop_for(run_id.as_deref())}))
+            }
             SimulationRequest::Memory {
                 id,
                 revision,

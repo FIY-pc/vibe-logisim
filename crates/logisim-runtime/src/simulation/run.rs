@@ -798,6 +798,7 @@ pub(crate) mod tests {
         let ends = Arc::new(AtomicUsize::new(0));
         let counted = ends.clone();
         let info = RunInfo {
+            run_id: uuid::Uuid::new_v4().to_string(),
             document_id: "d1".into(),
             document_name: "test.circ".into(),
             document_path: None,

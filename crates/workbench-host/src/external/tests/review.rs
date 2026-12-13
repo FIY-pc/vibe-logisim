@@ -140,7 +140,7 @@ async fn pending_suggestions_cannot_replace_a_live_run_or_survive_human_edits() 
     );
     assert_eq!(host.simulation.frame().unwrap(), frame);
     assert!(host.external_review(id, token).await.is_ok());
-    host.dispatch(crate::SimulationRequest::SimulationStop)
+    host.dispatch(crate::SimulationRequest::SimulationStop { run_id: None })
         .await
         .unwrap();
     let starting = host.simulation_start.lock().await;

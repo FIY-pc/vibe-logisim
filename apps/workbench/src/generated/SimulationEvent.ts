@@ -5,7 +5,7 @@ import type { RunInfo } from "./RunInfo.ts";
 
 /**
  * A subscription starts with the current run and a full frame, or the
- * last ending. A repeated `run` for the same document ID and start time
+ * last ending. A repeated `run` with the same run ID
  * updates file metadata after a save or move, including the revision
  * when relative references changed. Keep frames and trace until `ended`.
  */

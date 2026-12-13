@@ -125,12 +125,18 @@ export function createSimulationActions(stores: Stores) {
   let queue: Promise<unknown> = Promise.resolve();
   /** Sends a request after the ones before it. A failure is shown and reads
    * as `null`. */
-  const request = <T>(body: Request, silent = false): Promise<T | null> => {
-    const next = queue.then(() => command<T>(body));
+  const request = <T>(
+    body: Request | (() => Promise<Request | null>),
+    silent = false,
+  ): Promise<T | null> => {
+    const next = queue.then(async () => {
+      const value = typeof body === "function" ? await body() : body;
+      return value ? command<T>(value) : null;
+    });
     queue = next.catch(() => undefined);
     return next.then(
       (result) => {
-        if (state().error) patch({ error: "" });
+        if (result !== null && state().error) patch({ error: "" });
         return result;
       },
       (error: unknown) => {
@@ -141,13 +147,20 @@ export function createSimulationActions(stores: Stores) {
       },
     );
   };
-  /** Sends a command to the run; its number, or `null` when it failed. */
-  const send = async (change: Command, silent = false) =>
+  // Reserve the command's place immediately. Waiting for a first frame
+  // outside the queue would let a later start overtake the first click.
+  const send = async (
+    change: Command,
+    target: RunInfo | Promise<RunInfo | null> | null = state().run,
+    silent = false,
+  ) =>
     (
-      await request<{ commandSequence: number }>(
-        { op: "simulationCommand", command: change },
-        silent,
-      )
+      await request<{ commandSequence: number }>(async () => {
+        const run = await target;
+        return run
+          ? { op: "simulationCommand", runId: run.runId, command: change }
+          : null;
+      }, silent)
     )?.commandSequence ?? null;
 
   /** The circuit can take commands: it is open, nothing else is loading, and
@@ -162,15 +175,16 @@ export function createSimulationActions(stores: Stores) {
     );
   };
 
-  /** A start on its way, until its run's event arrives: a second action on
-   * the same circuit waits for it instead of starting another run. */
-  let starting: { scope: string; done: Promise<boolean> } | null = null;
+  // Keep starts in request order until the corresponding run events
+  // arrive. In A → B → A, the first A cannot satisfy the last start.
+  const starts: { scope: string; done: Promise<RunInfo | null> }[] = [];
   /** Makes the shown circuit's run, unless the view already shows the run. */
-  const ensureRun = (view: View): Promise<boolean> => {
-    if (ofView(state(), view)) return Promise.resolve(true);
+  const ensureRun = (view: View): Promise<RunInfo | null> => {
+    const starting = starts.at(-1);
     if (starting?.scope === view.scope) return starting.done;
+    if (!starting && ofView(state(), view)) return Promise.resolve(state().run);
     const { doc, circuit } = view;
-    if (!doc || !circuit || !canRun(view)) return Promise.resolve(false);
+    if (!doc || !circuit || !canRun(view)) return Promise.resolve(null);
     const done = request<RunInfo>({
       op: "simulationStart",
       documentId: doc.id,
@@ -178,16 +192,26 @@ export function createSimulationActions(stores: Stores) {
       circuit: circuit.name,
       frequency: state().frequency,
     }).then((run) => {
-      if (!run && starting?.done === done) starting = null;
-      return Boolean(run);
+      if (!run) {
+        const index = starts.findIndex((item) => item.done === done);
+        if (index >= 0) starts.splice(index, 1);
+      }
+      return run;
     });
-    starting = { scope: view.scope, done };
+    starts.push({ scope: view.scope, done });
     return done;
   };
 
-  /** Ends the run, whatever the window shows. */
-  const stop = async (): Promise<boolean> =>
-    Boolean(await request<{ stopped: boolean }>({ op: "simulationStop" }));
+  /** Ends only the run that the user chose to stop. */
+  const stop = async (): Promise<boolean> => {
+    const run = state().run;
+    if (!run) return false;
+    const result = await request<{ stopped: boolean }>({
+      op: "simulationStop",
+      runId: run.runId,
+    });
+    return result?.stopped ?? false;
+  };
 
   /** Runs one control action as the released version does: the first one
    * starts a run, later ones share it. Toggles are the run's: it reads its
@@ -196,11 +220,11 @@ export function createSimulationActions(stores: Stores) {
     if (action === "stop") return ofView(state(), view) && stop();
     const had = ofView(state(), view);
     if (!had && !canRun(view)) return false;
-    if (!(await ensureRun(view))) return false;
-    if (action === "start") return true;
+    const ready = ensureRun(view);
     // A new run propagates already; toggling there would turn it off.
-    if (action === "toggle-propagation" && !had) return true;
-    return (await send({ kind: action })) !== null;
+    if (action === "start" || (action === "toggle-propagation" && !had))
+      return Boolean(await ready);
+    return (await send({ kind: action }, ready)) !== null;
   };
 
   /** Marks an input as not yet shown by a frame. */
@@ -229,17 +253,17 @@ export function createSimulationActions(stores: Stores) {
     view: View,
     component: Component,
     change: Command,
-  ): Promise<boolean> => {
+  ): Promise<RunInfo | null> => {
     if (!ofView(state(), view) && !canRun(view)) {
       toast("当前电路尚未就绪，请等待载入或处理文件变化后重试");
-      return false;
+      return null;
     }
     const marker = beginInput(component.id);
     try {
-      if (!(await ensureRun(view))) return false;
-      const sequence = await send(change);
+      const ready = ensureRun(view);
+      const sequence = await send(change, ready);
       settle(marker, sequence);
-      return sequence !== null;
+      return sequence === null ? null : ready;
     } finally {
       settle(marker, null);
     }
@@ -263,7 +287,10 @@ export function createSimulationActions(stores: Stores) {
   };
 
   /** The button held down, and whether its press landed. */
-  let holding: { componentId: string; pressed: Promise<boolean> } | null = null;
+  let holding: {
+    componentId: string;
+    pressed: Promise<RunInfo | null>;
+  } | null = null;
 
   /** Holds a button down; a press that starts the run first waits for it. */
   const press = (view: View, component: Component) => {
@@ -286,17 +313,12 @@ export function createSimulationActions(stores: Stores) {
     holding = null;
     if (!record) return;
     if (state().pressed === record.componentId) patch({ pressed: null });
-    void record.pressed.then(async (pressed) => {
-      if (!pressed) return;
-      const marker = beginInput(record.componentId);
-      settle(
-        marker,
-        await send(
-          { kind: "button", componentId: record.componentId, value: "0" },
-          true,
-        ),
-      );
-    });
+    const marker = beginInput(record.componentId);
+    void send(
+      { kind: "button", componentId: record.componentId, value: "0" },
+      record.pressed,
+      true,
+    ).then((sequence) => settle(marker, sequence));
   };
 
   /** Sets an input of the run to `bits` (`0`, `1` and `x` only, as wide as
@@ -309,11 +331,13 @@ export function createSimulationActions(stores: Stores) {
   ): Promise<boolean> =>
     Boolean(bits) &&
     /^[01x]+$/.test(bits) &&
-    operate(view, component, {
-      kind: "input",
-      componentId: component.id,
-      bits,
-    });
+    Boolean(
+      await operate(view, component, {
+        kind: "input",
+        componentId: component.id,
+        bits,
+      }),
+    );
 
   /** Apply a complete assignment in one settled step. Unlike a poke, it
    * must never replace another running document or reach a child instance. */
@@ -555,11 +579,7 @@ export function createSimulationActions(stores: Stores) {
     const current = state();
     if (event.kind === "run") {
       const { run } = current;
-      if (
-        run &&
-        run.documentId === event.run.documentId &&
-        run.startedAt === event.run.startedAt
-      ) {
+      if (run && run.runId === event.run.runId) {
         // Save As follows the same running source. Keep its live inputs,
         // pending commands, trace, and the current instance on screen.
         if (
@@ -572,9 +592,10 @@ export function createSimulationActions(stores: Stores) {
         }
         return;
       }
-      const mine = starting !== null;
-      starting = null;
-      adopting = mine ? null : event.run;
+      const scope = `${event.run.documentId}:${event.run.revision}:${event.run.rootCircuit}`;
+      const index = starts.findIndex((item) => item.scope === scope);
+      if (index >= 0) starts.splice(index, 1);
+      adopting = index >= 0 ? null : event.run;
       patch({
         run: event.run,
         frame: null,
@@ -590,7 +611,9 @@ export function createSimulationActions(stores: Stores) {
       return;
     }
     if (event.kind === "ended") {
-      holding = null;
+      // A press can already be waiting for the replacement run. Keep its
+      // release paired with the actual press instead of clearing it when
+      // the previous run ends.
       patch({
         run: null,
         frame: null,
@@ -654,7 +677,11 @@ export function createSimulationActions(stores: Stores) {
     }
     if (live(current, view) || !ofView(current, view)) return;
     release();
-    void request({ op: "simulationNavigate", instancePath: view.instance });
+    void request({
+      op: "simulationNavigate",
+      runId: run.runId,
+      instancePath: view.instance,
+    });
   };
 
   /** Starts the window's part of the run: the run follows the shown

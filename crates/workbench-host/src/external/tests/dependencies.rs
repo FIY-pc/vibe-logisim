@@ -604,6 +604,7 @@ async fn moving_a_running_file_only_follows_a_rebase_to_the_same_libraries() {
             assert_eq!(new.document_path, saved.path);
             assert_eq!(new.revision, saved.revision);
             assert_eq!(new.started_at, run.started_at);
+            assert_eq!(new.run_id, run.run_id);
             assert_eq!(new_frame, frame);
             assert_eq!(new_trace, trace);
             host.dispatch(crate::SimulationRequest::SimulationInputs {

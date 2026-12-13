@@ -6,7 +6,8 @@ import type { Command } from "./Command.ts";
  *
  * There is at most one run. The window drives it with `simulationStart`,
  * `simulationCommand`, `simulationNavigate` and `simulationStop`, all
- * addressed to the run there is, and follows it through `simulation` events:
+ * addressed to a specific `runId` (or the current run when omitted).
+ * Follow the run through `simulation` events:
  * every subscription starts with the run's whole state (`run`, then a full
  * `frame`), then gets each frame with what changed, then `ended`. Replies
  * never carry run state. None of these requests changes a document:
@@ -18,4 +19,4 @@ import type { Command } from "./Command.ts";
  * are the `simulate` and `trace` review requests, which run in a separate
  * process and never touch the run.
  */
-export type SimulationRequest = { "op": "simulationStart", documentId: string, revision: string, circuit: string, frequency?: number, } | { "op": "simulationInputs", documentId: string, revision: string, circuit: string, pins: { [key in string]: boolean }, frequency?: number, } | { "op": "simulationCommand", command: Command, } | { "op": "simulationNavigate", instancePath: Array<string>, } | { "op": "simulationStop" } | { "op": "memory", id: string, revision: string, circuit: string, component: string, offset: number, count: number, } | { "op": "memoryWrite", id: string, revision: string, circuit: string, component: string, address: number, expected: string, value: string, } | { "op": "observationList", id: string, } | { "op": "observationGet", id: string, record: string, componentIds?: Array<string>, offset?: number, limit?: number, } | { "op": "observationImage", record: string, } | { "op": "observationCapture", title: string, imageData?: string, } | { "op": "observationRename", record: string, title: string, } | { "op": "observationDelete", record: string, };
+export type SimulationRequest = { "op": "simulationStart", documentId: string, revision: string, circuit: string, frequency?: number, } | { "op": "simulationInputs", documentId: string, revision: string, circuit: string, pins: { [key in string]: boolean }, frequency?: number, } | { "op": "simulationCommand", runId?: string, command: Command, } | { "op": "simulationNavigate", runId?: string, instancePath: Array<string>, } | { "op": "simulationStop", runId?: string, } | { "op": "memory", id: string, revision: string, circuit: string, component: string, offset: number, count: number, } | { "op": "memoryWrite", id: string, revision: string, circuit: string, component: string, address: number, expected: string, value: string, } | { "op": "observationList", id: string, } | { "op": "observationGet", id: string, record: string, componentIds?: Array<string>, offset?: number, limit?: number, } | { "op": "observationImage", record: string, } | { "op": "observationCapture", title: string, imageData?: string, } | { "op": "observationRename", record: string, title: string, } | { "op": "observationDelete", record: string, };

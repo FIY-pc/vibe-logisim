@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 use ts_rs::TS;
 
-/// The run: one root circuit of one document revision.
+/// The run: one root circuit of one document revision. The run ID stays
+/// stable across Save As and changes on every restart, even when two
+/// processes start in the same millisecond.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RunInfo {
@@ -18,6 +20,7 @@ pub struct RunInfo {
     /// Milliseconds since the Unix epoch.
     #[ts(type = "number")]
     pub started_at: u64,
+    pub run_id: String,
 }
 
 /// The clock and propagation as of one frame.
@@ -330,7 +333,7 @@ pub struct EndedInfo {
 }
 
 /// A subscription starts with the current run and a full frame, or the
-/// last ending. A repeated `run` for the same document ID and start time
+/// last ending. A repeated `run` with the same run ID
 /// updates file metadata after a save or move, including the revision
 /// when relative references changed. Keep frames and trace until `ended`.
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]

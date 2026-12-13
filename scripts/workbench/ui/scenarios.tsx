@@ -1,3 +1,4 @@
+import { verifySimulationOrder } from "./simulation-order";
 import { verifyExternal } from "./external";
 import { verifyWelcome } from "./welcome";
 import { verifyUpdates } from "./updates";
@@ -1408,6 +1409,7 @@ await verifyCloseFolder();
 await verifyWelcome();
 await verifyUpdates();
 await verifyExternal();
+await verifySimulationOrder();
 await verifyDocumentWorkspace();
 await verifyFilePreview();
 await verifyReferencesUI();

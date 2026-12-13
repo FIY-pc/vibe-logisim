@@ -382,6 +382,7 @@ export async function verifyExternal() {
       revision: doc.revision,
       runtime: "current" as const,
       startedAt: 17,
+      runId: "live",
     };
     const liveFrame = {
       circuit: doc.main,
