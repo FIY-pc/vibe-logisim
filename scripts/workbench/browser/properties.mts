@@ -60,10 +60,16 @@ export async function verifyProperties(controls: EditorControls) {
   const width = rail.getByRole("combobox", { name: "数据位宽" });
   await width.click();
   const list = page.getByRole("listbox");
-  await list.waitFor();
-  await key("Escape");
-  await list.waitFor({ state: "hidden" });
-  await width.and(page.locator(":focus")).waitFor();
+  await list.hover();
+  // Release Escape within an ordinary keypress, without waiting for a fade.
+  await page.keyboard.press("Escape", { delay: 65 });
+  assert.equal(
+    await page.evaluate(() =>
+      document.activeElement?.getAttribute("aria-label"),
+    ),
+    "数据位宽",
+    "The closed list must return the next digit to its trigger",
+  );
   await controls.composingKey("2", true);
   assert.equal(await width.textContent(), "1");
   const changed = await commit(() => key("2"));

@@ -98,7 +98,7 @@ try {
   });
   const page = await browser.newPage({
     viewport: { width: 1366, height: 768 },
-    reducedMotion: "reduce",
+    reducedMotion: "no-preference",
   });
   page.setDefaultTimeout(7000);
   const errors: string[] = [];

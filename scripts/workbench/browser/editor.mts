@@ -15,6 +15,7 @@ export async function verifyEditor(
   const { key, button } = controls;
   await button("放置输入引脚").waitFor();
   const original = await read();
+  await searchAfterMenu(controls);
   await key("a");
   const search = page.getByLabel("搜索元件", { exact: true });
   const ime = await page.context().newCDPSession(page);
@@ -92,6 +93,36 @@ export async function verifyEditor(
   await drawers(controls);
   await verifyProperties(controls);
   await compareAndReturn(controls);
+}
+
+async function searchAfterMenu({ page, key, button }: EditorControls) {
+  await page.setViewportSize({ width: 760, height: 540 });
+  await button("电路").click();
+  await page.getByRole("menuitem", { name: "新建子电路…" }).hover();
+  // Do not wait for the menu to disappear. The first key after dismissal
+  // must start a search, or the 4 in a part number will switch tools.
+  await key("Escape");
+  await key("a");
+  await page.keyboard.type("7400");
+  assert.deepEqual(
+    await page.evaluate(() => {
+      const active = document.activeElement;
+      return [
+        active?.getAttribute("aria-label"),
+        active instanceof HTMLInputElement ? active.value : null,
+      ];
+    }),
+    ["搜索元件", "7400"],
+    "Escape → A → 7400 must reach the search field",
+  );
+  await key("Escape");
+  await key("Escape");
+  await page.locator(".workspace-shade").waitFor({ state: "hidden" });
+  assert.equal(await button("选择").getAttribute("aria-pressed"), "true");
+  await page.setViewportSize({ width: 1366, height: 768 });
+  console.log(
+    "Escaping a menu immediately hands 7400 to search and leaves Select active",
+  );
 }
 
 async function drawers(controls: EditorControls) {
