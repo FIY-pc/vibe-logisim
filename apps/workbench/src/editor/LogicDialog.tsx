@@ -23,6 +23,7 @@ import { DialogBody, DialogFrame } from "../shared/Dialog";
 import { command, desktop } from "../shared/transport";
 import { bindingLabel } from "../shared/shortcuts";
 import { tip } from "../shared/Tooltips";
+import { suggestedPinNames } from "./logicPinNames";
 import { LogicPicture } from "./LogicPicture";
 import { LogicPreviewPanel } from "./LogicPreviewPanel";
 import { LogicComparePanel } from "./LogicComparePanel";
@@ -121,7 +122,10 @@ function LogicDialog({
     return "";
   });
   const { id, revision, path } = target;
-  const base = { id, revision, circuit: target.circuit };
+  const [pinNames] = useState(() =>
+    doc && circuit ? suggestedPinNames(doc, circuit) : undefined,
+  );
+  const base = { id, revision, circuit: target.circuit, pin_names: pinNames };
   const active =
     doc?.id === id &&
     (!target.opening ||
@@ -130,7 +134,7 @@ function LogicDialog({
     circuit?.name === target.circuit &&
     path === doc.path;
   const [sheet, setSheet] = useState<LogicRead>();
-  const [showOriginal, setShowOriginal] = useState(false);
+  const [showOriginal, setShowOriginal] = useState(!!pinNames);
   const [picture, setPicture] = useState("");
   const [pictureFailed, setPictureFailed] = useState(false);
   const [fields, setFields] = useState<LogicFields>({
@@ -185,8 +189,7 @@ function LogicDialog({
   }, [checked]);
   useEffect(() => {
     let disposed = false;
-    const request = { id, revision, circuit: target.circuit };
-    void command<LogicRead>({ op: "logicRead", ...request })
+    void command<LogicRead>({ op: "logicRead", ...base })
       .then((info) => {
         if (disposed) return;
         setFields(initialRequirement(target, info, gates, recent));
@@ -206,9 +209,7 @@ function LogicDialog({
     setPictureFailed(false);
     void command<{ image: string }>({
       op: "render",
-      id,
-      revision,
-      circuit: target.circuit,
+      ...base,
     })
       .then((r) => {
         if (!disposed) setPicture(r.image);
@@ -327,7 +328,9 @@ function LogicDialog({
           }
         >({
           op: "logicApply",
-          ...base,
+          id,
+          revision,
+          circuit: target.circuit,
           preview_id: review.result.previewId,
         }),
       );
@@ -503,6 +506,7 @@ function LogicDialog({
         className="logic-dialog"
         title="暂时无法生成或核对"
         maxWidth="480px"
+        dismissOnOutside
         onClose={() => onClose(fields)}
         footer={<Button onClick={() => onClose(fields)}>返回电路</Button>}
       >
@@ -520,6 +524,7 @@ function LogicDialog({
         className="logic-dialog"
         title={comparing ? "没有可核对的输出" : "暂时无法生成"}
         maxWidth="480px"
+        dismissOnOutside
         onClose={() => onClose(fields)}
         footer={
           <>
@@ -544,10 +549,10 @@ function LogicDialog({
         <DialogBody>
           <div className="logic-read-error" role="status">
             {comparing
-              ? "请先在画布上放置输出引脚并给它命名，再填写期望结果。"
+              ? "请先在画布上放置输出引脚，再填写期望结果。"
               : sheet.feedback
                 ? "可能存在反馈回路。请检查连线。独立核对时，每组输入都会重新开始仿真。"
-                : "没有空输出。已有接线会保留，请先放置并命名一个未接线的输出引脚。"}
+                : "没有空输出。已有接线会保留，请先放置一个未接线的输出引脚。"}
           </div>
         </DialogBody>
       </DialogFrame>
@@ -619,8 +624,10 @@ function LogicDialog({
               <span>当前显示原图，请先返回生成图。</span>
             ) : review ? (
               <span>
+                {pinNames &&
+                  `将同时为 ${Object.keys(pinNames).length} 个引脚命名 · `}
                 {review.result.autoSave
-                  ? "将写回项目文件 " + doc?.name
+                  ? "将写回 " + doc?.name
                   : desktop()
                     ? "应用后需手动保存"
                     : "应用后可下载副本"}{" "}
@@ -811,10 +818,15 @@ function LogicDialog({
                         收起原图
                       </Button>
                       <span className="logic-note">
-                        静态示意图 · 引脚数字不表示仿真结果
+                        {pinNames
+                          ? "图中临时标注了未命名引脚"
+                          : "静态示意图 · 引脚数字不表示仿真结果"}
                       </span>
                     </div>
-                    <LogicPicture image={picture} />
+                    <LogicPicture
+                      image={picture}
+                      alt={pinNames ? "带临时引脚名的电路" : undefined}
+                    />
                   </>
                 ) : (
                   <div role="status" className="logic-wait">

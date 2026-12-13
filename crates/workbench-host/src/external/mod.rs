@@ -216,6 +216,12 @@ impl Access {
         }
     }
 
+    pub(crate) fn invalidate_previews(&self) {
+        if let Some(session) = self.lock().as_mut() {
+            session.invalidate();
+        }
+    }
+
     pub(crate) fn reconcile(&self, workspace: &Workspace) {
         let mut slot = self.lock();
         let Some(peer) = slot.as_mut() else { return };
@@ -516,12 +522,14 @@ impl Host {
             return Err(STALE);
         }
         Ok(Context {
+            auto_save: self
+                .auto_save_mode()
+                .applies(doc.path.as_deref(), session.dependencies.project.is_some()),
             doc,
             view: session.view.clone(),
             snapshot: session.snapshot,
             dependencies: session.dependencies.clone(),
             proposals: session.suggestions.progress(),
-            auto_save: session.dependencies.project.is_some(),
         })
     }
 

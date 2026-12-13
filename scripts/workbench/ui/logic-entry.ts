@@ -3,6 +3,7 @@ import { createWorkbench } from "../../../apps/workbench/src/app/createWorkbench
 import { currentView } from "../../../apps/workbench/src/app/view";
 import type { LogicRead } from "../../../apps/workbench/src/generated/LogicRead";
 import type { Document } from "../../../apps/workbench/src/shared/types";
+import { suggestedPinNames } from "../../../apps/workbench/src/editor/logicPinNames";
 import { emptyLogic } from "../../../apps/workbench/src/editor/logicDraft";
 import {
   initialRequirement,
@@ -39,6 +40,36 @@ export function verifyLogicEntry(base: Document) {
   };
   for (const ids of [["wire", "S"], ["A"], ["S", "S"], ["External"], [""]])
     assert.deepEqual(selectedOutputs(doc, circuit, ids), []);
+  const fresh = (id: string, x: number, y: number, output = false) => ({
+    ...pin("", "12", String(output)),
+    id,
+    location: { x, y },
+  });
+  const untouched = [
+    fresh("bottom", 20, 180),
+    fresh("right", 220, 40),
+    fresh("target", 400, 150, true),
+    fresh("left", 60, 40),
+    { ...pin("", "32"), id: "external" },
+    { ...pin("B"), name: "Tunnel" },
+    pin("A"),
+    pin("Y"),
+  ];
+  const proposals = suggestedPinNames(doc, {
+    ...circuit,
+    components: untouched,
+  });
+  assert.deepEqual(proposals, {
+    left: "C",
+    right: "D",
+    bottom: "E",
+    target: "Y2",
+  });
+  assert.equal(untouched[0].attributes.label, "");
+  assert.equal(
+    suggestedPinNames(doc, { ...circuit, components: [pin("A"), pin("Y")] }),
+    undefined,
+  );
   const { actions, stores } = createWorkbench();
   stores.documents.getState().update(doc);
   const view = currentView(stores);

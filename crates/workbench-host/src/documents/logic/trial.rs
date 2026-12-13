@@ -145,7 +145,11 @@ impl Host {
             found.check(&doc, circuit, folder.as_ref().map(|f| f.id.as_str()))?;
             found.clone()
         };
-        if !before {
+        if before {
+            if !prepared.pin_names.is_empty() {
+                doc = super::pin_names::named(&doc, circuit, &prepared.pin_names)?.into_owned();
+            }
+        } else {
             doc.apply_prepared(&prepared.edit)?;
         }
         let image = {

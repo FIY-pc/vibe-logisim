@@ -11,7 +11,7 @@ import {
 import { useWorkbench } from "../app/provider";
 import { tip } from "../shared/Tooltips";
 import { readingOnly } from "./filesStore";
-import { within } from "./paths";
+import { useAutoSave } from "./useAutoSave";
 
 /** Show whether an edit writes the file before the first change. */
 export function FileTitle() {
@@ -20,7 +20,7 @@ export function FileTitle() {
   const { doc } = view;
   const copy = useDocuments((s) => requiresCopy(s, doc));
   const setInfoTarget = useFiles((state) => state.setInfoTarget);
-  const folder = useFiles((state) => state.folder);
+  const automatic = useAutoSave(doc?.path);
   const locked = useShell((state) => state.pending > 0);
   const shortcut = useSettings((state) => state.labels.save);
   const reader = useFiles((state) =>
@@ -36,7 +36,6 @@ export function FileTitle() {
       </div>
     );
   if (!doc) return null;
-  const automatic = !!(folder && doc.path && within(folder.path, doc.path));
   const status = copy
     ? "工作区副本"
     : doc.dirty
@@ -49,8 +48,10 @@ export function FileTitle() {
   const hint = copy
     ? "原文件不可用，请另存副本"
     : automatic
-      ? "项目内的修改和撤销都会写入文件"
-      : "保存后写入文件";
+      ? "修改和撤销都会写入文件"
+      : doc.path
+        ? "保存后写入文件"
+        : "首次保存时选择文件位置";
   return (
     <div className="file-title">
       <Button

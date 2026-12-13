@@ -13,6 +13,7 @@ pub use api::{
     FolderRequest, HistoryTarget, HostError, MovePreview, Request, Selection, SimulationRequest,
     TraceProgramInput, Warning,
 };
+pub use app::auto_save::AutoSaveMode;
 use app::{diagnostics, feedback};
 pub use documents::{
     ButtonEvent, HistoryList, HistoryReview, InputEvent, InterfaceImpact, InterfacePreview,
@@ -48,6 +49,7 @@ pub struct Host {
     /// Folder/session transitions are serialized outside history and document locks.
     lifecycle: Arc<Mutex<()>>,
     external: Arc<external::Access>,
+    auto_save: Arc<std::sync::Mutex<AutoSaveMode>>,
     // Covers the gap between selecting a revision and publishing the
     // first simulation frame. It never holds up clock or input commands.
     simulation_start: Arc<Mutex<()>>,
@@ -171,6 +173,7 @@ impl Host {
         Ok(Self {
             _lease: Arc::new(lease),
             external: Arc::default(),
+            auto_save: Arc::new(std::sync::Mutex::new(AutoSaveMode::load(&state))),
             simulation_start: Arc::default(),
             simulation: SimulationRegistry::for_workspace(launcher.clone(), workspace.clone()),
             feedback: Arc::new(Mutex::new(feedback::Feedback::new(&state))),

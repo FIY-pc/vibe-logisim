@@ -1,6 +1,6 @@
 //! The application itself: update feedback and diagnostics.
 use super::{Effect::*, Meta};
-use crate::{Host, Result};
+use crate::{AutoSaveMode, Host, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -10,6 +10,9 @@ use std::path::PathBuf;
 pub enum AppRequest {
     PrepareOpen {
         active: bool,
+    },
+    SetAutoSave {
+        mode: AutoSaveMode,
     },
     FeedbackStatus,
     FeedbackCheck {
@@ -45,6 +48,7 @@ pub enum AppRequest {
 impl AppRequest {
     pub(crate) const OPS: &[&str] = &[
         "prepareOpen",
+        "setAutoSave",
         "feedbackStatus",
         "feedbackCheck",
         "feedbackPreference",
@@ -56,6 +60,7 @@ impl AppRequest {
     pub(crate) fn meta(&self) -> Meta {
         match self {
             Self::PrepareOpen { .. }
+            | Self::SetAutoSave { .. }
             | Self::FeedbackStatus
             | Self::FeedbackCheck { .. }
             | Self::FeedbackPreference { .. }
@@ -77,6 +82,10 @@ impl Host {
                     native.prepare_open(true);
                 }
                 Ok(Value::Null)
+            }
+            AppRequest::SetAutoSave { mode } => {
+                self.set_auto_save_mode(mode).await?;
+                crate::value(mode)
             }
             AppRequest::FeedbackStatus => Ok(self.feedback.lock().await.status()),
             AppRequest::FeedbackCheck { manual } => {

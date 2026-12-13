@@ -1,3 +1,4 @@
+import type { AutoSaveMode } from "../generated/AutoSaveMode";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { ProjectFolder } from "./Files";
 import type { SourceStatus } from "../generated/SourceStatus";
@@ -25,6 +26,8 @@ type DocumentResult = Document & {
 };
 
 export interface DocumentsState {
+  autoSaveMode: AutoSaveMode;
+  setAutoSaveMode(mode: AutoSaveMode): Promise<void>;
   /** The open documents. Written synchronously, so continuations read the latest list. */
   docs: Document[];
   /** Identity for this opening only. File-backed document ids can be reused. */
@@ -123,6 +126,12 @@ export function createDocumentsStore({
       return openings.get(id);
     },
     active: null,
+    autoSaveMode: "project",
+    setAutoSaveMode: async (mode) => {
+      const applied = await command<AutoSaveMode>({ op: "setAutoSave", mode });
+      ++epoch;
+      set({ autoSaveMode: applied });
+    },
     saveFailures: {},
     sourceStatuses: {},
     setDocs: (value) => {
@@ -218,6 +227,7 @@ export function createDocumentsStore({
           active: string | null;
           folder: ProjectFolder | null;
           recoveryError: string | null;
+          autoSaveMode?: AutoSaveMode;
         }>({ op: "status" });
         // Status can wait on the native runtime after taking its document snapshot.
         // Never let that earlier snapshot replace a newer event or local action.
@@ -226,6 +236,7 @@ export function createDocumentsStore({
         const nextActive = status.documents.some((d) => d.id === active)
           ? active
           : status.active;
+        if (status.autoSaveMode) set({ autoSaveMode: status.autoSaveMode });
         get().setDocs(status.documents);
         if (get().active !== nextActive) get().setActive(nextActive);
         if (includeFolder) files.getState().setFolder(status.folder);

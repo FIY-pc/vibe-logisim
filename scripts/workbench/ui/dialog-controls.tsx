@@ -183,12 +183,19 @@ export async function verifyDialogControls() {
     await act(async () =>
       root.render(
         <VectorCheck
-          doc={{ id: "id", revision: "new" } as any}
+          doc={
+            {
+              id: "id",
+              revision: "new",
+              libraries: [{ id: "0", descriptor: "#Wiring" }],
+            } as any
+          }
           circuit={
             {
               name: "main",
               components: ["DATA", "Q"].map((id) => ({
                 id,
+                attributes: { label: id },
                 name: "Pin",
                 library: "0",
               })),
@@ -226,6 +233,103 @@ export async function verifyDialogControls() {
       [4294967294, 4294967295],
     );
     assert.equal(document.querySelectorAll(".vector-check tbody tr").length, 2);
+    const placing: string[] = [];
+    await act(async () =>
+      root.render(
+        <VectorCheck
+          key="new"
+          doc={{ id: "id", revision: "blank" } as any}
+          circuit={{ name: "main", components: [], wires: [] }}
+          onPlaceInput={() => placing.push("input")}
+          onPlaceOutput={() => placing.push("output")}
+          onClose={() => {}}
+        />,
+      ),
+    );
+    assert.equal(document.querySelector("[role=alert]"), null);
+    await act(async () => button("放置输入引脚").click());
+    assert.deepEqual(placing, ["input"]);
+
+    const aliases = { left: "A", right: "B", out: "Y" };
+    const ids = ["right", "out", "left"];
+    const unnamed: any[] = [];
+    globals.__command = async (request: any) => {
+      unnamed.push(request);
+      if (request.op === "connections")
+        return {
+          focus: {
+            components: ids.map((componentId) => ({
+              componentId,
+              ends: [
+                {
+                  width: 1,
+                  direction: componentId === "out" ? "input" : "output",
+                },
+              ],
+            })),
+          },
+        };
+      assert.deepEqual(request.pin_names, aliases);
+      if (request.op === "render") return { image: "data:," };
+      assert.equal(request.op, "simulate");
+      return {
+        engine: "rust",
+        rows: request.vectors.map(({ inputs }: any) => ({
+          inputs,
+          outputs: { Y: { bits: "x" } },
+        })),
+      };
+    };
+    await act(async () =>
+      root.render(
+        <VectorCheck
+          key="unnamed"
+          doc={
+            {
+              id: "id",
+              revision: "fresh",
+              libraries: [{ id: "0", descriptor: "#Wiring" }],
+            } as any
+          }
+          circuit={{
+            name: "main",
+            wires: [],
+            components: ids.map((id) => ({
+              id,
+              name: "Pin",
+              library: "0",
+              attributes: { output: String(id === "out") },
+              location: {
+                x: id === "left" ? 40 : 100,
+                y: id === "out" ? 100 : 40,
+              },
+            })),
+          }}
+          onClose={() => {}}
+        />,
+      ),
+    );
+    assert.deepEqual(
+      unnamed.map((r) => r.op),
+      ["connections", "simulate"],
+    );
+    assert.equal(document.querySelectorAll(".vector-check tbody tr").length, 4);
+    assert.match(
+      document.querySelector(".vector-check")!.textContent!,
+      /输出引脚是否已接线/,
+    );
+    await act(async () =>
+      document
+        .querySelectorAll<HTMLButtonElement>('.vector-check [role="tab"]')[2]
+        .focus(),
+    );
+    assert(
+      document.querySelector('.vector-check img[alt="带临时引脚名的电路"]'),
+    );
+    assert.deepEqual(
+      unnamed.map((r) => r.op),
+      ["connections", "simulate", "render"],
+    );
     const traces: any[] = [];
     globals.__command = async (request: any) => {
       traces.push(request);

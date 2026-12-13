@@ -262,22 +262,26 @@ impl References {
     }
 }
 impl Host {
-    // Both automatic writes (including Undo) and a manual retry must refer
-    // to the same project and file. A move or metadata change can retain
-    // the same underlying file. A reviewed edit has a stricter stamp.
-    fn project_target(
+    // Check the identity of a previously written or reviewed file in addition
+    // to the saved digest checked by Document. A metadata-only change is OK.
+    fn save_target(
         &self,
-        folder: &Folder,
+        folder: Option<&Folder>,
         doc: &Document,
         path: &Path,
         reviewed: Option<&FileStamp>,
-    ) -> Result<(String, Option<FileStamp>)> {
+    ) -> Result<(Option<String>, Option<FileStamp>)> {
         let target = || -> Result<_> {
-            folder.verified_identity()?;
-            let relative = relative_path(folder, path)?;
-            if folder.resolve(&relative, true)? != path {
-                return Err("源文件位置已改变，请重新确认保存位置".into());
-            }
+            let relative = if let Some(folder) = folder {
+                folder.verified_identity()?;
+                let relative = relative_path(folder, path)?;
+                if folder.resolve(&relative, true)? != path {
+                    return Err("源文件位置已改变，请重新确认保存位置".into());
+                }
+                Some(relative)
+            } else {
+                None
+            };
             let Some(previous) = reviewed.or_else(|| doc.last_write()) else {
                 return Ok((relative, None));
             };
@@ -299,22 +303,20 @@ impl Host {
         };
         let (id, revision) = (id.to_owned(), revision.to_owned());
         let guard = self.folder.lock().await;
-        let Some(folder) = guard.as_ref() else {
-            return;
-        };
         let mut workspace = self.workspace.lock().await;
         let Ok(document) = workspace.get(&id) else {
             return;
         };
-        let Some(path) = document
-            .path
-            .as_ref()
-            .filter(|path| path.starts_with(&folder.path))
-            .cloned()
-        else {
+        let Some(path) = document.path.as_deref() else {
             return;
         };
-        let check = self.project_target(folder, document, &path, source);
+        let folder = guard
+            .as_ref()
+            .filter(|folder| path.starts_with(&folder.path));
+        if !self.auto_save_mode().applies(Some(path), folder.is_some()) {
+            return;
+        }
+        let check = self.save_target(folder, document, path, source);
         let saved = check.and_then(|(relative, expected)| {
             match expected.as_ref() {
                 Some(stamp) => workspace.get_mut(&id)?.save_to_source(&revision, stamp),
@@ -327,8 +329,9 @@ impl Host {
         match saved {
             Ok(relative) => {
                 result["dirty"] = json!(false);
-                if let Err(error) = References::open(&self.state, folder)
-                    .and_then(|mut references| references.refresh_known(folder, &relative))
+                if let (Some(folder), Some(relative)) = (folder, relative)
+                    && let Err(error) = References::open(&self.state, folder)
+                        .and_then(|mut references| references.refresh_known(folder, &relative))
                 {
                     result["referenceWarning"] = json!(error.to_string());
                 }
@@ -359,7 +362,7 @@ impl Host {
                         .canonicalize()
                         .is_ok_and(|resolved| resolved == original)
             }) {
-            self.project_target(folder, doc, original, None)?.1
+            self.save_target(Some(folder), doc, original, None)?.1
         } else {
             None
         };
@@ -407,6 +410,67 @@ mod autosave_tests {
         .await
         .unwrap()
     }
+    #[tokio::test]
+    async fn switching_auto_save_never_flushes_an_existing_draft() {
+        use crate::{AppRequest, AutoSaveMode};
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let state = temp.path().join("state");
+        let source = project.join("main.circ");
+        std::fs::write(&source, EMPTY_CIRCUIT).unwrap();
+        let host = Host::new(temp.path().into(), state.clone(), None).unwrap();
+        let change_mode = |mode| host.dispatch(AppRequest::SetAutoSave { mode });
+        host.dispatch(FolderRequest::FolderOpen { path: project })
+            .await
+            .unwrap();
+        let original = host
+            .dispatch(DocumentRequest::Open {
+                path: source.clone(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(host.auto_save_mode(), AutoSaveMode::Project);
+        change_mode(AutoSaveMode::Off).await.unwrap();
+        let draft = rename(&host, &original, "draft").await;
+        assert_eq!(draft["change"]["dirty"], true);
+        change_mode(AutoSaveMode::All).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), EMPTY_CIRCUIT);
+        let saved = rename(&host, &draft["change"], "final").await;
+        assert_eq!(saved["change"]["dirty"], false);
+        assert!(std::fs::read_to_string(&source).unwrap().contains("final"));
+
+        let file = temp.path().join("alone.circ");
+        std::fs::write(&file, EMPTY_CIRCUIT).unwrap();
+        let single = host
+            .dispatch(DocumentRequest::Open { path: file.clone() })
+            .await
+            .unwrap();
+        let saved = rename(&host, &single, "outside").await;
+        assert_eq!(saved["change"]["dirty"], false);
+        assert!(std::fs::read_to_string(&file).unwrap().contains("outside"));
+        // Once a dirty draft exists a newer file must win, even in All mode.
+        change_mode(AutoSaveMode::Off).await.unwrap();
+        let draft = rename(&host, &saved["change"], "working").await;
+        std::fs::write(&file, EMPTY_CIRCUIT).unwrap();
+        change_mode(AutoSaveMode::All).await.unwrap();
+        let conflict = rename(&host, &draft["change"], "conflict").await;
+        assert_eq!(conflict["change"]["dirty"], true);
+        assert!(conflict["saveError"].is_string());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), EMPTY_CIRCUIT);
+        let unnamed = host
+            .dispatch(DocumentRequest::New {
+                name: "test.circ".into(),
+            })
+            .await
+            .unwrap();
+        let fresh = rename(&host, &unnamed, "untitled").await;
+        assert!(fresh["change"]["path"].is_null());
+        assert!(fresh["saveError"].is_null());
+        assert_eq!(fresh["change"]["dirty"], true);
+        assert_eq!(AutoSaveMode::load(&state), AutoSaveMode::All);
+    }
+
     #[tokio::test]
     async fn structural_edits_save_only_project_sources_and_conflicts_keep_drafts() {
         let temp = tempfile::tempdir().unwrap();

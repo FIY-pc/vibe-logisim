@@ -34,13 +34,15 @@ Request JSON is `{"op": "<name>", ...args}`; the window gets `{result}` or `{err
 
 `connections {id, revision, circuit, components: [id], wires: [id], point?: {x, y, radius}}` is what the connection panel and signal tracing read: the bit nets of those components and wires and of the component ends within `radius` of the point, with every end on them and the wire bundles and wires they pass through, in an observation's ids and fields (`{focus: {components, wires, wireBundles, bitNets}}`, `crates/logisim-runtime/README.md`, Connections). The worker knows the document's ids, so they go to it as they are and every record it answers carries them. Read, not for the AI. Ops by domain:
 
+`simulate`, `trace`, `render`, `logicRead`, `logicCompare` and `logicPreview` accept an optional `pin_names` map from component ID to a unique name for an unlabelled Wiring pin. Supply the same map with the same revision for related checks. Omit it to use existing labels only. Both check engines use a private copy. Their replies identify the requested revision. `logicPreview` includes these labels in the pending patch, so `logicApply` adds the names and generated logic as one undoable change.
+
 | domain | ops |
 | --- | --- |
 | document | status open new import read activate source sourceStatus reload close save saveTarget edit movePreview undo redo observe observeXml symbols connections template properties catalog render simulate trace interfaceRead interfacePreview interfaceApply interfaceRender projectInfo projectExport projectExportTarget historyList historyReview historyPreview historyRestore |
 | folder | folderOpen folderList folderRead folderPreview folderResolve folderCreate folderRename folderTrash folderImportPrepare folderImportApply folderImportCancel folderCheckpoint folderHistory folderHistoryDetail folderHistoryUndo |
 | simulation | simulationStart simulationCommand simulationNavigate simulationStop memory memoryWrite observationList observationGet observationImage observationCapture observationRename observationDelete |
 | agent | agent `{method, args}` → forwarded to the sidecar (see `packages/agent-runtime/README.md`) |
-| app | feedbackStatus feedbackCheck feedbackPreference feedbackDismiss diagnostics diagnosticsExport |
+| app | setAutoSave feedbackStatus feedbackCheck feedbackPreference feedbackDismiss diagnostics diagnosticsExport |
 
 Callable by the AI (`Meta::agent()`): folderRead folderList folderHistory folderCreate folderCheckpoint status read source sourceStatus saveTarget open new reload save edit undo redo observe observeXml template properties catalog render simulate trace interfaceRead interfacePreview interfaceApply historyList observationList observationGet observationImage. Anything else from the sidecar fails with `NotAllowed`.
 
@@ -69,7 +71,7 @@ State directory: `instance.lock`, `session/` (open documents and journals), `fol
 ## Rules enforced in `respond`
 
 - Writes (effect Write or AutoSave) serialise on one gate; reads never wait. A write while recovery failed (`RecoveryFailed`) is refused.
-- AutoSave ops write the document back to its source file when that file is inside the open folder; an edit that leaves the revision unchanged writes nothing and records no history.
+- AutoSave ops follow `status.autoSaveMode`. The desktop can send `{op: "setAutoSave", mode: "project"}` to select files inside the open folder (the default), `"all"` for any existing source path, or `"off"` for manual saving. Changing the preference persists it in `auto-save.json` and invalidates pending synthesis and external edit previews. It never flushes a draft or chooses a destination. An unchanged revision writes nothing and records no history.
 - Every write ends with `persist` (crash-recovery records) and, if the op declares a history action, a document-history entry; a failed history write is reported as `historyWarning` on the result, never as a failure of the edit.
 - `reconcile` runs after every request: a simulation whose document closed or moved to another revision is ended. There is no path that leaves a run of a changed document alive.
 - Errors carry the user-facing text; the window shows `message` as is. New codes go into `ErrorCode` with their text, not into ad-hoc strings.

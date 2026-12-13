@@ -38,7 +38,7 @@ pub(crate) enum Effect {
     Read,
     /// Changes the workspace; persisted after success.
     Write,
-    /// Changes a document; also written back when its source is in the open folder.
+    /// Changes a document and writes its source according to the user's save policy.
     AutoSave,
 }
 

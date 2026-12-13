@@ -74,6 +74,115 @@ export async function verifyLogic(post: (request: any) => Promise<any>) {
   await wide.unchanged();
 
   const wire = (a: string, b: string) => `<wire from="(${a})" to="(${b})"/>`;
+  // Desktop tools may address unlabelled pins without editing the source.
+  // A generated patch can add those labels only on explicit application.
+  {
+    const unnamed = await load(
+      "fresh",
+      project(
+        sheet(
+          "main",
+          pin("", 100, 100) +
+            pin("", 100, 260) +
+            pin("Old", 520, 100, true) +
+            wire("100,100", "520,100") +
+            pin("", 520, 260, true),
+        ),
+      ).replaceAll('<a name="label" val=""/>', ""),
+    );
+    const { circuits, revision } = await unnamed.call("read");
+    const key = (x: number, y: number) =>
+      circuits[0].components.find(
+        (c: { location: { x: number; y: number } }) =>
+          c.location.x === x && c.location.y === y,
+      ).id;
+    const pin_names = {
+      [key(100, 100)]: "A",
+      [key(100, 260)]: "B",
+      [key(520, 260)]: "Y",
+    };
+    await assert.rejects(unnamed.call("logicRead"), /命名/);
+    for (const bad of [
+      { ...pin_names, [key(520, 100)]: "Q" },
+      { ...pin_names, [key(100, 100)]: "Old" },
+      { ...pin_names, stale: "Q" },
+    ])
+      await assert.rejects(
+        unnamed.call("logicRead", { pin_names: bad }),
+        /标签|改变/,
+      );
+    const pins = await unnamed.call("logicRead", { pin_names });
+    assert.deepEqual(pins.inputs, ["A", "B"]);
+    assert.deepEqual(pins.outputs, ["Y"]);
+    assert.deepEqual(pins.connected, ["Old"]);
+    const named = await unnamed.call("render", { pin_names });
+    assert.notEqual(named.image, (await unnamed.call("render")).image);
+    const vectors = [0, 1, 2, 3].map((i) => ({
+      inputs: { A: i >> 1, B: i & 1 },
+      expected: { Old: i >> 1 },
+    }));
+    for (const engine of ["auto", "compatibility"]) {
+      const result = await unnamed.call("simulate", {
+        engine,
+        pin_names,
+        vectors,
+      });
+      assert.equal(result.engine, engine === "auto" ? "rust" : "compatibility");
+      assert.equal(result.revision, revision);
+      assert.equal(result.passed, 4);
+      assert.equal(result.rows[0].outputs.Y.bits, "x");
+      const trace = await unnamed.call("trace", {
+        engine,
+        pin_names,
+        ticks: 1,
+        inputs: { A: 0, B: 0 },
+        events: [{ input: "A", tick: 1, value: 1 }],
+        watches: [{ component: key(520, 100), port: 0, name: "Old" }],
+      });
+      assert.equal(trace.engine, engine === "auto" ? "rust" : "compatibility");
+      assert.equal(trace.revision, revision);
+      assert.equal(trace.completed, true);
+      assert.equal(trace.samples[1].signals.Old.bits, "1");
+    }
+    const expected = await unnamed.call("logicCompare", {
+      pin_names,
+      draft: { inputs: ["A"], outputs: [{ name: "Old", expression: "A" }] },
+    });
+    assert.deepEqual(expected.failures, []);
+    const preview = await unnamed.call("logicPreview", {
+      pin_names,
+      draft: {
+        inputs: ["A", "B"],
+        outputs: [{ name: "Y", expression: "A ^ B" }],
+      },
+    });
+    assert.deepEqual(preview.check.preserved, ["Old"]);
+    for (const before of [true, false]) {
+      const image = await unnamed.call("logicRender", {
+        preview_id: preview.previewId,
+        before,
+        row: 3,
+      });
+      assert.match(image, /^data:image\/png;base64,/);
+    }
+    await unnamed.unchanged();
+    const applied = await unnamed.call("logicApply", {
+      preview_id: preview.previewId,
+    });
+    const checked = await unnamed.call("simulate", {
+      revision: applied.revision,
+      vectors: vectors.map(({ inputs, expected }) => ({
+        inputs,
+        expected: { ...expected, Y: inputs.A ^ inputs.B },
+      })),
+    });
+    assert.equal(checked.passed, 4);
+    await unnamed.call("undo", { revision: applied.revision });
+    await unnamed.unchanged();
+    console.log(
+      "PASS: unnamed pins support isolated vectors, timing, comparison, generation and single-step undo",
+    );
+  }
   {
     const tunnel = (name: string, point: string) =>
       `<comp name="Tunnel" lib="0" loc="(${point})"><a name="label" val="${name}"/></comp>`;
@@ -696,6 +805,16 @@ export async function verifyLogic(post: (request: any) => Promise<any>) {
     "leaf",
   );
   assert.deepEqual((await safe.call("logicRead")).parents, ["stage", "main"]);
+  // Changing where an edit would be written requires a fresh approval.
+  const old = await safe.call("logicPreview", { draft });
+  await post({ op: "setAutoSave", mode: "off" });
+  await assert.rejects(
+    safe.call("logicApply", { preview_id: old.previewId }),
+    /重新预览/,
+  );
+  assert.equal((await safe.call("logicPreview", { draft })).autoSave, false);
+  await safe.unchanged();
+  await post({ op: "setAutoSave", mode: "project" });
   const preview = await safe.call("logicPreview", { draft });
   const open = await safe.call("logicCompare", { draft });
   assert.deepEqual(open.failures, [0, 1, 2, 3]);

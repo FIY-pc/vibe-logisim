@@ -127,7 +127,7 @@ export function HistoryReview({
     !!(preview || previewError);
   const count = (after ? review?.revisedCircuits : review?.originalCircuits)
     ?.length;
-  const write = automatic ? "自动写入项目文件" : "手动保存后写入文件";
+  const write = automatic ? "自动写入文件" : "手动保存后写入文件";
   const inputPath = doc.path || doc.name;
   useEffect(() => {
     let live = true;
@@ -389,7 +389,7 @@ export function HistoryReview({
                 " · " +
                 new Date(entry.createdAt).toLocaleString(),
               automatic
-                ? "恢复和撤销都会写入项目文件。"
+                ? "恢复和撤销都会写入文件。"
                 : "可撤销，手动保存后才写入文件。",
               preview?.missing ? "该版本没有「" + selected + "」电路。" : "",
               previewError ? "图面无法验证，请先核对原始 XML。" : "",

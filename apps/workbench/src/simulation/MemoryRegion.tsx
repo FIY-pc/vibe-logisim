@@ -1,13 +1,8 @@
 import { MemoryPanel } from "./MemoryPanel";
 import { live, samePath } from "./store";
 import { libraryDescriptor } from "../editor/componentLabels";
-import { within } from "../workspace/paths";
-import {
-  useFiles,
-  useSimulation,
-  useSimulationState,
-  useView,
-} from "../app/hooks";
+import { useAutoSave } from "../workspace/useAutoSave";
+import { useSimulation, useSimulationState, useView } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 
 /** The open memory component's contents editor. */
@@ -18,7 +13,7 @@ export function MemoryRegion() {
   const state = useSimulationState();
   const memory = useSimulation((store) => store.memory);
   const page = useSimulation((store) => store.page);
-  const folder = useFiles((store) => store.folder);
+  const automatic = useAutoSave(doc?.path);
   if (!doc || !circuit) return null;
   const component =
     memory &&
@@ -69,7 +64,7 @@ export function MemoryRegion() {
           count: 64,
         })
       }
-      automatic={!!(folder && doc.path && within(folder.path, doc.path))}
+      automatic={automatic}
       runId={shown?.run.startedAt}
       onClose={() => stores.simulation.getState().setMemory(null)}
     />

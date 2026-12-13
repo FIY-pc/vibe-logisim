@@ -291,3 +291,53 @@ async fn undo_after_source_replacement_keeps_the_draft_without_writing_the_new_f
         host.shutdown().await;
     }
 }
+
+#[tokio::test]
+#[ignore = "starts JVMs"]
+async fn a_save_policy_change_expires_the_old_review_but_keeps_the_connection() {
+    use crate::{AppRequest, AutoSaveMode};
+    let root = tempfile::tempdir().unwrap();
+    let host = desktop(root.path());
+    let path = root.path().join("single.circ");
+    fs::write(&path, PAIR).unwrap();
+    open(&host, &path).await;
+    let id = connect(&host).await.id;
+    host.external_allow_proposals(id, true).unwrap();
+    let request = || async {
+        let before = host.external_call(id, inspect()).await.unwrap();
+        let result = host
+            .external_call(id, propose(before["snapshot"].as_str().unwrap()))
+            .await
+            .unwrap();
+        serde_json::from_value(result["id"].clone()).unwrap()
+    };
+    let stale = request().await;
+    assert_eq!(
+        json!(host.external_review(id, stale).await.unwrap())["autoSave"],
+        false
+    );
+    host.dispatch(AppRequest::SetAutoSave {
+        mode: AutoSaveMode::All,
+    })
+    .await
+    .unwrap();
+    assert!(
+        host.external_apply(id, stale, view(&host, 2).await)
+            .await
+            .is_err()
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), PAIR);
+    let token = request().await;
+    assert_eq!(
+        json!(host.external_review(id, token).await.unwrap())["autoSave"],
+        true
+    );
+    assert!(
+        host.external_apply(id, token, view(&host, 3).await)
+            .await
+            .unwrap()
+            .saved
+    );
+    assert_ne!(fs::read_to_string(&path).unwrap(), PAIR);
+    host.shutdown().await;
+}

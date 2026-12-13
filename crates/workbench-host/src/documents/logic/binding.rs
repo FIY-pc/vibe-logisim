@@ -79,7 +79,7 @@ pub(super) fn scene(doc: &Document, circuit: &str, obs: &Value) -> Result<Scene>
 
 // Some labels that Logisim treats as different nets have identical
 // drawings. Compare a display-only key, never use it for electrical joins.
-fn visible_name(name: &str) -> Option<String> {
+pub(super) fn visible_name(name: &str) -> Option<String> {
     let plain: String = name
         .chars()
         .filter(|c| {
@@ -281,7 +281,7 @@ impl Board {
             if pin {
                 if pins.insert(name.clone(), terminal).is_some() {
                     return Err(invalid(format!(
-                        "有多个引脚名为「{name}」。请先给每个引脚不同的名称。"
+                        "多个引脚都叫「{name}」。请选中其中一个，在属性中修改标签。"
                     )));
                 }
                 if end.direction.as_deref() == Some("output") {

@@ -6,6 +6,7 @@ use crate::{
     app::diagnostics::Stage,
     documents::{
         history::Action,
+        logic::pin_names,
         movement::Move,
         project_info,
         verification::{ButtonEvent, CheckEngine, InputEvent, TestVector, TracePlan, TraceWatch},
@@ -301,9 +302,15 @@ pub enum DocumentRequest {
         circuit: String,
     },
     /// Renders the circuit at the given viewport, or fitted to its contents
-    /// when any of the five numbers is missing.
+    /// when any of the five numbers is missing. As in Simulate, Trace and
+    /// LogicRead/Compare/Preview, pin_names optionally binds unlabelled
+    /// Wiring pins by component id for this request alone. A LogicPreview
+    /// includes those labels in the patch shown for explicit approval.
     Render {
         id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        pin_names: Option<BTreeMap<String, String>>,
         revision: String,
         circuit: String,
         #[serde(default)]
@@ -328,6 +335,9 @@ pub enum DocumentRequest {
     /// changes what the user sees.
     Simulate {
         id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        pin_names: Option<BTreeMap<String, String>>,
         revision: String,
         circuit: String,
         vectors: Vec<TestVector>,
@@ -343,6 +353,9 @@ pub enum DocumentRequest {
     /// `simulate`.
     Trace {
         id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        pin_names: Option<BTreeMap<String, String>>,
         revision: String,
         circuit: String,
         ticks: u32,
@@ -366,17 +379,26 @@ pub enum DocumentRequest {
     },
     LogicRead {
         id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        pin_names: Option<BTreeMap<String, String>>,
         revision: String,
         circuit: String,
     },
     LogicCompare {
         id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        pin_names: Option<BTreeMap<String, String>>,
         revision: String,
         circuit: String,
         draft: crate::LogicDraft,
     },
     LogicPreview {
         id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        pin_names: Option<BTreeMap<String, String>>,
         revision: String,
         circuit: String,
         draft: crate::LogicDraft,
@@ -1053,7 +1075,7 @@ impl Host {
                 let active = w.active.clone();
                 drop(w);
                 Ok(
-                    json!({"documents":documents,"active":active,"recoveryError":self.recovery_error,"folder":self.folder.lock().await.clone(),"runtime":self.native.lock().await.status()}),
+                    json!({"documents":documents,"autoSaveMode":self.auto_save_mode(),"active":active,"recoveryError":self.recovery_error,"folder":self.folder.lock().await.clone(),"runtime":self.native.lock().await.status()}),
                 )
             }
             DocumentRequest::New { name } => {
@@ -1443,6 +1465,7 @@ impl Host {
             }
             DocumentRequest::Render {
                 id,
+                pin_names,
                 revision,
                 circuit,
                 x,
@@ -1451,7 +1474,12 @@ impl Host {
                 height,
                 scale,
             } => {
-                let revision = self.revision_at(&id, &revision).await?;
+                let revision = if let Some(names) = pin_names {
+                    let doc = self.checked_document(&id, &revision).await?;
+                    pin_names::named(&doc, &circuit, &names)?.snapshot()
+                } else {
+                    self.revision_at(&id, &revision).await?
+                };
                 let mut native = self.native.lock().await;
                 let viewport = match (x, y, width, height, scale) {
                     (Some(x), Some(y), Some(width), Some(height), Some(scale)) => Viewport {
@@ -1478,17 +1506,23 @@ impl Host {
             }
             DocumentRequest::Simulate {
                 id,
+                pin_names,
                 revision,
                 circuit,
                 vectors,
                 engine,
             } => {
                 let doc = self.checked_document(&id, &revision).await?;
-                self.verify_batch(&doc, &circuit, vectors, &[], engine)
-                    .await
+                let named = pin_names::named(&doc, &circuit, &pin_names.unwrap_or_default())?;
+                let mut result = self
+                    .verify_batch(&named, &circuit, vectors, &[], engine)
+                    .await?;
+                result["revision"] = json!(revision);
+                Ok(result)
             }
             DocumentRequest::Trace {
                 id,
+                pin_names,
                 revision,
                 circuit,
                 ticks,
@@ -1501,39 +1535,67 @@ impl Host {
                 engine,
             } => {
                 let doc = self.checked_document(&id, &revision).await?;
-                self.trace_document(
-                    &doc,
-                    &circuit,
-                    TracePlan {
-                        engine,
-                        ticks,
-                        inputs,
-                        watches,
-                        events,
-                        buttons,
-                        reset,
-                        program: program.map(|p| (p.component, p.words)),
-                    },
-                )
-                .await
+                let named = pin_names::named(&doc, &circuit, &pin_names.unwrap_or_default())?;
+                let mut result = self
+                    .trace_document(
+                        &named,
+                        &circuit,
+                        TracePlan {
+                            engine,
+                            ticks,
+                            inputs,
+                            watches,
+                            events,
+                            buttons,
+                            reset,
+                            program: program.map(|p| (p.component, p.words)),
+                        },
+                    )
+                    .await?;
+                result["revision"] = json!(revision);
+                Ok(result)
             }
             DocumentRequest::LogicRead {
                 id,
+                pin_names,
                 revision,
                 circuit,
-            } => value(self.read_logic(&id, &revision, &circuit).await?),
+            } => value(
+                self.read_logic(&id, &revision, &circuit, pin_names.unwrap_or_default())
+                    .await?,
+            ),
             DocumentRequest::LogicCompare {
                 id,
+                pin_names,
                 revision,
                 circuit,
                 draft,
-            } => value(self.compare_logic(&id, &revision, &circuit, draft).await?),
+            } => value(
+                self.compare_logic(
+                    &id,
+                    &revision,
+                    &circuit,
+                    draft,
+                    pin_names.unwrap_or_default(),
+                )
+                .await?,
+            ),
             DocumentRequest::LogicPreview {
                 id,
+                pin_names,
                 revision,
                 circuit,
                 draft,
-            } => value(self.preview_logic(&id, &revision, &circuit, draft).await?),
+            } => value(
+                self.preview_logic(
+                    &id,
+                    &revision,
+                    &circuit,
+                    draft,
+                    pin_names.unwrap_or_default(),
+                )
+                .await?,
+            ),
             DocumentRequest::LogicRender {
                 id,
                 revision,

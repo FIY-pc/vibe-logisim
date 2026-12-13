@@ -346,9 +346,7 @@ impl Host {
                 reachable_rows: reached.len(),
                 unreached,
                 unconstrained: unconstrained(draft),
-                parents: self
-                    .check_parents(original, candidate, circuit, &board.read.parents)
-                    .await?,
+                parents: Vec::new(),
             },
             samples,
         ))

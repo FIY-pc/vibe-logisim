@@ -8,6 +8,7 @@ pub use compare::LogicComparison;
 mod layout;
 mod linked;
 mod parents;
+pub(crate) mod pin_names;
 mod spec;
 mod trial;
 pub(crate) use trial::detailed;
@@ -75,6 +76,7 @@ struct Prepared {
     dependencies: BTreeMap<PathBuf, String>,
     edit: PreparedEdit,
     trial: trial::Trial,
+    pin_names: pin_names::PinNames,
 }
 #[derive(Default)]
 pub(crate) struct Previews(VecDeque<Arc<Prepared>>);
@@ -150,9 +152,11 @@ impl Host {
         id: &str,
         revision: &str,
         circuit: &str,
+        pin_names: pin_names::PinNames,
     ) -> Result<LogicRead> {
         let doc = self.checked_document(id, revision).await?;
-        let board = self.logic_board(&doc, circuit).await?;
+        let named = pin_names::named(&doc, circuit, &pin_names)?;
+        let board = self.logic_board(&named, circuit).await?;
         self.revision_at(id, revision).await?;
         Ok(board.read)
     }
@@ -162,11 +166,13 @@ impl Host {
         revision: &str,
         circuit: &str,
         draft: LogicDraft,
+        pin_names: pin_names::PinNames,
     ) -> Result<LogicPreview> {
         let doc = self.checked_document(id, revision).await?;
         let folder = self.folder.lock().await.as_ref().map(|f| f.id.clone());
         let deps = self.logic_dependencies(&doc).await?;
-        let board = self.logic_board(&doc, circuit).await?;
+        let named = pin_names::named(&doc, circuit, &pin_names)?;
+        let board = self.logic_board(&named, circuit).await?;
         if board.read.feedback {
             return Err(invalid(
                 "本页可能有反馈回路。逐组核对无法保证运行中的行为，请先断开反馈或单独生成组合模块。",
@@ -186,7 +192,9 @@ impl Host {
             revision,
             circuit,
             Edit::Batch {
-                edits: plan.edits.clone(),
+                edits: pin_names::edits(&pin_names)
+                    .chain(plan.edits.iter().cloned())
+                    .collect(),
             },
             "生成组合逻辑",
         )?;
@@ -229,8 +237,20 @@ impl Host {
                 trial::pins(&after, &obs, view, pins)?,
             )
         };
-        let (check, samples) = self
-            .check_logic(&doc, &candidate, circuit, &board, &draft, &built.functions)
+        let (mut check, samples) = self
+            .check_logic(
+                &named,
+                &candidate,
+                circuit,
+                &board,
+                &draft,
+                &built.functions,
+            )
+            .await?;
+        // Labels can affect the appearance of a subcircuit in its callers.
+        // Compare those callers to the *actual* pre-edit document.
+        check.parents = self
+            .check_parents(&doc, &candidate, circuit, &board.read.parents)
             .await?;
         let trial = trial::Trial::new(view, board.read.blank, &check, &samples, &built.functions);
         let (image, previous_image) = {
@@ -241,7 +261,7 @@ impl Host {
             let previous = if board.read.blank {
                 None
             } else {
-                Some(trial.draw(&mut native, &doc, circuit, 0, true).await?)
+                Some(trial.draw(&mut native, &named, circuit, 0, true).await?)
             };
             (image, previous)
         };
@@ -255,6 +275,7 @@ impl Host {
             path: doc.path.clone(),
             dependencies: deps,
             trial,
+            pin_names,
             edit,
         };
         let folder = self.folder.lock().await;
@@ -271,11 +292,14 @@ impl Host {
         previews.0.push_back(Arc::new(prepared));
         Ok(LogicPreview {
             preview_id,
-            auto_save: folder.as_ref().is_some_and(|f| {
-                doc.path
-                    .as_ref()
-                    .is_some_and(|path| path.starts_with(&f.path))
-            }),
+            auto_save: self.auto_save_mode().applies(
+                doc.path.as_deref(),
+                folder.as_ref().is_some_and(|f| {
+                    doc.path
+                        .as_ref()
+                        .is_some_and(|path| path.starts_with(&f.path))
+                }),
+            ),
             functions: built.functions,
             shared_outputs: built.shared.into_iter().collect(),
             check,

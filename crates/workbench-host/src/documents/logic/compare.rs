@@ -114,10 +114,12 @@ impl Host {
         revision: &str,
         circuit: &str,
         draft: LogicDraft,
+        pin_names: super::pin_names::PinNames,
     ) -> Result<LogicComparison> {
         let doc = self.checked_document(id, revision).await?;
         let deps = self.logic_dependencies(&doc).await?;
-        let board = self.logic_board(&doc, circuit).await?;
+        let named = super::pin_names::named(&doc, circuit, &pin_names)?;
+        let board = self.logic_board(&named, circuit).await?;
         if board.read.blank {
             return Err(invalid("空白页没有可核对的输出。"));
         }
@@ -132,7 +134,7 @@ impl Host {
         }
         let result = self
             .verify_with_signals(
-                &doc,
+                &named,
                 circuit,
                 check::vectors(&board.read.inputs),
                 &check::watches(&board, &draft),

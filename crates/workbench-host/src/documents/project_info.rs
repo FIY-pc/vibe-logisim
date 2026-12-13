@@ -623,6 +623,7 @@ mod tests {
         assert!(info["runtimeVersion"].is_string(), "{info}");
         let failed = host
             .dispatch(crate::DocumentRequest::Render {
+                pin_names: None,
                 id: id.into(),
                 revision: revision.into(),
                 circuit: "missing-circuit".into(),

@@ -142,3 +142,7 @@
 .trace-output .waveform-scroll {
   max-height: min(48vh, 450px);
 }
+
+.vector-pin-map .logic-picture-frame {
+  height: min(42vh, 350px);
+}

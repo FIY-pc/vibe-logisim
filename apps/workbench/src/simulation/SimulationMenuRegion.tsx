@@ -1,9 +1,11 @@
 import { useState, useEffect } from "react";
+import { quickParts } from "../editor/palette";
 import { VectorCheck } from "./VectorCheck";
 import { SimulationMenu } from "./SimulationControls";
 import { simulationStatus } from "./store";
 import {
   useDocuments,
+  useEditor,
   useNotices,
   useSettings,
   useShell,
@@ -19,6 +21,7 @@ export function SimulationMenuRegion() {
   const view = useView();
   const { doc, circuit, scope } = view;
   const docs = useDocuments((state) => state.docs);
+  const catalog = useEditor((state) => state.catalog);
   const state = useSimulationState();
   const frequency = useSimulation((simulation) => simulation.frequency);
   const pending = useShell((shell) => shell.pending);
@@ -30,6 +33,15 @@ export function SimulationMenuRegion() {
   const status = simulationStatus(state, view);
   const { run } = state;
   const { simulation, navigation } = actions;
+  const parts = check === scope && !pending ? quickParts(doc, catalog) : [];
+  function placement(role: "input" | "output") {
+    const pin = parts.find((part) => part.pinRole === role && !part.disabled);
+    if (pin)
+      return () => {
+        setCheck(undefined);
+        actions.editor.startPlacing(view, { ...pin, quick: true });
+      };
+  }
   return (
     <>
       <SimulationMenu
@@ -67,6 +79,8 @@ export function SimulationMenuRegion() {
           key={scope}
           doc={doc}
           circuit={circuit}
+          onPlaceInput={placement("input")}
+          onPlaceOutput={placement("output")}
           onClose={() => setCheck(undefined)}
         />
       )}
