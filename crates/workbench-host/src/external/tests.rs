@@ -228,6 +228,9 @@ fn transport_does_not_accept_host_commands_or_paths() {
         json!({"tool":"Inspect","args":{"path":"other"}}),
         json!({"tool":"Inspect","args":{},"op":"save"}),
         json!({"tool":"Signals","args":{"snapshot":"x","navigate":[]}}),
+        json!({"tool":"Connections","args":{"snapshot":"x","documentId":"other"}}),
+        json!({"tool":"Vectors","args":{"snapshot":"x","vectors":[{"inputs":{},"path":"other"}]}}),
+        json!({"tool":"Vectors","args":{"snapshot":"x","vectors":[],"program":[]}}),
     ] {
         assert!(serde_json::from_value::<Call>(bad).is_err());
     }
@@ -293,4 +296,72 @@ async fn page_and_instance_identity_scope_ids_even_after_returning() {
             Err(STALE)
         );
     }
+}
+
+const PAIR: &str = r##"<project source="2.16.1.4" version="1.0">
+<lib desc="#Wiring" name="0"/><lib desc="#Gates" name="1"/>
+<main name="main"/><circuit name="main">
+<comp lib="0" name="Pin" loc="(100,100)"><a name="label" val="A"/></comp>
+<comp lib="0" name="Pin" loc="(200,100)"><a name="output" val="true"/>
+<a name="facing" val="west"/><a name="label" val="Y"/></comp>
+<wire from="(100,100)" to="(200,100)"/></circuit></project>"##;
+
+fn desktop(root: &std::path::Path) -> Host {
+    let resources = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    Host::new(resources, root.join("state"), None).unwrap()
+}
+
+#[tokio::test]
+#[ignore = "starts JVMs"]
+async fn port_contacts_and_isolated_checks_are_scoped_to_the_selection() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("sample.circ");
+    fs::write(&path, PAIR).unwrap();
+    let host = desktop(root.path());
+    open(&host, &path).await;
+    let ticket = connect(&host).await;
+    let mut selected = view(&host, 2).await;
+    selected.selection.push("w0".into());
+    host.external_view(ticket.id, selected).unwrap();
+    let snapshot = host.external_call(ticket.id, inspect()).await.unwrap()["snapshot"].clone();
+    let run = |request| host.external_call(ticket.id, serde_json::from_value(request).unwrap());
+    let value = run(json!({"tool":"Connections","args":{"snapshot":snapshot}}))
+        .await
+        .unwrap();
+    assert_eq!(value["ids"], json!(["w0"]));
+    let items = value["items"].as_array().unwrap();
+    let contacts: Vec<_> = items
+        .iter()
+        .filter(|item| item["kind"] == "contact")
+        .collect();
+    assert_eq!(contacts.len(), 2);
+    assert_eq!(contacts[0]["net"], contacts[1]["net"]);
+    assert_eq!(value["pageWidthConflictCount"], 0);
+    assert!(!value.to_string().contains("runtimeTooltip"));
+    let report = run(
+        json!({"tool":"Vectors","args":{"snapshot":snapshot,"vectors":[
+            {"inputs":{"A":1},"expected":{"Y":1}},
+            {"inputs":{"A":0}},
+            {"inputs":{"A":0},"expected":{"Y":1}}
+        ]}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (
+            report["passed"].as_u64(),
+            report["failed"].as_u64(),
+            report["unchecked"].as_u64()
+        ),
+        (Some(1), Some(1), Some(1))
+    );
+    assert_eq!(report["rows"][0]["index"], 2);
+    assert_eq!(report["rows"][0]["outputs"]["Y"]["value"], 0);
+    assert!(report.get("runtime").is_none() && report.get("documentId").is_none());
+    assert!(host.simulation.run().is_none());
+    assert_eq!(fs::read_to_string(path).unwrap(), PAIR);
+    host.shutdown().await;
 }

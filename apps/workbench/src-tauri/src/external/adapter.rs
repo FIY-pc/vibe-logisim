@@ -15,7 +15,7 @@ use tokio::{
     time::timeout,
 };
 use uuid::Uuid;
-use vibe_workbench_host::external::{Call, Inspect, Signals};
+use vibe_workbench_host::external::{Call, Connections, Inspect, Signals, Vectors};
 
 struct Adapter {
     invitation: Uuid,
@@ -72,6 +72,30 @@ impl Adapter {
         context: RequestContext<RoleServer>,
     ) -> CallToolResult {
         self.request(context, Call::Inspect(query)).await
+    }
+
+    /// Trace electrical nets in Logisim from component/wire IDs or the current selection.
+    /// Contacts sharing a net are joined at that bit. Match wireBit to wire via bundle.
+    /// Partial peers only list connected ports. Width conflicts cover the whole page.
+    #[tool(annotations(read_only_hint = true, open_world_hint = false))]
+    async fn trace_connections(
+        &self,
+        Parameters(query): Parameters<Connections>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        self.request(context, Call::Connections(query)).await
+    }
+
+    /// Check combinations of named input pins and optional expected outputs in isolated fresh
+    /// states without changing live simulation. Provide every input each row. Failed rows come
+    /// first. Rows without expectations are unchecked. Unknowns have null numeric values.
+    #[tool(annotations(read_only_hint = true, open_world_hint = false))]
+    async fn check_vectors(
+        &self,
+        Parameters(query): Parameters<Vectors>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        self.request(context, Call::Vectors(query)).await
     }
 
     /// Read one frame of port signals from the visible simulation instance without changing inputs, advancing time or starting a run. x is unknown, E is error, - is no width.

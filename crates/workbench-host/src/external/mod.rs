@@ -1,8 +1,11 @@
 //! A desktop-only capability for one open circuit file. This is deliberately
 //! outside Request: neither the development server nor the built-in assistant
 //! can grant access, and a peer cannot issue arbitrary host operations.
+mod connections;
 mod read;
+mod vectors;
 use crate::{Host, documents::interfaces::source_ready};
+pub use connections::Connections;
 pub use read::{Inspect, Signals};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -13,6 +16,7 @@ use std::{
 };
 use tokio::sync::watch;
 use uuid::Uuid;
+pub use vectors::{Vector, Vectors};
 use vibe_circuit_document::{Document, RevisionIdentity, Workspace};
 use vibe_logisim_runtime::revision_dependencies;
 
@@ -29,6 +33,8 @@ const PENDING: &str = "请先在工作台的外部连接中确认本次请求。
 pub enum Call {
     Inspect(Inspect),
     Signals(Signals),
+    Connections(Connections),
+    Vectors(Vectors),
 }
 
 /// Supplied by the window only. Never serialized to a peer.
@@ -144,6 +150,23 @@ struct Context {
 }
 
 impl Context {
+    fn definition<'a>(
+        &'a self,
+        circuit: Option<&'a str>,
+        snapshot: &str,
+    ) -> Result<(&'a str, vibe_circuit_document::Circuit)> {
+        let name = circuit.unwrap_or(&self.view.circuit);
+        if snapshot != self.token(name) {
+            return Err(STALE);
+        }
+        let page = self
+            .doc
+            .circuit_view(name)
+            .map_err(|_| STALE)?
+            .ok_or(STALE)?;
+        Ok((name, page))
+    }
+
     /// Object IDs are local to one definition. The same w0 can exist on
     /// every page. Even reads of a non-visible page need their own scope.
     fn token(&self, circuit: &str) -> String {
@@ -311,10 +334,19 @@ impl Host {
 
     pub async fn external_call(&self, id: Uuid, call: Call) -> Result<Value> {
         let context = self.external_context(id, true).await?;
+        if matches!(&call, Call::Connections(_) | Call::Vectors(_)) {
+            self.external_validate(id, &context).await?;
+        }
         let result = match call {
             Call::Inspect(query) => context.inspect(query),
             Call::Signals(query) => context.signals(&self.simulation, query),
+            Call::Connections(query) => context.connections(self, query).await,
+            Call::Vectors(query) => context.vectors(self, query).await,
         };
+        if matches!(&result, Err(reason) if *reason == CHANGED) {
+            self.external_disconnect(id, CHANGED);
+            return Err(CHANGED);
+        }
         // Nothing may escape after the grant was revoked, even when the
         // document bytes happen to be identical again.
         self.external_validate(id, &context).await?;

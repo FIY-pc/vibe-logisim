@@ -1,0 +1,170 @@
+//! Bounded pin checks. Every input combination starts with a fresh state
+//! in the verification process. Do not expose the trace/program API here.
+use super::{Context, Result};
+use crate::{Host, TestVector};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use vibe_circuit_document::Circuit;
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Vectors {
+    /// Snapshot for this circuit from inspect_circuit.
+    pub snapshot: String,
+    /// Defaults to the page visible in the desktop.
+    pub circuit: Option<String>,
+    /// 1–64 independent pin assignments. No clock steps or retained state.
+    pub vectors: Vec<Vector>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Vector {
+    /// All input pin labels mapped to unsigned values fitting their widths.
+    pub inputs: BTreeMap<String, u32>,
+    /// Output pin labels to check. Omit to sample outputs without asserting correctness.
+    #[serde(default)]
+    pub expected: BTreeMap<String, u32>,
+}
+
+const RANGE: &str = "每次请提供 1–64 行，每页最多 128 个引脚，每批最多 2048 个引脚值。";
+const LABEL: &str = "校验需要每个引脚都有唯一的非空标签，标签最多 128 字节。";
+const VALUE: &str = "请逐行提供全部输入引脚，预期只写输出引脚，数值须在引脚位宽内。";
+const FAILED: &str = "原生校验未完成，请在工作台检查引脚、电路和运行环境。";
+
+fn validate(circuit: &Circuit, rows: &[Vector]) -> Result<()> {
+    if !(1..=64).contains(&rows.len()) {
+        return Err(RANGE);
+    }
+    let mut pins = BTreeMap::new();
+    let mut inputs = 0;
+    for c in circuit
+        .components
+        .iter()
+        .filter(|c| c.name == "Pin" && c.library.is_some())
+    {
+        let label = c.attributes.get("label").ok_or(LABEL)?;
+        let output = c.attributes.get("output").is_some_and(|s| s == "true");
+        let width = c
+            .attributes
+            .get("width")
+            .map_or(Ok(1), |v| v.parse::<u32>())
+            .map_err(|_| VALUE)?;
+        if !(1..=32).contains(&width) {
+            return Err(VALUE);
+        }
+        if label.trim().is_empty()
+            || label.len() > 128
+            || pins.insert(label, (output, width)).is_some()
+        {
+            return Err(LABEL);
+        }
+        inputs += usize::from(!output);
+    }
+    if pins.len() > 128 || pins.len() * rows.len() > 2048 {
+        return Err(RANGE);
+    }
+    if inputs == pins.len() {
+        return Err("请先为电路添加输出引脚。");
+    }
+    for row in rows {
+        if row.inputs.len() != inputs {
+            return Err(VALUE);
+        }
+        for (values, expected) in [(&row.inputs, false), (&row.expected, true)] {
+            for (label, value) in values {
+                let &(output, width) = pins.get(label).ok_or(VALUE)?;
+                if output != expected || u64::from(*value) >= (1u64 << width) {
+                    return Err(VALUE);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+impl Context {
+    pub(super) async fn vectors(&self, host: &Host, query: Vectors) -> Result<Value> {
+        let (name, circuit) = self.definition(query.circuit.as_deref(), &query.snapshot)?;
+        validate(&circuit, &query.vectors)?;
+        let vectors = query
+            .vectors
+            .into_iter()
+            .map(|row| TestVector {
+                inputs: row.inputs,
+                expected: row.expected,
+            })
+            .collect();
+        let mut report = host
+            .verify_vectors_document(&self.doc, name, vectors)
+            .await
+            .map_err(|_| FAILED)?;
+        // Never forward the host document ID, native runtime metadata or
+        // native error strings. Include counterexamples before passing rows.
+        let rows = report["rows"].as_array_mut().ok_or(FAILED)?;
+        let count = rows.len();
+        rows.sort_by_key(|row| row["status"] != "failed");
+        let mut budget = 48 * 1024usize;
+        let mut samples = Vec::new();
+        for row in rows {
+            let Some(left) = budget.checked_sub(row.to_string().len()) else {
+                break;
+            };
+            budget = left;
+            samples.push(row.take());
+        }
+        Ok(json!({
+            "snapshot":query.snapshot,"circuit":name,"isolated":true,
+            "passed":report["passed"],"failed":report["failed"],"unchecked":report["unchecked"],
+            "omitted":count-samples.len(),"rows":samples
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vibe_circuit_document::{Component, Point};
+
+    fn pin(label: &str, output: bool, width: usize) -> Component {
+        Component {
+            name: "Pin".into(),
+            id: label.into(),
+            library: Some("0".into()),
+            location: Point { x: 0, y: 0 },
+            attributes: BTreeMap::from([
+                ("label".into(), label.into()),
+                ("output".into(), output.to_string()),
+                ("width".into(), width.to_string()),
+            ]),
+        }
+    }
+
+    #[test]
+    fn direction_width_and_work_are_checked_before_starting_a_process() {
+        let mut circuit = Circuit {
+            name: "main".into(),
+            components: vec![pin("x", false, 32), pin("y", true, 2)],
+            wires: vec![],
+        };
+        let row = |a: &str, b: &str, y| Vector {
+            inputs: BTreeMap::from([(a.into(), u32::MAX)]),
+            expected: BTreeMap::from([(b.into(), y)]),
+        };
+        assert!(validate(&circuit, &[row("x", "y", 3)]).is_ok());
+        assert_eq!(validate(&circuit, &[row("x", "y", 4)]), Err(VALUE));
+        assert_eq!(validate(&circuit, &[row("x", "x", 0)]), Err(VALUE));
+        assert_eq!(validate(&circuit, &[row("z", "y", 0)]), Err(VALUE));
+        let rows: Vec<_> = (0..65).map(|_| row("x", "y", 0)).collect();
+        assert_eq!(validate(&circuit, &rows), Err(RANGE));
+        circuit.components.push(pin("y", true, 1));
+        assert_eq!(validate(&circuit, &rows[..1]), Err(LABEL));
+        circuit.components.pop();
+        circuit
+            .components
+            .extend((0..32).map(|n| pin(&n.to_string(), true, 1)));
+        assert_eq!(validate(&circuit, &rows[..64]), Err(RANGE));
+    }
+}

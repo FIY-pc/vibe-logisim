@@ -40,3 +40,37 @@ Object IDs are local to one definition and snapshot. Read again after an
 edit, undo, change of page or change of instance, even if the revision digest
 matches an earlier result. The client cannot select a host document by path,
 invoke host commands or read raw source, RAM pages or waveform history.
+
+## Read-only diagnostics
+
+`trace_connections` takes a snapshot and 1–16 `ids`. Omit the IDs to start
+from the visible selection. Pass the returned list unchanged when following
+`next` as the next `offset`. A page contains records of four kinds.
+
+| Kind | Reading the record |
+| --- | --- |
+| `port` | The component's actual port index, native location, width and direction. Partial peers only include ports on the requested nets. |
+| `contact` | One component port bit on an electrical net. Equal net IDs within the same circuit snapshot indicate connectivity. A net can have just one contact. |
+| `wire` | A document wire segment, its bundle, width and validity. |
+| `wireBit` | One bundle bit and its electrical net when known. |
+
+Check `pageWidthConflictCount` for the entire circuit. The response includes
+the first 40 conflict locations. Unknown width or a missing net alone cannot
+establish an open circuit.
+
+`check_vectors` takes a snapshot and 1–64 independent `vectors`. Each row
+provides `inputs` mapping every input label to an unsigned value, with an
+optional `expected` map of output assertions. Pins require unique labels
+and 1–32 bit values. Up to 128 pins and 2048 pin samples per call are allowed.
+The supplied circuit name, when present, must match the snapshot. Each row
+settles from a fresh state without clock steps. The user's simulation,
+selection and file stay as they were.
+
+```json
+{"snapshot":"<from inspect_circuit>","vectors":[{"inputs":{"A":1,"B":0},"expected":{"Y":1}}]}
+```
+
+The counts cover the batch. Row indices start at zero. Failures are listed
+first, then the other samples in input order. `omitted` counts results beyond
+the reply budget. Unchecked rows have no expectations. Oscillation counts as
+failure. Undefined outputs have a null numeric value and retain their bit text.

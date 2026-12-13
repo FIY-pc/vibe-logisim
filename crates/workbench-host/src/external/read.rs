@@ -34,7 +34,7 @@ pub struct Signals {
 const INVALID: &str = "请指定有效的电路、对象或分页范围。";
 const LIMIT: usize = 100;
 
-fn page(
+pub(super) fn page(
     offset: Option<usize>,
     limit: Option<usize>,
     ids: &Option<Vec<String>>,

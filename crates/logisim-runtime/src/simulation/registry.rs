@@ -47,6 +47,8 @@ struct Check {
     input: ChildStdin,
     lines: Lines<BufReader<ChildStdout>>,
     runtime: PathBuf,
+    runtime_hash: String,
+    dependencies: Option<Dependencies>,
     /// Held so the pipe keeps draining; the tail goes to diagnostics.
     _stderr: StderrCapture,
 }
@@ -61,6 +63,13 @@ enum Spawner {
 type Dependencies = BTreeMap<PathBuf, String>;
 
 async fn fingerprint(revision: &Revision) -> Option<Dependencies> {
+    if revision
+        .libraries()
+        .iter()
+        .all(|(_, desc)| desc.starts_with('#'))
+    {
+        return Some(BTreeMap::new());
+    }
     let revision = revision.clone();
     tokio::task::spawn_blocking(move || crate::revision_dependencies(&revision))
         .await
@@ -562,16 +571,24 @@ impl SimulationRegistry {
         line.push('\n');
 
         let mut checks = self.0.checks.lock().await;
-        let stale = checks.as_mut().is_some_and(|check| {
-            check.runtime != runtime || check.child.try_wait().ok().flatten().is_some()
+        let dependencies = fingerprint(revision).await;
+        // Own the process until a whole reply has been consumed. Cancellation
+        // while writing or reading drops it, so the next caller cannot
+        // accidentally receive a result belonging to another document.
+        // Logisim also caches external libraries across loads in one JVM.
+        let reusable = checks.as_mut().is_some_and(|cached| {
+            cached.runtime == runtime
+                && cached.runtime_hash == runtime_hash
+                && dependencies.is_some()
+                && cached.dependencies == dependencies
+                && matches!(cached.child.try_wait(), Ok(None))
         });
-        if stale {
+        let mut check = if reusable {
+            checks.take().unwrap()
+        } else {
             *checks = None;
-        }
-        if checks.is_none() {
-            *checks = Some(self.start_check(&runtime, &runtime_hash).await?);
-        }
-        let check = checks.as_mut().expect("the check process was just started");
+            self.start_check(&runtime, &runtime_hash).await?
+        };
         let reply = async {
             check
                 .input
@@ -601,10 +618,9 @@ impl SimulationRegistry {
             Element::parse(payload.as_slice()).map_err(|error| failed(error.to_string()))
         }
         .await;
-        if reply.is_err() {
-            // A rejected circuit leaves the process in an uncertain state; the
-            // next check starts a new one.
-            *checks = None;
+        if reply.is_ok() && dependencies.is_some() && fingerprint(revision).await == dependencies {
+            check.dependencies = dependencies;
+            *checks = Some(check);
         }
         reply
     }
@@ -634,6 +650,8 @@ impl SimulationRegistry {
             input: stdin,
             lines: BufReader::new(stdout).lines(),
             runtime: runtime.to_owned(),
+            runtime_hash: runtime_hash.to_owned(),
+            dependencies: None,
             _stderr: StderrCapture::start(stderr),
         })
     }
@@ -1088,6 +1106,74 @@ mod tests {
         })
         .await
         .unwrap()
+    }
+
+    #[tokio::test]
+    #[ignore = "starts JVMs"]
+    async fn cancelled_verification_cannot_answer_for_another_document() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let registry = SimulationRegistry::new(Launcher::new(
+            RuntimeFacts::new(root, None),
+            state.path().into(),
+        ));
+        let source = r##"<project source="2.16.1.4" version="1.0">
+            <lib desc="#Wiring" name="0"/><main name="main"/><circuit name="main">
+            <comp lib="0" loc="(100,100)" name="Pin"><a name="label" val="in"/></comp>
+            <comp lib="0" loc="(200,100)" name="Pin"><a name="facing" val="west"/>
+            <a name="output" val="true"/><a name="label" val="OUT_LABEL"/></comp>
+            <wire from="(100,100)" to="(200,100)"/></circuit></project>"##;
+        let revision = |label: &str| {
+            Document::from_bytes(
+                "check.circ".into(),
+                None,
+                source.replace("OUT_LABEL", label).into(),
+                false,
+            )
+            .unwrap()
+            .snapshot()
+        };
+        let check = |v: &str| {
+            xml(
+                "simulate",
+                &[("circuit", "main".into())],
+                vec![xml(
+                    "vector",
+                    &[],
+                    vec![xml(
+                        "input",
+                        &[("name", "in".into()), ("value", v.into())],
+                        vec![],
+                    )],
+                )],
+            )
+        };
+        let first = revision("left");
+        registry.verify(&first, check("0")).await.unwrap();
+        assert!(registry.0.checks.lock().await.is_some());
+        // The warm process accepts the first write synchronously. Cancel
+        // exactly when the request yields control waiting for its reply.
+        tokio::select! {
+            biased;
+            _ = registry.verify(&first, check("1")) => panic!("expected a pending read"),
+            _ = std::future::ready(()) => {}
+        }
+        assert!(registry.0.checks.lock().await.is_none());
+        let next = registry
+            .verify(&revision("right"), check("0"))
+            .await
+            .unwrap();
+        let out = next
+            .get_child("vector")
+            .unwrap()
+            .get_child("output")
+            .unwrap();
+        assert_eq!(out.attributes["name"], "right");
+        assert_eq!(out.attributes["value"], "0");
+        registry.shutdown().await;
     }
 
     /// Runs the real runtimes: a run starts at 4 Hz, an input drives the
