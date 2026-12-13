@@ -1,0 +1,82 @@
+use super::*;
+
+fn sample() -> (tempfile::TempDir, Folder) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("sample");
+    fs::create_dir(&path).unwrap();
+    (temp, Folder::open(&path).unwrap())
+}
+
+#[test]
+fn a_move_records_only_its_own_tree_and_leaves_concurrent_edits_separate() {
+    let (temp, folder) = sample();
+    fs::create_dir(folder.path.join("a")).unwrap();
+    fs::write(folder.path.join("a/one"), b"1").unwrap();
+    fs::write(folder.path.join("aa"), b"original").unwrap();
+    let mut history = History::open(temp.path(), &folder).unwrap();
+    folder.rename("a", "b").unwrap();
+    fs::write(folder.path.join("aa"), b"updated").unwrap();
+    fs::write(folder.path.join("bb"), b"new").unwrap();
+    let movement = history
+        .checkpoint(&folder, "Move", Some(("a".into(), "b".into())))
+        .unwrap()
+        .unwrap();
+    assert_eq!(History::paths(&movement), ["a", "a/one", "b", "b/one"]);
+    let unrelated = &history.index.entries[1];
+    assert!(unrelated.movement.is_none());
+    assert_eq!(History::paths(unrelated), ["aa", "bb"]);
+    fs::write(folder.path.join("aa"), b"further edit").unwrap();
+    history.validate_undo(&folder, &movement).unwrap();
+    folder.rename("b", "a").unwrap();
+    history.finish_undo(&folder, &movement).unwrap();
+    assert_eq!(fs::read(folder.path.join("aa")).unwrap(), b"further edit");
+    assert_eq!(fs::read(folder.path.join("bb")).unwrap(), b"new");
+    assert!(history.change(&movement.id).unwrap().undone);
+}
+
+#[test]
+fn replacement_with_identical_bytes_is_not_the_recorded_addition() {
+    let (temp, folder) = sample();
+    let mut history = History::open(temp.path(), &folder).unwrap();
+    let file = folder.path.join("example");
+    fs::write(&file, b"same").unwrap();
+    let added = history.checkpoint(&folder, "Add", None).unwrap().unwrap();
+    fs::rename(&file, temp.path().join("outside")).unwrap();
+    fs::write(&file, b"same").unwrap();
+    let error = history.restore(&folder, &added).unwrap_err();
+    assert!(error.to_string().contains("同名文件"));
+    assert_eq!(fs::read(&file).unwrap(), b"same");
+}
+
+#[test]
+fn write_conflict_after_preflight_rolls_back_earlier_steps_and_retains_the_later_edit() {
+    let (temp, folder) = sample();
+    for path in ["a", "b"] {
+        fs::write(folder.path.join(path), b"original").unwrap();
+    }
+    let mut history = History::open(temp.path(), &folder).unwrap();
+    for path in ["a", "b", "c"] {
+        fs::write(folder.path.join(path), b"modified").unwrap();
+    }
+    let group = history.checkpoint(&folder, "Edit", None).unwrap().unwrap();
+    history.validate_undo(&folder, &group).unwrap();
+    let steps = ["a", "c", "b"]
+        .into_iter()
+        .map(|path| RestoreStep {
+            relative: path.into(),
+            expected: group.after.get(path).cloned(),
+            target: group.before.get(path).cloned(),
+            permissions: None,
+        })
+        .collect();
+    fs::write(folder.path.join("b"), b"concurrent write").unwrap();
+    let error = history.apply_steps(&folder, steps).unwrap_err();
+    assert!(error.to_string().contains("已退回"));
+    assert_eq!(fs::read(folder.path.join("a")).unwrap(), b"modified");
+    assert_eq!(
+        fs::read(folder.path.join("b")).unwrap(),
+        b"concurrent write"
+    );
+    assert_eq!(fs::read(folder.path.join("c")).unwrap(), b"modified");
+    assert_eq!(fs::read_dir(&folder.path).unwrap().count(), 3);
+}

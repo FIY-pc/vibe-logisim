@@ -8,6 +8,8 @@ import {
   access,
   chmod,
   stat,
+  rename,
+  truncate,
 } from "node:fs/promises";
 import path from "node:path";
 import { documentViews } from "./document-views.mts";
@@ -56,7 +58,10 @@ export async function verifyFileHistory(
   const probe = path.join(directory, "plain-file");
   await writeFile(probe, "");
   if (unix)
-    assert.equal(await mode(path.join(project, "bundle/note.txt")), await mode(probe));
+    assert.equal(
+      await mode(path.join(project, "bundle/note.txt")),
+      await mode(probe),
+    );
   const imported = await latest();
   assert.equal(imported.title, "导入文件");
   assert(imported.files.some((f: any) => f.path === "bundle/empty"));
@@ -174,6 +179,10 @@ export async function verifyFileHistory(
     to: "moved-history.circ",
   });
   const movement = await latest();
+  assert.deepEqual(movement.movement, {
+    from: "history.circ",
+    to: "moved-history.circ",
+  });
   await call({ op: "folderHistoryUndo", id: movement.id });
   const movedBack = await call({ op: "open", path: circuitPath });
   assert.equal(movedBack.id, id);
@@ -229,11 +238,99 @@ export async function verifyFileHistory(
     ),
     "History survives reopening from its persisted index",
   );
+  // Viewing stored entries while another operation is writing must not
+  // split its checkpoint or make the second half look like the full change.
+  const recorded = () => call({ op: "folderHistory", recorded_only: true });
+  const checkpoint = async () =>
+    (await call({ op: "folderCheckpoint", title: "File edits" })).change;
+  const previousHead = (await recorded())[0].id;
+  const a = path.join(project, "part-a.txt"),
+    b = path.join(project, "part-b.txt");
+  await writeFile(a, "one");
+  assert.equal((await recorded())[0].id, previousHead);
+  await writeFile(b, "two");
+  const group = await checkpoint();
+  assert.deepEqual(
+    group.files.map((file: any) => file.path),
+    ["part-a.txt", "part-b.txt"],
+  );
+  await call({ op: "folderHistoryUndo", id: group.id });
+  await writeFile(a, "one");
+  await writeFile(b, "two");
+  await checkpoint();
+  await call({ op: "folderOpen", path: project });
+  const applied = (await recorded()).find((c: any) => c.id === group.id);
+  assert.equal(applied.undone, true);
+  assert.equal(applied.undoable, false);
+  await assert.rejects(
+    call({ op: "folderHistoryUndo", id: group.id }),
+    /已撤销/,
+  );
+  assert.equal(await readFile(a, "utf8"), "one");
+  assert.equal(await readFile(b, "utf8"), "two");
+
+  const subdir = path.join(project, "previous");
+  await mkdir(subdir);
+  await writeFile(path.join(subdir, "A"), "unique");
+  await checkpoint();
+  const moved = path.join(project, "B");
+  await rename(path.join(subdir, "A"), moved);
+  const reorganized = await checkpoint();
+  await rm(subdir, { recursive: true });
+  await assert.rejects(
+    call({ op: "folderHistoryUndo", id: reorganized.id }),
+    /上级文件夹/,
+  );
+  assert.equal(await readFile(moved, "utf8"), "unique");
+  await mkdir(subdir);
+  await call({ op: "folderHistoryUndo", id: reorganized.id });
+  assert.equal(await readFile(path.join(subdir, "A"), "utf8"), "unique");
+  await assert.rejects(access(moved));
+
+  // A second, unrelated write may fail after another file was
+  // restored. Roll back that change and leave the group retryable.
+  if (unix) {
+    const locked = path.join(project, "z-locked");
+    const lockedFile = path.join(locked, "b");
+    await mkdir(locked);
+    await writeFile(lockedFile, "first");
+    await checkpoint();
+    await writeFile(a, "edited a");
+    await writeFile(lockedFile, "edited b");
+    const changed = await checkpoint();
+    await chmod(locked, 0o555);
+    try {
+      await assert.rejects(
+        call({ op: "folderHistoryUndo", id: changed.id }),
+        /已退回/,
+      );
+      assert.equal(await readFile(a, "utf8"), "edited a");
+      assert.equal(await readFile(lockedFile, "utf8"), "edited b");
+    } finally {
+      await chmod(locked, 0o755);
+    }
+    await call({ op: "folderHistoryUndo", id: changed.id });
+    assert.equal(await readFile(a, "utf8"), "one");
+    assert.equal(await readFile(lockedFile, "utf8"), "first");
+  }
+
+  // Moving bytes back needs no stored copy of a large file.
+  const large = path.join(project, "slides.bin");
+  await writeFile(large, "material");
+  await truncate(large, 34 * 1024 * 1024);
+  await call({ op: "folderRename", from: "slides.bin", to: "slides-new.bin" });
+  const renamed = await latest();
+  assert(renamed.undoable);
+  await call({ op: "folderHistoryUndo", id: renamed.id });
+  assert.equal((await stat(large)).size, 34 * 1024 * 1024);
+  await rm(large);
+  await checkpoint();
+
   const read = await call({ op: "folderRead", path: "existing.txt" });
   assert.equal(read.relativePath, "existing.txt");
   assert.equal(read.folderId, folderId);
   assert.match(read.revision, /^[a-f0-9]{64}$/);
   console.log(
-    "Verified recursive external import, explicit keep-both/skip/replace, frozen source and stale-target protection, symlink/self/escape rejection, persistent before/after history, later-edit and dirty-draft guards, identity-preserving move undo, clean document reload, and trash restoration.",
+    "Verified recursive external import, explicit keep-both/skip/replace, frozen source and stale-target protection, symlink/self/escape rejection, persistent before/after history, later-edit and dirty-draft guards, identity-preserving move undo, clean document reload, trash restoration, non-mutating review, consumed actions, missing-parent preflight, failed-write rollback, retry and large-file moves.",
   );
 }

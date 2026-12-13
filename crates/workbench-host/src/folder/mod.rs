@@ -545,14 +545,16 @@ impl Host {
             Err(error) => Ok(json!({"change":null,"historyWarning":error.to_string()})),
         }
     }
-    pub(crate) async fn file_history(&self, folder_id: &str) -> Result<Value> {
+    pub(crate) async fn file_history(&self, folder_id: &str, recorded_only: bool) -> Result<Value> {
         let guard = self.folder.lock().await;
         let folder = guard
             .as_ref()
             .filter(|f| f.id == folder_id)
             .ok_or("工程文件夹已改变，请重新操作")?;
         let mut history = History::open(&self.state, folder)?;
-        history.checkpoint(folder, "文件改动", None)?;
+        if !recorded_only {
+            history.checkpoint(folder, "文件改动", None)?;
+        }
         Ok(history.list())
     }
     pub(crate) async fn file_history_detail(
@@ -584,6 +586,7 @@ impl Host {
             .collect::<Vec<_>>();
         let mut workspace = self.workspace.lock().await;
         let mut references = References::open(&self.state, folder)?;
+        let mut warnings = Vec::new();
         // Moving preserves drafts and document identity. Content restoration must not.
         if let Some((from, to)) = &change.movement {
             let target = folder.resolve(from, false).map_err(|e| e.to_string())?;
@@ -592,12 +595,9 @@ impl Host {
             }
             let (source, target) = folder.rename(to, from).map_err(|e| e.to_string())?;
             workspace.relocate(&source, &target);
-            references.changed(to, Some(from))?;
-            history.checkpoint(
-                folder,
-                &format!("撤销：{}", change.title),
-                Some((to.clone(), from.clone())),
-            )?;
+            if let Err(error) = references.changed(to, Some(from)) {
+                warnings.push(error.to_string());
+            }
         } else {
             ensure_clean(&workspace, &paths)?;
             let mut removed = Vec::new();
@@ -621,27 +621,40 @@ impl Host {
                     }
                 }
             }
-            let result = history.restore(folder, &change);
-            if result.is_ok() {
-                // This change explicitly removed these files. Unrelated
-                // missing documents must stay open, including on failure.
-                for id in &removed {
-                    workspace.close(id, true)?;
+            if let Err(error) = history.restore(folder, &change) {
+                // A failed write may have encountered a concurrent edit.
+                // Keep the original action available for a guarded retry.
+                let _ = history.checkpoint(folder, "文件改动", None);
+                return Err(error);
+            }
+            // Only these files were explicitly removed by this action.
+            for id in &removed {
+                workspace.close(id, true)?;
+            }
+            if !removed.is_empty() {
+                self.emit_workspace(&workspace);
+            }
+            for path in History::paths(&change) {
+                let before = change.before.get(&path);
+                if before.is_some_and(|v| v.directory) {
+                    continue;
                 }
-                if !removed.is_empty() {
-                    self.emit_workspace(&workspace);
-                }
-                for path in History::paths(&change) {
-                    let before = change.before.get(&path);
-                    if before.is_some_and(|v| v.directory) {
-                        continue;
-                    }
-                    references.restore(folder, &path, before.and_then(|v| v.binding.as_deref()))?;
+                if let Err(error) =
+                    references.restore(folder, &path, before.and_then(|v| v.binding.as_deref()))
+                {
+                    warnings.push(error.to_string());
+                    break;
                 }
             }
-            history.checkpoint(folder, &format!("撤销：{}", change.title), None)?;
-            self.persist(&mut workspace).await;
-            result.map_err(|e| format!("撤销未能全部完成，请刷新文件改动：{e}"))?;
+        }
+        // Once the disk change succeeded, a bookkeeping error must not
+        // invite a second application of that change.
+        if let Err(error) = history.finish_undo(folder, &change) {
+            warnings.push(error.to_string());
+        }
+        self.persist(&mut workspace).await;
+        if !warnings.is_empty() {
+            return Ok(json!({"restored":true,"historyWarning":warnings.join("，")}));
         }
         Ok(json!({"restored":true}))
     }

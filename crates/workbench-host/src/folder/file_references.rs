@@ -38,7 +38,7 @@ pub(crate) struct References {
     journal: Journal,
 }
 #[cfg(unix)]
-fn file_key(file: &fs::File) -> Result<String> {
+pub(super) fn file_key(file: &fs::File) -> Result<String> {
     use std::os::unix::fs::MetadataExt;
     let metadata = file.metadata().map_err(|e| e.to_string())?;
     // Birth time also detects inode reuse after an out-of-app deletion.
@@ -50,7 +50,7 @@ fn file_key(file: &fs::File) -> Result<String> {
     ))
 }
 #[cfg(windows)]
-fn file_key(file: &fs::File) -> Result<String> {
+pub(super) fn file_key(file: &fs::File) -> Result<String> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::{
         Foundation::HANDLE,

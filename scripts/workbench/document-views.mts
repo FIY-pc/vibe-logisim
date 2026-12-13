@@ -16,7 +16,8 @@ export function documentViews() {
     return view;
   };
   return (result: any): any => {
-    if (result?.change) {
+    // A folder checkpoint also has a change, with file paths and no document base.
+    if (typeof result?.change?.base === "string") {
       const view = next(result.change);
       if (!view)
         throw new Error(

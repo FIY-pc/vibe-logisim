@@ -117,6 +117,10 @@ pub enum FolderRequest {
     },
     FolderHistory {
         folder_id: String,
+        // Read existing entries without ending a group of edits in progress.
+        #[serde(default)]
+        #[ts(optional)]
+        recorded_only: Option<bool>,
     },
     FolderHistoryDetail {
         folder_id: String,
@@ -360,7 +364,13 @@ impl Host {
             FolderRequest::FolderCheckpoint { folder_id, title } => {
                 self.checkpoint_folder(&folder_id, &title).await
             }
-            FolderRequest::FolderHistory { folder_id } => self.file_history(&folder_id).await,
+            FolderRequest::FolderHistory {
+                folder_id,
+                recorded_only,
+            } => {
+                self.file_history(&folder_id, recorded_only == Some(true))
+                    .await
+            }
             FolderRequest::FolderHistoryDetail {
                 folder_id,
                 id,
@@ -618,6 +628,7 @@ mod tests {
         let history = host
             .dispatch(FolderRequest::FolderHistory {
                 folder_id: folder_id.clone(),
+                recorded_only: None,
             })
             .await
             .unwrap();
