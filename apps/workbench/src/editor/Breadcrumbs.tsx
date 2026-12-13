@@ -20,6 +20,8 @@ export function Breadcrumbs({ placement }: { placement: PlacementState }) {
   const selection = useSelection();
   const tool = useEditor((state) => state.tool);
   if (!doc || !circuit) return null;
+  const wireSelected =
+    selection.length > 0 && circuit.wires.some((w) => selection.includes(w.id));
   const warning =
     needsInspector &&
     !placement.tool &&
@@ -38,8 +40,19 @@ export function Breadcrumbs({ placement }: { placement: PlacementState }) {
           <PlacementControls placement={placement} />
         ) : (
           <>
-            {!selection.length && !viewInInstance && tool === "select" && (
-              <span className="tool-hint">拖动端口连线 · 拖动元件移动</span>
+            {!viewInInstance &&
+              tool === "select" &&
+              (!selection.length || wireSelected) && (
+                <span className="tool-hint">
+                  {wireSelected
+                    ? "拖动线头续接 · 拖动线段移动"
+                    : "拖动端口连线 · 拖动元件移动"}
+                </span>
+              )}
+            {tool === "wire" && (
+              <span className="tool-hint">
+                拖动连线 · 单击转弯 · Enter 完成 · Esc 取消
+              </span>
             )}
             <SimulationTransportRegion />
           </>

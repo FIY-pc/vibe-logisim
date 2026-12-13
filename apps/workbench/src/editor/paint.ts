@@ -534,6 +534,8 @@ export interface Scene {
   bounds: Map<string, Bounds>;
   /** Every drawn component's ends, in circuit coordinates. */
   ports: Point[];
+  /** Component terminals and loose ends that start a drag in Select. */
+  wireStarts: Set<string>;
 }
 
 function sortedInsert(map: Map<number, number[]>, key: number, value: number) {
@@ -561,7 +563,13 @@ export function buildScene(
   circuit: Circuit,
   resolve: (component: Component) => SymbolEntry | null | undefined,
   widthErrors: Set<string>,
+  pendingLines: Pick<SceneWire, "from" | "to">[] = [],
 ): Scene {
+  // While routing, show the same junctions and loose ends as the accepted
+  // picture will, without giving provisional lines ids or selectable bounds.
+  const segments = pendingLines.length
+    ? [...circuit.wires, ...pendingLines]
+    : circuit.wires;
   const points = new Map<
     string,
     {
@@ -584,7 +592,7 @@ export function buildScene(
     else p.other = other;
     p.ends++;
   };
-  for (const w of circuit.wires) {
+  for (const w of segments) {
     addEnd(w.from, w.to);
     addEnd(w.to, w.from);
   }
@@ -629,7 +637,7 @@ export function buildScene(
   }
   for (const values of rows.values()) values.sort((a, b) => a - b);
   for (const values of columns.values()) values.sort((a, b) => a - b);
-  for (const w of circuit.wires) {
+  for (const w of segments) {
     const horizontal = w.from.y === w.to.y;
     if (!horizontal && w.from.x !== w.to.x) continue;
     const line = horizontal ? w.from.y : w.from.x;
@@ -648,7 +656,9 @@ export function buildScene(
         .through++;
   }
   const dots: Scene["dots"] = [];
-  for (const [key, p] of points)
+  const wireStarts = new Set<string>();
+  for (const [key, p] of points) {
+    if (p.ports || (p.ends === 1 && !p.through)) wireStarts.add(key);
     if ((p.ends || p.through) && p.ends + 2 * p.through + p.ports > 2) {
       const comma = key.indexOf(",");
       dots.push({
@@ -657,6 +667,7 @@ export function buildScene(
         error: widthErrors.has(key),
       });
     }
+  }
   const parts = drawn.map(({ component: c, picture }): Part => {
     const compiled = program(picture);
     const when = compiled.conditions.map(({ x, y }) => {
@@ -686,7 +697,7 @@ export function buildScene(
     to: w.to,
     error: widthErrors.has(`${w.from.x},${w.from.y}`),
   }));
-  return { wires, dots, parts, broken, bounds, ports };
+  return { wires, dots, parts, broken, bounds, ports, wireStarts };
 }
 
 /** The canvas state already set, so a frame sets each property only when it changes. */

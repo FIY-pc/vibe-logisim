@@ -78,6 +78,8 @@
   min-width: var(--control-height);
 }
 .breadcrumbs .tool-hint {
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: var(--font-size-1);
   color: var(--muted);
   white-space: nowrap;

@@ -92,7 +92,12 @@ export function EditorToolbar({
       <div className="canvas-tool-modes" role="group" aria-label="画布操作方式">
         {(
           [
-            ["select", "选择", MousePointer2, "拖动端口连线，拖动元件主体移动"],
+            [
+              "select",
+              "选择",
+              MousePointer2,
+              "拖动端口或线头接线，拖动元件主体移动",
+            ],
             [
               "wire",
               "布线",

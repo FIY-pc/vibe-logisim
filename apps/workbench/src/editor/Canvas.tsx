@@ -42,7 +42,7 @@ import { symbolId, templateKey, useSymbols, type SymbolEntry } from "./symbols";
 import { useMovePreview } from "./useMovePreview";
 import { useConnections, type ConnectionSeeds } from "./useConnections";
 import type { PlacementState, PlacementTemplate } from "./usePlacement";
-import { usePlacementQueue } from "./usePlacementQueue";
+import { usePlacementQueue, type PlaceDrawing } from "./usePlacementQueue";
 
 interface Props {
   doc: Document;
@@ -82,8 +82,7 @@ interface Props {
   }) => void;
   showGrid?: boolean;
   placement: PlacementState;
-  /** Commits a placement; answers with the revision it made. */
-  onPlace: (revision: string, edit: Edit) => Promise<{ revision: string }>;
+  onPlace: PlaceDrawing;
   onCancelPlace: () => void;
   focusTarget?: { id: string; token: number } | null;
   onOpenMemory: (id: string) => void;
@@ -99,8 +98,6 @@ interface Overlay {
   /** Objects drawn displaced by `delta`. */
   move: string[];
   delta: Point;
-  /** Wires drawn as if they existed: a committed wire. */
-  wires: { from: Point; to: Point }[];
   /** The wires Logisim's move gesture adds for a drag. */
   lines: { from: Point; to: Point }[];
   /** Where the drag leaves an end unconnected, before the move. */
@@ -113,8 +110,6 @@ const route = (a: Point, b: Point): Point[] =>
   [a, { x: b.x, y: a.y }, b].filter(
     (p, i, arr) => i === 0 || p.x !== arr[i - 1].x || p.y !== arr[i - 1].y,
   );
-const segments = (points: Point[]) =>
-  points.slice(1).map((to, i) => ({ from: points[i], to }));
 
 export function Canvas({
   doc,
@@ -177,15 +172,21 @@ export function Canvas({
   const [heldSpace, setHeldSpace] = useState(false);
   const spaceHeld = useRef(false);
   const stale = () => onStale?.();
-  const { previews, enqueue } = usePlacementQueue({
-    doc,
-    circuit,
-    place,
-    placement,
-    onPlace,
-    onCancelPlace,
-    onError,
-  });
+  const { previews, enqueue, pendingLines, commitWire, ownRevision } =
+    usePlacementQueue({
+      doc,
+      circuit,
+      place,
+      placement,
+      onPlace,
+      onCancelPlace,
+      onError: (error) => {
+        // A drag may already be extending a preview that was rejected.
+        wireGesture.current = null;
+        setWire([]);
+        onError(error);
+      },
+    });
 
   // The picture: every kind's recorded drawing, asked for once per document.
   const ghostKey = place && !template?.preview ? templateKey(template) : null;
@@ -221,15 +222,12 @@ export function Canvas({
         return entry;
       },
       symbols.widthErrors,
+      pendingLines,
     );
     lastDrawn.current = next;
     return built;
     // `symbols.version` changes with every answer.
-  }, [doc, circuit, symbols.version, symbols.widthErrors]);
-  const portLocations = useMemo(
-    () => new Set(scene.ports.map((p) => p.x + "," + p.y)),
-    [scene],
-  );
+  }, [doc, circuit, symbols.version, symbols.widthErrors, pendingLines]);
   const wireGroups = useMemo(() => straightWireGroups(scene), [scene]);
   const selectionBoxes = useMemo(
     () => selectionBounds(scene, selection, wireGroups),
@@ -335,7 +333,6 @@ export function Canvas({
             hide: [...drag.ids, ...(movePreview?.removed ?? [])],
             move: drag.ids,
             delta,
-            wires: [],
             lines: movePreview?.added ?? [],
             unconnected: movePreview?.unconnected ?? [],
           }
@@ -358,18 +355,6 @@ export function Canvas({
       onError(e);
     });
   };
-  const commitWire = (points: Point[]) =>
-    commit(
-      { kind: "wire", points },
-      {
-        hide: [],
-        move: [],
-        delta: still,
-        wires: segments(points),
-        lines: [],
-        unconnected: [],
-      },
-    );
   const commitDelete = (ids: string[]) =>
     commit(
       { kind: "delete", ids },
@@ -377,7 +362,6 @@ export function Canvas({
         hide: ids,
         move: [],
         delta: still,
-        wires: [],
         lines: [],
         unconnected: [],
       },
@@ -387,10 +371,10 @@ export function Canvas({
     x: number;
     y: number;
     pointerId: number;
-    // In Select a click still selects the component. A drag starts a wire.
-    fromPort?: { target: string | null };
+    // In Select a click still selects the object. A drag starts a wire.
+    fromTerminal?: { target: string | null };
   } | null>(null);
-  const [portHover, setPortHover] = useState<Point | null>(null);
+  const [terminalHover, setTerminalHover] = useState<Point | null>(null);
   const releaseHeld = () => {
     const release = held.current;
     held.current = null;
@@ -406,7 +390,7 @@ export function Canvas({
         setWire([]);
       }
       setDrag(null);
-      setPortHover(null);
+      setTerminalHover(null);
     };
     window.addEventListener("blur", release);
     return () => {
@@ -423,9 +407,12 @@ export function Canvas({
     return () => ro.disconnect();
   }, []);
   useEffect(() => {
-    setWire([]);
-    setPortHover(null);
-    wireGesture.current = null;
+    if (doc.revision !== ownRevision.current) {
+      setWire([]);
+      wireGesture.current = null;
+    }
+    ownRevision.current = null;
+    setTerminalHover(null);
     setDrag(null);
     setDelta(still);
     releaseRef.current();
@@ -518,11 +505,11 @@ export function Canvas({
               wires: scene.wires.filter((w) => moved.has(w.id)),
             }
           : null,
-      added: overlay?.wires ?? [],
+      added: pendingLines,
       ghosts,
       live,
     };
-  }, [view, size, scene, paintable, overlay, ghosts, live]);
+  }, [view, size, scene, paintable, overlay, ghosts, live, pendingLines]);
 
   const visitSignal = (peer: ConnectionPeer, previousSignal = signal) => {
     const component = circuit.components.find(
@@ -725,7 +712,7 @@ export function Canvas({
   useEffect(() => {
     wireGesture.current = null;
     setWire([]);
-    setPortHover(null);
+    setTerminalHover(null);
     setDrag(null);
     setDelta(still);
   }, [tool, place?.name, place?.library, place?.pinRole]);
@@ -740,12 +727,26 @@ export function Canvas({
       y: quantize((event.clientY - b.top) / view.scale + view.y),
     };
   };
-  // Only a real terminal, never the component's bounding box or a wire
-  // crossing. Limit the target to its grid cell and to a few screen pixels.
-  const atPort = (p: Point, event: { clientX: number; clientY: number }) => {
-    if (!portLocations.has(p.x + "," + p.y)) return false;
+  // Preserve multi-object moves even when grabbed on a terminal. A group
+  // of segments in one straight line still behaves as one wire.
+  const atWireStart = (
+    p: Point,
+    event: { clientX: number; clientY: number },
+  ) => {
+    if (!scene.wireStarts.has(p.x + "," + p.y)) return false;
     const raw = point(event, false);
-    return Math.hypot(raw.x - p.x, raw.y - p.y) <= Math.min(5, 7 / view.scale);
+    if (Math.hypot(raw.x - p.x, raw.y - p.y) > Math.min(5, 7 / view.scale))
+      return false;
+    if (selection.length > 1) {
+      const id = hitTest(scene, circuit, p);
+      if (
+        id &&
+        selection.includes(id) &&
+        selection.some((s) => !wireGroups.get(id)?.includes(s))
+      )
+        return false;
+    }
+    return true;
   };
   const finishWire = () => {
     const points =
@@ -771,12 +772,12 @@ export function Canvas({
       ref={container}
       className={
         "canvas tool-" +
-        (heldSpace ? "pan" : portHover || wire.length ? "wire" : tool)
+        (heldSpace ? "pan" : terminalHover || wire.length ? "wire" : tool)
       }
       tabIndex={0}
       aria-busy={!!place && placement.loading}
       aria-label="电路画布"
-      aria-description="选择时拖动端口连线，拖动元件主体移动。按住 Shift 拖动可断开原连接。"
+      aria-description="选择时拖动端口或线头接线，拖动元件主体移动。按住 Shift 拖动可断开原连接。"
       onContextMenu={(e) => {
         e.preventDefault();
         wireGesture.current = null;
@@ -849,13 +850,14 @@ export function Canvas({
           enqueue(p);
           return;
         }
-        const fromPort = tool === "select" && !e.shiftKey && atPort(p, e);
-        if (tool === "wire" || fromPort) {
+        const fromTerminal =
+          tool === "select" && !e.shiftKey && atWireStart(p, e);
+        if (tool === "wire" || fromTerminal) {
           wireGesture.current = {
             x: e.clientX,
             y: e.clientY,
             pointerId: e.pointerId,
-            fromPort: fromPort ? { target } : undefined,
+            fromTerminal: fromTerminal ? { target } : undefined,
           };
           e.currentTarget.setPointerCapture(e.pointerId);
           setWire((previous) =>
@@ -910,8 +912,12 @@ export function Canvas({
         const p = point(e);
         setCursor(p);
         if (tool === "select" && !place) {
-          setPortHover(
-            !drag && !e.shiftKey && !e.ctrlKey && !e.metaKey && atPort(p, e)
+          setTerminalHover(
+            !drag &&
+              !e.shiftKey &&
+              !e.ctrlKey &&
+              !e.metaKey &&
+              atWireStart(p, e)
               ? p
               : null,
           );
@@ -928,7 +934,7 @@ export function Canvas({
         }
       }}
       onPointerLeave={() => {
-        setPortHover(null);
+        setTerminalHover(null);
         if (place && !drag) setCursor(null);
       }}
       onPointerUp={(e) => {
@@ -943,9 +949,9 @@ export function Canvas({
             ];
             if (points.length > 1) commitWire(points);
             setWire([]);
-          } else if (gesture.fromPort) {
-            const { target } = gesture.fromPort;
-            selectObjects(target ? [target] : []);
+          } else if (gesture.fromTerminal) {
+            const { target } = gesture.fromTerminal;
+            selectObjects(target ? (wireGroups.get(target) ?? [target]) : []);
             setWire([]);
           }
         }
@@ -971,7 +977,6 @@ export function Canvas({
                     hide: drag.ids,
                     move: drag.ids,
                     delta: end,
-                    wires: [],
                     lines: [],
                     unconnected: [],
                   },
@@ -1171,11 +1176,11 @@ export function Canvas({
                 strokeWidth={1 / view.scale}
               />
             ))}
-        {portHover && !heldSpace && !place && tool === "select" && (
+        {terminalHover && !heldSpace && !place && tool === "select" && (
           <circle
             className="port-target"
-            cx={portHover.x}
-            cy={portHover.y}
+            cx={terminalHover.x}
+            cy={terminalHover.y}
             r={6 / view.scale}
             stroke="var(--accent)"
             strokeWidth={1.75 / view.scale}

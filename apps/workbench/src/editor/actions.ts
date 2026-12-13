@@ -93,12 +93,14 @@ export function createEditorActions(stores: Stores) {
       });
   };
 
-  /** Commits a placement the canvas made at `revision`. */
-  const placeComponent = async (
+  /** Commits a component or wire placement. Mark the accepted revision
+   * before updating the store so a continuation drag knows its origin. */
+  const placeDrawing = async (
     doc: Document,
     circuit: string,
     revision: string,
     change: Edit,
+    beforeApply: (revision: string) => void,
     single = false,
   ) => {
     const { selected, navigation } = editor.getState();
@@ -112,6 +114,7 @@ export function createEditorActions(stores: Stores) {
         edit: change,
       }),
     );
+    beforeApply(result.revision);
     documents.getState().applyChange(result.change);
     const view = currentView(stores);
     const current = editor.getState();
@@ -307,7 +310,7 @@ export function createEditorActions(stores: Stores) {
   return {
     edit,
     openLogic,
-    placeComponent,
+    placeDrawing,
     history,
     select,
     startPlacing,

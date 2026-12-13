@@ -827,7 +827,10 @@ const canvas = (d: any) => (
     }}
     place={null}
     placement={noPlacement}
-    onPlace={async () => d}
+    onPlace={async (_revision, edit) => {
+      edits.push(edit);
+      return d;
+    }}
     onCancelPlace={() => {}}
     edit={async (e: any) => {
       edits.push(e);

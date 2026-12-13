@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useMemo } from "react";
 import type {
   CatalogTool,
   Circuit,
@@ -17,13 +17,20 @@ export interface PlacementPreview {
   committed: string | null;
 }
 
-/**
- * Clicks while placing: each takes the template and attributes of its
- * moment and is committed in order, each from the revision the previous one
- * made. Until the document shows a placement, its ghost stays where it was
- * clicked; a failure drops the rest of the queue and says how many were not
- * placed.
- */
+interface WirePreview {
+  key: number;
+  points: Point[];
+}
+
+export type PlaceDrawing = (
+  revision: string,
+  edit: Edit,
+  beforeApply: (revision: string) => void,
+) => Promise<{ revision: string }>;
+
+/** Commit placements and wire paths in order. The next drag can start at
+ * an unacknowledged loose end. A failed edit invalidates subsequent edits,
+ * which must never be applied to a different base or circuit. */
 export function usePlacementQueue({
   doc,
   circuit,
@@ -37,7 +44,7 @@ export function usePlacementQueue({
   circuit: Circuit;
   place: CatalogTool | null;
   placement: PlacementState;
-  onPlace: (revision: string, edit: Edit) => Promise<{ revision: string }>;
+  onPlace: PlaceDrawing;
   onCancelPlace: () => void;
   onError: (e: unknown) => void;
 }) {
@@ -48,6 +55,15 @@ export function usePlacementQueue({
   const placeCommand = useRef(onPlace);
   placeCommand.current = onPlace;
   const sequence = useRef(0);
+  const ownRevision = useRef<string | null>(null);
+  const [wires, setWires] = useState<WirePreview[]>([]);
+  const pendingLines = useMemo(
+    () =>
+      wires.flatMap(({ points }) =>
+        points.slice(1).map((to, i) => ({ from: points[i], to })),
+      ),
+    [wires],
+  );
   const [previews, setPreviews] = useState<PlacementPreview[]>([]);
   useEffect(() => {
     alive.current = true;
@@ -79,8 +95,15 @@ export function usePlacementQueue({
         const next = await placeCommand.current(
           queueRevision.current || item.revision,
           item.edit,
+          (revision) => {
+            ownRevision.current = revision;
+          },
         );
         queueRevision.current = next.revision;
+        if (alive.current && item.edit.kind === "wire")
+          setWires((previous) =>
+            previous.filter(({ key }) => key !== item.key),
+          );
         if (alive.current)
           setPreviews((previous) =>
             previous.map((preview) =>
@@ -94,14 +117,22 @@ export function usePlacementQueue({
         if (queue.current[0] === item) queue.current.shift();
       }
     } catch (e) {
-      const remaining = queue.current.length;
+      const following = queue.current.slice(1);
+      const wires = following.filter(({ edit }) => edit.kind === "wire").length;
+      const parts = following.length - wires;
       queue.current = [];
       if (alive.current) {
         setPreviews((previous) =>
           previous.filter((preview) => preview.committed),
         );
+        setWires([]);
+        const message = e instanceof Error ? e.message : String(e);
         onError(
-          `${e instanceof Error ? e.message : String(e)}${remaining > 1 ? `；后续 ${remaining - 1} 个元件未放置` : ""}`,
+          [
+            message,
+            ...(parts ? [`后续 ${parts} 个元件未放置`] : []),
+            ...(wires ? [`后续 ${wires} 次连线未提交`] : []),
+          ].join(" · "),
         );
       }
     } finally {
@@ -161,5 +192,15 @@ export function usePlacementQueue({
     if (!placement.repeat) onCancelPlace();
     void drain();
   };
-  return { previews, enqueue };
+  const commitWire = (points: Point[]) => {
+    const key = ++sequence.current;
+    queue.current.push({
+      key,
+      revision: doc.revision,
+      edit: { kind: "wire", points },
+    });
+    setWires((previous) => [...previous, { key, points }]);
+    void drain();
+  };
+  return { previews, enqueue, pendingLines, commitWire, ownRevision };
 }

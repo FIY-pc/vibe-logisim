@@ -3,6 +3,7 @@ import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { createWorkbench } from "../../../apps/workbench/src/app/createWorkbench";
 import { currentView } from "../../../apps/workbench/src/app/view";
+import type { PlaceDrawing } from "../../../apps/workbench/src/editor/usePlacementQueue";
 import { Canvas } from "../../../apps/workbench/src/editor/Canvas";
 import { straightWireGroups } from "../../../apps/workbench/src/editor/geometry";
 import {
@@ -85,6 +86,10 @@ export async function verifyStraightWires() {
   const leg = line("leg", 100, 100, 100, 150);
   const junction = [{ x: 100, y: 100, error: false }];
   assert.deepEqual(picture([plain.wires[0], leg]).dots, junction);
+  const tee = picture([plain.wires[0], leg]);
+  assert.deepEqual([...tee.wireStarts].sort(), ["0,100", "100,150", "300,100"]);
+  assert(!plain.wireStarts.has("100,100"));
+  assert(!picture([...straight, bend]).wireStarts.has("300,100"));
   const joined = picture([...straight, line("top", 100, 50, 100, 100), leg]);
   assert.deepEqual(joined.dots, junction);
   groups = straightWireGroups(joined);
@@ -170,13 +175,15 @@ export async function verifyStraightWires() {
   const edits: Edit[] = [];
   const errors: unknown[] = [];
   let selected: string[] = [];
+  let submitDrawing: PlaceDrawing | null = null;
+  let shown = doc;
   function Harness({ tool = "select" }: { tool?: Tool }) {
     const [selection, setSelection] = useState<string[]>([]);
     selected = selection;
     return (
       <Canvas
-        doc={doc}
-        circuit={circuit}
+        doc={shown}
+        circuit={shown.circuits[0]}
         tool={tool}
         selection={selection}
         setSelection={setSelection}
@@ -192,7 +199,13 @@ export async function verifyStraightWires() {
           change: () => {},
           rotate: () => {},
         }}
-        onPlace={async () => ({ revision: "r1" })}
+        onPlace={
+          submitDrawing ??
+          (async (_revision, edit) => {
+            edits.push(edit);
+            return { revision: "r1" };
+          })
+        }
         onCancelPlace={() => {}}
         edit={async (edit) => {
           edits.push(edit);
@@ -269,6 +282,77 @@ export async function verifyStraightWires() {
     await pointer("pointerup", 150, 100, true);
     assert.deepEqual([...selected].sort(), ["bend", "w0", "w1", "w2"]);
     assert.equal(container.querySelectorAll(".selection-outline").length, 2);
+    edits.length = 0;
+    // Multi-selection can move as a unit even from a loose endpoint.
+    await pointer("pointerdown", 0, 100);
+    await pointer("pointerup", 20, 140);
+    assert.deepEqual(
+      edits.map((e) => e.kind),
+      ["move"],
+    );
+    await pointer("pointerdown", 150, 100);
+    await pointer("pointerup", 150, 100);
+    await act(async () => root.render(<Harness key="loose" />));
+    await pointer("pointerdown", 0, 100);
+    await pointer("pointerup", 0, 100);
+    assert.deepEqual([...selected].sort(), ["w0", "w1", "w2"]);
+    await pointer("pointerdown", 0, 100);
+    await pointer("pointerup", 0, 160);
+    assert.deepEqual(edits[1], {
+      kind: "wire",
+      points: [
+        { x: 0, y: 100 },
+        { x: 0, y: 160 },
+      ],
+    });
+    await pointer("pointerdown", 0, 100, true);
+    await pointer("pointerup", 0, 160, true);
+    assert.equal(edits[2].kind, "move");
+    await pointer("pointerdown", 300, 100);
+    await pointer("pointerup", 300, 150);
+    assert.equal(edits[3].kind, "move");
+    // Start a drag while an earlier segment is still a preview. Only the
+    // exact acknowledgement may preserve it across the revision change.
+    const gates: {
+      accept: (revision: string) => void;
+      reject: (error: Error) => void;
+    }[] = [];
+    const sent: string[] = [];
+    submitDrawing = (base, edit, accept) =>
+      new Promise((resolve, reject) => {
+        assert.equal(edit.kind, "wire");
+        sent.push(base);
+        gates.push({
+          accept: (revision) => {
+            accept(revision);
+            shown = { ...doc, revision };
+            root.render(<Harness key="queue" />);
+            resolve({ revision });
+          },
+          reject,
+        });
+      });
+    await act(async () => root.render(<Harness key="queue" />));
+    await pointer("pointerdown", 0, 100);
+    await pointer("pointerup", 0, 180);
+    await pointer("pointerdown", 0, 180);
+    await act(async () => gates[0].accept("r2"));
+    await pointer("pointerup", 60, 180);
+    await pointer("pointerdown", 60, 180);
+    await pointer("pointerup", 60, 230);
+    await pointer("pointerdown", 60, 230);
+    assert.deepEqual(sent, ["r1", "r2"]);
+    await act(async () => gates[1].reject(new Error("Changed")));
+    assert.match(String(errors.pop()), /Changed.*后续 1 次连线未提交/);
+    await pointer("pointerup", 90, 230);
+    assert.deepEqual(sent, ["r1", "r2"]);
+    await pointer("pointerdown", 0, 100);
+    shown = { ...doc, revision: "elsewhere" };
+    await act(async () => root.render(<Harness key="queue" />));
+    await pointer("pointerup", 0, 230);
+    assert.deepEqual(sent, ["r1", "r2"]);
+    submitDrawing = null;
+    shown = doc;
     // The reported gesture: click, move, click, move, double-click. It must
     // submit one path; the document's straight-waypoint tests check that this
     // exact path becomes one wire, while the bent variant stays two wires.

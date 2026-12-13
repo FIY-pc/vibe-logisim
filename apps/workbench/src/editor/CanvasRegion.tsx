@@ -61,13 +61,14 @@ export function CanvasRegion({ placement }: { placement: PlacementState }) {
       showGrid={showGrid}
       placement={placement}
       onCancelPlace={() => setPlace(null)}
-      onPlace={(revision, change) =>
-        editing.placeComponent(
+      onPlace={(revision, change, beforeApply) =>
+        editing.placeDrawing(
           doc,
           circuit.name,
           revision,
           change,
-          !placement.repeat,
+          beforeApply,
+          change.kind !== "wire" && !placement.repeat,
         )
       }
       focusTarget={
