@@ -47,6 +47,7 @@ struct Check {
     input: ChildStdin,
     lines: Lines<BufReader<ChildStdout>>,
     runtime: PathBuf,
+    runtime_hash: String,
     /// Held so the pipe keeps draining; the tail goes to diagnostics.
     _stderr: StderrCapture,
 }
@@ -514,16 +515,18 @@ impl SimulationRegistry {
         line.push('\n');
 
         let mut checks = self.0.checks.lock().await;
-        let stale = checks.as_mut().is_some_and(|check| {
-            check.runtime != runtime || check.child.try_wait().ok().flatten().is_some()
-        });
-        if stale {
-            *checks = None;
-        }
-        if checks.is_none() {
-            *checks = Some(self.start_check(&runtime, &runtime_hash).await?);
-        }
-        let check = checks.as_mut().expect("the check process was just started");
+        // The protocol is ordered and has no request IDs. If the caller
+        // cancels after a write, dropping this future must also drop the
+        // process, or the next revision could receive the abandoned reply.
+        let mut check = if let Some(mut check) = checks.take()
+            && check.runtime == runtime
+            && check.runtime_hash == runtime_hash
+            && matches!(check.child.try_wait(), Ok(None))
+        {
+            check
+        } else {
+            self.start_check(&runtime, &runtime_hash).await?
+        };
         let reply = async {
             check
                 .input
@@ -553,10 +556,8 @@ impl SimulationRegistry {
             Element::parse(payload.as_slice()).map_err(|error| failed(error.to_string()))
         }
         .await;
-        if reply.is_err() {
-            // A rejected circuit leaves the process in an uncertain state; the
-            // next check starts a new one.
-            *checks = None;
+        if reply.is_ok() {
+            *checks = Some(check);
         }
         reply
     }
@@ -586,6 +587,7 @@ impl SimulationRegistry {
             input: stdin,
             lines: BufReader::new(stdout).lines(),
             runtime: runtime.to_owned(),
+            runtime_hash: runtime_hash.to_owned(),
             _stderr: StderrCapture::start(stderr),
         })
     }
@@ -720,6 +722,59 @@ mod tests {
             let component = circuit.components.iter().find(|c| c.name == name);
             component.unwrap().id.clone()
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancelling_a_check_discards_its_private_pipe() {
+        use std::process::Stdio;
+        let h = Harness::new(Deadlines::default());
+        let runtime = h._dir.path().join("runtime.jar");
+        let revision = h.document.snapshot();
+        // First accept a complete request and return a valid reply. Signal
+        // only once the next request has been consumed, then block on stdin.
+        let script = r#"
+            read -r first || exit 1
+            printf 'ok\t%s\n' "$1"
+            read -r second || exit 2
+            echo received >&2
+            read -r third
+        "#;
+        let mut child = tokio::process::Command::new("/bin/sh")
+            .args(["-c", script, "verifier", &B64.encode("<result/>")])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut signals = BufReader::new(child.stderr.take().unwrap()).lines();
+        *h.registry.0.checks.lock().await = Some(Check {
+            input: child.stdin.take().unwrap(),
+            lines: BufReader::new(child.stdout.take().unwrap()).lines(),
+            child,
+            runtime,
+            runtime_hash: digest(b""),
+            _stderr: StderrCapture::start(tokio::io::empty()),
+        });
+        let verify = || h.registry.verify(&revision, Element::new("simulate"));
+        let first = timeout(WAIT, verify()).await.unwrap().unwrap();
+        assert_eq!(first.name, "result");
+        assert!(h.registry.0.checks.lock().await.is_some());
+        tokio::select! {
+            result = verify() => panic!("unexpected reply {result:?}"),
+            signal = timeout(WAIT, signals.next_line()) => {
+                assert_eq!(signal.unwrap().unwrap().as_deref(), Some("received"));
+            }
+        }
+        assert!(h.registry.0.checks.lock().await.is_none());
+        assert!(
+            timeout(WAIT, signals.next_line())
+                .await
+                .unwrap()
+                .unwrap()
+                .is_none()
+        );
     }
 
     async fn next(events: &mut Subscription) -> Arc<SimulationEvent> {
