@@ -1,3 +1,4 @@
+import { fieldHistory } from "../shared/fieldHistory";
 import { isComposing } from "../shared/shortcuts";
 import {
   Children,
@@ -139,6 +140,7 @@ export function ComponentPalette({
       <div className="palette-search">
         <Search size={15} aria-hidden />
         <input
+          {...fieldHistory}
           ref={inputRef}
           onFocus={onBeginSearch}
           value={search}

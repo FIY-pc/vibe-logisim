@@ -1,3 +1,4 @@
+import { fieldHistory } from "./fieldHistory";
 import { isComposing } from "./shortcuts";
 import { useEffect, useId, useRef, useState } from "react";
 import { optionLabels, propertyLabels } from "../editor/componentLabels";
@@ -64,6 +65,7 @@ export function PropertyField({
   };
   const problem = error || externalError;
   const common = {
+    ...fieldHistory,
     "aria-label": label,
     "aria-invalid": Boolean(problem),
     "aria-describedby": problem ? errorId : undefined,

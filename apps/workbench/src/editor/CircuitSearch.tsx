@@ -1,3 +1,4 @@
+import { fieldHistory } from "../shared/fieldHistory";
 import { isComposing } from "../shared/shortcuts";
 import { Search, X } from "lucide-react";
 import { useEditor, useSettings } from "../app/hooks";
@@ -13,6 +14,7 @@ export function CircuitSearch() {
     <div className="circuit-search">
       <Search size={14} aria-hidden />
       <input
+        {...fieldHistory}
         ref={circuitSearchInput}
         aria-label="查找电路"
         placeholder="查找电路"

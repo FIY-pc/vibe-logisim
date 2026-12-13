@@ -1,3 +1,4 @@
+import { fieldHistory } from "../shared/fieldHistory";
 import { lazy, Suspense, useState, type RefObject } from "react";
 import { SegmentedControl } from "@radix-ui/themes";
 import { LockKeyhole, PanelRightOpen, Parentheses } from "lucide-react";
@@ -168,6 +169,7 @@ export function LogicSpecification({
           )}
           {fields.newPage && (
             <TextField.Root
+              {...fieldHistory}
               aria-label="子电路名称"
               placeholder="子电路名称"
               ref={nameField}
@@ -218,6 +220,7 @@ export function LogicSpecification({
           <label className="logic-group">
             输入顺序
             <TextField.Root
+              {...fieldHistory}
               ref={inputNames}
               aria-label="输入顺序"
               aria-invalid={invalidHeader === "inputs"}
@@ -230,6 +233,7 @@ export function LogicSpecification({
           <label className="logic-group">
             输出名称
             <TextField.Root
+              {...fieldHistory}
               ref={outputNames}
               aria-label="输出名称"
               aria-invalid={invalidHeader === "outputs"}
