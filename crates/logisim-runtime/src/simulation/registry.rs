@@ -4,6 +4,7 @@
 use super::{
     error::{Code, SimError},
     model::{Command, EndReason, EndedInfo, Frame, RunInfo, SimulationEvent, TraceDelta},
+    paint::PaintEvent,
     protocol,
     run::{Deadlines, Ended, Events, Io, OnEnd, Process, Run, now_ms},
 };
@@ -663,9 +664,7 @@ impl SimulationRegistry {
 
     /// The run's newest state in Logisim's long form, with its waveform.
     pub fn frame(&self) -> Option<(RunInfo, Frame, TraceDelta)> {
-        let run = self.current()?;
-        let (frame, trace) = run.record()?;
-        Some((run.info(), frame, trace))
+        self.current()?.record()
     }
 
     /// Read only a page of signals, never the waveform or memory. A run
@@ -695,6 +694,24 @@ impl SimulationRegistry {
         };
         let (frame, total) = run.signal_page(ids, offset, limit)?;
         Some((info, frame, total))
+    }
+
+    /// Prepares one image of the expected instance. A token belongs to the
+    /// run that created it. A different document, instance or run cannot
+    /// complete this capture, even if it has the same tick and command count.
+    pub fn prepare_picture(
+        &self,
+        expected: &RunInfo,
+        circuit: &str,
+        path: &[String],
+        token: String,
+    ) -> Option<PaintEvent> {
+        self.current()?
+            .prepare_picture(expected, circuit, path, token)
+    }
+
+    pub fn take_picture(&self, token: &str) -> Option<(RunInfo, Frame, TraceDelta)> {
+        self.current()?.take_picture(token)
     }
 
     /// The run's events: its whole state first, then every frame and its end.
@@ -966,6 +983,60 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancelling_a_check_discards_its_private_pipe() {
+        use std::process::Stdio;
+        let h = Harness::new(Deadlines::default());
+        let runtime = h._dir.path().join("runtime.jar");
+        let revision = h.document.snapshot();
+        // First accept a complete request and return a valid reply. Signal
+        // only once the next request has been consumed, then block on stdin.
+        let script = r#"
+            read -r first || exit 1
+            printf 'ok\t%s\n' "$1"
+            read -r second || exit 2
+            echo received >&2
+            read -r third
+        "#;
+        let mut child = tokio::process::Command::new("/bin/sh")
+            .args(["-c", script, "verifier", &B64.encode("<result/>")])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut signals = BufReader::new(child.stderr.take().unwrap()).lines();
+        *h.registry.0.checks.lock().await = Some(Check {
+            input: child.stdin.take().unwrap(),
+            lines: BufReader::new(child.stdout.take().unwrap()).lines(),
+            child,
+            runtime,
+            runtime_hash: digest(b""),
+            dependencies: fingerprint(&revision).await,
+            _stderr: StderrCapture::start(tokio::io::empty()),
+        });
+        let verify = || h.registry.verify(&revision, Element::new("simulate"));
+        let first = timeout(WAIT, verify()).await.unwrap().unwrap();
+        assert_eq!(first.name, "result");
+        assert!(h.registry.0.checks.lock().await.is_some());
+        tokio::select! {
+            result = verify() => panic!("unexpected reply {result:?}"),
+            signal = timeout(WAIT, signals.next_line()) => {
+                assert_eq!(signal.unwrap().unwrap().as_deref(), Some("received"));
+            }
+        }
+        assert!(h.registry.0.checks.lock().await.is_none());
+        assert!(
+            timeout(WAIT, signals.next_line())
+                .await
+                .unwrap()
+                .unwrap()
+                .is_none()
+        );
+    }
+
     async fn next(events: &mut Subscription) -> Arc<SimulationEvent> {
         timeout(WAIT, events.next()).await.unwrap().unwrap()
     }
@@ -1057,6 +1128,9 @@ mod tests {
         let mut events = h.registry.subscribe();
         let original = started(&next(&mut events).await).clone();
         let first = frame(&next(&mut events).await).clone();
+        h.registry
+            .prepare_picture(&original, "main", &[], "before-move".into())
+            .unwrap();
         let path = h.document.path.clone().unwrap();
         let copy = path.with_file_name("copy.circ");
         h.document.save(&original.revision, Some(&copy)).unwrap();
@@ -1065,7 +1139,18 @@ mod tests {
         let moved = started(&next(&mut events).await).clone();
         assert_eq!(moved.document_path, h.document.path);
         assert_eq!(moved.started_at, original.started_at);
+        assert_eq!(moved.run_id, original.run_id);
         assert_eq!(moved.revision, original.revision);
+        assert!(h.registry.take_picture("before-move").is_none());
+        assert!(
+            h.registry
+                .prepare_picture(&original, "main", &[], "stale".into())
+                .is_none()
+        );
+        h.registry
+            .prepare_picture(&moved, "main", &[], "after-move".into())
+            .unwrap();
+        assert_eq!(h.registry.take_picture("after-move").unwrap().0, moved);
         assert_eq!(h.registry.run(), Some(moved.clone()));
         assert!(!h.registry.reconcile_workspace().await);
         assert!(events.events.is_empty());

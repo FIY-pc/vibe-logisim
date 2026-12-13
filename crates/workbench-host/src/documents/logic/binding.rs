@@ -228,7 +228,7 @@ impl Board {
                 }
                 (Some("library:TTL"), name) => {
                     let size = super::feedback::package(&c.ends, name, data["factoryClass"].as_str())
-                        .ok_or_else(|| invalid(format!("暂不支持核对 TTL「{name}」。可用基础门芯片有 7400、7404、7408、7432、7486。")))?;
+                        .ok_or_else(|| invalid(format!("暂不支持核对 TTL「{name}」。可用基础门芯片有 7400、7404、7408、7432、7486、747266。")))?;
                     packages.insert(c.id.clone(), size);
                     continue;
                 }

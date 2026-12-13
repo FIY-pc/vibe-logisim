@@ -38,6 +38,8 @@ export async function verifySimulationOrder() {
   let startCount = 0;
   let failStart = false;
   let sequence = 0;
+  let deferFrame = false;
+  let afterPrepare: (() => void) | undefined;
   const end = () => {
     if (!active) return;
     sim.onEvent({
@@ -97,6 +99,30 @@ export async function verifySimulationOrder() {
       frame();
       return active;
     }
+    if (request.op === "observationPrepare") {
+      log.push("prepare");
+      assert(active);
+      assert.equal(request.run.runId, active.runId);
+      assert.equal(request.circuit, active.rootCircuit);
+      assert.deepEqual(request.instancePath, []);
+      afterPrepare?.();
+      return {
+        token: "snapshot",
+        paint: {
+          wires: {},
+          dots: { green: [1, 2] },
+          components: {},
+          ops: [],
+          lists: [],
+        },
+      };
+    }
+    if (request.op === "observationCapture") {
+      log.push("capture");
+      assert.equal(request.token, "snapshot");
+      assert.equal(request.imageData, "green");
+      return { id: "retained" };
+    }
     assert.equal(request.op, "simulationCommand");
     assert(active);
     assert.equal(request.runId, active.runId);
@@ -108,7 +134,7 @@ export async function verifySimulationOrder() {
         active.documentId,
     );
     sequence++;
-    frame();
+    if (!deferFrame) frame();
     return { commandSequence: sequence };
   };
   try {
@@ -140,10 +166,10 @@ export async function verifySimulationOrder() {
     assert.match(notices.getState().decision?.message ?? "", /first.*RAM/);
     const pending = notices.getState().decision!;
     show("first");
+    show("second");
     await assert.rejects(async () => pending.actions[0].run(), /运行已变化/);
     notices.getState().setDecision(null);
     assert.deepEqual(log, []);
-    show("second");
     await sim.poke(shown(), pin, point);
     await notices.getState().decision!.actions[0].run();
     notices.getState().setDecision(null);
@@ -161,14 +187,12 @@ export async function verifySimulationOrder() {
     };
     active = saved;
     sim.onEvent({ kind: "run", run: saved });
-    documents
-      .getState()
-      .mergeDocument({
-        ...docs[1],
-        name: saved.documentName,
-        path: saved.documentPath,
-        revision: saved.revision,
-      });
+    documents.getState().mergeDocument({
+      ...docs[1],
+      name: saved.documentName,
+      path: saved.documentPath,
+      revision: saved.revision,
+    });
     assert.equal(simulation.getState().frame, before.frame);
     assert.equal(simulation.getState().run?.revision, "saved");
     sim.release();
@@ -190,6 +214,33 @@ export async function verifySimulationOrder() {
       "button 0 second",
       "tick second",
     ]);
+
+    // F6 immediately after a tick waits for its frame, then draws the
+    // prepared picture, even though the visible frame has no green dot.
+    log.length = 0;
+    sim.setRecorder((paint) => paint.dots.get("1,2")?.[2] ?? "missing");
+    deferFrame = true;
+    const tick = sim.run(shown(), "tick");
+    const capture = sim.capture(shown());
+    assert(await tick);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    assert.deepEqual(log, ["tick second"]);
+    deferFrame = false;
+    frame();
+    assert.equal((await capture)?.id, "retained");
+    assert.deepEqual(log, ["tick second", "prepare", "capture"]);
+
+    // A stale token must never be applied after a different visit.
+    log.length = 0;
+    afterPrepare = () => {
+      show("first");
+      show("second");
+    };
+    assert.equal(await sim.capture(shown()), null);
+    assert.deepEqual(log, ["prepare"]);
+    assert.match(notices.getState().error, /已切换/);
+    afterPrepare = undefined;
+    sim.setRecorder(null);
 
     // A restart within the same millisecond has a distinct owner.
     active = { ...saved, runId: "replacement" };

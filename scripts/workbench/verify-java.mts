@@ -19,6 +19,7 @@ export async function verifyJavaRuntime(directory: string, label: string) {
         `lib/server/libjvm.${process.platform === "darwin" ? "dylib" : "so"}`,
         "lib/modules",
       ];
+  required.push(windows ? "bin/javac.exe" : "bin/javac", "lib/ct.sym");
   for (const file of required) {
     if (!(await stat(path.join(directory, file))).isFile())
       throw new Error(`${label}: missing runtime member ${file}`);

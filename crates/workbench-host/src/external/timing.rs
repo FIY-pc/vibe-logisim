@@ -157,6 +157,7 @@ impl Sequence {
 
     fn plan(&self) -> TracePlan {
         TracePlan {
+            engine: None,
             ticks: self.ticks,
             inputs: self.inputs.clone(),
             watches: self

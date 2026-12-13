@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use serde_json::value::RawValue;
 use std::{
     borrow::Borrow,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     hash::{Hash, Hasher},
     sync::Arc,
 };
@@ -36,9 +36,37 @@ fn hex(color: Rgba) -> String {
     }
 }
 
-/// One component's ops as the runtime wrote them (see `RecordingGraphics2D`).
-#[derive(Debug)]
-pub(crate) struct Ops(Box<RawValue>);
+/// All components with the exact same local drawing in this frame.
+#[derive(Debug, Deserialize)]
+pub(crate) struct Drawing(pub Vec<String>, Vec<Box<RawValue>>);
+
+fn drawings(json: Option<&RawValue>) -> Result<Vec<Drawing>, String> {
+    let Some(json) = json else {
+        return Ok(Vec::new());
+    };
+    let text = json.get();
+    let invalid = |e| format!("invalid component drawing: {e}");
+    let groups = if text.starts_with('{') {
+        // Older prebuilt adapters wrote one op list per component.
+        let old: HashMap<String, Vec<Box<RawValue>>> =
+            serde_json::from_str(text).map_err(invalid)?;
+        old.into_iter()
+            .map(|(id, ops)| Drawing(vec![id], ops))
+            .collect()
+    } else {
+        serde_json::from_str::<Vec<Drawing>>(text).map_err(invalid)?
+    };
+    let mut seen = HashSet::new();
+    for Drawing(ids, ops) in &groups {
+        if ids.is_empty() || ids.iter().any(|id| !seen.insert(id.as_str())) {
+            return Err("missing or repeated component in paint".into());
+        }
+        if ops.iter().any(|op| !op.get().starts_with('[')) {
+            return Err("invalid drawing operation".into());
+        }
+    }
+    Ok(groups)
+}
 
 /// One op of a component's list, as the runtime wrote it.
 #[derive(Clone, Debug)]
@@ -75,7 +103,7 @@ impl Serialize for Op {
 pub(crate) struct RawPaint {
     pub wires: Vec<([i32; 4], Rgba)>,
     pub dots: Vec<([i32; 2], Rgba)>,
-    pub components: Vec<(String, Ops)>,
+    pub components: Vec<Drawing>,
 }
 
 impl RawPaint {
@@ -88,7 +116,7 @@ impl RawPaint {
             #[serde(default, borrow)]
             dots: Vec<(i32, i32, &'a str)>,
             #[serde(default, borrow)]
-            components: HashMap<String, &'a RawValue>,
+            components: Option<&'a RawValue>,
         }
         if text.trim().is_empty() {
             return Ok(Self::default());
@@ -105,11 +133,7 @@ impl RawPaint {
                 .into_iter()
                 .map(|(x, y, color)| Ok(([x, y], rgba(color)?)))
                 .collect::<Result<_, String>>()?,
-            components: json
-                .components
-                .into_iter()
-                .map(|(id, ops)| (id, Ops(ops.to_owned())))
-                .collect(),
+            components: drawings(json.components)?,
         })
     }
 }
@@ -148,12 +172,13 @@ impl Picture {
             self.dots.insert(key, color);
             event.dots.entry(hex(color)).or_default().extend(key);
         }
-        for (id, list) in raw.components {
-            let items: Vec<&RawValue> = serde_json::from_str(list.0.get()).unwrap_or_default();
+        for Drawing(ids, items) in raw.components {
             let numbers = items.into_iter().map(|op| self.op_number(op)).collect();
             let number = self.list_number(numbers);
-            self.components.insert(id.clone(), number);
-            event.components.insert(id, number);
+            for id in ids {
+                self.components.insert(id.clone(), number);
+                event.components.insert(id, number);
+            }
         }
         event.ops = self.ops[ops..].to_vec();
         event.lists = self.lists[lists..].to_vec();
@@ -216,10 +241,10 @@ impl Picture {
         self.start = (self.ops.len(), self.lists.len());
     }
 
-    fn op_number(&mut self, op: &RawValue) -> u32 {
+    fn op_number(&mut self, op: Box<RawValue>) -> u32 {
         match self.op_numbers.get(op.get()) {
             Some(&number) => number,
-            None => self.add_op(Op(Arc::from(op.to_owned()))),
+            None => self.add_op(Op(Arc::from(op))),
         }
     }
 
@@ -273,6 +298,39 @@ mod tests {
 
     fn raw(text: &str) -> RawPaint {
         RawPaint::parse(text).unwrap()
+    }
+
+    #[test]
+    fn a_group_is_local_to_one_frame_and_old_adapters_still_work() {
+        let mut picture = Picture::default();
+        let frame = picture.apply(
+            true,
+            raw(r#"{"components":[[["a","b"],[["T","one",0,1]]],[["c"],[]]]}"#),
+        );
+        assert_eq!(frame.components["a"], frame.components["b"]);
+        assert_eq!(frame.ops.len(), 1);
+        assert_eq!(frame.lists.len(), 2);
+        let delta = picture.apply(
+            false,
+            raw(r#"{"components":[[["b"],[]],[["c"],[["T","one",0,1]]]]}"#),
+        );
+        assert!(delta.ops.is_empty() && delta.lists.is_empty());
+        assert_eq!(delta.components["b"], frame.components["c"]);
+        assert_eq!(delta.components["c"], frame.components["a"]);
+        assert!(!delta.components.contains_key("a"));
+        let whole = picture.event();
+        assert_eq!(whole.components["a"], whole.components["c"]);
+        let reset = picture.apply(true, raw(r#"{"components":{"d":[["T","two",0,1]]}}"#));
+        assert_eq!(reset.components.len(), 1);
+        assert_eq!(picture.event().components, reset.components);
+        for bad in [
+            r#"{"components":[[["a"],[]],[["a"],[]]]}"#,
+            r#"{"components":[[[],[]]]}"#,
+            r#"{"components":[[["a"],[1]]]}"#,
+            r#"{"components":{"a":"ignored"}}"#,
+        ] {
+            assert!(RawPaint::parse(bad).is_err());
+        }
     }
 
     #[test]

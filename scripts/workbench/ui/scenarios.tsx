@@ -13,6 +13,9 @@ import { verifySourceEditor } from "./source-editor";
 import { verifyEditorRequestLifetimes } from "./editor-request-lifetimes";
 import { verifyLogicDialog } from "./logic";
 import { verifyDocumentLoadError } from "./document-load-error";
+import { verifyCanvasTiming } from "./canvas-timing";
+import { verifyCanvasPaths } from "./canvas-paths";
+import { createSettingsStore } from "../../../apps/workbench/src/shared/settings";
 import { verifyStraightWires } from "./straight-wires";
 import { verifyClassroomUI } from "./classroom";
 import { verifyAISettings } from "./ai-settings";
@@ -49,7 +52,13 @@ let observedFocus: any = null;
 let templateHandler: ((request: any) => any) | null = null;
 import { usePlacement } from "../../../apps/workbench/src/editor/usePlacement";
 import { PlacementInspector } from "../../../apps/workbench/src/editor/PlacementInspector";
-import { clickMenuItem, openMenu, pickOption, Workbench } from "./workbench";
+import {
+  clickMenuItem,
+  menuItem,
+  openMenu,
+  pickOption,
+  Workbench,
+} from "./workbench";
 const noPlacement = {
   tool: null,
   template: null,
@@ -511,6 +520,15 @@ const latestMutationDocument = {
   }
   return saveTransport(request);
 };
+for (const enabled of [true, false]) {
+  await openMenu("设置与帮助");
+  assert.equal(
+    menuItem("加速画布绘制").getAttribute("aria-checked"),
+    String(enabled),
+  );
+  await clickMenuItem("加速画布绘制");
+  assert.equal(createSettingsStore().getState().accelerateCanvas, !enabled);
+}
 await openMenu("文件");
 await clickMenuItem("保存");
 await act(async () => hostChange(change(latestMutationDocument, "r2")));
@@ -965,6 +983,40 @@ assert.deepEqual(edits, []);
 console.log(
   "PASS: terminal drag wires, click selects, body and Shift drag move at release, cancel and revision guard prevent stray edits",
 );
+// A batched trackpad gesture zooms in over one point and out over another.
+// The scale returns to the starting value while the view moves by half the
+// distance between the two anchors, measured in the starting coordinates.
+const canvasBox = () =>
+  document
+    .querySelector(".canvas-grid")!
+    .getAttribute("viewBox")!
+    .split(" ")
+    .map(Number);
+const [leftBefore, topBefore, widthBefore] = canvasBox();
+const doubleStep = Math.log(2) / 0.002;
+await act(async () => {
+  for (const [clientX, clientY, deltaY] of [
+    [120, 60, -doubleStep],
+    [420, 300, doubleStep],
+  ]) {
+    document.querySelector(".canvas")!.dispatchEvent(
+      new window.WheelEvent("wheel", {
+        bubbles: true,
+        clientX,
+        clientY,
+        deltaY,
+      }),
+    );
+  }
+});
+const [leftAfter, topAfter, widthAfter] = canvasBox();
+assert.ok(
+  Math.abs(widthAfter - widthBefore) < 1e-7,
+  "Batched wheel inputs lost a scale change",
+);
+assert.ok(Math.abs(leftAfter - leftBefore + (150 * widthBefore) / 600) < 1e-7);
+assert.ok(Math.abs(topAfter - topBefore + (120 * widthBefore) / 600) < 1e-7);
+assert.equal(edits.length, 0);
 await verifyPinPresets(cd as any);
 await verifyMemory(cd as any);
 await verifyInstanceNavigation(cd as any);
@@ -1618,6 +1670,8 @@ await verifyMenusUI();
 await verifyDialogFoundation();
 await verifyDialogControls();
 await verifyRestoredInteractions();
+verifyCanvasPaths();
+await verifyCanvasTiming();
 await verifyStraightWires();
 await verifyFilesUI();
 await verifyFileClipboard();

@@ -6,8 +6,8 @@ import {
   useEditor,
   useNotices,
   useSelection,
+  useSettings,
   useSimulation,
-  useSimulationState,
   useView,
 } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
@@ -18,6 +18,7 @@ export function CanvasRegion({ placement }: { placement: PlacementState }) {
   const view = useView();
   const { doc, circuit } = view;
   const selection = useSelection();
+  const accelerateCanvas = useSettings((state) => state.accelerateCanvas);
   const tool = useEditor((state) => state.tool);
   const place = useEditor((state) => state.place);
   const fitToken = useEditor((state) => state.fitToken);
@@ -25,8 +26,10 @@ export function CanvasRegion({ placement }: { placement: PlacementState }) {
   const deleteRequest = useEditor((state) => state.deleteRequest);
   const showGrid = useEditor((state) => state.showGrid);
   const focusTarget = useEditor((state) => state.focusTarget);
-  const shown = live(useSimulationState(), view);
-  const paint = useSimulation((state) => state.paint);
+  // An acknowledgement, clock readout or waveform alone needs no canvas update.
+  const paint = useSimulation((state) =>
+    live(state, view) ? state.paint : null,
+  );
   const pending = useSimulation((state) => state.pending);
   const pressed = useSimulation((state) => state.pressed);
   const onError = useNotices((state) => state.onError);
@@ -50,6 +53,7 @@ export function CanvasRegion({ placement }: { placement: PlacementState }) {
     <Canvas
       key={`${doc.id}:${circuit.name}`}
       commands={<CanvasCommands />}
+      accelerateCanvas={accelerateCanvas}
       doc={doc}
       circuit={circuit}
       tool={tool}
@@ -57,9 +61,10 @@ export function CanvasRegion({ placement }: { placement: PlacementState }) {
       setSelection={(s) => editing.select(view, s)}
       place={place}
       edit={(change) => editing.edit(view, change)}
-      live={shown ? paint : null}
-      pending={shown ? pending.map((item) => item.componentId) : []}
-      pressed={shown ? pressed : null}
+      live={paint}
+      onRecorder={paint ? simulating.setRecorder : undefined}
+      pending={paint ? pending.map((item) => item.componentId) : []}
+      pressed={paint ? pressed : null}
       onPoke={(component, point) =>
         void simulating.poke(view, component, point)
       }

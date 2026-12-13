@@ -1,7 +1,13 @@
 import { ChevronDown, FolderOpen, GraduationCap, Settings } from "lucide-react";
 import { useClassroom } from "../classroom/Classroom";
 import { FeedbackMenu, type FeedbackController } from "../shell/Feedback";
-import { Menu, MenuItem, MenuSeparator, MenuSub } from "../shared/Menu";
+import {
+  Menu,
+  MenuCheckboxItem,
+  MenuItem,
+  MenuSeparator,
+  MenuSub,
+} from "../shared/Menu";
 import { bindingLabel } from "../shared/shortcuts";
 import { desktop } from "../shared/transport";
 import {
@@ -161,6 +167,7 @@ export function FileMenu() {
 }
 
 export function SettingsMenu({ feedback }: { feedback: FeedbackController }) {
+  const accelerateCanvas = useSettings((state) => state.accelerateCanvas);
   const { stores } = useWorkbench();
   const classroom = useClassroom();
   const shortcut = useSettings((state) => state.labels.review);
@@ -200,6 +207,13 @@ export function SettingsMenu({ feedback }: { feedback: FeedbackController }) {
         >
           快捷键设置…
         </MenuItem>
+        <MenuCheckboxItem
+          checked={accelerateCanvas}
+          onCheckedChange={stores.settings.getState().setCanvasAcceleration}
+          title="缩放时复用对齐到相同像素的元件轮廓。遇到显示异常时可关闭。"
+        >
+          加速画布绘制
+        </MenuCheckboxItem>
         <MenuSub label="帮助与反馈">
           <FeedbackMenu feedback={feedback} />
         </MenuSub>

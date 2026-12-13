@@ -8,6 +8,9 @@ use std::path::PathBuf;
 #[derive(Debug, Deserialize, Serialize, ts_rs::TS)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum AppRequest {
+    PrepareOpen {
+        active: bool,
+    },
     FeedbackStatus,
     FeedbackCheck {
         #[serde(default)]
@@ -41,6 +44,7 @@ pub enum AppRequest {
 
 impl AppRequest {
     pub(crate) const OPS: &[&str] = &[
+        "prepareOpen",
         "feedbackStatus",
         "feedbackCheck",
         "feedbackPreference",
@@ -51,7 +55,8 @@ impl AppRequest {
     ];
     pub(crate) fn meta(&self) -> Meta {
         match self {
-            Self::FeedbackStatus
+            Self::PrepareOpen { .. }
+            | Self::FeedbackStatus
             | Self::FeedbackCheck { .. }
             | Self::FeedbackPreference { .. }
             | Self::FeedbackDismiss { .. }
@@ -65,6 +70,14 @@ impl AppRequest {
 impl Host {
     pub(crate) async fn app_request(&self, request: AppRequest) -> Result<Value> {
         match request {
+            AppRequest::PrepareOpen { active } => {
+                if !active {
+                    self.native.lock().await.prepare_open(false);
+                } else if let Ok(mut native) = self.native.try_lock() {
+                    native.prepare_open(true);
+                }
+                Ok(Value::Null)
+            }
             AppRequest::FeedbackStatus => Ok(self.feedback.lock().await.status()),
             AppRequest::FeedbackCheck { manual } => {
                 Ok(self.feedback.lock().await.check(manual).await)

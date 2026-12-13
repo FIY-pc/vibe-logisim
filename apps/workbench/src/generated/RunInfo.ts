@@ -4,10 +4,7 @@ import type { RuntimeKind } from "./RuntimeKind.ts";
 /**
  * The run: one root circuit of one document revision. The run ID stays
  * stable across Save As and changes on every restart, even when two
- * processes start in the same millisecond.
+ * processes start in the same millisecond. `startedAt` is the start
+ * time in milliseconds since the Unix epoch.
  */
-export type RunInfo = { documentId: string, documentName: string, documentPath: string | null, revision: string, rootCircuit: string, runtime: RuntimeKind, 
-/**
- * Milliseconds since the Unix epoch.
- */
-startedAt: number, runId: string, };
+export type RunInfo = { documentId: string, documentName: string, documentPath: string | null, revision: string, rootCircuit: string, runtime: RuntimeKind, startedAt: number, runId: string, };

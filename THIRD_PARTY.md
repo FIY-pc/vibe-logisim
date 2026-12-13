@@ -12,8 +12,9 @@
 | Pi SDK                                    | 内置模型协议与工具回合，MIT                                   | `third-party/node/` 中的包信息和许可证                          |
 | Models.dev                                | 模型名称与能力元数据，MIT                                     | 随 AI 运行时保留快照与许可证；不决定模型服务实际可用的模型      |
 | Eclipse Temurin                           | Java 运行时，GPL-2.0 with Classpath Exception 及其第三方许可  | 裁剪后的 `runtimes/java/legal/`                                 |
-| [logisim-rs](https://github.com/Zebraine/logisim-rs/tree/1d9f3dc0e10e1ba2882b0d4768d73b8a2134da2f) | logisim-core 组合逻辑综合与 logisim-plugin-api，MIT | `third-party/logisim-rs/LICENSE` |
+| [logisim-rs](https://github.com/Zebraine/logisim-rs/tree/1d9f3dc0e10e1ba2882b0d4768d73b8a2134da2f) | logisim-core 组合逻辑综合、logisim-sim 仿真、logisim-plugin 及 logisim-plugin-api，MIT | `third-party/logisim-rs/LICENSE` |
 | zerocopy、zerocopy-derive | logisim-plugin-api 依赖，MIT | `third-party/zerocopy/LICENSE` |
+| wasmi、wasmi_core、wasmi_collections、wasmi_ir、wasmparser、libm、spin | 仿真依赖，前五项使用 Apache-2.0，后两项使用 MIT | `third-party/logisim-sim-dependencies/LICENSE` |
 | Logisim-ITA 2.16.2.2                      | 电路加载、绘制与仿真，GPL-3.0                                 | `native/Logisim-ITA.jar` 与 `third-party/logisim/source.tar.gz` |
 | HUST 2020 版 Logisim（2.15.0.2）          | 加载与仿真由 2.15 版保存的电路，原样附带                      | `native/logisim-ita-cn-20200118.exe`                            |
 

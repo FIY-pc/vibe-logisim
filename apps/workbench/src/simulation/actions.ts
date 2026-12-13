@@ -145,6 +145,7 @@ export function createSimulationActions(stores: Stores) {
   };
 
   let queue: Promise<unknown> = Promise.resolve();
+  let acknowledged = 0;
   /** Sends a request after the ones before it. A failure is shown and reads
    * as `null`. */
   const request = <T>(
@@ -152,9 +153,21 @@ export function createSimulationActions(stores: Stores) {
     silent = false,
     valid?: () => boolean,
   ): Promise<T | null> => {
-    const next = queue.then(() =>
-      !valid || valid() ? command<T>(body) : null,
-    );
+    const next = queue.then(async () => {
+      if (valid && !valid()) return null;
+      const run = state().run;
+      const reply = await command<T>(body);
+      if (
+        run &&
+        sameRun(state().run, run) &&
+        reply &&
+        typeof reply === "object" &&
+        "commandSequence" in reply &&
+        typeof reply.commandSequence === "number"
+      )
+        acknowledged = Math.max(acknowledged, reply.commandSequence);
+      return reply;
+    });
     queue = next.catch(() => undefined);
     return next.then(
       (result) => {
@@ -292,6 +305,9 @@ export function createSimulationActions(stores: Stores) {
   const askToReplace = (view: View, action: RunAction, input = false) => {
     const owner = state().run;
     if (!owner || !view.doc || !view.root) return;
+    const id = view.doc.id;
+    const opening = documents.getState().opening(id);
+    const navigation = editor.getState().navigation.current;
     const target = `${view.doc.name} · ${view.root}`;
     notices.getState().setDecision({
       title: `切换仿真到「${target}」？`,
@@ -301,7 +317,13 @@ export function createSimulationActions(stores: Stores) {
           label: action === "toggle-clock" ? "切换并运行时钟" : "结束并切换",
           primary: true,
           run: async () => {
-            if (!stillHere(view) || owner !== state().run)
+            if (
+              !opening ||
+              documents.getState().opening(id) !== opening ||
+              editor.getState().navigation.current !== navigation ||
+              !stillHere(view) ||
+              owner !== state().run
+            )
               throw new Error("当前电路或运行已变化，请取消后重试。");
             if (!(await run(view, action, owner)))
               throw new Error(state().error || "未能切换仿真，请重试。");
@@ -713,38 +735,73 @@ export function createSimulationActions(stores: Stores) {
 
   const closeMemory = () => patch({ memory: null });
 
-  /** The picture the canvas shows, on white, as a PNG data URL. */
-  const shownPicture = (): string | undefined => {
-    const canvas = document.querySelector<HTMLCanvasElement>(
-      "canvas.canvas-picture",
-    );
-    if (!canvas?.width || !canvas.height) return undefined;
-    const copy = document.createElement("canvas");
-    copy.width = canvas.width;
-    copy.height = canvas.height;
-    const ctx = copy.getContext("2d");
-    if (!ctx) return undefined;
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, copy.width, copy.height);
-    ctx.drawImage(canvas, 0, 0);
-    return copy.toDataURL("image/png");
+  type Recorder = (picture: LivePaint) => string;
+  let recorder: Recorder | null = null;
+  const setRecorder = (draw: Recorder | null) => {
+    recorder = draw;
   };
 
-  /** Keeps the run's newest frame and the picture on the canvas as an
-   * observation, and offers it. */
-  const capture = async (view: View): Promise<ObservationRecord | null> => {
-    if (!live(state(), view) || !view.doc) return null;
-    const opening = documents.getState().opening(view.doc.id);
-    try {
-      const record = await shell.getState().busy(() =>
-        command<ObservationRecord>({
-          op: "observationCapture",
-          title: "",
-          imageData: shownPicture(),
-        }),
+  /** F6 may follow an input or a tick before its first frame has arrived. */
+  const awaitInput = async (valid: () => boolean) => {
+    await controls;
+    await queue;
+    const through = acknowledged;
+    await new Promise<void>((resolve, reject) => {
+      const finish = (error?: string) => {
+        for (const stop of stops) stop();
+        clearTimeout(timer);
+        if (error) reject(new Error(error));
+        else resolve();
+      };
+      const check = () => {
+        if (!valid()) finish("仿真实例已切换，请重新留存。");
+        else if ((state().frame?.commandSequence ?? -1) >= through) finish();
+      };
+      const stops = [simulation, documents, editor].map((store) =>
+        store.subscribe(check),
       );
-      if (opening === documents.getState().opening(view.doc.id))
-        patch({ lastCapture: record });
+      const timer = setTimeout(
+        () => finish("还没收到仿真画面，请重新留存。"),
+        PAGE_TIMEOUT,
+      );
+      check();
+    });
+  };
+
+  /** Freeze values, waveform and the drawing together without pausing the
+   * clock. Never attach a picture read from another frame or instance. */
+  const capture = async (view: View): Promise<ObservationRecord | null> => {
+    const current = live(state(), view);
+    if (!current || !view.doc || shell.getState().pending) return null;
+    const draw = recorder;
+    const { run, frame } = current;
+    const opening = documents.getState().opening(view.doc.id);
+    const navigation = editor.getState().navigation.current;
+    const valid = () =>
+      !!opening &&
+      opening === documents.getState().opening(run.documentId) &&
+      navigation === editor.getState().navigation.current &&
+      stillHere(view) &&
+      live(state(), view)?.run === run;
+    try {
+      const record = await shell.getState().busy(async () => {
+        await awaitInput(valid);
+        if (!valid()) throw new Error("仿真实例已切换，请重新留存。");
+        const snapshot = await command<{ token: string; paint: PaintEvent }>({
+          op: "observationPrepare",
+          run,
+          circuit: frame.circuit,
+          instancePath: frame.instancePath,
+        });
+        if (!valid()) throw new Error("仿真实例已切换，请重新留存。");
+        return command<ObservationRecord>({
+          op: "observationCapture",
+          token: snapshot.token,
+          title: "",
+          imageData: draw?.(painted(null, snapshot.paint)),
+        });
+      });
+      if (valid()) patch({ lastCapture: record });
       return record;
     } catch (error) {
       onError(error);
@@ -796,6 +853,7 @@ export function createSimulationActions(stores: Stores) {
       }
       const mine = starting?.scope === keyOf(event.run);
       if (mine) starting = null;
+      acknowledged = 0;
       adopting = mine ? null : event.run;
       patch({ ...initialRun(), run: event.run });
       return;
@@ -837,10 +895,13 @@ export function createSimulationActions(stores: Stores) {
           ? traced(current.trace, event.trace)
           : current.trace,
       page: full ? (event.memory ?? null) : (event.memory ?? current.page),
-      pending: current.pending.filter(
-        (item) =>
-          item.sequence === undefined || item.sequence > event.commandSequence,
-      ),
+      pending: current.pending.length
+        ? current.pending.filter(
+            (item) =>
+              item.sequence === undefined ||
+              item.sequence > event.commandSequence,
+          )
+        : current.pending,
     });
   };
 
@@ -1031,6 +1092,7 @@ export function createSimulationActions(stores: Stores) {
     readMemory,
     writeMemory,
     capture,
+    setRecorder,
     changeFrequency,
     openMemory,
     closeMemory,

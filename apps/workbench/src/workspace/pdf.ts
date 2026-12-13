@@ -1,16 +1,21 @@
 import { decodeBase64 } from "./binary";
 import type { PDFDocumentProxy } from "pdfjs-dist";
-import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+
+// The reference picker and the viewer use the same pinned offline files.
+// Keep this as a browser import so the bundler does not emit another copy.
+const source = "/pdf-viewer/build/pdf.mjs";
 
 /** Opens a base64 PDF with the bundled worker, character maps and fonts. */
 export async function openPdf(data: string): Promise<PDFDocumentProxy> {
-  const { GlobalWorkerOptions, getDocument } = await import("pdfjs-dist");
-  GlobalWorkerOptions.workerSrc = workerUrl;
+  const { GlobalWorkerOptions, getDocument }: typeof import("pdfjs-dist") =
+    await import(/* @vite-ignore */ source);
+  GlobalWorkerOptions.workerSrc = "/pdf-viewer/build/pdf.worker.mjs";
   return getDocument({
-    cMapUrl: "/pdfjs/cmaps/",
+    cMapUrl: "/pdf-viewer/web/cmaps/",
     cMapPacked: true,
-    standardFontDataUrl: "/pdfjs/standard_fonts/",
-    wasmUrl: "/pdfjs/wasm/",
+    standardFontDataUrl: "/pdf-viewer/web/standard_fonts/",
+    wasmUrl: "/pdf-viewer/web/wasm/",
+    iccUrl: "/pdf-viewer/web/iccs/",
     data: decodeBase64(data),
   }).promise;
 }

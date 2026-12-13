@@ -65,6 +65,10 @@ public final class ExactRuntimeObserver {
         "b2400702fb9e8e4c71c512d7e09678a788039f402be55164209cde4cee8fc996";
     private static boolean courseRuntime;
 
+    public static boolean isKnownRuntime(String digest) {
+        return EXPECTED_RUNTIME_SHA256.equals(digest) || COURSE_RUNTIME_SHA256.equals(digest);
+    }
+
     /**
      * Which runtime later answers describe: the course build leaves port
      * roles it does not verify unnamed (semanticRole).
@@ -112,7 +116,7 @@ public final class ExactRuntimeObserver {
             String document, String revision, String name, Path runtime, String runtimeDigest,
             String stdout, List<Object> messages) throws Exception {
         courseRuntime = COURSE_RUNTIME_SHA256.equals(runtimeDigest);
-        if (!courseRuntime && !EXPECTED_RUNTIME_SHA256.equals(runtimeDigest))
+        if (!isKnownRuntime(runtimeDigest))
             throw new IllegalArgumentException("Unsupported runtime digest");
         Circuit focus = file.getCircuit(name);
         if (focus == null) throw new IllegalArgumentException("Unknown circuit: " + name);
@@ -657,7 +661,7 @@ public final class ExactRuntimeObserver {
     }
 
     /** The definition's Pin behind end {@code index} of an instance (the order computePorts used). */
-    private static Component pinOfEnd(Component instance, int index) {
+    static Component pinOfEnd(Component instance, int index) {
         SubcircuitFactory factory = (SubcircuitFactory) instance.getFactory();
         Circuit target = factory.getSubcircuit();
         Instance[] pins = null;
@@ -829,7 +833,7 @@ public final class ExactRuntimeObserver {
         }
         if ("Constant".equals(factoryName)) return index == 0 ? "output" : null;
         if ("Comparator".equals(factoryName)) {
-            String[] roles = { "inputA", "inputB", "less", "equal", "greater" };
+            String[] roles = { "inputA", "inputB", "greater", "equal", "less" };
             return index < roles.length ? roles[index] : null;
         }
         return null;

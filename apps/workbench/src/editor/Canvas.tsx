@@ -36,9 +36,11 @@ import {
   insideBox,
   selectionBounds,
   straightWireGroups,
+  zoomAt,
   type View,
 } from "./geometry";
 import { buildScene, program, type Frame, type Live } from "./paint";
+import { observationPicture } from "./observationPicture";
 import { symbolId, templateKey, useSymbols, type SymbolEntry } from "./symbols";
 import { useMovePreview } from "./useMovePreview";
 import { useConnections, type ConnectionSeeds } from "./useConnections";
@@ -47,6 +49,7 @@ import { usePlacementQueue, type PlaceDrawing } from "./usePlacementQueue";
 
 interface Props {
   commands?: ReactNode;
+  accelerateCanvas?: boolean;
   doc: Document;
   circuit: Circuit;
   tool: Tool;
@@ -57,6 +60,8 @@ interface Props {
   /** The run's picture of the shown instance, as the runtime drew it, when
    * the canvas shows the run rather than the definition. */
   live: Live | null;
+  /** Draw a frozen run using the current viewport and document geometry. */
+  onRecorder?: (draw: ((picture: Live) => string) | null) => void;
   /** Components of the run whose input the user changed, until a frame shows it. */
   pending: string[];
   /** The button held down in the run. */
@@ -115,6 +120,7 @@ const route = (a: Point, b: Point): Point[] =>
 
 export function Canvas({
   commands,
+  accelerateCanvas = true,
   doc,
   circuit,
   tool,
@@ -123,6 +129,7 @@ export function Canvas({
   place,
   edit,
   live,
+  onRecorder,
   pending,
   pressed,
   onPoke,
@@ -155,21 +162,9 @@ export function Canvas({
   useEffect(() => {
     if (!zoomRequest || lastZoom.current === zoomRequest.token) return;
     lastZoom.current = zoomRequest.token;
-    setView((previous) => {
-      const scale = Math.max(
-        0.05,
-        Math.min(8, previous.scale * zoomRequest.factor),
-      );
-      return {
-        x:
-          previous.x + size.width / 2 / previous.scale - size.width / 2 / scale,
-        y:
-          previous.y +
-          size.height / 2 / previous.scale -
-          size.height / 2 / scale,
-        scale,
-      };
-    });
+    setView((previous) =>
+      zoomAt(previous, zoomRequest.factor, size.width / 2, size.height / 2),
+    );
   }, [zoomRequest, size]);
   const template = placement.template;
   const [heldSpace, setHeldSpace] = useState(false);
@@ -492,9 +487,24 @@ export function Canvas({
     return list.length ? list : none;
   }, [previews, ghostAt, ghostProgram, symbols.version]);
   const paintable = shown.current;
+  useLayoutEffect(() => {
+    const parent = container.current;
+    if (!onRecorder || !paintable || !size.width || !size.height || !parent)
+      return;
+    onRecorder((picture) =>
+      observationPicture(
+        parent,
+        { view, ...size, scene, accelerateCanvas },
+        picture,
+      ),
+    );
+    return () => onRecorder(null);
+  }, [onRecorder, paintable, view, size, scene, accelerateCanvas]);
+
   const pictureFrame = useMemo<Frame>(() => {
     const moved = overlay?.move.length ? new Set(overlay.move) : null;
     return {
+      accelerateCanvas,
       view,
       width: size.width,
       height: size.height,
@@ -512,7 +522,17 @@ export function Canvas({
       ghosts,
       live,
     };
-  }, [view, size, scene, paintable, overlay, ghosts, live, pendingLines]);
+  }, [
+    view,
+    size,
+    scene,
+    paintable,
+    overlay,
+    ghosts,
+    live,
+    pendingLines,
+    accelerateCanvas,
+  ]);
 
   const visitSignal = (peer: ConnectionPeer, previousSignal = signal) => {
     const component = circuit.components.find(
@@ -798,15 +818,11 @@ export function Canvas({
       }}
       onWheel={(e) => {
         const factor = Math.exp(-e.deltaY * 0.002);
-        const scale = Math.max(0.05, Math.min(8, view.scale * factor));
         const b = container.current!.getBoundingClientRect();
         const px = e.clientX - b.left,
           py = e.clientY - b.top;
-        setView({
-          x: view.x + px / view.scale - px / scale,
-          y: view.y + py / view.scale - py / scale,
-          scale,
-        });
+        // Trackpads can deliver several anchors before React commits the view.
+        setView((previous) => zoomAt(previous, factor, px, py));
       }}
       onKeyDown={(e) => {
         if (

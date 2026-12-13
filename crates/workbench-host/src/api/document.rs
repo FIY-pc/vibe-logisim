@@ -8,7 +8,7 @@ use crate::{
         history::Action,
         movement::Move,
         project_info,
-        verification::{ButtonEvent, InputEvent, TestVector, TracePlan, TraceWatch},
+        verification::{ButtonEvent, CheckEngine, InputEvent, TestVector, TracePlan, TraceWatch},
     },
     value,
 };
@@ -322,7 +322,7 @@ pub enum DocumentRequest {
         #[ts(optional)]
         scale: Option<f64>,
     },
-    /// Runs 1–256 input vectors through a circuit of the given revision in a
+    /// Runs 1–1024 input vectors through a circuit of the given revision in a
     /// separate runtime, each from fresh state, and compares the output pins
     /// named in `expected`. Isolated from the live run: it neither reads nor
     /// changes what the user sees.
@@ -331,6 +331,11 @@ pub enum DocumentRequest {
         revision: String,
         circuit: String,
         vectors: Vec<TestVector>,
+        // Auto tries the Rust evaluator and falls back as one complete batch.
+        // Omit to retain the original runtime and response shape.
+        #[serde(default)]
+        #[ts(optional)]
+        engine: Option<CheckEngine>,
     },
     /// Runs a circuit of the given revision for a number of clock ticks in a
     /// separate runtime from fresh state, applying the stimulus at its ticks
@@ -354,6 +359,10 @@ pub enum DocumentRequest {
         #[ts(optional)]
         program: Option<TraceProgramInput>,
         watches: Vec<TraceWatch>,
+        // Optional fast path. Omit to keep the original trace protocol.
+        #[serde(default)]
+        #[ts(optional)]
+        engine: Option<CheckEngine>,
     },
     LogicRead {
         id: String,
@@ -1472,9 +1481,11 @@ impl Host {
                 revision,
                 circuit,
                 vectors,
+                engine,
             } => {
                 let doc = self.checked_document(&id, &revision).await?;
-                self.verify_vectors_document(&doc, &circuit, vectors).await
+                self.verify_batch(&doc, &circuit, vectors, &[], engine)
+                    .await
             }
             DocumentRequest::Trace {
                 id,
@@ -1487,12 +1498,14 @@ impl Host {
                 reset,
                 program,
                 watches,
+                engine,
             } => {
                 let doc = self.checked_document(&id, &revision).await?;
                 self.trace_document(
                     &doc,
                     &circuit,
                     TracePlan {
+                        engine,
                         ticks,
                         inputs,
                         watches,

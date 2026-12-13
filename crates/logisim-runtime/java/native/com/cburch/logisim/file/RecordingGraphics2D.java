@@ -375,9 +375,9 @@ final class RecordingGraphics2D extends Graphics2D {
     }
 
     static String color(Color c) {
-        int argb = c.getRGB(), alpha = argb >>> 24;
-        String hex = String.format("#%06x", argb & 0xffffff);
-        return alpha == 255 ? hex : hex + String.format("%02x", alpha);
+        int argb = c.getRGB();
+        String hex = java.util.HexFormat.of().toHexDigits(argb);
+        return (argb >>> 24) == 255 ? "#" + hex.substring(2) : "#" + hex.substring(2) + hex.substring(0, 2);
     }
 
     private static String path(Shape s, AffineTransform t) {

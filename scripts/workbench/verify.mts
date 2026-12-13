@@ -2,7 +2,15 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  cp,
+  mkdtemp,
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { once } from "node:events";
@@ -31,7 +39,7 @@ let child: ChildProcess | undefined,
   logs = "";
 let stream: Awaited<ReturnType<typeof eventStream>> | undefined;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-async function start() {
+async function start(resources?: string) {
   const executable =
     process.env.VIBE_VERIFY_HOST ||
     path.join(
@@ -44,6 +52,7 @@ async function start() {
     cwd: process.env.VIBE_VERIFY_CWD || root,
     env: {
       ...process.env,
+      ...(resources && { VIBE_WORKBENCH_RESOURCES: resources }),
       VIBE_WORKBENCH_STATE: state,
       VIBE_WORKBENCH_PORT: "0",
     },
@@ -109,8 +118,75 @@ async function post(request: any) {
 async function command(request: any) {
   return documentOf(await post(request));
 }
+// A custom runtime can require compilation. Only omit the prebuilt bridge
+// in a disposable copy, never move files out of a live installation.
+async function verifySourceBridge(resources: string, xml: string) {
+  await stop();
+  const copy = path.join(state, "source-check");
+  const classes = path.join(resources, "native/classes");
+  for (const member of ["native", "config", "runtimes/java"]) {
+    await cp(path.join(resources, member), path.join(copy, member), {
+      recursive: true,
+      filter: (source) => source !== classes,
+    });
+  }
+  assert(!existsSync(path.join(copy, "native/classes")));
+  const { artifacts } = JSON.parse(
+    await readFile(path.join(copy, "config/runtime-lock.json"), "utf8"),
+  );
+  await start(copy);
+  for (const [version, key] of [
+    ["2.15.0.2.exe", "logisim-2.15"],
+    ["2.16.2.2.jar", "logisim.jar"],
+  ]) {
+    const { id, revision } = await command({
+      op: "import",
+      name: "check-" + version + ".circ",
+      xml: xml.replace(/<project[^>]*?source="[^"]*"/, (tag) =>
+        tag.replace(/source="[^"]*"/, 'source="' + version + '"'),
+      ),
+    });
+    const request = {
+      op: "simulate",
+      id,
+      revision,
+      circuit: "main",
+      vectors: [
+        { inputs: { input: 0 }, expected: { output: 1 } },
+        { inputs: { input: 1 }, expected: { output: 0 } },
+      ],
+    };
+    for (const engine of ["compatibility", "auto"]) {
+      const result = await command({ ...request, engine });
+      assert.equal(result.runtime.runtimeJarSha256, artifacts[key].sha256);
+      assert.equal(
+        result.engine,
+        engine === "auto" ? "rust" : "compatibility",
+        result.fallbackReason,
+      );
+      assert.equal(result.passed, 2);
+    }
+  }
+  const builds = await readdir(path.join(state, "java"));
+  assert.equal(
+    builds.filter((name) =>
+      existsSync(path.join(state, "java", name, "complete")),
+    ).length,
+    2,
+  );
+  console.log(
+    "Verified both bridge rebuilds and calculations with the packaged compiler and sources.",
+  );
+}
 try {
   await start();
+  // Picking a file can prepare a worker before we know the document.
+  // Abort, reopen and choose immediately. No hint can add a document.
+  const beforePicker = (await post({ op: "status" })).documents;
+  for (const active of [true, false, true]) {
+    assert.equal(await post({ op: "prepareOpen", active }), null);
+  }
+  assert.deepEqual((await post({ op: "status" })).documents, beforePicker);
   let doc = await command({ op: "new", name: "example.circ" });
   const edit = async (value: any) =>
     (doc = await command({
@@ -457,6 +533,8 @@ try {
   await verifyAtomicConnect(post);
   await verifyToolDiscovery(post);
   await verifyLogic(post);
+  if (process.env.VIBE_VERIFY_CWD && process.env.VIBE_WORKBENCH_RESOURCES)
+    await verifySourceBridge(process.env.VIBE_WORKBENCH_RESOURCES, saved);
   console.log(
     "Verified: native placement and property rejection; NOT simulation; isolated vector comparisons and tick traces; transient stimuli; recovery and undo; folder auto-save and external explicit save; Save As identity; external reload and undo; guarded close and simulation cleanup; a scripted AI turn's edit, folder checkpoint and undo; a turn that rewrites the open file reads it again.",
   );

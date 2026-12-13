@@ -22,11 +22,14 @@ final class CircuitSessionView {
         components = bind(circuit, init);
     }
 
-    private static Component find(Circuit circuit, Element item) {
-        Location loc = Location.create(Integer.parseInt(item.getAttribute("x")), Integer.parseInt(item.getAttribute("y")));
+    private static Location location(Element item) {
+        return Location.create(Integer.parseInt(item.getAttribute("x")), Integer.parseInt(item.getAttribute("y")));
+    }
+
+    private static Component find(Collection<Component> candidates, Location loc, Element item) {
         Component found = null;
         int matches = 0;
-        for (Component c : circuit.getNonWires()) {
+        for (Component c : candidates) {
             if (!c.getLocation().equals(loc) || !c.getFactory().getName().equals(item.getAttribute("factory"))) continue;
             matches++;
             found = c;
@@ -40,10 +43,17 @@ final class CircuitSessionView {
 
     private static Map<String, Component> bind(Circuit circuit, Element request) {
         Map<String, Component> result = new LinkedHashMap<>();
+        // Bind an entire view in one pass over the circuit. A location alone
+        // need not be unique, so keep every candidate for the selector check.
+        Map<Location, List<Component>> at = new HashMap<>();
+        for (Component c : circuit.getNonWires())
+            at.computeIfAbsent(c.getLocation(), ignored -> new ArrayList<>()).add(c);
         NodeList nodes = request.getElementsByTagName("component");
         for (int i = 0; i < nodes.getLength(); i++) {
             Element node = (Element) nodes.item(i);
-            if (result.put(node.getAttribute("id"), find(circuit, node)) != null)
+            Location loc = location(node);
+            Component component = find(at.getOrDefault(loc, Collections.emptyList()), loc, node);
+            if (result.put(node.getAttribute("id"), component) != null)
                 throw new SessionError("DUPLICATE_ID", "Duplicate component ID");
         }
         return result;
@@ -71,7 +81,7 @@ final class CircuitSessionView {
         if (nodes.getLength() > 64) throw new SessionError("PATH_TOO_DEEP", "Instance path is too deep");
         for (int i = 0; i < nodes.getLength(); i++) {
             Element node = (Element)nodes.item(i);
-            Component c = find(target, node);
+            Component c = find(target.getNonWires(), location(node), node);
             if (!(c.getFactory() instanceof SubcircuitFactory)) throw new SessionError("NOT_SUBCIRCUIT", "Not a subcircuit");
             next.add(c); nextIds.add(node.getAttribute("id")); target = ((SubcircuitFactory)c.getFactory()).getSubcircuit();
         }

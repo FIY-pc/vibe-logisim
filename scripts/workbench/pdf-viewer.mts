@@ -6,10 +6,13 @@ import { unzipSync } from "fflate";
 
 export async function pdfViewerFiles(
   root: string,
+  expectedVersion: string,
 ): Promise<Map<string, string>> {
   const spec = JSON.parse(
     await readFile(path.join(root, "config/pdf-viewer.json"), "utf8"),
   );
+  if (expectedVersion !== spec.version)
+    throw new Error("PDF.js viewer and client versions must match");
   const base = path.join(root, ".workbench-cache/pdf-viewer", spec.version);
   const marker = path.join(base, ".sha256");
   if ((await readFile(marker, "utf8").catch(() => "")) !== spec.sha256) {
@@ -71,6 +74,13 @@ export async function pdfViewerFiles(
     }
   }
   await visit(base);
+  for (const name of [
+    "build/pdf.mjs",
+    "build/pdf.worker.mjs",
+    "web/viewer.html",
+  ])
+    if (!result.has("pdf-viewer/" + name))
+      throw new Error("Offline PDF reader is missing " + name);
   for (const extension of ["mjs", "css"])
     result.set(
       `pdf-viewer/web/workbench.${extension}`,

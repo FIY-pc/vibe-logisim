@@ -29,6 +29,7 @@ interface MenuProps extends SimulationProps {
   onFrequencyChange: (value: number) => Promise<void>;
   capture: () => Promise<void>;
   onObservations: () => void;
+  onCheck?: () => void;
   onReturnToSimulation?: () => void;
   onError: (error: unknown) => void;
 }
@@ -41,6 +42,7 @@ export function SimulationMenu({
   run,
   capture,
   onObservations,
+  onCheck,
   onReturnToSimulation,
   onError,
   frequency,
@@ -125,6 +127,11 @@ export function SimulationMenu({
         {action("传播一步", "step", shortcuts.step, disabled || !active)}
         {action("复位仿真", "reset", shortcuts.reset, disabled || !active)}
         <MenuSeparator />
+        {onCheck && (
+          <MenuItem disabled={disabled} onSelect={onCheck}>
+            批量试输入…
+          </MenuItem>
+        )}
         <MenuItem
           shortcut={shortcuts.capture}
           disabled={!status.live || disabled}

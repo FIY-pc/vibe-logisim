@@ -1,0 +1,214 @@
+//! Opt-in, isolated checks. Only immutable code is reused. No stimulus,
+//! output or synthetic component belongs to the editor or the live run.
+mod hierarchy;
+mod model;
+mod projection;
+mod terminals;
+mod timing;
+mod trace;
+mod ttl;
+
+pub use trace::{InputEvent, TraceWatch};
+pub use ttl::ttl_gate_span;
+
+use crate::{Native, Result, xml};
+use logisim_core::{Bit, Circuit, Id, Value};
+use logisim_sim::combinational::{CompiledCircuit, Source};
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use vibe_circuit_document::Revision;
+
+struct Plan {
+    compiled: CompiledCircuit,
+    circuit: Circuit,
+    timing: timing::Timing,
+    ports: BTreeMap<String, Vec<Vec<u32>>>,
+    drives: terminals::Drives,
+    /// For a terminal three-state driver, the enable source and inactive level.
+    disabled: BTreeMap<Id, (Source, Bit)>,
+    inputs: BTreeMap<String, (Id, u8)>,
+    outputs: BTreeMap<String, Vec<terminals::Driver>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Runtime {
+    runtime_version: String,
+    runtime_jar_sha256: String,
+}
+
+pub struct Evaluation {
+    plan: Plan,
+    pub runtime: Runtime,
+}
+
+pub(super) struct Cached {
+    revision: Revision,
+    circuit: String,
+    evaluation: Arc<Evaluation>,
+}
+
+impl Native {
+    /// Prepare a read-only calculation using the loaded runtime's actual
+    /// connections. A failure means the caller should use the original
+    /// verifier for the entire batch, with its original inputs and revision.
+    pub async fn evaluation(
+        &mut self,
+        revision: &Revision,
+        circuit: &str,
+    ) -> Result<Arc<Evaluation>> {
+        if revision
+            .libraries()
+            .iter()
+            .any(|(_, desc)| !desc.starts_with('#'))
+        {
+            return Err("外部库需要原版仿真".into());
+        }
+        let (runtime, _) = self
+            .facts()
+            .runtime_for_version(revision.source_version().as_deref())?;
+        let hash = self.files.get(&runtime, false)?.digest.clone();
+        let lock: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../config/runtime-lock.json"))
+                .map_err(|_| "无法核对运行时")?;
+        if !["logisim.jar", "logisim-2.15"]
+            .iter()
+            .any(|name| lock["artifacts"][*name]["sha256"] == hash)
+        {
+            return Err("自定义运行时需要原版仿真".into());
+        }
+        if let Some(cached) = &self.evaluation
+            && cached.circuit == circuit
+            && cached.evaluation.runtime.runtime_jar_sha256 == hash
+            && cached.revision.document() == revision.document()
+            && cached.revision.revision() == revision.revision()
+            && cached.revision.name() == revision.name()
+            && cached.revision.directory() == revision.directory()
+            && cached.revision.bytes() == revision.bytes()
+        {
+            return Ok(cached.evaluation.clone());
+        }
+        let ids = revision.circuits().map_err(|e| e.to_string())?;
+        let root = circuit.to_owned();
+        let bytes = self
+            .request(
+                revision,
+                xml("netlist", &[("circuit", circuit.into())], vec![]),
+            )
+            .await?;
+        let evaluation = tokio::task::spawn_blocking(move || -> Result<_> {
+            let netlist: model::Netlist =
+                serde_json::from_slice(&bytes).map_err(|_| "原版未能完整提供连接信息")?;
+            if netlist.runtime_jar_sha256 != hash {
+                return Err("运行时已改变".into());
+            }
+            let mut verified = BTreeSet::new();
+            for sheet in ids {
+                if let Some(parts) = netlist.circuits.get(&sheet.name) {
+                    let mut expected: BTreeSet<_> = sheet.components.into_iter().collect();
+                    if !verified.insert(sheet.name)
+                        || expected.len() != parts.len()
+                        || parts.iter().any(|part| !expected.remove(&part.id))
+                    {
+                        return Err("载入后的元件与工程不一致".into());
+                    }
+                }
+            }
+            if verified.len() != netlist.circuits.len() {
+                return Err("载入后的电路与工程不一致".into());
+            }
+            let plan = projection::compile(netlist.expand(&root)?)?;
+            Ok(Arc::new(Evaluation {
+                plan,
+                runtime: Runtime {
+                    runtime_version: netlist.runtime_version,
+                    runtime_jar_sha256: hash,
+                },
+            }))
+        })
+        .await
+        .map_err(|_| "加速器编译失败")??;
+        self.evaluation = Some(Cached {
+            revision: revision.clone(),
+            circuit: circuit.into(),
+            evaluation: evaluation.clone(),
+        });
+        Ok(evaluation)
+    }
+}
+
+#[derive(Serialize)]
+pub struct Signal {
+    pub value: Option<u32>,
+    pub bits: String,
+}
+
+impl From<Value> for Signal {
+    fn from(value: Value) -> Self {
+        // Same grouping, case and undefined numeric value as ITA's
+        // Value.toDisplayString(2) and CircuitWorkbench.
+        let mut bits = String::new();
+        for index in (0..value.width()).rev() {
+            bits.push(match value.bit(index) {
+                Bit::One => '1',
+                Bit::Zero => '0',
+                Bit::Unknown => 'x',
+                Bit::Error => 'E',
+            });
+            if index > 0 && index % 4 == 0 {
+                bits.push(' ');
+            }
+        }
+        Self {
+            value: value.number(),
+            bits,
+        }
+    }
+}
+
+impl Evaluation {
+    /// Rows are complete binary assignments. Compiled logic has no state
+    /// or feedback, so an incremental evaluator produces fresh-row semantics.
+    pub fn vectors<'a>(
+        &self,
+        rows: impl Iterator<Item = &'a BTreeMap<String, u32>>,
+    ) -> Result<Vec<BTreeMap<String, Signal>>> {
+        let plan = &self.plan;
+        if plan.timing.stateful {
+            return Err("时序电路的逐行重置使用原版仿真".into());
+        }
+        let mut evaluator = plan.compiled.evaluator();
+        let mut cache = plan.drives.cache();
+        let mut inputs = BTreeMap::new();
+        let mut result = Vec::new();
+        for row in rows {
+            if row.len() != plan.inputs.len() {
+                return Err("输入引脚不匹配".into());
+            }
+            for (name, &(id, width)) in &plan.inputs {
+                let &value = row.get(name).ok_or("缺少引脚输入")?;
+                if width < 32 && value >= 1 << width {
+                    return Err("输入值超出位宽".into());
+                }
+                inputs.insert((id, 0), Value::known(width, value));
+            }
+            evaluator
+                .evaluate_cached(|port| inputs.get(&port).copied())
+                .map_err(|_| "不能确定所有驱动值")?;
+            let read = |source: &Source| {
+                evaluator
+                    .value(source.port)
+                    .or_else(|| inputs.get(&source.port).copied())
+                    .map(|value| value.bit(source.bit))
+            };
+            let mut outputs = BTreeMap::new();
+            cache.fill(None);
+            for (name, sources) in &plan.outputs {
+                outputs.insert(name.clone(), plan.signal(sources, &mut cache, read)?);
+            }
+            result.push(outputs);
+        }
+        Ok(result)
+    }
+}

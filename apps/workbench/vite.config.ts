@@ -1,29 +1,17 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { createRequire } from "node:module";
-import { readFile, readdir } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { pdfViewerFiles } from "../../scripts/workbench/pdf-viewer.mts";
 // Serve the same offline PDF resources in development and packaged builds.
-const pdfRoot = path.dirname(
-  createRequire(import.meta.url).resolve("pdfjs-dist/package.json"),
-);
-const pdfFiles = new Map<string, string>();
-for (const [name, file] of await pdfViewerFiles(
+const pdfVersion = createRequire(import.meta.url)(
+  "pdfjs-dist/package.json",
+).version;
+const pdfFiles = await pdfViewerFiles(
   path.resolve(import.meta.dirname, "../.."),
-))
-  pdfFiles.set(name, file);
-for (const directory of ["cmaps", "standard_fonts", "wasm"]) {
-  for (const entry of await readdir(path.join(pdfRoot, directory), {
-    withFileTypes: true,
-  })) {
-    if (entry.isFile())
-      pdfFiles.set(
-        `pdfjs/${directory}/${entry.name}`,
-        path.join(pdfRoot, directory, entry.name),
-      );
-  }
-}
+  pdfVersion,
+);
 export default defineConfig({
   // Lazy readers must not trigger a dependency reload halfway through adding a reference.
   optimizeDeps: {

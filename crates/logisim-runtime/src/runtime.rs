@@ -263,6 +263,28 @@ impl Launcher {
         }
         Ok(classes)
     }
+    /// An open dialog can prepare the packaged editor. Never resolve a
+    /// system JDK, compile sources, or launch a user-supplied runtime here.
+    pub(super) fn packaged_editor(&self) -> Option<(PathBuf, PathBuf, String)> {
+        let root = self.facts().root();
+        let runtime = root.join("native/Logisim-ITA.jar");
+        if self.facts().0.runtime.is_some()
+            || std::env::var_os("VIBE_LOGISIM_JAR").is_some()
+            || std::env::var_os("VIBE_LOGISIM_LEGACY_JAR").is_some()
+            || !self.java_executable("java").is_absolute()
+            || !runtime.is_file()
+        {
+            return None;
+        }
+        let lock: Value =
+            serde_json::from_str(include_str!("../../../config/runtime-lock.json")).ok()?;
+        let hash = lock["artifacts"]["logisim.jar"]["sha256"]
+            .as_str()?
+            .to_owned();
+        let classes = root.join("native/classes").join(format!("{hash}.jar"));
+        classes.is_file().then_some((runtime, classes, hash))
+    }
+
     fn java_executable(&self, name: &str) -> PathBuf {
         let binary = if cfg!(windows) {
             format!("{name}.exe")
@@ -279,7 +301,15 @@ impl Launcher {
     /// A JVM running one bridge class against `runtime`, with piped stdio.
     pub(crate) async fn command(&self, class: &str, runtime: &Path) -> Result<Command> {
         let classes = self.classes(runtime).await?;
-        let cp = std::env::join_paths([java_path(&classes), java_path(runtime)])
+        self.command_with_classes(class, runtime, &classes)
+    }
+    pub(super) fn command_with_classes(
+        &self,
+        class: &str,
+        runtime: &Path,
+        classes: &Path,
+    ) -> Result<Command> {
+        let cp = std::env::join_paths([java_path(classes), java_path(runtime)])
             .map_err(|e| e.to_string())?;
         let mut cmd = Command::new(self.java_executable("java"));
         cmd.args(["-Xmx768m", "-Djava.awt.headless=true", "-cp"])

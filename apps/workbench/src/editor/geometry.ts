@@ -13,6 +13,22 @@ export interface View {
   scale: number;
 }
 
+/** Change scale while keeping the circuit point under this CSS pixel fixed. */
+export function zoomAt(
+  view: View,
+  factor: number,
+  px: number,
+  py: number,
+): View {
+  const scale = Math.max(0.05, Math.min(8, view.scale * factor));
+  if (scale === view.scale) return view;
+  return {
+    x: view.x + px / view.scale - px / scale,
+    y: view.y + py / view.scale - py / scale,
+    scale,
+  };
+}
+
 /** Where a component is taken to be before its kind is known. */
 export const fallbackBounds = (c: Component): Bounds => ({
   x: c.location.x - 25,

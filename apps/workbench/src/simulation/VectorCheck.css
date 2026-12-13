@@ -1,0 +1,144 @@
+.vector-check {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: minmax(0, 1fr);
+}
+.vector-line,
+.vector-pages,
+.vector-fields label {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  justify-content: space-between;
+}
+.vector-line {
+  flex-wrap: wrap;
+}
+.vector-check summary {
+  cursor: pointer;
+  color: var(--indigo-11);
+  width: fit-content;
+}
+.vector-check p {
+  margin: var(--space-2) 0;
+}
+.vector-fields {
+  display: grid;
+  gap: var(--space-2) var(--space-4);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  margin-block: var(--space-3);
+  max-height: 30vh;
+  overflow: auto;
+  padding: var(--space-1);
+}
+.vector-fields label > span {
+  overflow-wrap: anywhere;
+}
+.vector-fields .rt-TextFieldRoot {
+  flex: 0 1 8em;
+  min-width: 5em;
+  font-family: var(--code-font-family);
+}
+.vector-rows {
+  overflow: auto;
+  max-height: 50vh;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3);
+}
+.vector-rows table {
+  border-spacing: 0;
+  width: 100%;
+  text-align: center;
+}
+.vector-rows thead {
+  position: sticky;
+  top: 0;
+  background: var(--surface-subtle);
+}
+.vector-rows :is(td, th) {
+  padding: var(--space-1) var(--space-2);
+}
+.vector-rows th {
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+}
+.vector-rows [scope="colgroup"] {
+  text-align: left;
+}
+.vector-rows [scope="colgroup"]:last-child {
+  color: var(--indigo-11);
+  background: var(--accent-soft);
+}
+.vector-rows td {
+  border-top: 1px solid var(--border);
+  font-family: var(--code-font-family);
+  white-space: nowrap;
+}
+.vector-rows tr:hover td {
+  background: var(--hover);
+}
+.vector-rows [data-issue="error"] {
+  color: var(--danger);
+}
+.vector-rows [data-issue="unknown"] {
+  color: var(--warning);
+}
+
+.vector-pane[data-state="active"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  padding-top: var(--space-3);
+}
+.vector-pane[data-state="inactive"] {
+  display: none;
+}
+.trace-inputs {
+  max-height: clamp(200px, 35vh, 380px);
+}
+.trace-inputs thead {
+  z-index: 1;
+}
+.trace-inputs td {
+  padding: var(--space-1);
+}
+.trace-inputs .rt-TextFieldRoot {
+  margin: auto;
+  min-width: 4em;
+}
+.trace-inputs input {
+  text-align: center;
+}
+.trace-inputs .ui-button {
+  min-width: 2.5em;
+  font-family: var(--code-font-family);
+}
+.vector-pages .rt-TextFieldRoot {
+  width: 7em;
+}
+.trace-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-block: var(--space-2);
+}
+.trace-options label {
+  display: flex;
+  gap: var(--space-1);
+  align-items: center;
+  overflow-wrap: anywhere;
+}
+.trace-output {
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-3);
+}
+.trace-output .waveform {
+  padding: var(--space-2) 0 0;
+}
+.trace-inputs .ui-button[aria-pressed="true"] {
+  color: var(--accent-contrast);
+  background: var(--accent);
+}
+.trace-output .waveform-scroll {
+  max-height: min(48vh, 450px);
+}
