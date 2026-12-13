@@ -79,6 +79,14 @@ export function SimulationMenuRegion() {
           key={scope}
           doc={doc}
           circuit={circuit}
+          onCompare={
+            pending
+              ? undefined
+              : () => {
+                  setCheck(undefined);
+                  actions.editor.openLogic(view, "compare");
+                }
+          }
           onPlaceInput={placement("input")}
           onPlaceOutput={placement("output")}
           onClose={() => setCheck(undefined)}

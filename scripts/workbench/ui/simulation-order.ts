@@ -265,4 +265,210 @@ export async function verifySimulationOrder() {
     stop();
     g.__command = previous;
   }
+  await verifyAutomaticRefresh();
+}
+
+async function verifyAutomaticRefresh() {
+  const { actions, stores } = createWorkbench();
+  const { documents, simulation, notices } = stores;
+  const sim = actions.simulation;
+  const shown = () => currentView(stores);
+  const pin = (id: string, width = "1"): Component => ({
+    id,
+    name: "Pin",
+    library: "0",
+    attributes: { width },
+    location: { x: 10, y: 10 },
+  });
+  const pins = [pin("a", "4"), pin("b"), pin("c"), pin("d"), pin("e")];
+  const doc = (revision: string, components = pins) =>
+    ({
+      id: "root",
+      revision,
+      main: "main",
+      name: "demo.circ",
+      path: null,
+      libraries: [{ id: "0", descriptor: "#Wiring" }],
+      circuits: [{ name: "main", components, wires: [] }],
+    }) as Document;
+  const edit = (revision: string, components = pins) =>
+    documents.getState().mergeDocument(doc(revision, components));
+  documents.getState().setDocs([doc("one")]);
+  documents.getState().setActive("root");
+  const cleanup = sim.start();
+  const frame = () =>
+    sim.onEvent({
+      kind: "frame",
+      full: true,
+      circuit: "main",
+      instancePath: [],
+      commandSequence: 1,
+      clock: {
+        ticks: 9,
+        running: false,
+        automatic: false,
+        pending: false,
+        frequency: 8,
+        actualFrequency: 0,
+        oscillating: false,
+      },
+      components: {
+        a: { control: "input", input: "10x1", ports: [] },
+        b: { control: "input", input: "1", ports: [] },
+        c: { control: "input", input: "0", ports: [] },
+        d: { control: "input", input: "1", ports: [] },
+        e: { control: "input", input: "1", ports: [] },
+      },
+      paint: { wires: {}, dots: {}, components: {}, ops: [], lists: [] },
+      timing: { captureMs: 1, encodeMs: 1 },
+    });
+  let serial = 0;
+  const launch = () => {
+    const run: RunInfo = {
+      documentId: "root",
+      documentName: "demo.circ",
+      documentPath: null,
+      revision: shown().doc!.revision,
+      rootCircuit: "main",
+      runId: String(++serial),
+      startedAt: serial,
+      runtime: "current",
+    };
+    sim.onEvent({ kind: "run", run });
+    frame();
+    return run;
+  };
+  const end = (
+    reasonCode: "revision-changed" | "stopped" = "revision-changed",
+  ) =>
+    sim.onEvent({
+      kind: "ended",
+      ended: {
+        documentId: "root",
+        rootCircuit: "main",
+        at: serial,
+        reasonCode,
+      },
+    });
+  const g = globalThis as any;
+  const previous = g.__command;
+  const calls: Request[] = [];
+  const debounce = () =>
+    new Promise<void>((resolve) => setTimeout(resolve, 300));
+  const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+  let gate: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+  let refuse = false;
+  g.__command = async (request: Request) => {
+    calls.push(request);
+    if (request.op === "simulationStop") {
+      end("stopped");
+      return { stopped: true };
+    }
+    if (gate) await gate.promise;
+    if (refuse) throw new Error("refresh failed");
+    return launch();
+  };
+  try {
+    launch();
+    end();
+    frame(); // A late event while idle cannot color the new revision.
+    assert.equal(simulation.getState().frame, null);
+    edit(
+      "two",
+      pins.filter((p) => p.id !== "b"),
+    );
+    await flush();
+    edit("three", [
+      pins[0],
+      pins[1],
+      pin("c", "2"),
+      { ...pins[3], attributes: { output: "true" } },
+      { ...pins[4], attributes: { label: "changed" } },
+    ]);
+    await flush();
+    edit("four");
+    await debounce();
+    assert.deepEqual(calls, [
+      {
+        op: "simulationRefresh",
+        documentId: "root",
+        revision: "four",
+        circuit: "main",
+        previousRunId: "1",
+        automatic: false,
+        frequency: 8,
+        pins: { a: "10x1" },
+      },
+    ]);
+    assert.match(notices.getState().notice, /重置/);
+    assert.equal(simulation.getState().run?.revision, "four");
+
+    // While the old edit is loading, a later one supersedes it. The
+    // rejected attempt must not retry the old revision or show its error.
+    calls.length = 0;
+    gate = Promise.withResolvers<void>();
+    edit("five");
+    end();
+    await debounce();
+    assert.equal(calls.length, 1);
+    edit("six");
+    gate.reject(new Error("obsolete"));
+    gate = undefined;
+    await flush();
+    assert.equal(simulation.getState().error, "");
+    await debounce();
+    assert.equal(calls.length, 2);
+    assert.equal(simulation.getState().run?.revision, "six");
+
+    calls.length = 0;
+    end();
+    edit("seven");
+    await flush();
+    assert(await sim.run(shown(), "stop"));
+    await debounce();
+    assert.deepEqual(calls, []);
+    launch();
+    end();
+    edit("eight");
+    gate = Promise.withResolvers<void>();
+    await debounce();
+    assert(await sim.run(shown(), "stop"));
+    gate.resolve();
+    gate = undefined;
+    await flush();
+    assert.deepEqual(calls.at(-1), {
+      op: "simulationStop",
+      runId: String(serial),
+    });
+    assert.equal(simulation.getState().run, null);
+
+    calls.length = 0;
+    launch();
+    end();
+    edit("nine");
+    refuse = true;
+    await debounce();
+    assert.equal(simulation.getState().error, "refresh failed");
+    assert(!simulation.getState().ended?.refreshing);
+    edit("ten");
+    await debounce();
+    assert.equal(calls.length, 1);
+    launch();
+    end();
+    documents.getState().setDocs([]);
+    documents.getState().setDocs([doc("ten")]);
+    await debounce();
+    assert.equal(
+      calls.length,
+      1,
+      "reopening the same id cannot revive the old run",
+    );
+    console.log(
+      "PASS: edits coalesce, stable inputs survive, stale starts yield, stop and failure stay idle",
+    );
+  } finally {
+    gate?.resolve();
+    cleanup();
+    g.__command = previous;
+  }
 }

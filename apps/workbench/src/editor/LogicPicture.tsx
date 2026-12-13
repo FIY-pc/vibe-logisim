@@ -288,7 +288,7 @@ export function TrialPicture({
       {error && <div role="alert">未能切换图中的输入。{error}</div>}
       <LogicPicture
         image={frame.image}
-        areas={before ? [] : preview.highlights}
+        areas={!before && preview.previousImage ? preview.highlights : []}
         pending={pending}
         switches={{
           names: preview.check.inputPins,

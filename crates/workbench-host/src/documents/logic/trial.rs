@@ -156,7 +156,7 @@ impl Host {
             let mut native = self.native.lock().await;
             prepared
                 .trial
-                .draw(&mut native, &doc, circuit, row, before)
+                .draw(&mut native, &doc, &prepared.destination, row, before)
                 .await?
         };
         let folder = self.folder.lock().await;

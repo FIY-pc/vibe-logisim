@@ -53,7 +53,7 @@ public final class CircuitSession {
         if (circuit == null) throw new SessionError("UNKNOWN_CIRCUIT", "Unknown circuit");
         project = new Project(file);
         view = new CircuitSessionView(circuit, init);
-        reset();
+        reset(init);
         // The clock the run starts with, so no command has to set it before the first frame.
         if (init.hasAttribute("frequency")) setFrequency(init.getAttribute("frequency"));
     }
@@ -67,14 +67,23 @@ public final class CircuitSession {
         rateStart = System.nanoTime(); rateTicks = 0; actualFrequency = 0;
     }
 
-    private void reset() {
+    private void reset(Element init) {
         // This session drives its own root. Neither the project's initial
         // state nor a previous run should keep receiving invalidations.
         CircuitWorkbench.releaseState(state == null ? project.getCircuitState() : state);
         state = new CircuitState(project, circuit);
         symbols = null;
         ticks = 0;
-        // Floating inputs are not invented as zeros. All stimuli are explicit.
+        // Restore only explicit root stimuli, before the first propagation.
+        // Sending a sequence of pokes later can create spurious clock edges.
+        if (init != null && init.hasAttribute("automatic")) {
+            automatic = Boolean.parseBoolean(init.getAttribute("automatic"));
+            NodeList pins = init.getElementsByTagName("pin");
+            for (int i = 0; i < pins.getLength(); i++) {
+                Element item = (Element) pins.item(i);
+                drivePin(state, view.components.get(item.getAttribute("componentId")), item.getAttribute("bits"));
+            }
+        }
         state.getPropagator().propagate();
         pending = false; held.clear(); failure = null; failureCode = null;
         rateStart = System.nanoTime(); rateTicks = 0; actualFrequency = 0;
@@ -119,6 +128,21 @@ public final class CircuitSession {
         trace.capture(view.resolve(state), ticks, "tick"); version++;
     }
 
+    private void drivePin(CircuitState local, Component c, String bits) {
+        if (c == null || !(c.getFactory() instanceof Pin) || !Pin.FACTORY.isInputPin(Instance.getInstanceFor(c)))
+            throw new SessionError("INPUT_NOT_OPERABLE", "Not an input pin");
+        view.checkInput(c);
+        BitWidth width = c.getAttributeSet().getValue(StdAttr.WIDTH);
+        if (bits.length() != width.getWidth() || !bits.matches("[01x]+")) throw new SessionError("INPUT_FORMAT", "Input value out of range");
+        Value[] values = new Value[bits.length()];
+        for (int i = 0; i < values.length; i++) {
+            char bit = bits.charAt(bits.length() - 1 - i);
+            values[i] = bit == '0' ? Value.FALSE : bit == '1' ? Value.TRUE : Value.UNKNOWN;
+        }
+        Pin.FACTORY.setValue(local.getInstanceState(c), Value.create(values));
+        local.markComponentAsDirty(c);
+    }
+
     // Validate the entire assignment in the same session lock as a poke.
     // Never drive a displayed child instance or show an intermediate vector.
     private void inputVector(Element request, CircuitState local) {
@@ -159,7 +183,7 @@ public final class CircuitSession {
             trace.configure(request.getAttribute("signals"), components);
             trace.capture(local, ticks, "start");
         } else if (op.equals("trace-stop")) trace.stop();
-        else if (op.equals("reset")) { reset(); trace.reset(); trace.capture(view.resolve(state), ticks, "reset"); }
+        else if (op.equals("reset")) { reset(null); trace.reset(); trace.capture(view.resolve(state), ticks, "reset"); }
         else if (op.equals("tick")) {
             running = false; tick();
         } else if (op.equals("play")) play();
@@ -212,19 +236,7 @@ public final class CircuitSession {
                 for (Value v : values) press(c, local, v, op);
                 if (values[values.length - 1] == Value.TRUE) held.put(c, local); else held.remove(c);
             } else {
-                if (!(c.getFactory() instanceof Pin) || !Pin.FACTORY.isInputPin(Instance.getInstanceFor(c)))
-                    throw new SessionError("INPUT_NOT_OPERABLE", "Not an input pin");
-                view.checkInput(c);
-                BitWidth width = c.getAttributeSet().getValue(StdAttr.WIDTH);
-                String bits = request.getAttribute("bits");
-                if (bits.length() != width.getWidth() || !bits.matches("[01x]+")) throw new SessionError("INPUT_FORMAT", "Input value out of range");
-                Value[] values = new Value[bits.length()];
-                for (int i = 0; i < values.length; i++) {
-                    char bit = bits.charAt(bits.length() - 1 - i);
-                    values[i] = bit == '0' ? Value.FALSE : bit == '1' ? Value.TRUE : Value.UNKNOWN;
-                }
-                Pin.FACTORY.setValue(local.getInstanceState(c), Value.create(values));
-                local.markComponentAsDirty(c);
+                drivePin(local, c, request.getAttribute("bits"));
                 settle();
             }
         } else if (!op.equals("sample")) throw new IllegalArgumentException("Unknown command");

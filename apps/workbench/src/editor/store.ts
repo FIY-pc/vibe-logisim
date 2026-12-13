@@ -129,6 +129,15 @@ export interface EditorState extends CircuitPath {
   setInterfaceTarget(target: Update<EditorState["interfaceTarget"]>): void;
 }
 
+const gridKey = "vibe.canvas.grid";
+function savedGrid() {
+  try {
+    return localStorage.getItem(gridKey) === "1";
+  } catch {
+    return false;
+  }
+}
+
 export function createEditorStore() {
   return createStore<EditorState>()((set) => ({
     ...standalone("main"),
@@ -146,7 +155,7 @@ export function createEditorStore() {
     source: null,
     signalView: null,
     circuitSearch: "",
-    showGrid: false,
+    showGrid: savedGrid(),
     find: null,
     focusTarget: null,
     circuitPrompt: false,
@@ -189,7 +198,16 @@ export function createEditorStore() {
     setSource: field(set, "source"),
     setSignalView: (signalView) => set({ signalView }),
     setCircuitSearch: field(set, "circuitSearch"),
-    setShowGrid: field(set, "showGrid"),
+    setShowGrid: (update) =>
+      set(({ showGrid }) => {
+        const next = typeof update === "function" ? update(showGrid) : update;
+        try {
+          localStorage.setItem(gridKey, next ? "1" : "0");
+        } catch {
+          // Keep the toggle usable if storage is unavailable.
+        }
+        return { showGrid: next };
+      }),
     setFind: field(set, "find"),
     setFocusTarget: field(set, "focusTarget"),
     setCircuitPrompt: field(set, "circuitPrompt"),

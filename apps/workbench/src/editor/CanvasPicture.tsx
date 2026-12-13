@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { paintGrid, type GridBitmap } from "./grid";
 import { onImageLoad, paintFrame, type Frame } from "./paint";
 
 // Keep a slow picture off the React commit path. Eight milliseconds is
@@ -9,6 +10,8 @@ const immediateBudget = 8;
  * reach the canvas immediately. Coalesce bursts and expensive frames. */
 export function CanvasPicture({ frame }: { frame: Frame }) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const grid = useRef<HTMLCanvasElement>(null);
+  const bitmap = useRef<GridBitmap | null>(null);
   const latest = useRef(frame);
   const painted = useRef<Frame | null>(null);
   const scheduled = useRef<number | null>(null);
@@ -16,7 +19,20 @@ export function CanvasPicture({ frame }: { frame: Frame }) {
   const draw = useCallback(() => {
     if (!canvas.current || painted.current === latest.current) return;
     const start = performance.now();
-    paintFrame(canvas.current, latest.current, window.devicePixelRatio || 1);
+    const dpr = window.devicePixelRatio || 1;
+    const frame = latest.current;
+    const previous = painted.current;
+    if (!grid.current) bitmap.current = null;
+    else if (
+      previous?.view !== frame.view ||
+      previous.width !== frame.width ||
+      previous.height !== frame.height ||
+      bitmap.current?.canvas !== grid.current ||
+      bitmap.current.dpr !== dpr
+    ) {
+      bitmap.current = paintGrid(grid.current, frame, dpr, bitmap.current);
+    }
+    paintFrame(canvas.current, frame, dpr);
     cost.current = performance.now() - start;
     painted.current = latest.current;
   }, []);
@@ -79,5 +95,12 @@ export function CanvasPicture({ frame }: { frame: Frame }) {
       scheduled.current = null;
     };
   }, [schedule]);
-  return <canvas ref={canvas} className="canvas-picture" aria-hidden="true" />;
+  return (
+    <>
+      {frame.showGrid && (
+        <canvas ref={grid} className="canvas-grid" aria-hidden="true" />
+      )}
+      <canvas ref={canvas} className="canvas-picture" aria-hidden="true" />
+    </>
+  );
 }

@@ -351,6 +351,54 @@ export async function verifyLogicDialog() {
     await act(async () => stores.notices.getState().setNotice("Save failed"));
     await act(async () => stores.documents.getState().setActive(doc.id));
     assert.equal(stores.notices.getState().notice, "Save failed");
+    // A clean synthesis requires no pre-placed matching pins. Switching
+    // between destinations and reopening a draft must preserve the input.
+    let free = true;
+    const opened = stores.documents.getState().opening(doc.id);
+    const generate = () =>
+      act(async () => {
+        stores.editor.getState().setLogicTarget({
+          ...target,
+          revision: "r2",
+          opening: opened,
+          intent: "generate",
+        });
+      });
+    const previousCommand = globals.__command;
+    globals.__command = async (request: any) => {
+      if (request.op !== "logicRead") return previousCommand(request);
+      return {
+        blank: false,
+        feedback: false,
+        inputs: ["A"],
+        signals: [],
+        outputs: free ? ["Y"] : [],
+        connected: free ? [] : ["Y"],
+        comparable: ["Y"],
+        parents: [],
+      };
+    };
+    await generate();
+    const equation = "C = A | D & R & !U";
+    await change(equation);
+    await click(".logic-settings", "接到现有引脚");
+    assert.equal(editor().state.sliceDoc(), equation);
+    await click(".logic-settings", "新建子电路");
+    assert.equal(editor().state.sliceDoc(), equation);
+    await previewAgain();
+    assert.equal(previews.at(-1).new_circuit, "组合逻辑");
+    assert.deepEqual(previews.at(-1).draft.inputs, ["A", "D", "R", "U"]);
+    assert.equal(previews.at(-1).pin_names, undefined);
+    await back();
+    await click(".logic-dialog", "取消");
+    free = false;
+    await generate();
+    assert.equal(editor().state.sliceDoc(), equation);
+    assert(!document.querySelector('[aria-label="生成位置"]'));
+    await previewAgain();
+    assert.equal(previews.at(-1).new_circuit, "组合逻辑");
+    await back();
+    await click(".logic-dialog", "取消");
     // S mirrors A. Both external assignments match, while rows 01 and 10
     // of the selected signals have been left free.
     const compare = async (free: number) =>

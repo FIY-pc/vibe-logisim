@@ -16,7 +16,7 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, Weak},
     time::Duration,
@@ -86,6 +86,19 @@ struct Current {
     source: Option<(RevisionIdentity, Option<Dependencies>)>,
     run: Option<Arc<Run>>,
     last_ended: Option<EndedInfo>,
+    refreshable: Option<String>,
+    /// A reload can keep the same document id and component anchors.
+    opening: Option<uuid::Uuid>,
+}
+
+enum Start<'a> {
+    Replace,
+    Reuse,
+    Refresh {
+        previous: &'a str,
+        automatic: bool,
+        pins: &'a BTreeMap<String, String>,
+    },
 }
 
 struct Shared {
@@ -121,6 +134,8 @@ impl Shared {
             if removed.is_some() {
                 current.source = None;
                 current.last_ended = Some(ended.info.clone());
+                current.refreshable = (ended.info.reason_code == EndReason::RevisionChanged)
+                    .then(|| run.info().run_id);
                 let _ = self.events.send(Arc::new(SimulationEvent::Ended {
                     ended: ended.info.clone(),
                 }));
@@ -307,7 +322,28 @@ impl SimulationRegistry {
         frequency: Option<f64>,
     ) -> Result<RunInfo, SimError> {
         Ok(self
-            .start_run(document, circuit, frequency, false)
+            .start_run(document, circuit, frequency, Start::Replace)
+            .await?
+            .info())
+    }
+
+    /// Resume interactive editing, never replacing a run started in the meantime.
+    pub async fn refresh(
+        &self,
+        document: RunDocument,
+        circuit: &str,
+        previous: &str,
+        frequency: f64,
+        automatic: bool,
+        pins: &BTreeMap<String, String>,
+    ) -> Result<RunInfo, SimError> {
+        let mode = Start::Refresh {
+            previous,
+            automatic,
+            pins,
+        };
+        Ok(self
+            .start_run(document, circuit, Some(frequency), mode)
             .await?
             .info())
     }
@@ -364,7 +400,9 @@ impl SimulationRegistry {
         if count != pins.len() {
             return Err(Code::InputNotOperable.into());
         }
-        let run = self.start_run(document, circuit, frequency, true).await?;
+        let run = self
+            .start_run(document, circuit, frequency, Start::Reuse)
+            .await?;
         // A concurrent replacement can end this handle but cannot redirect it.
         let sequence = run.send(line).await?;
         Ok((run.info(), sequence))
@@ -375,7 +413,7 @@ impl SimulationRegistry {
         document: RunDocument,
         circuit: &str,
         frequency: Option<f64>,
-        reuse: bool,
+        mode: Start<'_>,
     ) -> Result<Arc<Run>, SimError> {
         if let Some(frequency) = frequency {
             frequency_in_range(frequency)?;
@@ -392,6 +430,12 @@ impl SimulationRegistry {
             circuit,
             frequency,
             &definition.components,
+            match mode {
+                Start::Refresh {
+                    automatic, pins, ..
+                } => Some((automatic, pins)),
+                _ => None,
+            },
         )?;
         let (runtime, kind) = self
             .0
@@ -400,9 +444,34 @@ impl SimulationRegistry {
             .runtime_for_version(revision.source_version().as_deref())
             .map_err(|message| SimError::new(Code::RuntimeUnavailable).with_message(message))?;
         let _start = self.0.starts.lock().await;
-        let current = self.0.lock().run.clone();
+        let (current, opening) = {
+            let active = self.0.lock();
+            if let Start::Refresh { previous, .. } = mode
+                && (active.run.is_some()
+                    || active.refreshable.as_deref() != Some(previous)
+                    || !active.last_ended.as_ref().is_some_and(|ended| {
+                        ended.document_id == view.id && ended.root_circuit == circuit
+                    }))
+            {
+                return Err(Code::SessionEnded.into());
+            }
+            (active.run.clone(), active.opening)
+        };
+        if matches!(mode, Start::Refresh { .. })
+            && let Some(opening) = opening
+        {
+            let source = self.source_guard(&revision, &view.path).await?;
+            if !source.as_ref().is_some_and(|workspace| {
+                workspace
+                    .get(&view.id)
+                    .is_ok_and(|doc| doc.instance() == opening)
+            }) {
+                return Err(SimError::new(Code::SessionEnded)
+                    .with_message("文件已重新载入，未恢复旧输入。"));
+            }
+        }
         if let Some(current) = current {
-            if reuse {
+            if matches!(mode, Start::Reuse) {
                 let info = current.info();
                 if info.document_id != view.id
                     || info.revision != view.revision
@@ -471,10 +540,17 @@ impl SimulationRegistry {
         let after = fingerprint(&revision).await;
         let loaded = before.filter(|deps| Some(deps) == after.as_ref());
         {
-            let _source = self.source_guard(&revision, &view.path).await?;
+            let source = self.source_guard(&revision, &view.path).await?;
             let mut current = self.0.lock();
             if run.announce() {
+                current.opening = source.as_ref().and_then(|workspace| {
+                    workspace
+                        .get(revision.document())
+                        .ok()
+                        .map(Document::instance)
+                });
                 current.source = Some((revision.identity(), loaded));
+                current.refreshable = None;
                 current.run = Some(run.clone());
                 return Ok(run);
             }
@@ -655,6 +731,7 @@ impl SimulationRegistry {
             {
                 *identity = revision.identity();
                 *loaded = new;
+                current.opening = Some(doc.instance());
                 run.relocate(doc);
                 return false;
             }

@@ -7,7 +7,8 @@ import { useWorkspaceLayout } from "./WorkspaceLayout";
 import { SimulationMenuRegion } from "../simulation/SimulationMenuRegion";
 import { CircuitActions } from "../editor/CircuitActions";
 import { brandIcon, brandName } from "../../brand";
-import { FileMenu, SettingsMenu } from "../workspace/FileMenu";
+import { Settings } from "./Settings";
+import { FileMenu } from "../workspace/FileMenu";
 import { FileTitle } from "../workspace/FileTitle";
 import { bindingLabel } from "../shared/shortcuts";
 import { tip } from "../shared/Tooltips";
@@ -43,7 +44,7 @@ export function Titlebar({ feedback }: { feedback: FeedbackController }) {
       <FileTitle />
       <div className="title-actions">
         <UpdatePopover feedback={feedback} />
-        <SettingsMenu feedback={feedback} />
+        <Settings feedback={feedback} />
         <ExternalConnection />
         {doc && !reading && (
           <Button

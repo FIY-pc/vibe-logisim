@@ -146,3 +146,11 @@
 .vector-pin-map .logic-picture-frame {
   height: min(42vh, 350px);
 }
+
+.vector-check .vector-options summary {
+  width: auto;
+}
+.vector-options summary > span {
+  float: right;
+  color: var(--muted);
+}

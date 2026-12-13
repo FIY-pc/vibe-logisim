@@ -110,12 +110,14 @@ function combinations(pins: Pin[], patterns: string[], count: number) {
 export function VectorCheck({
   doc,
   circuit,
+  onCompare,
   onPlaceInput,
   onPlaceOutput,
   onClose,
 }: {
   doc: Document;
   circuit: Circuit;
+  onCompare?: () => void;
   onPlaceInput?: () => void;
   onPlaceOutput?: () => void;
   onClose: () => void;
@@ -157,7 +159,7 @@ export function VectorCheck({
     const start = !pins.inputs.length && onPlaceInput;
     return (
       <DialogFrame
-        title="批量试输入"
+        title="电路测试"
         onClose={onClose}
         dismissOnOutside
         maxWidth="460px"
@@ -190,8 +192,8 @@ export function VectorCheck({
   }
   return (
     <DialogFrame
-      title={`批量试输入 · ${target.circuit}`}
-      aria-label="批量试输入"
+      title={`电路测试 · ${target.circuit}`}
+      aria-label="电路测试"
       onClose={onClose}
       maxWidth="760px"
       dismissOnOutside={!!error}
@@ -206,12 +208,12 @@ export function VectorCheck({
             defaultValue={showVectors ? "vectors" : "trace"}
             onValueChange={(tab) => {
               if (tab === "vectors") allowVectors(true);
-              else allowTrace(true);
+              else if (tab === "trace") allowTrace(true);
             }}
           >
-            <Tabs.List aria-label="输入方式">
-              <Tabs.Trigger value="vectors">独立输入</Tabs.Trigger>
-              <Tabs.Trigger value="trace">连续时序</Tabs.Trigger>
+            <Tabs.List aria-label="电路测试方式">
+              <Tabs.Trigger value="vectors">真值表</Tabs.Trigger>
+              <Tabs.Trigger value="trace">时序测试</Tabs.Trigger>
               {target.pin_names && (
                 <Tabs.Trigger value="pin-map">引脚对照</Tabs.Trigger>
               )}
@@ -225,7 +227,9 @@ export function VectorCheck({
               </Tabs.Content>
             )}
             <Tabs.Content className="vector-pane" value="vectors" forceMount>
-              {showVectors && <Sweep target={target} {...pins} />}
+              {showVectors && (
+                <Sweep target={target} {...pins} onCompare={onCompare} />
+              )}
             </Tabs.Content>
             <Tabs.Content className="vector-pane" value="trace" forceMount>
               {showTrace && <TraceCheck target={target} {...pins} />}
@@ -271,7 +275,12 @@ function PinMap({ target }: { target: Target }) {
   );
 }
 
-function Sweep({ inputs, outputs, target }: Pins & { target: Target }) {
+function Sweep({
+  inputs,
+  outputs,
+  target,
+  onCompare,
+}: Pins & { target: Target; onCompare?: () => void }) {
   const whole = inputs.reduce((sum, p) => sum + p.width, 0) <= 10;
   const [patterns, edit] = useState(() =>
     inputs.map((p) => (whole ? "?" : "0").repeat(p.width)),
@@ -323,71 +332,89 @@ function Sweep({ inputs, outputs, target }: Pins & { target: Target }) {
   const columns = canHide && hideEmpty ? driven : outputs;
   return (
     <>
-      <div className="vector-line">
-        <span className="muted">
-          {target.pin_names
-            ? "未命名引脚使用临时名称，见「引脚对照」。"
-            : "每行从初始状态开始，不影响当前仿真。"}
-        </span>
-        <CheckEngineChoice
-          value={engine}
-          onChange={select}
-          disabled={patterns !== submitted}
-        />
-      </div>
-      {!!inputs.length && (
-        <details
-          open={settings}
-          onToggle={(e) => configure(e.currentTarget.open)}
-        >
-          <summary>设置输入范围</summary>
-          <p className="muted">每位填 0 或 1，填 ? 会分别尝试两个值。</p>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (typeof varying !== "string") {
-                const next = patterns.slice();
-                edit(next);
-                submit(next);
-                turn(0);
-                configure(false);
-              }
-            }}
-          >
-            <div className="vector-fields">
-              {inputs.map(({ name, width }, i) => (
-                <label key={name}>
-                  <span>{name}</span>
-                  <TextField.Root
-                    aria-label={name}
-                    spellCheck={false}
-                    autoComplete="off"
-                    value={patterns[i]}
-                    maxLength={width}
-                    onChange={(e) =>
-                      edit(
-                        patterns.map((s, k) => (i === k ? e.target.value : s)),
-                      )
-                    }
-                  />
-                </label>
-              ))}
-            </div>
-            <div className="vector-line">
-              {typeof varying === "string" ? (
-                <span role="alert" className="dialog-error">
-                  {varying}
-                </span>
-              ) : (
-                <span>{2 ** varying} 组输入</span>
-              )}
-              <Button type="submit" disabled={typeof varying === "string"}>
-                计算
-              </Button>
-            </div>
-          </form>
-        </details>
-      )}
+      <details
+        className="vector-options"
+        open={settings}
+        onToggle={(e) => configure(e.currentTarget.open)}
+      >
+        <summary>
+          测试选项
+          {result && patterns === submitted && (
+            <span>
+              {submitted.every((p) => /^\?+$/.test(p))
+                ? `全部 ${count} 组输入`
+                : `选定的 ${count} 组输入`}
+            </span>
+          )}
+        </summary>
+        <p className="muted">每行从初始状态计算，不影响当前仿真。</p>
+        <div className="vector-line">
+          <span role="status" className="muted">
+            {result
+              ? result.engine === "rust"
+                ? "Rust"
+                : `原版 ${result.runtime.runtimeVersion}`
+              : "计算引擎"}
+            {result?.fallbackReason && ` · ${result.fallbackReason}`}
+          </span>
+          <CheckEngineChoice
+            value={engine}
+            onChange={select}
+            disabled={patterns !== submitted}
+          />
+        </div>
+        {!!inputs.length && (
+          <>
+            <p className="muted">每位填 0 或 1，填 ? 会分别尝试两个值。</p>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (typeof varying !== "string") {
+                  const next = patterns.slice();
+                  edit(next);
+                  submit(next);
+                  turn(0);
+                  configure(false);
+                }
+              }}
+            >
+              <div className="vector-fields">
+                {inputs.map(({ name, width }, i) => (
+                  <label key={name}>
+                    <span>{name}</span>
+                    <TextField.Root
+                      aria-label={name}
+                      spellCheck={false}
+                      autoComplete="off"
+                      value={patterns[i]}
+                      maxLength={width}
+                      onChange={(e) =>
+                        edit(
+                          patterns.map((s, k) =>
+                            i === k ? e.target.value : s,
+                          ),
+                        )
+                      }
+                    />
+                  </label>
+                ))}
+              </div>
+              <div className="vector-line">
+                {typeof varying === "string" ? (
+                  <span role="alert" className="dialog-error">
+                    {varying}
+                  </span>
+                ) : (
+                  <span>{2 ** varying} 组输入</span>
+                )}
+                <Button type="submit" disabled={typeof varying === "string"}>
+                  计算
+                </Button>
+              </div>
+            </form>
+          </>
+        )}
+      </details>
       {patterns !== submitted ? (
         <p className="muted">范围已修改，计算后查看结果。</p>
       ) : error ? (
@@ -398,43 +425,38 @@ function Sweep({ inputs, outputs, target }: Pins & { target: Target }) {
         <p role="status">正在计算…</p>
       ) : (
         <>
-          <div className="vector-line">
-            <span role="status">
-              {result.engine === "rust"
-                ? "Rust"
-                : `原版 ${result.runtime.runtimeVersion}`}
-              {result.fallbackReason && ` · ${result.fallbackReason}`}
-            </span>
-            {canHide && (
-              <label className="vector-pages">
-                <Checkbox checked={hideEmpty} onCheckedChange={setHideEmpty} />
-                隐藏始终为 x 的输出
-              </label>
-            )}
-            <div className="vector-pages">
-              {count > limit && (
-                <IconButton
-                  aria-label="上一页"
-                  disabled={!page}
-                  onClick={() => turn(page - 1)}
-                >
-                  <ChevronLeft />
-                </IconButton>
+          {(canHide || count > limit) && (
+            <div className="vector-line">
+              {canHide && (
+                <label className="vector-pages">
+                  <Checkbox
+                    checked={hideEmpty}
+                    onCheckedChange={setHideEmpty}
+                  />
+                  隐藏始终为 x 的输出
+                </label>
               )}
-              {count > limit
-                ? `${first + 1}–${Math.min(first + limit, count)} / ${count}`
-                : `${count} 组输入`}
               {count > limit && (
-                <IconButton
-                  aria-label="下一页"
-                  disabled={first + limit >= count}
-                  onClick={() => turn(page + 1)}
-                >
-                  <ChevronRight />
-                </IconButton>
+                <div className="vector-pages">
+                  <IconButton
+                    aria-label="上一页"
+                    disabled={!page}
+                    onClick={() => turn(page - 1)}
+                  >
+                    <ChevronLeft />
+                  </IconButton>
+                  {`${first + 1}–${Math.min(first + limit, count)} / ${count}`}
+                  <IconButton
+                    aria-label="下一页"
+                    disabled={first + limit >= count}
+                    onClick={() => turn(page + 1)}
+                  >
+                    <ChevronRight />
+                  </IconButton>
+                </div>
               )}
             </div>
-          </div>
+          )}
           <div
             key={page}
             className="vector-rows"
@@ -447,11 +469,11 @@ function Sweep({ inputs, outputs, target }: Pins & { target: Target }) {
                 <tr>
                   {!!inputs.length && (
                     <th scope="colgroup" colSpan={inputs.length}>
-                      输入设定
+                      输入
                     </th>
                   )}
                   <th scope="colgroup" colSpan={columns.length}>
-                    输出
+                    实际输出
                   </th>
                 </tr>
                 <tr>
@@ -498,6 +520,19 @@ function Sweep({ inputs, outputs, target }: Pins & { target: Target }) {
               </tbody>
             </table>
           </div>
+          {onCompare &&
+            inputs.length > 0 &&
+            inputs.length <= 10 &&
+            inputs.length + outputs.length <= 64 &&
+            [...inputs, ...outputs].every((pin) => pin.width === 1) && (
+              <Button
+                style={{ justifySelf: "end" }}
+                variant="soft"
+                onClick={onCompare}
+              >
+                核对预期输出…
+              </Button>
+            )}
           {result.rows.some(
             (r) =>
               !r.oscillating &&

@@ -74,6 +74,102 @@ export async function verifyLogic(post: (request: any) => Promise<any>) {
   await wide.unchanged();
 
   const wire = (a: string, b: string) => `<wire from="(${a})" to="(${b})"/>`;
+  // A requirement may describe an independent function even if the open
+  // page contains unnamed pins or already drives all of its outputs.
+  for (const wired of [false, true]) {
+    const source = sheet(
+      "main",
+      pin("", 100, 100) +
+        pin("", 520, 100, true) +
+        (wired ? wire("100,100", "520,100") : ""),
+    ).replaceAll('<a name="label" val=""/>', "");
+    const board = await load("subpage-" + wired, project(source));
+    const original = await board.call("read");
+    const inputs = ["A", "D", "R", "U"];
+    const vectors = Array.from({ length: 16 }, (_, n) => {
+      const [A, D, R, U] = inputs.map((_, i) => (n >> (3 - i)) & 1);
+      return { inputs: { A, D, R, U }, expected: { C: A | (D & R & (1 - U)) } };
+    });
+    const column = vectors.map((v) => v.expected.C).join("");
+    const draft = {
+      inputs,
+      outputs: [
+        wired
+          ? { name: "C", column }
+          : { name: "C", expression: "A | D & R & !U" },
+      ],
+    };
+    const new_circuit = "组合逻辑";
+    await assert.rejects(
+      board.call("logicPreview", { draft, new_circuit: "main" }),
+      /已存在/,
+    );
+    await assert.rejects(
+      board.call("logicPreview", {
+        draft,
+        new_circuit,
+        pin_names: { c0: "A" },
+      }),
+      /不能更改原图/,
+    );
+    const preview = await board.call("logicPreview", { draft, new_circuit });
+    assert.equal(preview.previousImage, null);
+    assert.equal(preview.check.rows, 16);
+    assert.equal(preview.functions[0].column, column);
+    assert.notEqual(
+      await board.call("logicRender", {
+        preview_id: preview.previewId,
+        row: 15,
+        before: false,
+      }),
+      preview.image,
+    );
+    await board.unchanged();
+    await assert.rejects(
+      board.call("logicApply", {
+        circuit: new_circuit,
+        preview_id: preview.previewId,
+      }),
+      /预览/,
+    );
+    const applied = await board.call("logicApply", {
+      preview_id: preview.previewId,
+    });
+    assert.equal(applied.circuit, new_circuit);
+    assert.deepEqual(applied.changedCircuits, [new_circuit]);
+    const after = await board.call("read");
+    assert.deepEqual(after.circuits[0], original.circuits[0]);
+    assert.equal(after.main, "main");
+    assert.equal(after.circuits[1].name, new_circuit);
+    const saved = await readFile(after.path, "utf8");
+    assert(saved.includes(source));
+    const loaded = await load("reopened-subpage-" + wired, saved, new_circuit);
+    const { focus } = await loaded.call("observe");
+    assertClearLabels(focus);
+    if (!wired) {
+      // No crossings are needed for a tree whose leaves are already in
+      // input order. Do not pin the layout to any specific coordinates.
+      const inside = (v: number, a: number, b: number) =>
+        Math.min(a, b) < v && v < Math.max(a, b);
+      for (const { from: a, to: b } of focus.wires) {
+        if (a.y !== b.y) continue;
+        for (const { from: p, to: q } of focus.wires)
+          assert(
+            p.x !== q.x || !inside(p.x, a.x, b.x) || !inside(a.y, p.y, q.y),
+          );
+      }
+    }
+    const test = await loaded.call("simulate", {
+      vectors,
+      engine: "compatibility",
+    });
+    assert.equal(test.passed, 16);
+    await board.call("undo", { revision: applied.revision });
+    await board.unchanged();
+  }
+  console.log(
+    "PASS: independent synthesis from equations and tables leaves the source unchanged, reopens and undoes in one edit",
+  );
   // Desktop tools may address unlabelled pins without editing the source.
   // A generated patch can add those labels only on explicit application.
   {
@@ -495,6 +591,13 @@ export async function verifyLogic(post: (request: any) => Promise<any>) {
         unsupported.call("logicRead"),
         chip === "7402" ? /2\.15.*2\.16/ : /74165/,
       );
+      // This page cannot be checked as combinational logic, but a new
+      // independent circuit in the same file can still be synthesized.
+      const generated = await unsupported.call("logicPreview", {
+        new_circuit: "独立验证",
+        draft: nand,
+      });
+      assert.equal(generated.check.rows, 4);
       await unsupported.unchanged();
     }
   }

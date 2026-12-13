@@ -105,6 +105,16 @@
 .logic-signals .logic-chips {
   min-width: 0;
 }
+.logic-destination {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+.logic-destination > :last-child:not(:first-child) {
+  flex: 1 1 140px;
+  min-width: 0;
+}
 .logic-edit-context {
   margin-top: auto;
   border-top: 1px solid var(--border);

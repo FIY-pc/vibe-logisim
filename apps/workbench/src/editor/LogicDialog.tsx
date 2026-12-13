@@ -13,7 +13,10 @@ import type { LogicRead } from "../generated/LogicRead";
 import { standardGates } from "../shared/settings";
 import {
   initialRequirement,
-  canGenerate,
+  availablePageName,
+  blankPage,
+  canConnect,
+  independentPage,
   type SavedRequirement,
 } from "./logicEntry";
 import { diagnosticSelection, type LogicSelection } from "./logicDiagnostics";
@@ -63,7 +66,11 @@ export function LogicDialogRegion() {
     [stores],
   );
   if (!target) return null;
-  const remember = (fields: LogicFields, appliedRevision?: string) => {
+  const remember = (
+    fields: LogicFields,
+    appliedRevision?: string,
+    destination?: string,
+  ) => {
     if (
       (!fields.text.trim() && !hasTableDraft(fields)) ||
       (target.opening &&
@@ -71,7 +78,18 @@ export function LogicDialogRegion() {
     )
       return;
     recent.current = [
-      { target, fields, appliedRevision },
+      // Undo returns to the source revision. Reopening the generated page
+      // for verification should also recover the original requirement.
+      ...(destination
+        ? [
+            {
+              target: { ...target, circuit: destination },
+              fields,
+              appliedRevision,
+            },
+            { target, fields },
+          ]
+        : [{ target, fields, appliedRevision }]),
       ...recent.current.filter((item) => item.fields !== fields),
     ].slice(0, 24);
   };
@@ -80,15 +98,8 @@ export function LogicDialogRegion() {
       key={target.intent ?? "auto"}
       target={target}
       recent={recent.current}
-      onSwitch={(fields, compare) => {
-        remember(fields);
-        stores.editor.getState().setLogicTarget({
-          ...target,
-          intent: compare ? "compare" : "generate",
-        });
-      }}
-      onClose={(fields, appliedRevision) => {
-        remember(fields, appliedRevision);
+      onClose={(fields, appliedRevision, destination) => {
+        remember(fields, appliedRevision, destination);
         stores.editor.getState().setLogicTarget(null);
       }}
     />
@@ -98,13 +109,15 @@ export function LogicDialogRegion() {
 function LogicDialog({
   target,
   recent,
-  onSwitch,
   onClose,
 }: {
   target: LogicTarget;
   recent: SavedRequirement[];
-  onSwitch: (fields: LogicFields, compare: boolean) => void;
-  onClose: (fields: LogicFields, appliedRevision?: string) => void;
+  onClose: (
+    fields: LogicFields,
+    appliedRevision?: string,
+    destination?: string,
+  ) => void;
 }) {
   const { stores, actions } = useWorkbench();
   const gates = useSettings((s) => s.gates);
@@ -134,7 +147,8 @@ function LogicDialog({
     circuit?.name === target.circuit &&
     path === doc.path;
   const [sheet, setSheet] = useState<LogicRead>();
-  const [showOriginal, setShowOriginal] = useState(!!pinNames);
+  const [showOriginal, setShowOriginal] = useState(false);
+  const nameField = useRef<HTMLInputElement>(null);
   const [picture, setPicture] = useState("");
   const [pictureFailed, setPictureFailed] = useState(false);
   const [fields, setFields] = useState<LogicFields>({
@@ -163,9 +177,11 @@ function LogicDialog({
   const hasTable = hasTableDraft(fields);
   const tableEdits = useTableHistory(fields, change);
   const blocked = table ? !!pasteError : oversize;
-  const generatingAvailable = sheet && canGenerate(sheet);
   const comparing = !!fields.compare;
-  const open = comparing ? !!sheet?.comparable.length : !!generatingAvailable;
+  const open = comparing ? !!sheet?.comparable.length : !!sheet;
+  const independent = !!fields.newPage;
+  const newCircuit = independent ? fields.pageName?.trim() : undefined;
+  const originalVisible = !independent && showOriginal;
   const inputNames = useRef<HTMLInputElement>(null);
   const outputNames = useRef<HTMLInputElement>(null);
   const headerIssue = table && tableHeaderIssue(fields);
@@ -189,14 +205,30 @@ function LogicDialog({
   }, [checked]);
   useEffect(() => {
     let disposed = false;
+    function begin(info: LogicRead) {
+      if (disposed) return;
+      const initial = initialRequirement(target, info, gates, recent);
+      const newPage =
+        !initial.compare &&
+        !info.blank &&
+        (!canConnect(info) ||
+          (initial.newPage ?? independentPage(target, info)));
+      setShowOriginal(!newPage && !!pinNames);
+      setFields({
+        ...initial,
+        newPage,
+        pageName: initial.pageName ?? (doc ? availablePageName(doc) : ""),
+      });
+      setSheet(info);
+    }
     void command<LogicRead>({ op: "logicRead", ...base })
-      .then((info) => {
-        if (disposed) return;
-        setFields(initialRequirement(target, info, gates, recent));
-        setSheet(info);
-      })
+      .then(begin)
       .catch((e) => {
-        if (!disposed) setError(message(e));
+        if (disposed) return;
+        // A sequential or oversized source need not itself be suitable for
+        // exhaustive testing. The host checks a new page independently.
+        if (target.intent !== "compare") begin({ ...blankPage, blank: false });
+        else setError(message(e));
       });
     return () => {
       disposed = true;
@@ -204,7 +236,8 @@ function LogicDialog({
     };
   }, [target]);
   useEffect(() => {
-    if (!showOriginal || !active || picture || checked || table) return;
+    if (!sheet || !originalVisible || !active || picture || checked || table)
+      return;
     let disposed = false;
     setPictureFailed(false);
     void command<{ image: string }>({
@@ -220,7 +253,7 @@ function LogicDialog({
     return () => {
       disposed = true;
     };
-  }, [showOriginal, active, picture, checked, table, target]);
+  }, [sheet, originalVisible, active, picture, checked, table, target]);
   function change(patch: Partial<LogicFields>) {
     if (applying) return;
     sequence.current++;
@@ -241,6 +274,17 @@ function LogicDialog({
   }
   async function preview(click?: MouseEvent) {
     if (pending || !active || !open || blocked) return;
+    if (
+      independent &&
+      (!newCircuit || doc?.circuits.some((c) => c.name === newCircuit))
+    ) {
+      nameField.current?.focus();
+      nameField.current?.select();
+      setError(
+        newCircuit ? "已有同名电路，请换一个名称。" : "请填写子电路名称。",
+      );
+      return;
+    }
     if (headerIssue) {
       const { field, start, end } = headerIssue;
       const control = (field === "inputs" ? inputNames : outputNames).current;
@@ -285,6 +329,8 @@ function LogicDialog({
       const result = await command<LogicPreview>({
         op: "logicPreview",
         ...base,
+        new_circuit: newCircuit,
+        pin_names: independent ? undefined : pinNames,
         draft,
       });
       if (sequence.current !== serial) return;
@@ -344,12 +390,20 @@ function LogicDialog({
         latest.doc.revision === result.revision &&
         latest.circuit?.name === target.circuit
       ) {
+        if (newCircuit) {
+          actions.navigation.switchCircuit(latest, newCircuit);
+          const shell = stores.shell.getState();
+          if (!shell.narrow && shell.visible.rail) shell.revealNavigator();
+        }
+        const destination = currentView(stores);
         const editor = stores.editor.getState();
         editor.setPlace(null);
         editor.setTool("select");
         editor.setSelected({
-          scope: latest.scope,
-          ids: [...result.selection.components, ...result.selection.wires],
+          scope: destination.scope,
+          ids: review.result.previousImage
+            ? [...result.selection.components, ...result.selection.wires]
+            : [],
         });
         editor.requestFit();
         if (!warning) {
@@ -369,11 +423,11 @@ function LogicDialog({
             .getState()
             .setNotice(
               `已生成 ${generated} · ${undo}${tryInputs}`,
-              latest.scope,
+              destination.scope,
             );
         }
       }
-      onClose(fields, result.revision);
+      onClose(fields, result.revision, newCircuit);
     } catch (e) {
       setError(message(e));
       setPending(undefined);
@@ -489,7 +543,7 @@ function LogicDialog({
     !table &&
     hasTable &&
     tableDiffers(grid, review.draft.inputs, review.result.functions);
-  const compact = !checked && !table && !showOriginal;
+  const compact = !checked && !table && !originalVisible;
   const feedback =
     !active && !applying
       ? "电路已改变，请关闭后重新打开。"
@@ -500,11 +554,11 @@ function LogicDialog({
         : selection && !table
           ? ""
           : error;
-  if (!sheet && feedback)
+  if ((!sheet && feedback) || (sheet && !open))
     return (
       <DialogFrame
         className="logic-dialog"
-        title="暂时无法生成或核对"
+        title="无法核对当前电路"
         maxWidth="480px"
         dismissOnOutside
         onClose={() => onClose(fields)}
@@ -512,52 +566,11 @@ function LogicDialog({
       >
         <DialogBody>
           <div className="logic-read-error" role="alert">
-            {feedback}
+            {feedback || "请先在画布上放置输出引脚，再填写期望结果。"}
           </div>
         </DialogBody>
       </DialogFrame>
     );
-  if (sheet && !open) {
-    const other = comparing ? generatingAvailable : !!sheet.comparable.length;
-    return (
-      <DialogFrame
-        className="logic-dialog"
-        title={comparing ? "没有可核对的输出" : "暂时无法生成"}
-        maxWidth="480px"
-        dismissOnOutside
-        onClose={() => onClose(fields)}
-        footer={
-          <>
-            <Button
-              variant={other ? "soft" : "solid"}
-              color={other ? "gray" : undefined}
-              onClick={() => onClose(fields)}
-            >
-              返回电路
-            </Button>
-            {other && (
-              <Button
-                disabled={!active}
-                onClick={() => onSwitch(fields, !comparing)}
-              >
-                {comparing ? "生成组合逻辑…" : "核对已有逻辑…"}
-              </Button>
-            )}
-          </>
-        }
-      >
-        <DialogBody>
-          <div className="logic-read-error" role="status">
-            {comparing
-              ? "请先在画布上放置输出引脚，再填写期望结果。"
-              : sheet.feedback
-                ? "可能存在反馈回路。请检查连线。独立核对时，每组输入都会重新开始仿真。"
-                : "没有空输出。已有接线会保留，请先放置一个未接线的输出引脚。"}
-          </div>
-        </DialogBody>
-      </DialogFrame>
-    );
-  }
   return (
     <DialogFrame
       className="logic-dialog"
@@ -568,9 +581,13 @@ function LogicDialog({
             : comparison
               ? "核对结果"
               : comparing
-                ? "核对已有逻辑"
+                ? "核对预期输出"
                 : "生成组合逻辑"}{" "}
-          <span className="logic-circuit">{target.circuit}</span>
+          {(!independent || review) && (
+            <span className="logic-circuit">
+              {independent ? "新建 " + newCircuit : target.circuit}
+            </span>
+          )}
         </>
       }
       maxWidth={
@@ -624,7 +641,8 @@ function LogicDialog({
               <span>当前显示原图，请先返回生成图。</span>
             ) : review ? (
               <span>
-                {pinNames &&
+                {!independent &&
+                  pinNames &&
                   `将同时为 ${Object.keys(pinNames).length} 个引脚命名 · `}
                 {review.result.autoSave
                   ? "将写回 " + doc?.name
@@ -672,7 +690,7 @@ function LogicDialog({
                 headerIssue
                   ? "定位需要修改的名称"
                   : comparing
-                    ? "按输入逐行核对已有电路"
+                    ? "逐行核对预期输出"
                     : "生成并逐行核对",
                 bindingLabel("Mod+Enter"),
               )}
@@ -699,9 +717,13 @@ function LogicDialog({
             >
               {applying
                 ? "正在应用…"
-                : review.result.autoSave
-                  ? "应用并保存"
-                  : "应用到电路"}
+                : independent
+                  ? review.result.autoSave
+                    ? "新建并保存"
+                    : "新建子电路"
+                  : review.result.autoSave
+                    ? "应用并保存"
+                    : "应用到电路"}
               <ArrowRight />
             </Button>
           )}
@@ -716,7 +738,7 @@ function LogicDialog({
               ? "logic-body logic-review"
               : compact
                 ? "logic-body logic-compose" +
-                  (sheet?.blank ? " logic-empty" : "")
+                  (sheet?.blank || independent ? " logic-empty" : "")
                 : "logic-body"
         }
       >
@@ -732,7 +754,7 @@ function LogicDialog({
                 fields={fields}
                 input={input}
                 session={expressionSession}
-                showOriginal={showOriginal}
+                showOriginal={originalVisible}
                 toggleOriginal={() => setShowOriginal(!showOriginal)}
                 onOverflow={() => {
                   change({});
@@ -748,9 +770,8 @@ function LogicDialog({
                 }
                 applying={applying}
                 comparing={comparing}
-                generatingAvailable={!!generatingAvailable}
                 change={change}
-                onSwitch={() => onSwitch(fields, !comparing)}
+                nameField={nameField}
                 onError={(message) => {
                   setSelection(undefined);
                   setError(message);

@@ -19,6 +19,7 @@ import type {
 import type { DocumentRevision } from "../shared/notices";
 import { ContextMenu } from "../shared/ContextMenu";
 import { CanvasPicture } from "./CanvasPicture";
+import { snap } from "./grid";
 import { Connections } from "./Connections";
 import { SelectionConnections } from "./SelectionConnections";
 import {
@@ -125,7 +126,6 @@ interface Overlay {
 }
 const still: Point = { x: 0, y: 0 };
 const none: Frame["ghosts"] = [];
-const snap = (v: number) => Math.round(v / 10) * 10;
 const route = (a: Point, b: Point): Point[] =>
   [a, { x: b.x, y: a.y }, b].filter(
     (p, i, arr) => i === 0 || p.x !== arr[i - 1].x || p.y !== arr[i - 1].y,
@@ -557,6 +557,7 @@ export function Canvas({
     const moved = overlay?.move.length ? new Set(overlay.move) : null;
     return {
       accelerateCanvas,
+      showGrid,
       view,
       width: size.width,
       height: size.height,
@@ -586,6 +587,7 @@ export function Canvas({
     pendingLines,
     floating,
     accelerateCanvas,
+    showGrid,
   ]);
 
   const visitSignal = (peer: ConnectionPeer, previousSignal = signal) => {
@@ -858,16 +860,23 @@ export function Canvas({
     wire.length && cursor
       ? [...wire, ...route(wire[wire.length - 1], cursor).slice(1)]
       : wire;
-  // At a distance show every other snap point (or every fourth, etc.)
-  // instead of turning sub-pixel dots into a solid fill.
-  const gridStep =
-    10 * 2 ** Math.max(0, Math.ceil(Math.log2(0.7 / view.scale)));
   const viewBox = `${view.x} ${view.y} ${size.width / view.scale} ${size.height / view.scale}`;
   const right = view.x + size.width / view.scale,
     bottom = view.y + size.height / view.scale;
   const onScreen = (p: Point) =>
     p.x >= view.x && p.x <= right && p.y >= view.y && p.y <= bottom;
   const displaced = overlay?.move.length ? new Set(overlay.move) : null;
+  // Highlight the actual drop point even where low zoom hides minor dots.
+  // A gate may be grabbed by its body, far away from its origin.
+  let snapTarget: Point | null = null;
+  if (showGrid && !heldSpace) {
+    if (moving && drag) {
+      const origin = pictureFrame.moved?.parts[0] ?? drag.start;
+      snapTarget = { x: origin.x + delta.x, y: origin.y + delta.y };
+    } else if (!drag && (place || wire.length)) {
+      snapTarget = cursor;
+    }
+  }
   const surface = (
     <div
       ref={container}
@@ -1203,38 +1212,6 @@ export function Canvas({
         else if (c && ["RAM", "ROM"].includes(c.name)) onOpenMemory(c.id);
       }}
     >
-      <svg
-        className="canvas-grid"
-        width="100%"
-        height="100%"
-        viewBox={viewBox}
-        aria-hidden="true"
-      >
-        <defs>
-          <pattern
-            id="grid"
-            width={gridStep}
-            height={gridStep}
-            patternUnits="userSpaceOnUse"
-            patternTransform={`translate(${-gridStep / 2} ${-gridStep / 2})`}
-          >
-            {/* Center the full dot in its tile. WebKit clips the corners. */}
-            <circle
-              cx={gridStep / 2}
-              cy={gridStep / 2}
-              r={1 / view.scale}
-              fill="var(--grid)"
-            />
-          </pattern>
-        </defs>
-        <rect
-          x={view.x}
-          y={view.y}
-          width={size.width / view.scale}
-          height={size.height / view.scale}
-          fill={showGrid ? "url(#grid)" : "transparent"}
-        />
-      </svg>
       <CanvasPicture frame={pictureFrame} />
       <svg width="100%" height="100%" viewBox={viewBox}>
         {overlay && overlay.lines.length > 0 && (
@@ -1429,6 +1406,16 @@ export function Canvas({
             fill="var(--selection-fill)"
             stroke="var(--accent)"
             strokeWidth={1 / view.scale}
+          />
+        )}
+        {snapTarget && (
+          <path
+            className="snap-target"
+            transform={`translate(${snapTarget.x} ${snapTarget.y}) scale(${1 / view.scale})`}
+            d="M-9 0H-3 M3 0H9 M0 -9V-3 M0 3V9"
+            stroke="var(--accent)"
+            strokeWidth={1.5}
+            pointerEvents="none"
           />
         )}
       </svg>

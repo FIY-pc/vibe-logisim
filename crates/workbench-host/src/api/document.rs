@@ -396,6 +396,11 @@ pub enum DocumentRequest {
     },
     LogicPreview {
         id: String,
+        // Populate a new, independent page instead of wiring the current
+        // circuit. The preview token remains bound to the original page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        new_circuit: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         pin_names: Option<BTreeMap<String, String>>,
@@ -869,6 +874,7 @@ impl Host {
         revision: &str,
         circuit: &str,
         edit: Edit,
+        placement_source: Option<&vibe_circuit_document::Revision>,
     ) -> Result<(Edit, Option<Value>)> {
         match edit {
             Edit::AddLibrary { library } => {
@@ -883,14 +889,21 @@ impl Host {
                 location,
                 attributes,
             } => {
-                let revision = self.revision_at(id, revision).await?;
+                let current;
+                let source = match placement_source {
+                    Some(snapshot) => snapshot,
+                    None => {
+                        current = self.revision_at(id, revision).await?;
+                        &current
+                    }
+                };
                 let _template = timing::span("edit.template");
                 let template = self
                     .native
                     .lock()
                     .await
                     .template(
-                        &revision,
+                        source,
                         circuit,
                         library.clone(),
                         name,
@@ -979,6 +992,7 @@ impl Host {
         revision: &str,
         circuit: &str,
         edits: Vec<Edit>,
+        placement_source: Option<&vibe_circuit_document::Revision>,
     ) -> Result<Vec<Edit>> {
         let mut resolved = Vec::with_capacity(edits.len());
         let mut placed: Vec<(String, Point, Vec<Point>)> = Vec::new();
@@ -1000,7 +1014,7 @@ impl Host {
                 _ => String::new(),
             };
             let (edit, template) = self
-                .resolve_edit(id, revision, circuit, edit)
+                .resolve_edit(id, revision, circuit, edit, placement_source)
                 .await
                 .map_err(|mut error| {
                     // Add context without replacing an existing timeout/exit code.
@@ -1189,9 +1203,15 @@ impl Host {
                 let edit = match edit {
                     _ if moves.is_some() => edit,
                     Edit::Batch { edits } => Edit::Batch {
-                        edits: self.resolve_batch(&id, &revision, &circuit, edits).await?,
+                        edits: self
+                            .resolve_batch(&id, &revision, &circuit, edits, None)
+                            .await?,
                     },
-                    edit => self.resolve_edit(&id, &revision, &circuit, edit).await?.0,
+                    edit => {
+                        self.resolve_edit(&id, &revision, &circuit, edit, None)
+                            .await?
+                            .0
+                    }
                 };
                 let mut result = if let Some(moves) = moves {
                     self.commit_moves(&id, &revision, &circuit, &moves).await?
@@ -1306,7 +1326,9 @@ impl Host {
                 circuit,
                 edits,
             } => {
-                let edits = self.resolve_batch(&id, &revision, &circuit, edits).await?;
+                let edits = self
+                    .resolve_batch(&id, &revision, &circuit, edits, None)
+                    .await?;
                 let proposed = {
                     let w = self.workspace.lock().await;
                     w.get(&id)?
@@ -1582,6 +1604,7 @@ impl Host {
             ),
             DocumentRequest::LogicPreview {
                 id,
+                new_circuit,
                 pin_names,
                 revision,
                 circuit,
@@ -1591,6 +1614,7 @@ impl Host {
                     &id,
                     &revision,
                     &circuit,
+                    new_circuit,
                     draft,
                     pin_names.unwrap_or_default(),
                 )

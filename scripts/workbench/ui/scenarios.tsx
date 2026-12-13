@@ -524,46 +524,68 @@ const latestMutationDocument = {
   }
   return saveTransport(request);
 };
-// Layout preferences live in Settings. The resource strip only changes pages.
-assert.equal(document.querySelector(".rail-heading .ui-icon-button"), null);
-for (const enabled of [false, true]) {
-  await openMenu("设置与帮助");
-  const split = "在左栏下方固定电路列表";
-  assert.equal(menuItem(split).getAttribute("aria-checked"), String(enabled));
-  await clickMenuItem(split);
-  assert.equal(
-    document.querySelectorAll(".resource-tabs button").length,
-    enabled ? 3 : 2,
+// Resource tabs can be rearranged and docked without opening preferences.
+const railKey = async (tab: string, key: string) => {
+  const el = document.querySelector<HTMLElement>(`[data-rail-tab="${tab}"]`)!;
+  await act(async () =>
+    el.dispatchEvent(
+      new KeyboardEvent("keydown", { key, altKey: true, bubbles: true }),
+    ),
   );
-  if (!enabled)
-    assert.match(
-      document.querySelector(".rail-navigation")!.textContent!,
-      /main/,
-    );
+  await settle();
+};
+await railKey("circuits", "ArrowRight");
+assert.equal(
+  document.querySelector(".resource-tabs button")!.textContent,
+  "元件",
+);
+await railKey("circuits", "ArrowLeft");
+for (const id of ["circuits", "files", "components"]) {
+  await railKey(id, "ArrowDown");
+  assert.equal(document.querySelectorAll(".resource-tabs button").length, 2);
+  assert(document.querySelector(`.rail-docked [data-rail-tab="${id}"]`));
+  if (id === "circuits")
+    assert.match(document.querySelector(".rail-docked")!.textContent!, /main/);
+  await railKey(id, "ArrowUp");
+  assert.equal(document.querySelectorAll(".resource-tabs button").length, 3);
+  assert.equal(document.querySelector(".rail-docked"), null);
 }
-for (const [from, to] of [
-  ["仅项目文件夹", "所有已有文件"],
-  ["所有已有文件", "关闭"],
-  ["关闭", "仅项目文件夹"],
-]) {
-  await openMenu("设置与帮助");
-  await clickMenuItem("自动保存");
-  assert.equal(menuItem(from).getAttribute("aria-checked"), "true");
-  await clickMenuItem(to);
-  assert.equal(
-    document.querySelector(".file-title .file-mode")?.textContent,
-    to === "所有已有文件" ? "自动保存" : "手动保存",
-  );
-}
+const openPreferences = async () => {
+  await click(document.querySelector('button[aria-label="设置"]'));
+  assert(document.querySelector('[role=dialog][aria-label="设置"]'));
+};
+const preference = (name: string) =>
+  document.querySelector(`.preferences [aria-label="${name}"]`)!;
+await openPreferences();
+assert.equal(preference("自动保存").getAttribute("aria-checked"), "true");
+assert.match(preference("保存范围").textContent!, /仅项目文件夹内的电路/);
+await pickOption("保存范围", "包括单独打开的电路");
+await settle();
+assert.equal(
+  document.querySelector(".file-title .file-mode")?.textContent,
+  "自动保存",
+);
+await click(preference("自动保存"));
+assert.equal(preference("保存范围"), null);
+assert.equal(
+  document.querySelector(".file-title .file-mode")?.textContent,
+  "手动保存",
+);
+await click(preference("自动保存"));
+assert.match(preference("保存范围").textContent!, /仅项目文件夹内的电路/);
+assert.equal(
+  document.querySelector(".file-title .file-mode")?.textContent,
+  "手动保存",
+);
 for (const enabled of [true, false]) {
-  await openMenu("设置与帮助");
   assert.equal(
-    menuItem("加速画布绘制").getAttribute("aria-checked"),
+    preference("加速画布绘制").getAttribute("aria-checked"),
     String(enabled),
   );
-  await clickMenuItem("加速画布绘制");
+  await click(preference("加速画布绘制"));
   assert.equal(createSettingsStore().getState().accelerateCanvas, !enabled);
 }
+await click(preference("关闭"));
 await openMenu("文件");
 await clickMenuItem("保存");
 await act(async () => hostChange(change(latestMutationDocument, "r2")));
@@ -629,26 +651,19 @@ assert(railVisible());
 await appKey("b", { ctrlKey: true });
 await appKey("b", { ctrlKey: true, repeat: true });
 assert(!railVisible());
-await openMenu("设置与帮助");
-assert.equal(menuItem("显示项目栏").getAttribute("aria-checked"), "false");
-assert.match(menuItem("显示项目栏").textContent!, /Ctrl\+B/);
-await clickMenuItem("显示项目栏");
+await openPreferences();
+assert.equal(preference("显示项目栏").getAttribute("aria-checked"), "false");
+assert.match(
+  preference("显示项目栏").closest("label")!.textContent!,
+  /Ctrl\+B/,
+);
+await click(preference("显示项目栏"));
+await click(preference("关闭"));
 assert(railVisible());
 await appKey("g");
-const grid = document.querySelector(".canvas-grid pattern")!;
-assert(
-  Number(grid.querySelector("circle")!.getAttribute("cx")) > 0,
-  "the dot must not be clipped to the upper left corner",
-);
-assert.equal(
-  document.querySelector(".canvas svg > rect")!.getAttribute("fill"),
-  "url(#grid)",
-);
+assert.ok(document.querySelector("canvas.canvas-grid"));
 await appKey("g");
-assert.equal(
-  document.querySelector(".canvas svg > rect")!.getAttribute("fill"),
-  "transparent",
-);
+assert.equal(document.querySelector(".canvas-grid"), null);
 const wide = window.innerWidth;
 Object.defineProperty(window, "innerWidth", { configurable: true, value: 800 });
 await appKey("/");
@@ -715,14 +730,25 @@ await click(document.querySelector('.find-dialog [aria-label="关闭"]'));
 console.log(
   "PASS: editor keyboard dispatch toggles grid and opens actionable circuit/component search",
 );
-await openMenu("设置与帮助");
-await clickMenuItem("帮助与反馈");
-await clickMenuItem("立即检查更新");
+const aboutAction = async (label: string) => {
+  await openPreferences();
+  await act(async () =>
+    document
+      .querySelector<HTMLElement>('.preferences [role="tab"]:last-child')!
+      .dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      ),
+  );
+  await click(
+    [...document.querySelectorAll(".preferences button")].find(
+      (b) => b.textContent === label,
+    )!,
+  );
+};
+await aboutAction("立即检查更新");
 assert.match(document.querySelector(".capture-notice")!.textContent!, /开发版/);
 assert.equal(document.querySelector(".error-bar")?.textContent ?? null, null);
-await openMenu("设置与帮助");
-await clickMenuItem("帮助与反馈");
-await clickMenuItem("反馈问题…");
+await aboutAction("反馈问题…");
 assert.ok(document.querySelector('[role="dialog"][aria-label="反馈问题"]'));
 assert.match(
   document.querySelector<HTMLTextAreaElement>('[aria-label="诊断预览"]')!.value,
@@ -1046,7 +1072,7 @@ console.log(
 // distance between the two anchors, measured in the starting coordinates.
 const canvasBox = () =>
   document
-    .querySelector(".canvas-grid")!
+    .querySelector(".canvas svg[viewBox]")!
     .getAttribute("viewBox")!
     .split(" ")
     .map(Number);
@@ -1809,7 +1835,6 @@ await render(
     onChange={(next) => {
       customBindings = next;
     }}
-    onClose={() => {}}
   />,
 );
 const gridKey = document.querySelector(

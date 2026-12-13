@@ -72,6 +72,7 @@ struct Prepared {
     id: String,
     revision: String,
     circuit: String,
+    destination: String,
     path: Option<PathBuf>,
     dependencies: BTreeMap<PathBuf, String>,
     edit: PreparedEdit,
@@ -164,14 +165,30 @@ impl Host {
         &self,
         id: &str,
         revision: &str,
-        circuit: &str,
+        source: &str,
+        new_circuit: Option<String>,
         draft: LogicDraft,
         pin_names: pin_names::PinNames,
     ) -> Result<LogicPreview> {
         let doc = self.checked_document(id, revision).await?;
         let folder = self.folder.lock().await.as_ref().map(|f| f.id.clone());
         let deps = self.logic_dependencies(&doc).await?;
-        let named = pin_names::named(&doc, circuit, &pin_names)?;
+        let circuit = new_circuit.as_deref().unwrap_or(source);
+        let named = if let Some(name) = &new_circuit {
+            if !pin_names.is_empty() {
+                return Err(invalid("新建子电路时不能更改原图的引脚名称。"));
+            }
+            if name.trim() != name || name.chars().any(char::is_control) {
+                return Err(invalid("子电路名称不能包含控制字符或首尾空格。"));
+            }
+            std::borrow::Cow::Owned(doc.preview(
+                revision,
+                source,
+                Edit::AddCircuit { name: name.clone() },
+            )?)
+        } else {
+            pin_names::named(&doc, source, &pin_names)?
+        };
         let board = self.logic_board(&named, circuit).await?;
         if board.read.feedback {
             return Err(invalid(
@@ -185,20 +202,33 @@ impl Host {
         board.check(&draft)?;
         let mut plan = layout::plan(&board, &built.circuit, draft.nand_only, &built.shared)?;
         board.check_labels(&plan.edits)?;
+        // Native placement checks must run on the empty destination. The
+        // source can have an unrelated component at the same coordinates.
+        let destination = new_circuit.as_ref().map(|_| named.snapshot());
         plan.edits = self
-            .resolve_batch(id, revision, circuit, plan.edits)
+            .resolve_batch(id, revision, circuit, plan.edits, destination.as_ref())
             .await?;
-        let (candidate, edit) = doc.prepare_edit(
-            revision,
-            circuit,
-            Edit::Batch {
-                edits: pin_names::edits(&pin_names)
-                    .chain(plan.edits.iter().cloned())
-                    .collect(),
-            },
-            "生成组合逻辑",
-        )?;
-        let old = doc.circuit_view(circuit)?.ok_or_else(stale)?;
+        let (candidate, edit) = if new_circuit.is_some() {
+            doc.prepare_new_circuit(
+                revision,
+                source,
+                circuit,
+                plan.edits.clone(),
+                "生成组合逻辑",
+            )?
+        } else {
+            doc.prepare_edit(
+                revision,
+                circuit,
+                Edit::Batch {
+                    edits: pin_names::edits(&pin_names)
+                        .chain(plan.edits.iter().cloned())
+                        .collect(),
+                },
+                "生成组合逻辑",
+            )?
+        };
+        let old = named.circuit_view(circuit)?.ok_or_else(stale)?;
         let next = candidate.circuit_view(circuit)?.ok_or_else(stale)?;
         // Even an electrically equivalent split would change how the old
         // document selects and edits wires. Refuse it for this operation.
@@ -271,7 +301,8 @@ impl Host {
             folder,
             id: id.into(),
             revision: revision.into(),
-            circuit: circuit.into(),
+            circuit: source.into(),
+            destination: circuit.into(),
             path: doc.path.clone(),
             dependencies: deps,
             trial,
@@ -282,7 +313,7 @@ impl Host {
         let workspace = self.workspace.lock().await;
         prepared.check(
             workspace.get(id)?,
-            circuit,
+            source,
             folder.as_ref().map(|f| f.id.as_str()),
         )?;
         let mut previews = self.logic_previews.lock().await;

@@ -254,7 +254,7 @@ export function createWorkspaceActions(stores: Stores) {
       title: `关闭 ${target.name}？`,
       message: copy
         ? "原文件已变化或无法读取。关闭后将丢弃工作区中的这份副本。"
-        : "这个文档还有未保存的修改。",
+        : "还有未保存的修改。",
       actions: [
         {
           label: copy ? "放弃副本" : "不保存",

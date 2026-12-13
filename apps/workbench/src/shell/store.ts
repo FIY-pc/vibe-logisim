@@ -6,7 +6,8 @@ import { field, type Update } from "../shared/setter";
 export const layoutDefaults = {
   rail: 260,
   review: 400,
-  splitNavigation: false,
+  resourceOrder: ["circuits", "components", "files"] as ResourceTab[],
+  docked: null as ResourceTab | null,
   navigationHeight: 0.45,
   inspectorHeight: 0.46,
   inspectorCollapsed: false,
@@ -29,7 +30,19 @@ function savedLayout(): Layout {
     return {
       rail: positive(saved.rail, layoutDefaults.rail),
       review: positive(saved.review, layoutDefaults.review),
-      splitNavigation: saved.splitNavigation === true,
+      resourceOrder:
+        Array.isArray(saved.resourceOrder) &&
+        saved.resourceOrder.length === layoutDefaults.resourceOrder.length &&
+        layoutDefaults.resourceOrder.every((id) =>
+          saved.resourceOrder.includes(id),
+        )
+          ? saved.resourceOrder
+          : layoutDefaults.resourceOrder,
+      docked: layoutDefaults.resourceOrder.includes(saved.docked)
+        ? saved.docked
+        : saved.splitNavigation === true
+          ? "circuits"
+          : null,
       navigationHeight: fraction(
         saved.navigationHeight ??
           saved.navigatorShare / (saved.fileShare + saved.navigatorShare),
@@ -117,7 +130,8 @@ export function createShellStore() {
       closeDrawers: () => set({ drawer: null }),
       revealFiles: () => get().setSide("rail", true),
       revealNavigator: () => {
-        if (!get().layout.splitNavigation) set({ resourceTab: "circuits" });
+        if (get().layout.docked !== "circuits")
+          set({ resourceTab: "circuits" });
         get().setSide("rail", true);
       },
       revealInspector: () => {
