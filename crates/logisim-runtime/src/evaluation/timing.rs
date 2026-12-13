@@ -114,8 +114,10 @@ impl Timing {
                 Kind::FlipFlop(_) => (part.ends.len() - 2)..part.ends.len(),
                 _ => return Err("未核对的存储元件".into()),
             };
+            let mut asynchronous_pin = None;
             for i in controls {
-                let Some((_, _, driver)) = origin(part.ends[i].bits[0])? else {
+                let net = part.ends[i].bits[0];
+                let Some((source, _, driver)) = origin(net)? else {
                     continue;
                 };
                 let level = match driver.component.kind {
@@ -128,6 +130,17 @@ impl Timing {
                         if component.kind != Kind::Counter
                             && !(component.kind == Kind::Register && i == 4) =>
                     {
+                        // One assignment can release CLR before PRE reaches
+                        // the storage element through another instance. ITA
+                        // latches that pulse. Settling both first loses it.
+                        // A pin assignment also changes all bus bits at once.
+                        if let Some((pin, other)) = asynchronous_pin
+                            && pin == source.port
+                            && other != net
+                        {
+                            return Err("同一输入经不同路径控制预置和清零，需要原版仿真".into());
+                        }
+                        asynchronous_pin = Some((source.port, net));
                         continue;
                     }
                     _ => return Err("动态片选或派生异步信号需要原版仿真".into()),

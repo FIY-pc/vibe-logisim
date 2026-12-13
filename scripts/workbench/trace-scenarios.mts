@@ -78,6 +78,12 @@ export async function verifyTraces(
       `<comp lib="0" name="Pin" loc="(${x},${y})"><a name="label" val="Y"/><a name="width" val="${width}"/><a name="output" val="true"/><a name="facing" val="west"/></comp>`;
     const link = (ports: string, body: string) =>
       `<circuit name="Unit"><appear><rect x="40" y="40" width="60" height="60" fill="none" stroke="#000000"/>${ports}<circ-anchor x="97" y="67" width="6" height="6" facing="east"/></appear>${body}</circuit>`;
+    const passThrough = link(
+      '<circ-port x="36" y="66" width="8" height="8" pin="100,100"/><circ-port x="95" y="65" width="10" height="10" pin="180,100"/>',
+      pin("100,100", "I") +
+        '<wire from="(100,100)" to="(180,100)"/>' +
+        output(180, 100),
+    );
     // Sibling instances can cross more boundaries than the nesting limit.
     // CLK reaches the register before its copy travelling to D.
     await check(
@@ -96,13 +102,44 @@ export async function verifyTraces(
       [0],
       [[0, 0]],
       "compatibility",
-      link(
-        '<circ-port x="36" y="66" width="8" height="8" pin="100,100"/><circ-port x="95" y="65" width="10" height="10" pin="180,100"/>',
-        pin("100,100", "I") +
-          '<wire from="(100,100)" to="(180,100)"/>' +
-          output(180, 100),
-      ),
+      passThrough,
     );
+    // On release, a delayed PRE is still asserted after CLR falls.
+    // ITA stores the intervening all-ones word, even without a clock edge.
+    for (const delayed of [false, true]) {
+      const prefix =
+        pin("50,180", "R") +
+        '<wire from="(50,180)" to="(50,260)"/>' +
+        (delayed ? '<comp name="Unit" loc="(110,180)"/>' : "");
+      const preset = delayed ? 110 : 50;
+      const events = [event(1, "R", 0), event(2, "R", 1)];
+      for (const register of [true, false]) {
+        const x = register ? 290 : 270;
+        const width = register ? 8 : 1;
+        await check(
+          (register ? "register" : "flip-flop") +
+            (delayed ? "-delayed-preset" : "-shared-preset"),
+          prefix +
+            `<wire from="(${preset},180)" to="(${x},180)"/>` +
+            `<wire from="(50,260)" to="(${x},260)"/>` +
+            (register
+              ? '<comp lib="1" name="Register" loc="(300,200)"/><wire from="(290,260)" to="(290,220)"/>' +
+                pin("270,200", "D", width) +
+                pin("280,220", "CLK")
+              : '<comp lib="1" name="D Flip-Flop" loc="(300,200)"/>' +
+                pin("240,240", "D") +
+                pin("240,200", "CLK")) +
+            '<wire from="(300,200)" to="(400,200)"/>' +
+            output(400, 200, width),
+          { R: 1, D: 0, CLK: 0 },
+          events,
+          [0],
+          [[0, delayed ? (1 << width) - 1 : 0, 0]],
+          delayed ? "compatibility" : "rust",
+          passThrough,
+        );
+      }
+    }
     // A brief pull on an initially unknown child preset survives after
     // the parent settles to zero. A transparent buffer misses the pulse.
     for (const pull of ["none", "up"]) {
