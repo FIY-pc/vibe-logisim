@@ -1,0 +1,85 @@
+.vector-check {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: minmax(0, 1fr);
+}
+.vector-line,
+.vector-pages,
+.vector-fields label {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  justify-content: space-between;
+}
+.vector-line {
+  flex-wrap: wrap;
+}
+.vector-check summary {
+  cursor: pointer;
+  color: var(--indigo-11);
+  width: fit-content;
+}
+.vector-check p {
+  margin: var(--space-2) 0;
+}
+.vector-fields {
+  display: grid;
+  gap: var(--space-2) var(--space-4);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  margin-block: var(--space-3);
+  max-height: 30vh;
+  overflow: auto;
+  padding: var(--space-1);
+}
+.vector-fields label > span {
+  overflow-wrap: anywhere;
+}
+.vector-fields .rt-TextFieldRoot {
+  flex: 0 1 8em;
+  min-width: 5em;
+  font-family: var(--code-font-family);
+}
+.vector-rows {
+  overflow: auto;
+  max-height: 50vh;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3);
+}
+.vector-rows table {
+  border-spacing: 0;
+  width: 100%;
+  text-align: center;
+}
+.vector-rows thead {
+  position: sticky;
+  top: 0;
+  background: var(--surface-subtle);
+}
+.vector-rows :is(td, th) {
+  padding: var(--space-1) var(--space-2);
+}
+.vector-rows th {
+  font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+}
+.vector-rows [scope="colgroup"] {
+  text-align: left;
+}
+.vector-rows [scope="colgroup"]:last-child {
+  color: var(--indigo-11);
+  background: var(--accent-soft);
+}
+.vector-rows td {
+  border-top: 1px solid var(--border);
+  font-family: var(--code-font-family);
+  white-space: nowrap;
+}
+.vector-rows tr:hover td {
+  background: var(--hover);
+}
+.vector-rows [data-issue="error"] {
+  color: var(--danger);
+}
+.vector-rows [data-issue="unknown"] {
+  color: var(--warning);
+}

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { act } from "react";
 import { createRoot } from "./themed-root";
 import { InterfaceEditor } from "../../../apps/workbench/src/editor/InterfaceEditor";
+import { VectorCheck } from "../../../apps/workbench/src/simulation/VectorCheck";
 import { SimulationMenu } from "../../../apps/workbench/src/simulation/SimulationControls";
 import { FeedbackDialog } from "../../../apps/workbench/src/shell/Feedback";
 import { openMenu, clickMenuItem } from "./workbench";
@@ -150,6 +151,80 @@ export async function verifyDialogControls() {
       button("前往反馈页").disabled,
       "feedback submission still requires saving the diagnostic first",
     );
+    const checks: any[] = [];
+    let finish!: (value: unknown) => void;
+    globals.__command = async (request: any) => {
+      checks.push(request);
+      if (request.op === "connections")
+        return {
+          focus: {
+            components: ["DATA", "Q"].map((label, i) => ({
+              componentId: label,
+              selector: { label },
+              ends: [{ width: 32, direction: i === 0 ? "output" : "input" }],
+            })),
+          },
+        };
+      assert.equal(request.op, "simulate");
+      if (request.engine === "auto")
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      return {
+        engine: "compatibility",
+        runtime: { runtimeVersion: "2.16" },
+        rows: request.vectors.map(({ inputs }: any) => ({
+          inputs,
+          outputs: { Q: { bits: "x" } },
+        })),
+      };
+    };
+    await act(async () =>
+      root.render(
+        <VectorCheck
+          doc={{ id: "id", revision: "new" } as any}
+          circuit={
+            {
+              name: "main",
+              components: ["DATA", "Q"].map((id) => ({
+                id,
+                name: "Pin",
+                library: "0",
+              })),
+            } as any
+          }
+          onClose={() => {}}
+        />,
+      ),
+    );
+    assert.deepEqual(
+      checks.map((c) => c.op),
+      ["connections", "simulate"],
+    );
+    assert.equal(checks[1].revision, "new");
+    assert.deepEqual(checks[1].vectors, [
+      { inputs: { DATA: 0 }, expected: {} },
+    ]);
+    const radios = document.querySelectorAll<HTMLButtonElement>(
+      '.vector-check [role="radio"]',
+    );
+    await act(async () => radios[1].click());
+    await act(async () => finish({ engine: "rust", rows: [] }));
+    assert.match(
+      document.querySelector(".vector-check [role=status]")!.textContent!,
+      /原版 2.16/,
+    );
+    const data = input("DATA");
+    await type(data, "?".repeat(32));
+    assert.equal(button("计算").disabled, true);
+    await type(data, "1".repeat(31) + "?");
+    assert.equal(checks.length, 3, "edits stay local until submit");
+    await act(async () => button("计算").click());
+    assert.deepEqual(
+      checks.at(-1).vectors.map((v: any) => v.inputs.DATA),
+      [4294967294, 4294967295],
+    );
+    assert.equal(document.querySelectorAll(".vector-check tbody tr").length, 2);
     console.log(
       "PASS: Themes dialog controls retain numeric validation, local field commits, explicit preview/submit and read-only diagnostics",
     );
