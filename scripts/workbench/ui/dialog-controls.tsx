@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { act } from "react";
 import { createRoot } from "./themed-root";
 import { InterfaceEditor } from "../../../apps/workbench/src/editor/InterfaceEditor";
+import { TraceCheck } from "../../../apps/workbench/src/simulation/TraceCheck";
 import { VectorCheck } from "../../../apps/workbench/src/simulation/VectorCheck";
 import { SimulationMenu } from "../../../apps/workbench/src/simulation/SimulationControls";
 import { FeedbackDialog } from "../../../apps/workbench/src/shell/Feedback";
@@ -225,6 +226,70 @@ export async function verifyDialogControls() {
       [4294967294, 4294967295],
     );
     assert.equal(document.querySelectorAll(".vector-check tbody tr").length, 2);
+    const traces: any[] = [];
+    globals.__command = async (request: any) => {
+      traces.push(request);
+      assert.equal(request.op, "trace");
+      return {
+        engine: "rust",
+        completed: true,
+        samples: Array.from({ length: request.ticks + 1 }, (_, tick) => ({
+          tick,
+          oscillating: false,
+          signals: { Q: { bits: tick ? "1010 0101" : "0000 0000" } },
+        })),
+      };
+    };
+    await act(async () =>
+      root.render(
+        <TraceCheck
+          target={{ id: "test", revision: "rev", circuit: "top" }}
+          inputs={[
+            { id: "c", name: "CLK", width: 1 },
+            { id: "d", name: "D", width: 8 },
+          ]}
+          outputs={[{ id: "q", name: "Q", width: 8 }]}
+        />,
+      ),
+    );
+    await act(async () => button("添加时钟周期").click());
+    await type(input("第 1 步 D"), "100");
+    assert(button("查看波形").disabled);
+    await type(input("第 1 步 D"), "A5");
+    await type(input("第 2 步 D"), "A5");
+    await type(input("结束 tick"), "100");
+    await act(async () => button("查看波形").click());
+    assert.equal(traces.length, 1);
+    assert.equal(traces[0].engine, "auto");
+    assert.deepEqual(traces[0].inputs, { CLK: 0, D: 0 });
+    assert.deepEqual(traces[0].events, [
+      { input: "D", value: 165, tick: 1 },
+      { input: "CLK", value: 1, tick: 1 },
+      { input: "CLK", value: 0, tick: 2 },
+    ]);
+    assert.deepEqual(traces[0].watches, [
+      { component: "q", name: "Q", port: 0 },
+    ]);
+    assert.equal(
+      document.querySelector(".waveform-label code")?.textContent,
+      "A5",
+    );
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>('[aria-label="下一段波形"]')!
+        .click(),
+    );
+    assert.match(
+      document.querySelector(".waveform-caption")!.textContent!,
+      /100 tick/,
+    );
+    await act(async () => button("编辑输入").click());
+    assert.equal(input("第 1 步 D").value, "A5");
+    assert.equal(input("结束 tick").value, "100");
+    assert.equal(traces.length, 1);
+    console.log(
+      "PASS: an input sequence applies data before its selected clock, validates bus width and retains the draft across waveform pages",
+    );
     console.log(
       "PASS: Themes dialog controls retain numeric validation, local field commits, explicit preview/submit and read-only diagnostics",
     );

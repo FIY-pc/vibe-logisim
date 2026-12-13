@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { SegmentedControl } from "@radix-ui/themes";
+import { Tabs } from "@radix-ui/themes";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Button, IconButton, TextField } from "../design/ui";
 import type { ConnectionFocus } from "../editor/connectivity";
@@ -8,10 +8,12 @@ import type { Circuit, Document } from "../shared/types";
 import { Checkbox } from "../shared/Checkbox";
 import { DialogBody, DialogFrame } from "../shared/Dialog";
 import { command } from "../shared/transport";
+import { CheckEngineChoice } from "./CheckEngineChoice";
+import { TraceCheck } from "./TraceCheck";
 import "./VectorCheck.css";
 
-type Target = { id: string; revision: string; circuit: string };
-type Pin = { name: string; width: number };
+export type Target = { id: string; revision: string; circuit: string };
+export type Pin = { id: string; name: string; width: number };
 type Check = {
   engine: "rust" | "compatibility";
   runtime: { runtimeVersion: string };
@@ -57,7 +59,11 @@ async function pinsOf(target: Target, circuit: Circuit) {
     )
       throw new Error(`无法确定引脚 ${name} 的方向或位宽。`);
     // A circuit input drives the internal net.
-    (direction === "output" ? inputs : outputs).push({ name, width });
+    (direction === "output" ? inputs : outputs).push({
+      id: pin.componentId,
+      name,
+      width,
+    });
   }
   if (!outputs.length) throw new Error("请先放置输出引脚。");
   if (inputs.length > 256) throw new Error("批量仿真最多支持 256 个输入引脚。");
@@ -108,6 +114,18 @@ export function VectorCheck({
     revision: doc.revision,
     circuit: circuit.name,
   });
+  const [showVectors, allowVectors] = useState(
+    () =>
+      !circuit.components.some(
+        (c) =>
+          c.library !== null &&
+          (["Clock", "Counter", "Register", "RAM", "Shift Register"].includes(
+            c.name,
+          ) ||
+            c.name.endsWith(" Flip-Flop")),
+      ),
+  );
+  const [showTrace, allowTrace] = useState(!showVectors);
   const [pins, setPins] = useState<Pins>();
   const [error, setError] = useState("");
   useEffect(() => {
@@ -136,7 +154,24 @@ export function VectorCheck({
             {error}
           </p>
         ) : pins ? (
-          <Sweep target={target} {...pins} />
+          <Tabs.Root
+            defaultValue={showVectors ? "vectors" : "trace"}
+            onValueChange={(tab) => {
+              if (tab === "vectors") allowVectors(true);
+              else allowTrace(true);
+            }}
+          >
+            <Tabs.List aria-label="输入方式">
+              <Tabs.Trigger value="vectors">独立输入</Tabs.Trigger>
+              <Tabs.Trigger value="trace">连续时序</Tabs.Trigger>
+            </Tabs.List>
+            <Tabs.Content className="vector-pane" value="vectors" forceMount>
+              {showVectors && <Sweep target={target} {...pins} />}
+            </Tabs.Content>
+            <Tabs.Content className="vector-pane" value="trace" forceMount>
+              {showTrace && <TraceCheck target={target} {...pins} />}
+            </Tabs.Content>
+          </Tabs.Root>
         ) : (
           <span role="status">正在读取引脚…</span>
         )}
@@ -193,17 +228,11 @@ function Sweep({ inputs, outputs, target }: Pins & { target: Target }) {
     <>
       <div className="vector-line">
         <span className="muted">每行从初始状态开始，不影响当前仿真。</span>
-        <SegmentedControl.Root
+        <CheckEngineChoice
           value={engine}
+          onChange={select}
           disabled={patterns !== submitted}
-          aria-label="计算引擎"
-          onValueChange={(v) => select(v as CheckEngine)}
-        >
-          <SegmentedControl.Item value="auto">自动</SegmentedControl.Item>
-          <SegmentedControl.Item value="compatibility">
-            原版
-          </SegmentedControl.Item>
-        </SegmentedControl.Root>
+        />
       </div>
       {!!inputs.length && (
         <details
