@@ -919,6 +919,7 @@ export function Canvas({
       aria-busy={!!place && placement.loading}
       aria-label="电路画布"
       onBlur={() => {
+        parts.abort();
         clipboard.cancel();
         cancelGesture();
       }}

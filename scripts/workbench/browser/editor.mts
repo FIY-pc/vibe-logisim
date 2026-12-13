@@ -41,7 +41,10 @@ function editorControls(page: Page, read: () => Promise<DocumentView>) {
     await action();
     const result = await changed;
     assert(result.ok(), await result.text());
-    await page.locator('.editor-toolbar [aria-label="撤销"]:enabled').waitFor();
+    const historyButton = op === "undo" ? "重做" : "撤销";
+    await page
+      .locator(`.editor-toolbar [aria-label="${historyButton}"]:enabled`)
+      .waitFor();
     const doc = await read();
     assert.notEqual(doc.revision, before);
     return doc.circuits[0];
@@ -149,6 +152,7 @@ export async function verifyEditor(
     "Search, tool switches and dialog placement → Space pans without drawing",
   );
   await button("适合窗口").click();
+  await dragParts(controls);
   await pointerGestures(controls);
   await drawers(controls);
   await verifyProperties(controls);
@@ -356,5 +360,79 @@ async function drawers(controls: EditorControls) {
   await page.setViewportSize({ width: 1366, height: 768 });
   console.log(
     "Narrow drawers own focus, protect selection and return the next key",
+  );
+}
+
+async function dragParts(controls: EditorControls) {
+  const { page, key, button, read, commit } = controls;
+  const mouse = page.mouse;
+  const original = await read();
+  await key("a");
+  await page.getByLabel("搜索元件", { exact: true }).fill("输出");
+  const item = button("输出引脚");
+  const quick = button("放置输出引脚");
+  const drag = async (source: typeof item) => {
+    await source.scrollIntoViewIfNeeded();
+    const box = (await source.boundingBox())!;
+    await mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await mouse.down();
+  };
+  const over = () => mouse.move(688, 347, { steps: 5 });
+  for (const source of [item, quick]) {
+    await drag(source);
+    await key("Escape");
+    await over();
+    assert.equal(
+      await quick.getAttribute("aria-pressed"),
+      "false",
+      "Escape before movement cancels the press",
+    );
+    await mouse.up();
+    await drag(source);
+    await over();
+    assert.equal(await quick.getAttribute("aria-pressed"), "true");
+    await key("Escape");
+    await mouse.up();
+    assert.equal(await quick.getAttribute("aria-pressed"), "false");
+  }
+  await drag(item);
+  await over();
+  await key("Tab");
+  await mouse.up();
+  await drag(item);
+  await over();
+  await mouse.move(199, 280);
+  await mouse.up();
+  assert.equal((await read()).revision, original.revision);
+
+  await drag(item);
+  await over();
+  const placed = await commit(() => mouse.up());
+  assert.equal(placed.components.length, 1);
+  assert.equal(placed.components[0].attributes.output, "true");
+  const undone = await commit(() => key("Control+z"), "undo");
+  assert.equal(undone.components.length, 0);
+  if ((await button("网格").getAttribute("aria-pressed")) === "false")
+    await button("网格").click();
+  await page.setViewportSize({ width: 900, height: 640 });
+  await key("a");
+  await drag(item);
+  // A single move closes the drawer and must already show the real drop target.
+  await mouse.move(685, 330);
+  await page.locator(".workspace-shade").waitFor({ state: "hidden" });
+  await page.locator(".canvas:focus").waitFor();
+  const ghost = await page.locator(".canvas .snap-target").evaluate((el) => {
+    const m = (el as SVGGraphicsElement).getScreenCTM()!;
+    return [m.e, m.f];
+  });
+  const dropped = await commit(() => mouse.up());
+  assert.deepEqual(
+    await controls.pointOnCanvas(dropped.components[0].location),
+    ghost,
+  );
+  await commit(() => key("Control+z"), "undo");
+  await page.setViewportSize({ width: 1366, height: 768 });
+  console.log(
+    "Palette and toolbar presses cancel before and during drag. A valid drop places just one output",
   );
 }
