@@ -48,9 +48,11 @@ export function handleShortcuts(stores: Stores, actions: Actions): () => void {
       } else if (shortcut === "palette") {
         shell.getState().revealFiles();
         shell.getState().setResourceTab("components");
-        requestAnimationFrame(() =>
-          editor.getState().searchInput.current?.focus(),
-        );
+        requestAnimationFrame(() => {
+          const field = editor.getState().searchInput.current;
+          field?.focus();
+          field?.select();
+        });
       } else if (shortcut === "rotate") {
         const { place, placement } = editor.getState();
         if (place && placement.current && canRotate(placement.current))

@@ -162,7 +162,10 @@ export const isAppearanceProperty = (name: string) =>
 
 // A file library can have the same name and even the same tools as a
 // built-in library. Only the descriptor behind the document id identifies it.
-export function libraryDescriptor(doc: Document, id: string | null) {
+export function libraryDescriptor(
+  doc: Pick<Document, "libraries">,
+  id: string | null,
+) {
   return doc.libraries.find((lib) => lib.id === id)?.descriptor;
 }
 export function builtinName(descriptor?: string) {

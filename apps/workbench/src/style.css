@@ -211,6 +211,15 @@
   flex: 1;
   padding: 0 7px 12px;
 }
+.palette-search button {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  color: var(--muted);
+  padding: 0;
+  flex: none;
+}
 .palette summary {
   font-size: var(--font-size-2);
   padding: var(--space-2);

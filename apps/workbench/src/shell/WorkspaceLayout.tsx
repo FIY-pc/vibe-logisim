@@ -1,11 +1,8 @@
-import { useRef, type ReactNode, type RefObject } from "react";
+import { useRef, type ReactNode } from "react";
 import { Group, Panel, Separator, useGroupRef } from "react-resizable-panels";
-import { Search } from "lucide-react";
-import type { CatalogGroup, CatalogTool } from "../shared/types";
 import { layoutLimits as limits, railSections as sections } from "./store";
 import { useShell } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
-import { fullText, tip } from "../shared/Tooltips";
 /** The workspace frame's layout, read from the shell store. */
 export function useWorkspaceLayout() {
   const {
@@ -411,74 +408,5 @@ export function WorkspaceRail({
         )}
       </Group>
     </aside>
-  );
-}
-export function ComponentPalette({
-  catalog,
-  additions,
-  search,
-  onSearch,
-  inputRef,
-  shortcut,
-  place,
-  onSelect,
-}: {
-  catalog: CatalogGroup[];
-  additions?: ReactNode;
-  search: string;
-  onSearch: (s: string) => void;
-  inputRef: RefObject<HTMLInputElement | null>;
-  shortcut: string;
-  place: CatalogTool | null;
-  onSelect: (t: CatalogTool) => void;
-}) {
-  return (
-    <>
-      <div className="palette-search">
-        <Search size={15} />
-        <input
-          ref={inputRef}
-          value={search}
-          onChange={(e) => onSearch(e.target.value)}
-          placeholder="搜索元件"
-          aria-label="搜索元件"
-        />
-        <kbd>{shortcut}</kbd>
-      </div>
-      <div className="palette">
-        {catalog.map((group) => {
-          // Parts match by their label, native name or the runtime's name.
-          const tools = group.tools.filter((t) =>
-            [group.label, t.name, t.label, t.nativeLabel]
-              .join(" ")
-              .toLowerCase()
-              .includes(search.trim().toLowerCase()),
-          );
-          return tools.length ? (
-            <details key={group.id} open>
-              <summary>{group.label}</summary>
-              {tools.map((t) => (
-                <button
-                  key={t.name}
-                  disabled={Boolean(t.disabled)}
-                  {...(t.disabled ? tip(t.disabled) : fullText(t.label))}
-                  aria-label={t.label}
-                  className={
-                    place?.name === t.name && place.library === t.library
-                      ? "selected"
-                      : ""
-                  }
-                  onClick={() => onSelect(t)}
-                >
-                  {t.icon && <img src={t.icon} alt="" />}
-                  <span>{t.label}</span>
-                </button>
-              ))}
-            </details>
-          ) : null;
-        })}
-        {additions}
-      </div>
-    </>
   );
 }

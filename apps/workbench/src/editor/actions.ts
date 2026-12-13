@@ -1,12 +1,6 @@
 import type { EditResult } from "../generated/EditResult";
 import { keepSymbols } from "./symbols";
-import {
-  builtinName,
-  externalSuffix,
-  libraryDescriptor,
-  componentLabels,
-  libraryLabels,
-} from "./componentLabels";
+import { catalogGroup } from "./palette";
 import { command } from "../shared/transport";
 import { HostError } from "../shared/host-error";
 import type { CatalogTool, Document, Edit, XmlNode } from "../shared/types";
@@ -213,21 +207,33 @@ export function createEditorActions(stores: Stores) {
       ([docs]) => keepSymbols(docs.map((doc) => doc.id)),
     );
 
+  // Many editor updates happen without touching a document. Recompute the
+  // subcircuit dependencies only when a new snapshot arrives.
+  let lastCatalogDoc: Document | null = null;
+  let dependencies = "";
   /** Loads the component catalog of each shown circuit. Returns the stop. */
   const watchCatalog = () =>
     reaction(
       [documents, editor],
       () => {
         const { doc, circuit } = currentView(stores);
-        // Icons depend on the project's libraries, not on its edits.
-        return [doc?.id, doc?.paletteIdentity, circuit?.name];
+        if (doc !== lastCatalogDoc) {
+          lastCatalogDoc = doc;
+          dependencies = JSON.stringify(
+            doc?.circuits.map((c) => [
+              c.name,
+              c.components
+                .filter((part) => !part.library)
+                .map((part) => part.name),
+            ]),
+          );
+        }
+        return [doc?.id, doc?.paletteIdentity, circuit?.name, dependencies];
       },
       () => {
         const { doc, circuit } = currentView(stores);
-        if (!doc || !circuit) {
-          editor.getState().setCatalog([]);
-          return;
-        }
+        editor.getState().setCatalog([]);
+        if (!doc || !circuit) return;
         let live = true;
         let waiting = () => {};
         const load = (revision: string) =>
@@ -255,33 +261,13 @@ export function createEditorActions(stores: Stores) {
         load(doc.revision)
           .then((root) => {
             if (live)
-              editor.getState().setCatalog(
-                root.children
-                  .filter((n) => n.tag === "group")
-                  // Built-in libraries and parts read in the app's language,
-                  // as the inspector names them; others keep their own names.
-                  .map((g) => {
-                    const { id, label } = g.attributes;
-                    const descriptor = libraryDescriptor(doc, id);
-                    const builtin = builtinName(descriptor);
-                    return {
-                      id,
-                      label: builtin
-                        ? libraryLabels[builtin]
-                        : label + externalSuffix(id, descriptor),
-                      tools: g.children.map((t) => ({
-                        ...t.attributes,
-                        label:
-                          builtin &&
-                          Object.hasOwn(componentLabels, t.attributes.name)
-                            ? componentLabels[t.attributes.name]
-                            : t.attributes.label,
-                        nativeLabel: t.attributes.label,
-                        library: id,
-                      })) as unknown as CatalogTool[],
-                    };
-                  }),
-              );
+              editor
+                .getState()
+                .setCatalog(
+                  root.children
+                    .filter((n) => n.tag === "group")
+                    .map((group) => catalogGroup(doc, group)),
+                );
           })
           .catch((e) => {
             if (live) onError(e);

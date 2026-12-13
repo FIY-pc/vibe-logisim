@@ -158,8 +158,10 @@ export function createEditorStore() {
         circuitName:
           typeof name === "function" ? name(state.circuitName) : name,
         instance: [],
+        place: null,
       })),
-    showInstance: (circuitName, instance) => set({ circuitName, instance }),
+    showInstance: (circuitName, instance) =>
+      set({ circuitName, instance, place: null }),
     setTool: field(set, "tool"),
     setPlace: field(set, "place"),
     setCatalog: field(set, "catalog"),

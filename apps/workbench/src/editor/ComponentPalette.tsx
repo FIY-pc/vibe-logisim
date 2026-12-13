@@ -1,0 +1,186 @@
+import { Children, useRef, type ReactNode, type RefObject } from "react";
+import { Search, X } from "lucide-react";
+import type { CatalogGroup, CatalogTool } from "../shared/types";
+import { fullText, tip } from "../shared/Tooltips";
+import { paletteKey } from "./palette";
+
+// The native palette supplies just the input icon. Show the terminal on
+// the connection side of each preset, as it first appears on the canvas.
+export function PinIcon({ output }: { output: boolean }) {
+  return (
+    <svg aria-hidden="true" width="22" height="22" viewBox="0 0 22 22">
+      <path
+        d={output ? "M5 11 8 5H12a6 6 0 0 1 0 12H8Z" : "M4 5H14L17 11 14 17H4Z"}
+        stroke="var(--text)"
+        fill="var(--green-9)"
+      />
+      <circle cx={output ? 5 : 17} cy="11" r="1.7" fill="var(--text)" />
+      <path
+        d={output ? "M10 10l2-2v6" : "M8 10l2-2v6"}
+        fill="none"
+        stroke="white"
+        strokeWidth="1.5"
+      />
+    </svg>
+  );
+}
+
+export function ComponentPalette({
+  catalog,
+  additions,
+  search,
+  onSearch,
+  inputRef,
+  shortcut,
+  place,
+  onSelect,
+}: {
+  catalog: CatalogGroup[];
+  additions?: ReactNode;
+  search: string;
+  onSearch: (s: string) => void;
+  inputRef: RefObject<HTMLInputElement | null>;
+  shortcut: string;
+  place: CatalogTool | null;
+  onSelect: (t: CatalogTool) => void;
+}) {
+  const list = useRef<HTMLDivElement>(null);
+  const query = search.trim().toLowerCase();
+  const active = paletteKey(place);
+  const groups = catalog
+    .map((group) => ({
+      ...group,
+      tools: !query
+        ? group.tools
+        : group.tools.filter((t) =>
+            [
+              group.label,
+              t.name,
+              t.label,
+              t.nativeLabel,
+              t.pinRole && `${t.pinRole} pin`,
+            ].some((value) => value?.toLowerCase().includes(query)),
+          ),
+    }))
+    .filter((group) => group.tools.length);
+  const buttons = () => [
+    ...(list.current?.querySelectorAll<HTMLButtonElement>(
+      "details[open] button:not(:disabled)",
+    ) ?? []),
+  ];
+  const focusCanvas = () =>
+    list.current
+      ?.closest(".workspace")
+      ?.querySelector<HTMLElement>(".canvas")
+      ?.focus({ preventScroll: true });
+  const choose = (tool: CatalogTool) => {
+    onSelect(tool);
+    // Leave text entry so R, Escape and the other tool keys work immediately.
+    focusCanvas();
+  };
+  return (
+    <>
+      <div className="palette-search">
+        <Search size={15} aria-hidden />
+        <input
+          ref={inputRef}
+          value={search}
+          onChange={(e) => onSearch(e.target.value)}
+          placeholder="搜索元件或型号"
+          aria-label="搜索元件"
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === "Escape") {
+              e.preventDefault();
+              if (search) onSearch("");
+              else focusCanvas();
+            } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              buttons()
+                .at(e.key === "ArrowDown" ? 0 : -1)
+                ?.focus();
+            } else if (e.key === "Enter" && query) {
+              e.preventDefault();
+              const available = groups
+                .flatMap((g) => g.tools)
+                .filter((t) => !t.disabled);
+              const match =
+                available.find((t) =>
+                  [t.label, t.name].some((n) => n.toLowerCase() === query),
+                ) ?? available[0];
+              if (match) choose(match);
+            }
+          }}
+        />
+        {search ? (
+          <button
+            aria-label="清除元件搜索"
+            onClick={() => {
+              onSearch("");
+              inputRef.current?.focus();
+            }}
+          >
+            <X size={14} />
+          </button>
+        ) : (
+          <kbd>{shortcut}</kbd>
+        )}
+      </div>
+      <div
+        className="palette"
+        ref={list}
+        onKeyDown={(e) => {
+          if (!(e.target instanceof HTMLButtonElement)) return;
+          const rows = buttons();
+          const at = rows.indexOf(e.target);
+          if (at < 0) return;
+          if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+            e.preventDefault();
+            (
+              rows[at + (e.key === "ArrowUp" ? -1 : 1)] ?? inputRef.current
+            )?.focus();
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            inputRef.current?.focus();
+          }
+        }}
+      >
+        {groups.map((group) => (
+          <details
+            key={JSON.stringify([group.id, query])}
+            open={!!query || group.tools.some((tool) => tool.pinRole)}
+          >
+            <summary>{group.label}</summary>
+            {group.tools.map((t) => (
+              <button
+                key={paletteKey(t)}
+                disabled={Boolean(t.disabled)}
+                {...(t.disabled ? tip(t.disabled) : fullText(t.label))}
+                aria-label={t.label}
+                aria-pressed={active === paletteKey(t)}
+                className={active === paletteKey(t) ? "selected" : ""}
+                onClick={() => choose(t)}
+              >
+                {t.pinRole ? (
+                  <PinIcon output={t.pinRole === "output"} />
+                ) : (
+                  t.icon && <img src={t.icon} alt="" />
+                )}
+                <span>{t.label}</span>
+              </button>
+            ))}
+          </details>
+        ))}
+        {query &&
+          catalog.length > 0 &&
+          groups.length === 0 &&
+          !Children.count(additions) && (
+            <p className="quiet-empty" role="status">
+              找不到匹配的元件
+            </p>
+          )}
+        {additions}
+      </div>
+    </>
+  );
+}

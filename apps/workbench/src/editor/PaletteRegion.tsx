@@ -2,7 +2,7 @@ import { Plus } from "lucide-react";
 import { Button } from "../design/ui";
 import type { BuiltinLibrary } from "../generated/BuiltinLibrary";
 import { libraryLabels } from "./componentLabels";
-import { ComponentPalette } from "../shell/WorkspaceLayout";
+import { ComponentPalette } from "./ComponentPalette";
 import { useEditor, useSettings, useView } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 

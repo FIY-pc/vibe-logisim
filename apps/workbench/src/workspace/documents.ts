@@ -52,7 +52,10 @@ export interface DocumentsState {
   update(document: Document): void;
   /** Takes the documents the host opened or closed outside a command of this
    * window: adds, removes and reads the open one, without reading the rest. */
-  setWorkspace(change: { documents: DocumentSummary[]; active: string | null }): Promise<void>;
+  setWorkspace(change: {
+    documents: DocumentSummary[];
+    active: string | null;
+  }): Promise<void>;
   setSourceStatus(id: string, status: SourceStatus): void;
   /** Asks the host about the active document's file now. */
   recheck(): Promise<void>;
@@ -117,6 +120,10 @@ export function createDocumentsStore({
     },
     setActive: (id) => {
       epoch++;
+      if (get().active !== id) {
+        editor.getState().navigation.next();
+        editor.setState({ place: null, search: "", catalog: [] });
+      }
       set({ active: id });
     },
     invalidate: () => {
@@ -215,7 +222,9 @@ export function createDocumentsStore({
         (summary) => !docs.some((doc) => doc.id === summary.id),
       );
       const addedViews = await Promise.all(
-        added.map((summary) => command<Document>({ op: "read", id: summary.id })),
+        added.map((summary) =>
+          command<Document>({ op: "read", id: summary.id }),
+        ),
       );
       // Documents the window already shows keep their content; a change that
       // moved one arrives as a `change` event, from the same host.
@@ -223,7 +232,7 @@ export function createDocumentsStore({
       get().setDocs(next);
       const shown = next.some((doc) => doc.id === active)
         ? active
-        : next[0]?.id ?? null;
+        : (next[0]?.id ?? null);
       if (shown !== get().active) {
         get().setActive(shown);
         editor
