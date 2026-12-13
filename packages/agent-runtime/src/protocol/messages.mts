@@ -110,7 +110,7 @@ export type RuntimeEvent =
       status: string;
       error: string | null;
     }
-  /** The turn's folder checkpoint recorded changed files; the UI offers 撤销 via folderHistoryUndo. */
+  /** The turn's folder checkpoint recorded changed files; the UI links to the matching group for review. */
   | {
       type: "files-changed";
       folderId: string;

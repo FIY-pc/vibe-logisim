@@ -1,6 +1,6 @@
 import { useRef } from "react";
 import { absolutePath, Files } from "./Files";
-import { useFiles, useNotices, useView } from "../app/hooks";
+import { useConversation, useFiles, useNotices, useView } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 
 /** The project folder's file tree in the rail. */
@@ -12,6 +12,9 @@ export function FilesRegion() {
   const folder = useFiles((state) => state.folder);
   const reading = useFiles((state) =>
     state.editorFocus === "material" ? state.preview?.path : null,
+  );
+  const writing = useConversation(
+    (state) => state.writingFolder === folder?.id,
   );
   const version = useFiles((state) => state.treeVersion);
   const onError = useNotices((state) => state.onError);
@@ -33,6 +36,7 @@ export function FilesRegion() {
     <Files
       folder={folder}
       version={version}
+      writing={writing}
       activePath={
         folder && reading
           ? absolutePath(folder.path, reading)

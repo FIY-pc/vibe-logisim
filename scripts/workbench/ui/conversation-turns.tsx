@@ -247,9 +247,26 @@ export async function verifyConversationTurns() {
     listeners.add(listener);
     return () => listeners.delete(listener);
   };
+  let showRecorded = false;
   globals.__command = async (request: any) => {
     calls.push(request);
-    if (request.op === "folderHistoryUndo") return { restored: [] };
+    if (request.op === "folderHistory") {
+      assert.equal(request.recorded_only, true);
+      const latest = {
+        id: "latest",
+        title: "Other edit",
+        at: 1,
+        undoable: true,
+        files: [{ path: "unrelated.txt", kind: "added" }],
+      };
+      const recorded = history.find((m) => m.change?.id === "change-1")?.change;
+      return showRecorded && recorded ? [latest, recorded] : [latest];
+    }
+    if (request.op === "folderHistoryDetail") {
+      assert.equal(request.id, "change-1");
+      return { before: null, after: { kind: "text", text: "test" } };
+    }
+    if (request.op === "folderHistoryUndo") return { restored: true };
     const args = request.args || {};
     switch (request.method) {
       case "conversations":
@@ -293,13 +310,15 @@ export async function verifyConversationTurns() {
         await new Promise((resolve) => setTimeout(resolve, 5));
       });
   };
-  const mount = async (container: HTMLElement) => {
-    const root = createRoot(container);
+  const showChat = async (
+    root: ReturnType<typeof createRoot>,
+    visible: boolean,
+  ) => {
     await act(async () =>
       root.render(
         <Workbench>
           <Chat
-            visible
+            visible={visible}
             doc={doc}
             folder={folder}
             circuit="main"
@@ -315,6 +334,10 @@ export async function verifyConversationTurns() {
       ),
     );
     await settle();
+  };
+  const mount = async (container: HTMLElement) => {
+    const root = createRoot(container);
+    await showChat(root, true);
     return root;
   };
   const view = document.createElement("div");
@@ -572,7 +595,7 @@ export async function verifyConversationTurns() {
     assert($('[aria-label="复制消息"]', answer), "The answer can be copied");
     assert.match(
       $(".turn-files")!.textContent!,
-      /AI 改动了 1 个文件.*修改.*adder\.circ/,
+      /本轮记录的文件改动 · 1 项.*修改.*adder\.circ/,
     );
     assert.equal($(".turn-live"), null);
     assert($('button[aria-label="发送"]'));
@@ -616,6 +639,44 @@ export async function verifyConversationTurns() {
 
     // ---- undo stays undone ------------------------------------------------
     await click(".turn-files button");
+    const modal = () =>
+      document.querySelector<HTMLElement>(".file-history-dialog")!;
+    const modalButton = (label: string) =>
+      Array.from(
+        document.querySelectorAll<HTMLElement>(
+          ".file-history-dialog button,.decision-dialog button",
+        ),
+      ).find(
+        (node) =>
+          node.getAttribute("aria-label") === label ||
+          node.textContent?.trim() === label,
+      )!;
+    assert.match(modal().textContent!, /已不在当前工程/);
+    assert(!modal().textContent!.includes("unrelated.txt"));
+    assert(!modalButton("撤销 1 项…"));
+    showRecorded = true;
+    await click(modalButton("刷新文件改动"));
+    assert.match(modal().textContent!, /adder.circ/);
+    // Switching to the drawer layout collapses the assistant pane but
+    // must not discard the review mounted in the dialog portal.
+    await showChat(root, false);
+    assert.match(modal().textContent!, /adder.circ/);
+    await showChat(root, true);
+    assert.match(modal().textContent!, /adder.circ/);
+    assert(!modal().textContent!.includes("unrelated.txt"));
+    await click(modalButton("撤销 1 项…"));
+    assert.match(
+      document.querySelector(".decision-dialog")!.textContent!,
+      /还原内容adder.circ/,
+    );
+    await click(modalButton("取消"));
+    assert(
+      !calls.some(
+        (c) => c.op === "folderHistoryUndo" || c.method === "markUndone",
+      ),
+    );
+    await click(modalButton("撤销 1 项…"));
+    await click(modalButton("撤销并写入"));
     assert.deepEqual(
       calls
         .filter((call) => call.op === "folderHistoryUndo")
@@ -630,7 +691,10 @@ export async function verifyConversationTurns() {
     );
     assert.equal(filesChanged, 1);
     assert.equal($(".turn-files > small")?.textContent, "已撤销");
-    assert.equal($(".turn-files button"), null);
+    assert(!modal());
+    await click(".turn-files button");
+    assert(!modalButton("撤销 1 项…"));
+    await click(modalButton("关闭"));
 
     // ---- a refused question keeps its draft; a failed turn says why once --
     refuseAsk = "请先打开工作文件夹";

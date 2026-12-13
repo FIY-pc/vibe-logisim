@@ -50,6 +50,7 @@ const server = createServer(async (req, res) => {
   res.end("data: [DONE]\n\n");
 });
 await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+let checkpoint = 0;
 const options = {
   profileDir: path.join(directory, "profile"),
   conversationsFile: path.join(directory, "conversations.json"),
@@ -60,7 +61,16 @@ const options = {
           folder: { id: "fixture", path: directory, name: "Fixture" },
           documents: [],
         };
-      if (request.op === "folderCheckpoint") return { change: null };
+      if (request.op === "folderCheckpoint") {
+        checkpoint++;
+        return {
+          change: null,
+          historyWarning:
+            checkpoint === 1 || checkpoint === 4
+              ? "offline history"
+              : undefined,
+        };
+      }
       throw new Error(`Unexpected host operation ${request.op}`);
     },
   },
@@ -120,6 +130,17 @@ try {
           ? "interrupted"
           : "failed",
     );
+    const record = runner.history
+      .slice(offset)
+      .find((item) => item.type === "turn");
+    if (mode === "complete")
+      assert.match(record?.fileHistoryWarning ?? "", /开始时.*offline history/);
+    if (mode === "stop")
+      assert.match(
+        record?.fileHistoryWarning ?? "",
+        /未能记录本轮.*offline history/,
+      );
+    if (mode === "length") assert.equal(record?.fileHistoryWarning, undefined);
     if (mode === "complete") assert.deepEqual(phases, ["commentary", "final"]);
     else {
       assert.ok(

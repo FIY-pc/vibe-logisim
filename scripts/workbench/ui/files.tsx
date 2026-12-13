@@ -12,6 +12,9 @@ export async function verifyFilesUI() {
   const g = globalThis as any,
     previousCommand = g.__command,
     previousPoint = document.elementFromPoint;
+  let blockUndo = true,
+    alreadyUndone = false,
+    detailFails = false;
   const folder = {
     id: "fixture-project",
     path: "/fixture/project",
@@ -88,16 +91,39 @@ export async function verifyFilesUI() {
           id: "change-1",
           title: "导入文件",
           at: 1,
+          undoable: !alreadyUndone,
+          undone: alreadyUndone,
+          files: [
+            { path: "dir/new.circ", kind: "modified" },
+            { path: "manual.txt", kind: "added" },
+            { path: "old/handout.md", kind: "deleted" },
+          ],
+        },
+        {
+          id: "change-2",
+          title: "移动文件",
+          at: 0,
           undoable: true,
-          files: [{ path: "dir/new.circ", kind: "modified" }],
+          movement: { from: "a", to: "b" },
+          files: [
+            { path: "a", kind: "deleted" },
+            { path: "b", kind: "added" },
+          ],
         },
       ];
-    if (request.op === "folderHistoryDetail")
+    if (request.op === "folderHistoryDetail") {
+      if (detailFails) throw new Error("History read failed");
       return {
         before: { kind: "text", text: "before fixture" },
         after: { kind: "text", text: "after fixture" },
       };
-    if (request.op === "folderHistoryUndo") return {};
+    }
+    if (request.op === "folderHistoryUndo") {
+      if (blockUndo)
+        throw new Error("文件在此之后又有改动，未覆盖当前内容。\nmanual.txt");
+      alreadyUndone = true;
+      return { restored: true };
+    }
     if (request.op === "folderPreview")
       return {
         path: request.path,
@@ -618,6 +644,7 @@ export async function verifyFilesUI() {
     await openMenu("文件夹操作", node);
     await clickMenuItem("文件改动…");
     await click("修改dir/new.circ");
+    await flush();
     assert(
       document
         .querySelector(".file-history-comparison")
@@ -628,17 +655,65 @@ export async function verifyFilesUI() {
         .querySelector(".file-history-comparison")
         ?.textContent?.includes("after fixture"),
     );
-    await click("撤销");
-    assert(!calls.some((c) => c.op === "folderHistoryUndo"));
-    await click("撤销这次改动");
-    assert(
-      calls.some(
-        (c) =>
-          c.op === "folderHistoryUndo" &&
-          c.id === "change-1" &&
-          c.folder_id === folder.id,
-      ),
+    await click("撤销 3 项…");
+    const scope = () => document.querySelector(".file-undo-scope")!;
+    assert.equal(scope().querySelectorAll("li").length, 3);
+    assert.match(
+      scope().textContent!,
+      /还原内容dir\/new.circ.*移除新增项manual.txt.*恢复删除项old\/handout.md/,
     );
+    assert(!scope().textContent!.includes("移动文件"));
+    assert.equal(document.activeElement?.textContent, "取消");
+    await click("取消");
+    assert(!calls.some((c) => c.op === "folderHistoryUndo"));
+    await act(async () =>
+      document
+        .querySelectorAll<HTMLButtonElement>(".file-history-group")[1]
+        .click(),
+    );
+    await click("移回原处…");
+    assert.match(scope().textContent!, /从b移回a/);
+    assert(!scope().textContent!.includes("移除"));
+    await click("取消");
+    await act(async () =>
+      document
+        .querySelectorAll<HTMLButtonElement>(".file-history-group")[0]
+        .click(),
+    );
+    detailFails = true;
+    await click("新增manual.txt");
+    assert(
+      document
+        .querySelector(".file-history-detail")
+        ?.textContent?.includes("History read failed"),
+    );
+    assert(button("撤销 3 项…").disabled);
+    detailFails = false;
+    await click("重试读取");
+    await click("撤销 3 项…");
+    await click("撤销并写入");
+    assert.match(
+      document.querySelector(".decision-dialog")!.textContent!,
+      /在此之后又有改动.*\nmanual.txt/,
+    );
+    assert(!alreadyUndone);
+    blockUndo = false;
+    await click("撤销并写入");
+    assert.deepEqual(
+      calls
+        .filter((c) => c.op === "folderHistoryUndo")
+        .map((c) => [c.id, c.folder_id]),
+      [
+        ["change-1", folder.id],
+        ["change-1", folder.id],
+      ],
+    );
+    assert(
+      document
+        .querySelector(".file-history-footer")
+        ?.textContent?.includes("已撤销"),
+    );
+    assert(!document.querySelector(".decision-dialog"));
     await click("关闭");
     await flush();
     assert.equal(

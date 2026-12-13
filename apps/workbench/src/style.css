@@ -812,8 +812,32 @@
   padding: 4px 8px;
   background: var(--surface);
 }
-.decision-dialog {
+.decision-dialog.rt-AlertDialogContent {
   width: min(440px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.decision-dialog .dialog-title {
+  flex: none;
+  max-height: 18dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.decision-dialog .decision-body {
+  min-height: 0;
+  overflow: auto;
+}
+.decision-dialog .decision-error {
+  flex: none;
+  min-width: 0;
+  max-height: 24dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.decision-dialog .decision-actions {
+  flex: none;
 }
 .decision-dialog p {
   white-space: pre-line;

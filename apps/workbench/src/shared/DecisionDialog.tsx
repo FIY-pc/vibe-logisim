@@ -1,11 +1,12 @@
 import { Button } from "../design/ui";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { AlertDialog, Callout, Flex } from "@radix-ui/themes";
 import { useDialogFocus } from "./Dialog";
 
 export interface Decision {
   title: string;
   message: string;
+  details?: ReactNode;
   actions: {
     label: string;
     primary?: boolean;
@@ -40,15 +41,30 @@ export function DecisionDialog({
         <AlertDialog.Title size="5" className="dialog-title">
           {decision.title}
         </AlertDialog.Title>
-        <AlertDialog.Description size="2">
-          {decision.message}
-        </AlertDialog.Description>
+        <div className="decision-body">
+          <AlertDialog.Description size="2">
+            {decision.message}
+          </AlertDialog.Description>
+          {decision.details}
+        </div>
         {error && (
-          <Callout.Root color="red" role="alert" mt="4">
+          <Callout.Root
+            color="red"
+            role="alert"
+            mt="3"
+            className="decision-error"
+            tabIndex={0}
+          >
             <Callout.Text>{error}</Callout.Text>
           </Callout.Root>
         )}
-        <Flex gap="3" mt="5" justify="end" wrap="wrap">
+        <Flex
+          gap="3"
+          mt="4"
+          justify="end"
+          wrap="wrap"
+          className="decision-actions"
+        >
           <Button
             data-autofocus
             color="gray"

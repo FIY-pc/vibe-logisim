@@ -140,6 +140,29 @@ export async function verifySourceEditor() {
     }
     assert.equal(node.querySelector(".cm-merge-revert"), null);
     assert(node.querySelector(".cm-collapsedLines"));
+    const lineOfEdit = () =>
+      left.state.doc.lineAt(left.state.selection.main.head).number;
+    assert.equal(lineOfEdit(), 12);
+    await act(async () =>
+      node
+        .querySelector<HTMLButtonElement>('[aria-label="下一处差异"]')!
+        .click(),
+    );
+    assert.equal(lineOfEdit(), 2002);
+    await act(async () => {
+      right.contentDOM.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "F7",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    assert.equal(lineOfEdit(), 3992);
+    assert.equal(
+      right.state.doc.lineAt(right.state.selection.main.head).number,
+      3992,
+    );
     await render(
       <XmlDiff
         original={original}
@@ -155,6 +178,7 @@ export async function verifySourceEditor() {
       "expanding unchanged lines preserves merge editors",
     );
     assert.equal(node.querySelector(".cm-collapsedLines"), null);
+    assert.equal(lineOfEdit(), 3992);
     const minified = original.replaceAll("\n", "");
     await render(
       <XmlDiff
@@ -165,6 +189,12 @@ export async function verifySourceEditor() {
       />,
     );
     assert.equal(getChunks(editor().state)!.chunks.length, 1);
+    const near = editor().state.selection.main.head;
+    assert(
+      Math.abs(near - minified.indexOf('label="P2000"')) < 20,
+      "Locate a difference deep inside one line without changing the source",
+    );
+    assert.equal(editor().state.sliceDoc(), minified);
 
     const rows = original.split("\n");
     const blocks = original

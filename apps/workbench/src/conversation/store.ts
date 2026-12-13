@@ -3,6 +3,8 @@ import type { Quotation } from "./references";
 import { field, type Update } from "../shared/setter";
 
 export interface ConversationState {
+  /** Preserve a live turn’s file group while browsing existing history. */
+  writingFolder: string | null;
   /** References queued for the conversation composer; it clears them once taken. */
   quotations: (Quotation & { documentId: string; folderId?: string })[];
   queueQuotation(quote: ConversationState["quotations"][number]): void;
@@ -18,6 +20,7 @@ export interface ConversationState {
 
 export function createConversationStore() {
   return createStore<ConversationState>()((set) => ({
+    writingFolder: null,
     quotations: [],
     queueQuotation: (quote) =>
       set((state) => ({ quotations: [...state.quotations, quote] })),

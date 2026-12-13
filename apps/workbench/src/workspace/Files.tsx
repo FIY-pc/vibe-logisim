@@ -25,7 +25,6 @@ import {
   FileText,
   Folder,
   FolderOpen,
-  History,
   Plus,
   LocateFixed,
 } from "lucide-react";
@@ -40,7 +39,8 @@ import { Checkbox } from "../shared/Checkbox";
 import { nativeDropPoint, useFileDragHover } from "./useFileDragHover";
 import { useFileClipboardMenu } from "./useFileClipboardMenu";
 import { DialogBody, DialogFooter, DialogFrame } from "../shared/Dialog";
-import { Button, IconButton, ActionRow } from "../design/ui";
+import { Button, IconButton } from "../design/ui";
+import { FileHistoryDialog } from "./FileHistoryDialog";
 import { fullText } from "../shared/Tooltips";
 export interface ProjectFolder {
   historyWarning?: string;
@@ -75,18 +75,6 @@ interface ImportPlan {
     conflict: boolean;
     replaceable: boolean;
   }[];
-}
-interface FileChange {
-  id: string;
-  title: string;
-  at: number;
-  undoable: boolean;
-  files: { path: string; kind: "added" | "deleted" | "modified" }[];
-}
-interface HistorySide {
-  kind: "text" | "binary" | "large" | "directory";
-  text?: string;
-  truncated?: boolean;
 }
 const normalize = (value: string) =>
   value.replace(/\\/g, "/").replace(/^\/\/\?\//, "");
@@ -151,6 +139,7 @@ interface Props {
   activePath?: string | null;
   /** Changes whenever the tree should be listed again. */
   version?: number;
+  writing?: boolean;
   onFolder: (f: ProjectFolder) => void;
   onCloseFolder?: () => void;
   onOpen: (path: string) => void;
@@ -200,6 +189,7 @@ function FolderFiles({
   folder,
   activePath,
   version,
+  writing,
   onFolder,
   onCloseFolder,
   onOpen,
@@ -1330,9 +1320,14 @@ function FolderFiles({
         />
       )}
       {history && folder && (
-        <HistoryDialog
-          folderId={folder.id}
-          onClose={() => setHistory(false)}
+        <FileHistoryDialog
+          folder={folder}
+          writing={writing}
+          onClose={() => {
+            setHistory(false);
+            // The history can reveal external writes since the last tree read.
+            void latestRefresh.current().catch(onError);
+          }}
           onChanged={afterChange}
         />
       )}
@@ -1609,215 +1604,6 @@ function ImportDialog({
           </Button>
         )}
       </DialogFooter>
-    </DialogFrame>
-  );
-}
-function HistoryDialog({
-  folderId,
-  onClose,
-  onChanged,
-}: {
-  folderId: string;
-  onClose: () => void;
-  onChanged: () => Promise<void>;
-}) {
-  const [entries, setEntries] = useState<FileChange[] | null>(null),
-    [pending, setPending] = useState(false),
-    [error, setError] = useState("");
-  const [selection, setSelection] = useState<{
-      id: string;
-      path: string;
-    } | null>(null),
-    [detail, setDetail] = useState<{
-      before: HistorySide | null;
-      after: HistorySide | null;
-    } | null>(null);
-  const [confirm, setConfirm] = useState<FileChange | null>(null);
-  const load = async () => {
-    const loaded = await command<FileChange[]>({
-      op: "folderHistory",
-      folder_id: folderId,
-    });
-    setEntries(loaded);
-    // Open on the newest change, as change lists in version control tools do.
-    const newest = loaded[0];
-    if (newest?.files.length)
-      setSelection(
-        (current) => current ?? { id: newest.id, path: newest.files[0].path },
-      );
-  };
-  useEffect(() => {
-    void load().catch((e) => setError(message(e)));
-  }, [folderId]);
-  useEffect(() => {
-    setDetail(null);
-    if (!selection) return;
-    let alive = true;
-    void command<{ before: HistorySide | null; after: HistorySide | null }>({
-      op: "folderHistoryDetail",
-      folder_id: folderId,
-      ...selection,
-    })
-      .then((result) => {
-        if (alive) setDetail(result);
-      })
-      .catch((e) => {
-        if (alive) setError(message(e));
-      });
-    return () => {
-      alive = false;
-    };
-  }, [selection, folderId]);
-  const side = (value: HistorySide | null) =>
-    !value ? (
-      <p>不存在</p>
-    ) : value.kind === "text" ? (
-      <>
-        {value.truncated && <p>仅显示前 200000 字符</p>}
-        <pre>{value.text || "（空文件）"}</pre>
-      </>
-    ) : (
-      <p>
-        {
-          {
-            directory: "文件夹",
-            large: "文件较大，未保留可恢复副本",
-            binary: "二进制文件，可通过撤销恢复",
-          }[value.kind]
-        }
-      </p>
-    );
-  return (
-    <DialogFrame
-      className="file-history-dialog"
-      title="文件改动"
-      aria-label="文件改动"
-      onClose={onClose}
-      closeDisabled={pending}
-      maxWidth="1100px"
-      width="94vw"
-    >
-      {error && (
-        <p role="alert" className="dialog-error">
-          {error}
-        </p>
-      )}
-      {entries?.length === 0 ? (
-        <DialogBody className="file-history-empty">
-          <History size={28} aria-hidden="true" />
-          <p>还没有文件改动</p>
-          <p className="muted">
-            移动、导入、移入回收站的文件和 AI 改过的文件会列在这里。
-            <br />
-            选中一项可以对照改动前后的内容，也可以撤销。
-          </p>
-        </DialogBody>
-      ) : (
-        <DialogBody scroll={false} className="file-history-body">
-          <aside>
-            {!entries && !error && <p role="status">正在读取…</p>}
-            {entries?.map((entry) => (
-              <section key={entry.id}>
-                <div className="file-history-entry">
-                  <span>
-                    {entry.title}
-                    <time>{new Date(entry.at).toLocaleString()}</time>
-                  </span>
-                  <Button
-                    variant="soft"
-                    color="gray"
-                    disabled={pending || !entry.undoable}
-                    data-tip={
-                      !entry.undoable ? "包含未保留内容的大文件" : undefined
-                    }
-                    onClick={() => setConfirm(entry)}
-                  >
-                    撤销
-                  </Button>
-                </div>
-                {entry.files.map((file) => (
-                  <ActionRow
-                    variant="ghost"
-                    color="gray"
-                    key={file.path}
-                    className={
-                      selection?.id === entry.id && selection.path === file.path
-                        ? "selected"
-                        : ""
-                    }
-                    onClick={() =>
-                      setSelection({ id: entry.id, path: file.path })
-                    }
-                  >
-                    <span className={`file-change-${file.kind}`}>
-                      {
-                        { added: "新增", deleted: "删除", modified: "修改" }[
-                          file.kind
-                        ]
-                      }
-                    </span>
-                    <span>{file.path}</span>
-                  </ActionRow>
-                ))}
-              </section>
-            ))}
-          </aside>
-          <div className="file-history-detail">
-            {selection ? (
-              <>
-                <h3>{selection.path}</h3>
-                {detail ? (
-                  <div className="file-history-comparison">
-                    <section>
-                      <h4>改动前</h4>
-                      {side(detail.before)}
-                    </section>
-                    <section>
-                      <h4>改动后</h4>
-                      {side(detail.after)}
-                    </section>
-                  </div>
-                ) : (
-                  <p role="status">正在读取…</p>
-                )}
-              </>
-            ) : (
-              entries && <p>选择文件查看改动</p>
-            )}
-          </div>
-        </DialogBody>
-      )}
-      {confirm && (
-        <DecisionDialog
-          decision={{
-            title: "撤销文件改动",
-            message: `撤销“${confirm.title}”涉及的 ${confirm.files.length} 项改动？`,
-            actions: [
-              {
-                label: "撤销这次改动",
-                primary: true,
-                run: async () => {
-                  setPending(true);
-                  setError("");
-                  try {
-                    await command({
-                      op: "folderHistoryUndo",
-                      folder_id: folderId,
-                      id: confirm.id,
-                    });
-                    await onChanged();
-                    setSelection(null);
-                    await load();
-                  } finally {
-                    setPending(false);
-                  }
-                },
-              },
-            ],
-          }}
-          onClose={() => setConfirm(null)}
-        />
-      )}
     </DialogFrame>
   );
 }

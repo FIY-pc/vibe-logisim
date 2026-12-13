@@ -49,6 +49,7 @@ import {
   type ConversationListHandle,
 } from "./ConversationList";
 import type { ProjectFolder } from "../workspace/Files";
+import { FileHistoryDialog } from "../workspace/FileHistoryDialog";
 import {
   ModelPicker,
   type ModelListResult,
@@ -606,18 +607,37 @@ export function Chat({
       await loadConversations();
     });
   };
-  const undoFiles = (change: TurnChange) =>
-    void act(async () => {
-      if (!folder) return;
-      await command({
-        op: "folderHistoryUndo",
-        folder_id: folder.id,
-        id: change.id,
-      });
-      // The conversation remembers it, so the card reads 已撤销 after a reload.
-      await runtime("markUndone", { changeId: change.id }).catch(onError);
-      await onFilesChanged();
+  const [review, setReview] = useState<{
+    folderId: string;
+    conversation: string;
+    id: string;
+    undone?: boolean;
+    warning?: string;
+  } | null>(null);
+  useEffect(() => {
+    setReview(null);
+  }, [scope, state?.conversationId]);
+  // The folder history also serves manual work without a chat session.
+  // While this turn owns a checkpoint, browsing must not take another one.
+  useEffect(() => {
+    if (!folder || !(pending || busy)) return;
+    const store = workbench.stores.conversation;
+    store.setState({ writingFolder: folder.id });
+    return () => {
+      if (store.getState().writingFolder === folder.id)
+        store.setState({ writingFolder: null });
+    };
+  }, [folder?.id, pending, busy, workbench]);
+  const reviewFiles = (change: TurnChange, warning?: string) => {
+    if (!ready || busy || pending || !folder || !state?.conversationId) return;
+    setReview({
+      folderId: folder.id,
+      conversation: state.conversationId,
+      id: change.id,
+      undone: change.undone,
+      warning,
     });
+  };
   const startRequest = useConversation((state) => state.startRequest);
   useEffect(() => {
     if (!startRequest) return;
@@ -735,6 +755,30 @@ export function Chat({
         data-reference-drop={ready ? "" : undefined}
         data-image-drop={ready ? "" : undefined}
       >
+        {review &&
+          folder?.id === review.folderId &&
+          state?.conversationId === review.conversation && (
+            <FileHistoryDialog
+              key={review.id}
+              folder={folder}
+              turn={review}
+              writing={locked}
+              onClose={() => setReview(null)}
+              onChanged={onFilesChanged}
+              run={(undo) =>
+                act(async () => {
+                  if (
+                    locked ||
+                    bound.current !== destination ||
+                    target.current !== destination
+                  )
+                    throw new Error("当前工作区已改变，请重新查看文件改动。");
+                  await undo();
+                  await runtime("markUndone", { changeId: review.id });
+                }, true)
+              }
+            />
+          )}
         {renameConversation && (
           <TextPrompt
             title="重命名对话"
@@ -930,8 +974,8 @@ export function Chat({
                       ? state.transmission.message
                       : null
                   }
-                  locked={pending || busy}
-                  onUndo={undoFiles}
+                  locked={locked}
+                  onReview={reviewFiles}
                   onContinue={
                     index === turns.length - 1 &&
                     segment.turn &&

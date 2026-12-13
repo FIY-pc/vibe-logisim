@@ -567,22 +567,20 @@ impl History {
             let before = change.before.get(&relative);
             let after = change.after.get(&relative);
             if current.get(&relative) != after {
-                return Err(format!("“{relative}”在此之后又有改动，未覆盖当前内容").into());
+                return Err(format!("文件在此之后又有改动，未覆盖当前内容。\n{relative}").into());
             }
             if before.is_none()
                 && let (Some(expected), Some(actual)) = (after, current.get(&relative))
                 && !expected.same_file(actual)
             {
-                return Err(format!("“{relative}”已被同名文件替换，未移除当前文件").into());
+                return Err(format!("已被同名文件替换，未移除当前文件。\n{relative}").into());
             }
             if before.is_some()
                 && let Some((parent, _)) = relative.rsplit_once('/')
                 && !current.get(parent).is_some_and(|v| v.directory)
                 && !change.before.get(parent).is_some_and(|v| v.directory)
             {
-                return Err(
-                    format!("“{relative}”的上级文件夹“{parent}”已不存在，未改动工程").into(),
-                );
+                return Err(format!("上级文件夹已不存在，未改动工程。\n{relative}").into());
             }
             if change.movement.is_none() {
                 // A failure must also be able to restore the starting bytes.
