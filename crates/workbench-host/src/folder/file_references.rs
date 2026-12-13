@@ -37,7 +37,7 @@ pub(crate) struct References {
     file: PathBuf,
     journal: Journal,
 }
-fn file_key(file: &fs::File) -> Result<String> {
+pub(super) fn file_key(file: &fs::File) -> Result<String> {
     vibe_circuit_document::FileStamp::of(file)
         .map(|stamp| stamp.identity_key())
         .map_err(|e| format!("无法确认文件身份：{e}").into())

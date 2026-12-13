@@ -4,10 +4,10 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
-use vibe_circuit_document::{FileReplacement, Folder, digest};
+use vibe_circuit_document::{FileReplacement, FileStamp, Folder, digest};
 
 const FILE_LIMIT: u64 = 32 * 1024 * 1024;
 const TREE_LIMIT: u64 = 256 * 1024 * 1024;
@@ -18,6 +18,10 @@ pub(crate) struct Version {
     pub stored: bool,
     #[serde(default)]
     pub binding: Option<String>,
+    // Do not treat ordinary metadata churn as a content edit. Before
+    // removing an addition, also check it is still the recorded file.
+    #[serde(default)]
+    identity: Option<String>,
 }
 impl PartialEq for Version {
     fn eq(&self, other: &Self) -> bool {
@@ -27,6 +31,13 @@ impl PartialEq for Version {
     }
 }
 impl Eq for Version {}
+impl Version {
+    fn same_file(&self, other: &Self) -> bool {
+        // Old journals still support content comparison. They cannot
+        // establish that removing an addition will delete the same file.
+        self.identity.is_some() && self.identity == other.identity
+    }
+}
 pub(crate) type Manifest = BTreeMap<String, Version>;
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Change {
@@ -37,6 +48,8 @@ pub(crate) struct Change {
     pub after: Manifest,
     #[serde(default)]
     pub movement: Option<(String, String)>,
+    #[serde(default)]
+    undone: bool,
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Index {
@@ -67,14 +80,21 @@ pub(crate) fn version(path: &Path) -> Result<Option<Version>> {
             digest: String::new(),
             stored: true,
             binding: None,
+            identity: FileStamp::entry(path)
+                .ok()
+                .map(|stamp| stamp.identity_key()),
         }));
     }
     if !metadata.is_file() {
         return Err("只支持普通文件和文件夹".into());
     }
     let stored = metadata.len() <= FILE_LIMIT;
+    let mut file = fs::File::open(path)?;
+    let identity = super::file_references::file_key(&file).ok();
     let signature = if stored {
-        digest(&fs::read(path).map_err(|e| e.to_string())?)
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        digest(&bytes)
     } else {
         format!(
             "large:{}:{:?}",
@@ -87,6 +107,7 @@ pub(crate) fn version(path: &Path) -> Result<Option<Version>> {
         digest: signature,
         stored,
         binding: None,
+        identity,
     }))
 }
 fn scan(
@@ -179,21 +200,6 @@ fn publish(staged: tempfile::NamedTempFile, path: &Path) -> Result<()> {
     staged.persist_noclobber(path).map_err(|e| e.to_string())?;
     Ok(())
 }
-#[test]
-fn project_replacements_respect_a_document_writer() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("shared.circ");
-    fs::write(&path, b"old").unwrap();
-    let expected = version(&path).unwrap();
-    let writer = FileReplacement::lock(&path).unwrap();
-    assert!(replace_checked(&path, expected.as_ref(), Some(b"other")).is_err());
-    assert!(replace_checked(&path, expected.as_ref(), None).is_err());
-    drop(writer);
-    assert_eq!(fs::read(&path).unwrap(), b"old");
-    replace_checked(&path, expected.as_ref(), Some(b"new")).unwrap();
-    assert_eq!(fs::read(&path).unwrap(), b"new");
-}
-
 /// Never overwrite an entry that changed after the user's review. Even the final
 /// publish is exclusive, so a concurrent writer keeps its newly-created file.
 pub(crate) fn replace_checked(
@@ -201,7 +207,30 @@ pub(crate) fn replace_checked(
     expected: Option<&Version>,
     bytes: Option<&[u8]>,
 ) -> Result<()> {
-    if version(path)?.as_ref() != expected {
+    // Take the same lock as an open document before reading the version.
+    // An atomic save in another window must not fit between that read and
+    // moving the file. The exclusive publish then protects the vacant path.
+    let lock = if expected.is_some_and(|v| !v.directory) {
+        if !fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
+            return Err("文件在此之后又有改动，未覆盖当前内容".into());
+        }
+        Some(FileReplacement::lock(path).map_err(|_| "文件正在被其他程序修改，请重试")?)
+    } else {
+        None
+    };
+    let current = version(path)?;
+    // An explicit content replacement compares the reviewed bytes. A
+    // save followed by Undo can rewrite those bytes into a fresh file.
+    // Deletion must additionally match the original item on disk.
+    if current.as_ref().is_some_and(|v| v.identity.is_none()) {
+        return Err("无法确认当前文件身份，未改动文件".into());
+    }
+    if current.as_ref() != expected
+        || bytes.is_none()
+            && expected
+                .zip(current.as_ref())
+                .is_some_and(|(old, now)| !old.same_file(now))
+    {
         return Err("文件在此之后又有改动，未覆盖当前内容".into());
     }
     let permissions = fs::metadata(path).ok().map(|m| m.permissions());
@@ -211,22 +240,20 @@ pub(crate) fn replace_checked(
             .tempdir_in(path.parent().ok_or("无效路径")?)
             .map_err(|e| e.to_string())?;
         let saved = directory.path().join("previous");
-        // Cooperate with document saves in other windows. Verify the
-        // opened file still occupies this path *after* locking. Once
-        // moved, the exclusive publish below guards the vacant path.
-        let lock = if expected.is_some_and(|v| !v.directory) {
-            let writer =
-                FileReplacement::lock(path).map_err(|_| "文件正在被其他程序修改，请重试")?;
+        if let Some(writer) = lock.as_ref() {
             writer
                 .verify(path)
                 .map_err(|_| "文件正在被其他程序修改，请重试")?;
-            Some(writer)
-        } else {
-            None
-        };
+        }
         fs::rename(path, &saved).map_err(|e| e.to_string())?;
         drop(lock);
-        if version(&saved).ok().flatten().as_ref() != expected {
+        let moved = version(&saved).ok().flatten();
+        if moved.as_ref() != expected
+            || current
+                .as_ref()
+                .zip(moved.as_ref())
+                .is_some_and(|(old, now)| !old.same_file(now))
+        {
             if let Ok(bytes) = fs::read(&saved)
                 && write_new(path, &bytes, permissions.clone()).is_ok()
             {
@@ -266,7 +293,7 @@ pub(crate) fn replace_checked(
     Ok(())
 }
 /// Resolve without accepting a symlink at any level, including internal aliases.
-/// Missing parents are permitted during preflight and created by the restore.
+/// The caller checks that any missing parents will be restored by this change.
 fn restore_path(folder: &Folder, relative: &str) -> Result<PathBuf> {
     let mut path = folder.path.clone();
     for component in Path::new(relative).components() {
@@ -360,7 +387,7 @@ impl History {
                 }
             }
         }
-        let change = Change {
+        let record = |title: &str, before, after, movement| Change {
             id: uuid::Uuid::new_v4().to_string(),
             title: title.into(),
             at: std::time::SystemTime::now()
@@ -370,7 +397,29 @@ impl History {
             before,
             after,
             movement,
+            undone: false,
         };
+        // Only the rename is reversed by a movement undo. Separate
+        // other writes observed between the two scans, including siblings
+        // whose names happen to share the same prefix.
+        if let Some((from, to)) = &movement {
+            let from = from.replace('\\', "/");
+            let to = to.replace('\\', "/");
+            let (moved_before, other_before): (Manifest, Manifest) = before
+                .into_iter()
+                .partition(|(path, _)| Path::new(path).starts_with(&from));
+            let (moved_after, other_after): (Manifest, Manifest) = after
+                .into_iter()
+                .partition(|(path, _)| Path::new(path).starts_with(&to));
+            if !other_before.is_empty() || !other_after.is_empty() {
+                self.index
+                    .entries
+                    .insert(0, record("文件改动", other_before, other_after, None));
+            }
+            before = moved_before;
+            after = moved_after;
+        }
+        let change = record(title, before, after, movement);
         self.index.entries.insert(0, change.clone());
         self.index.entries.truncate(100);
         self.index.head = current;
@@ -397,6 +446,24 @@ impl History {
         }
         Ok(Some(change))
     }
+    /// The disk change already succeeded. Retire the original action
+    /// even if a later scan cannot build the inverse history entry.
+    pub fn finish_undo(&mut self, folder: &Folder, change: &Change) -> Result<()> {
+        let original = self
+            .index
+            .entries
+            .iter_mut()
+            .find(|entry| entry.id == change.id)
+            .ok_or("原记录已不在文件历史中")?;
+        original.undone = true;
+        self.save()?;
+        let movement = change
+            .movement
+            .as_ref()
+            .map(|(from, to)| (to.clone(), from.clone()));
+        self.checkpoint(folder, &format!("撤销：{}", change.title), movement)?;
+        Ok(())
+    }
     pub fn change(&self, id: &str) -> Result<Change> {
         self.index
             .entries
@@ -416,17 +483,44 @@ impl History {
             .collect()
     }
     pub fn undoable(change: &Change) -> bool {
-        change.movement.is_some()
-            || change
-                .before
-                .values()
-                .chain(change.after.values())
-                .all(|v| v.stored)
+        if change.undone {
+            return false;
+        }
+        if change.movement.is_some() {
+            // A move uses the current file, not a retained content copy.
+            return !change.before.is_empty() && !change.after.is_empty();
+        }
+        change
+            .before
+            .values()
+            .chain(change.after.values())
+            .all(|value| value.stored)
     }
-    /// One change as the history lists it: what it was called, when, whether
-    /// it can be undone and the files it touched.
     pub fn entry(change: &Change) -> serde_json::Value {
-        serde_json::json!({ "id":change.id,"title":change.title,"at":change.at,"undoable":Self::undoable(change),"files":Self::paths(change).iter().map(|path| serde_json::json!({"path":path,"kind":if !change.before.contains_key(path){"added"}else if !change.after.contains_key(path){"deleted"}else{"modified"}})).collect::<Vec<_>>() })
+        let files = Self::paths(change)
+            .into_iter()
+            .map(|path| {
+                let kind = if !change.before.contains_key(&path) {
+                    "added"
+                } else if !change.after.contains_key(&path) {
+                    "deleted"
+                } else {
+                    "modified"
+                };
+                serde_json::json!({"path":path, "kind":kind})
+            })
+            .collect::<Vec<_>>();
+        let mut entry = serde_json::json!({
+            "id":change.id, "title":change.title, "at":change.at,
+            "undoable":Self::undoable(change), "files":files,
+        });
+        if let Some((from, to)) = &change.movement {
+            entry["movement"] = serde_json::json!({"from":from, "to":to});
+        }
+        if change.undone {
+            entry["undone"] = true.into();
+        }
+        entry
     }
     pub fn list(&self) -> serde_json::Value {
         serde_json::json!(
@@ -480,17 +574,52 @@ impl History {
         )
     }
     pub fn validate_undo(&self, folder: &Folder, change: &Change) -> Result<()> {
+        if change.undone {
+            return Err("这组改动已撤销，请查看最新的文件改动".into());
+        }
         if !Self::undoable(change) {
-            return Err("此改动包含未保留内容的大文件，无法撤销".into());
+            return Err(if change.movement.is_some() {
+                "没有记录完整的移动路径，无法撤销"
+            } else {
+                "此改动包含未保留内容的大文件，无法撤销"
+            }
+            .into());
         }
         let current = self.snapshot(folder)?;
         for relative in Self::paths(change) {
             restore_path(folder, &relative)?;
-            if let Some(value) = change.before.get(&relative).filter(|v| !v.directory) {
-                self.bytes(value)?;
-            }
-            if current.get(&relative) != change.after.get(&relative) {
+            let before = change.before.get(&relative);
+            let after = change.after.get(&relative);
+            if current.get(&relative) != after {
                 return Err(format!("“{relative}”在此之后又有改动，未覆盖当前内容").into());
+            }
+            if let (Some(expected), Some(actual)) = (after, current.get(&relative))
+                && before.is_none_or(|old| old.directory != expected.directory)
+                && !expected.same_file(actual)
+            {
+                if expected.identity.is_none() || actual.identity.is_none() {
+                    return Err(format!("无法核对“{relative}”的文件身份，未移除当前文件").into());
+                }
+                return Err(format!("“{relative}”已被同名文件替换，未移除当前文件").into());
+            }
+            if before.is_some()
+                && let Some((parent, _)) = relative.rsplit_once('/')
+                && !current.get(parent).is_some_and(|v| v.directory)
+                && !change.before.get(parent).is_some_and(|v| v.directory)
+            {
+                return Err(
+                    format!("“{relative}”的上级文件夹“{parent}”已不存在，未改动工程").into(),
+                );
+            }
+            if change.movement.is_none() {
+                // A failure must also be able to restore the starting bytes.
+                for version in [before, after]
+                    .into_iter()
+                    .flatten()
+                    .filter(|v| !v.directory)
+                {
+                    self.bytes(version)?;
+                }
             }
             // A newly added directory may now contain unrelated files, including
             // ignored entries. Never remove it recursively while undoing an import.
@@ -509,41 +638,123 @@ impl History {
         }
         Ok(())
     }
-    pub fn restore(&self, folder: &Folder, change: &Change) -> Result<()> {
-        self.validate_undo(folder, change)?;
-        let paths = Self::paths(change);
-        // Remove files before directories; restore directories before their children.
-        for relative in paths.iter().rev() {
-            if change.before.get(relative).is_none_or(|v| v.directory) {
-                if let Some(value) = change.after.get(relative).filter(|v| !v.directory) {
-                    let path = restore_path(folder, relative)?;
-                    replace_checked(&path, Some(value), None)?;
-                }
-                if !change.before.contains_key(relative)
-                    && change.after.get(relative).is_some_and(|v| v.directory)
+    /// The steps that change the kind of an entry are split (remove,
+    /// then create). This also gives a failed batch a safe reverse order.
+    fn restore_step(&self, folder: &Folder, step: &RestoreStep) -> Result<()> {
+        let path = restore_path(folder, &step.relative)?;
+        match (step.expected.as_ref(), step.target.as_ref()) {
+            (Some(current), None) if current.directory => {
+                if version(&path)?
+                    .as_ref()
+                    .is_none_or(|v| !v.directory || !current.same_file(v))
                 {
-                    let path = restore_path(folder, relative)?;
-                    fs::remove_dir(path)
-                        .map_err(|e| format!("文件夹已有其他内容或正在使用：{e}"))?;
+                    return Err("文件夹在撤销期间发生了变化".into());
+                }
+                fs::remove_dir(&path).map_err(|e| format!("文件夹已有其他内容或正在使用：{e}"))?;
+            }
+            (None, Some(value)) if value.directory => {
+                fs::create_dir(&path)?;
+                if let Some(permissions) = &step.permissions {
+                    fs::set_permissions(&path, permissions.clone())?;
                 }
             }
-        }
-        for relative in &paths {
-            if let Some(value) = change.before.get(relative) {
-                let path = restore_path(folder, relative)?;
-                if value.directory {
-                    if !path.exists() {
-                        fs::create_dir(path).map_err(|e| e.to_string())?;
-                    }
-                } else {
-                    if change.after.get(relative).is_some_and(|v| v.directory) {
-                        fs::remove_dir(&path).map_err(|e| e.to_string())?;
-                    }
-                    let expected = change.after.get(relative).filter(|v| !v.directory);
-                    replace_checked(&path, expected, Some(&self.bytes(value)?))?;
-                }
+            (None, Some(value)) => write_new(&path, &self.bytes(value)?, step.permissions.clone())?,
+            (current, target) => {
+                let bytes = target.map(|v| self.bytes(v)).transpose()?;
+                replace_checked(&path, current, bytes.as_deref())?;
             }
         }
         Ok(())
     }
+
+    pub fn restore(&self, folder: &Folder, change: &Change) -> Result<()> {
+        self.validate_undo(folder, change)?;
+        let paths = Self::paths(change);
+        let mut steps = Vec::new();
+        // Children go first on removal. A later mkdir/write must never
+        // overwrite something another program placed there in the meantime.
+        for relative in paths.iter().rev() {
+            let before = change.before.get(relative);
+            if let Some(after) = change.after.get(relative)
+                && before.is_none_or(|v| v.directory != after.directory)
+            {
+                steps.push(RestoreStep {
+                    relative: relative.clone(),
+                    expected: Some(after.clone()),
+                    target: None,
+                    permissions: None,
+                });
+            }
+        }
+        for (relative, before) in &change.before {
+            steps.push(RestoreStep {
+                relative: relative.clone(),
+                expected: change
+                    .after
+                    .get(relative)
+                    .filter(|v| v.directory == before.directory)
+                    .cloned(),
+                target: Some(before.clone()),
+                permissions: None,
+            });
+        }
+        // When no path changes kind we can write the replacement files
+        // first. A failed write then leaves all additions in place.
+        if !change.before.iter().any(|(path, value)| {
+            change
+                .after
+                .get(path)
+                .is_some_and(|other| value.directory != other.directory)
+        }) {
+            steps.sort_by_key(|step| step.target.is_none());
+        }
+        self.apply_steps(folder, steps)
+    }
+    fn apply_steps(&self, folder: &Folder, steps: Vec<RestoreStep>) -> Result<()> {
+        let mut rollback: Vec<RestoreStep> = Vec::new();
+        for step in steps {
+            let path = folder.path.join(&step.relative);
+            let permissions = fs::symlink_metadata(&path)
+                .ok()
+                .map(|meta| meta.permissions());
+            if let Err(error) = self.restore_step(folder, &step) {
+                let mut failures = Vec::new();
+                for previous in rollback.iter().rev() {
+                    if let Err(e) = self.restore_step(folder, previous) {
+                        failures.push(format!("“{}” {e}", previous.relative));
+                    }
+                }
+                let outcome = if rollback.is_empty() {
+                    "尚未写入其他项目".to_string()
+                } else if failures.is_empty() {
+                    "已退回本次撤销的其他写入".to_string()
+                } else {
+                    format!("请核查这些未能退回的项目：{}", failures.join("、"))
+                };
+                return Err(format!("撤销“{}”失败，{outcome}。{error}", step.relative).into());
+            }
+            let mut expected = step.target;
+            if let Some(value) = &mut expected {
+                // The recreated item has a fresh identity. Do not accept a
+                // second replacement by another writer as part of rollback.
+                value.identity = version(&path).ok().flatten().and_then(|v| v.identity);
+            }
+            rollback.push(RestoreStep {
+                relative: step.relative,
+                expected,
+                target: step.expected,
+                permissions,
+            });
+        }
+        Ok(())
+    }
 }
+struct RestoreStep {
+    relative: String,
+    expected: Option<Version>,
+    target: Option<Version>,
+    permissions: Option<fs::Permissions>,
+}
+
+#[cfg(test)]
+mod tests;

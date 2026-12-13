@@ -389,3 +389,134 @@ async fn a_human_edit_and_acceptance_of_the_same_revision_cannot_both_commit() {
     assert_eq!(fs::read_to_string(&path).unwrap(), PAIR);
     host.shutdown().await;
 }
+
+#[tokio::test]
+#[ignore = "starts JVMs"]
+async fn a_folder_addition_cannot_delete_a_rewritten_shared_file_after_suggestion_undo() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    fs::create_dir(&project).unwrap();
+    let path = project.join("new.circ");
+    let host = desktop(root.path());
+    let folder = host
+        .dispatch(FolderRequest::FolderOpen { path: project })
+        .await
+        .unwrap();
+    let folder_id = folder["id"].as_str().unwrap().to_owned();
+    fs::write(&path, PAIR).unwrap();
+    let first = host
+        .dispatch(FolderRequest::FolderCheckpoint {
+            folder_id: folder_id.clone(),
+            title: "Add".into(),
+        })
+        .await
+        .unwrap();
+    let addition = first["change"]["id"].as_str().unwrap().to_owned();
+    open(&host, &path).await;
+    let ticket = connect(&host).await;
+    host.external_allow_proposals(ticket.id, true).unwrap();
+    let token = offer(&host, ticket.id).await;
+    let applied = host
+        .external_apply(ticket.id, token, view(&host, 2).await)
+        .await
+        .unwrap();
+    assert!(applied.saved);
+    assert_ne!(fs::read_to_string(&path).unwrap(), PAIR);
+    let after = view(&host, 3).await;
+    host.dispatch(DocumentRequest::Undo {
+        id: after.id,
+        revision: after.revision,
+    })
+    .await
+    .unwrap();
+    host.external_view(ticket.id, view(&host, 4).await).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), PAIR);
+    let ready = host.external_call(ticket.id, inspect()).await.unwrap();
+
+    // Same path and same bytes, but two atomic saves have since replaced
+    // the original addition. A request from its old file history is stale.
+    let result = host
+        .dispatch(FolderRequest::FolderHistoryUndo {
+            folder_id,
+            id: addition,
+        })
+        .await;
+    assert_eq!(fs::read_to_string(&path).ok().as_deref(), Some(PAIR));
+    assert!(result.is_err());
+    assert_eq!(
+        host.external_call(ticket.id, inspect()).await.unwrap(),
+        ready
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+#[ignore = "starts JVMs"]
+async fn restoring_a_saved_suggestion_from_folder_history_retires_the_next_review() {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    fs::create_dir(&project).unwrap();
+    let path = project.join("example.circ");
+    fs::write(&path, PAIR).unwrap();
+    let host = desktop(root.path());
+    let folder = host
+        .dispatch(FolderRequest::FolderOpen { path: project })
+        .await
+        .unwrap();
+    let folder_id = folder["id"].as_str().unwrap().to_owned();
+    open(&host, &path).await;
+    let ticket = connect(&host).await;
+    host.external_allow_proposals(ticket.id, true).unwrap();
+    let token = offer(&host, ticket.id).await;
+    let applied = host
+        .external_apply(ticket.id, token, view(&host, 2).await)
+        .await
+        .unwrap();
+    assert!(applied.saved);
+    let new_view = view(&host, 3).await;
+    host.external_view(ticket.id, new_view.clone()).unwrap();
+    let edited = host.external_call(ticket.id, inspect()).await.unwrap();
+    let group = host
+        .dispatch(FolderRequest::FolderCheckpoint {
+            folder_id: folder_id.clone(),
+            title: "Confirmed edits".into(),
+        })
+        .await
+        .unwrap();
+    let followup = Call::Propose(
+        serde_json::from_value(json!({
+            "snapshot": edited["snapshot"],
+            "reason": "Rename the input.",
+            "attributes":[{"component":"c100_100","values":{"label":"Input"}}]
+        }))
+        .unwrap(),
+    );
+    let proposed = host.external_call(ticket.id, followup).await.unwrap();
+    let pending: Uuid = serde_json::from_value(proposed["id"].clone()).unwrap();
+    host.external_review(ticket.id, pending).await.unwrap();
+    let restored = host
+        .dispatch(FolderRequest::FolderHistoryUndo {
+            folder_id,
+            id: group["change"]["id"].as_str().unwrap().to_owned(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(restored["restored"], true);
+    assert_eq!(fs::read_to_string(&path).unwrap(), PAIR);
+    let mut stale = new_view;
+    stale.sequence += 1;
+    assert!(
+        host.external_apply(ticket.id, pending, stale)
+            .await
+            .is_err()
+    );
+    assert!(host.external_review(ticket.id, pending).await.is_err());
+    assert!(host.external_call(ticket.id, inspect()).await.is_err());
+    let fresh = connect(&host).await;
+    let current = host.external_call(fresh.id, inspect()).await.unwrap();
+    assert_eq!(current["wires"], 1);
+    assert!(!current["dirty"].as_bool().unwrap());
+    assert!(current["proposals"]["pending"].is_null());
+    assert_eq!(fs::read_to_string(&path).unwrap(), PAIR);
+    host.shutdown().await;
+}

@@ -9,7 +9,8 @@ command in a terminal on the same machine. On Windows, use PowerShell. Start
 in an empty directory if no other files are needed. The generic MCP JSON
 option supplies the same executable and arguments for a session-scoped stdio
 client. Keep it out of persistent configuration. Approve the pending client
-in the originating window within five minutes. The client name is self-reported. Reject unfamiliar requests.
+in the originating window within five minutes. The client name is
+self-reported. Reject unfamiliar requests.
 
 The command starts the installed application in `--mcp <invitation>` mode.
 This process runs a stdio adapter without opening another window or workspace.
@@ -202,6 +203,12 @@ are saved automatically on apply and undo. The pending reply includes
 desktop warns that approval also saves earlier edits on any page in this
 file. Undo removes the suggestion and writes the earlier edits back.
 A failed write leaves the change in the draft with a desktop warning.
+
+Use document Undo to reverse the approved suggestion. A grouped file restore
+is a separate desktop action. It cannot remove a file from an old addition
+record if its identity is missing or the file was replaced, even when the
+bytes match after Undo. Restoring a prior version from disk invalidates any
+pending review for the replaced source.
 
 The desktop blocks application while the file is being simulated. Stopping a
 run inside a nested instance exits that instance, invalidating the suggestion.
