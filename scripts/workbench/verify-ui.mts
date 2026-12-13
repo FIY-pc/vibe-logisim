@@ -137,6 +137,9 @@ dom.window.Range.prototype.getBoundingClientRect=()=>new DOMRect();
 globalThis.ResizeObserver=dom.window.ResizeObserver=class{constructor(fn){this.fn=fn}observe(target){this.fn([{target,contentRect:{width:600,height:400},borderBoxSize:[{inlineSize:0,blockSize:0}]}])}unobserve(){}disconnect(){}};
 // Radix measures form controls through window's animation frames.
 dom.window.requestAnimationFrame=globalThis.requestAnimationFrame;dom.window.cancelAnimationFrame=globalThis.cancelAnimationFrame;
+// Synthetic drags land on the mounted canvas unless a scenario supplies
+// a hit map. The browser suite checks actual bounds and off-canvas releases.
+document.elementFromPoint=()=>document.querySelector('.canvas');
 // The editor picture paints through Canvas2D, which jsdom does not have.
 dom.window.HTMLCanvasElement.prototype.getContext=()=>null;
 HTMLElement.prototype.scrollIntoView=()=>{};HTMLElement.prototype.setPointerCapture=()=>{};HTMLElement.prototype.releasePointerCapture=()=>{};HTMLElement.prototype.hasPointerCapture=()=>false;

@@ -16,6 +16,14 @@ export type PartDrag = RefObject<
   ((part: CatalogTool, event: Pointer) => void) | null
 >;
 
+/** Pointer capture routes events to the owner even over a panel or outside
+ * the window. Only the surface actually under the pointer accepts a drop. */
+export function overCanvas(canvas: HTMLElement, event: Pointer) {
+  return canvas.contains(
+    canvas.ownerDocument.elementFromPoint(event.clientX, event.clientY),
+  );
+}
+
 /** Capture on the button first so fast movement out of its bounds still starts
  * the drag. The canvas takes capture once the pointer crosses the threshold. */
 export function usePartButton(target?: PartDrag) {
@@ -86,9 +94,7 @@ export function usePartDrop({
   } | null>(null);
   const [drop, setDrop] = useState<Drop | null>(null);
   const inside = (e: Pointer) =>
-    canvas.current?.contains(document.elementFromPoint(e.clientX, e.clientY))
-      ? point(e)
-      : null;
+    canvas.current && overCanvas(canvas.current, e) ? point(e) : null;
   const begin = (tool: CatalogTool) => {
     const part = { ...tool, quick: true };
     start?.(part);
