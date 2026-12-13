@@ -242,6 +242,11 @@ export async function verifyExternal() {
         .querySelector(".external-panel")
         ?.textContent?.includes("文件权限由客户端控制"),
     );
+    assert(
+      document
+        .querySelector(".external-panel")
+        ?.textContent?.includes("外部连接无需启动内置 AI"),
+    );
     let finishOpening!: (value: typeof invitation) => void;
     holdOpen = new Promise((resolve) => {
       finishOpening = resolve;

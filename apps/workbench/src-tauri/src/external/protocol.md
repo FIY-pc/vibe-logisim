@@ -1,12 +1,15 @@
 # Connecting an MCP client to an open desktop file
 
-Open the connection menu in the desktop title bar. The command starts a new
+Open the connection menu in the desktop title bar. The desktop connection
+works independently of the built-in chat and its Node runtime. The host
+and the stdio adapter do not require a chat account. The selected client
+may have its own requirements. The command starts a new
 Codex or Claude Code session. Install the corresponding CLI first and run the
 command in a terminal on the same machine. On Windows, use PowerShell. Start
 in an empty directory if no other files are needed. The generic MCP JSON
 option supplies the same executable and arguments for a session-scoped stdio
-client. Keep it out of persistent configuration. Approve the pending client in the originating window within five
-minutes. The client name is self-reported. Reject unfamiliar requests.
+client. Keep it out of persistent configuration. Approve the pending client
+in the originating window within five minutes. The client name is self-reported. Reject unfamiliar requests.
 
 The command starts the installed application in `--mcp <invitation>` mode.
 This process runs a stdio adapter without opening another window or workspace.
