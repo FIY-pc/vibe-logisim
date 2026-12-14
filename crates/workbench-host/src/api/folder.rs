@@ -35,6 +35,38 @@ impl FolderDiscard {
 }
 
 #[derive(Debug, Deserialize, Serialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ReferenceRead {
+    Revision,
+    Content,
+}
+
+fn preview_mime(path: &str) -> Option<&'static str> {
+    let extension = std::path::Path::new(path)
+        .extension()?
+        .to_str()?
+        .to_ascii_lowercase();
+    Some(match extension.as_str() {
+        "pdf" => "application/pdf",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        _ => return None,
+    })
+}
+
+fn with_content(mut result: Value, bytes: Vec<u8>, mime: Option<&str>) -> Result<Value> {
+    if let Some(mime) = mime {
+        result["data"] = json!(B64.encode(bytes));
+        result["mime"] = json!(mime);
+    } else {
+        result["text"] = json!(String::from_utf8(bytes).map_err(|_| "文件不是 UTF-8 文本")?);
+    }
+    Ok(result)
+}
+
+#[derive(Debug, Deserialize, Serialize, ts_rs::TS)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum FolderRequest {
     FolderRecent,
@@ -72,6 +104,11 @@ pub enum FolderRequest {
         #[serde(default)]
         #[ts(optional)]
         path_version: Option<u32>,
+        // Read the actual file behind the reference, optionally with bytes.
+        // An omitted mode preserves the original path-only response.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        read: Option<ReferenceRead>,
     },
     /// Creates an empty file (a `.circ` gets an empty circuit) or directory.
     /// Recorded as its own folder history entry unless `checkpoint` is
@@ -286,17 +323,26 @@ impl Host {
                 folder_id,
                 path,
                 path_version,
+                read,
             } => {
                 let guard = self.folder.lock().await;
                 let folder = guard
                     .as_ref()
                     .filter(|f| f.id == folder_id)
                     .ok_or("工程文件夹已改变，请先打开引用所属文件夹")?;
-                file_references::References::open(&self.state, folder)?.resolve(
-                    folder,
-                    &path,
-                    path_version,
-                )
+                let mut references = file_references::References::open(&self.state, folder)?;
+                let resolved = references.resolve(folder, &path, path_version)?;
+                let Some(mode) = read else {
+                    return Ok(resolved);
+                };
+                let current = resolved["path"].as_str().ok_or("文件位置不可用")?;
+                let mime = preview_mime(current);
+                let limit = if mime.is_some() { 24 } else { 2 } * 1024 * 1024;
+                let (bytes, result) = references.read(folder, current, limit, path_version)?;
+                match mode {
+                    ReferenceRead::Revision => Ok(result),
+                    ReferenceRead::Content => with_content(result, bytes, mime),
+                }
             }
             FolderRequest::FolderRead { path, folder_id } => {
                 let guard = self.folder.lock().await;
@@ -304,11 +350,9 @@ impl Host {
                 if folder_id.as_ref().is_some_and(|id| id != &folder.id) {
                     return Err("工程文件夹已改变，未读取同名文件".into());
                 }
-                let (bytes, mut result) = file_references::References::open(&self.state, folder)?
-                    .read(folder, &path, 2 * 1024 * 1024)?;
-                result["text"] =
-                    json!(String::from_utf8(bytes).map_err(|_| "文件不是 UTF-8 文本")?);
-                Ok(result)
+                let (bytes, result) = file_references::References::open(&self.state, folder)?
+                    .read(folder, &path, 2 * 1024 * 1024, None)?;
+                with_content(result, bytes, None)
             }
             FolderRequest::FolderPreview { path, folder_id } => {
                 let guard = self.folder.lock().await;
@@ -316,26 +360,10 @@ impl Host {
                 if folder_id.as_ref().is_some_and(|id| id != &folder.id) {
                     return Err("工程文件夹已改变，未读取同名文件".into());
                 }
-                let extension = std::path::Path::new(&path)
-                    .extension()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_ascii_lowercase();
-                let mime = match extension.as_str() {
-                    "pdf" => "application/pdf",
-                    "pptx" => {
-                        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-                    }
-                    "png" => "image/png",
-                    "jpg" | "jpeg" => "image/jpeg",
-                    "webp" => "image/webp",
-                    _ => return Err("不支持这个文件的预览".into()),
-                };
-                let (bytes, mut result) = file_references::References::open(&self.state, folder)?
-                    .read(folder, &path, 24 * 1024 * 1024)?;
-                result["data"] = json!(B64.encode(bytes));
-                result["mime"] = json!(mime);
-                Ok(result)
+                let mime = preview_mime(&path).ok_or("不支持这个文件的预览")?;
+                let (bytes, result) = file_references::References::open(&self.state, folder)?
+                    .read(folder, &path, 24 * 1024 * 1024, None)?;
+                with_content(result, bytes, Some(mime))
             }
             FolderRequest::FolderCreate {
                 folder_id,
@@ -504,11 +532,26 @@ mod tests {
             folder_id: folder_id.clone(),
             path: "slides.PPTX".into(),
             path_version: Some(version),
+            read: None,
         };
         assert_eq!(
             host.dispatch(resolve()).await.unwrap()["path"],
             "slides.PPTX"
         );
+        let bound = |read| FolderRequest::FolderResolve {
+            folder_id: folder_id.clone(),
+            path: "slides.PPTX".into(),
+            path_version: Some(version),
+            read: Some(read),
+        };
+        let status = host.dispatch(bound(ReferenceRead::Revision)).await.unwrap();
+        assert_eq!(status["fileId"], first["fileId"]);
+        assert!(status["fileId"].is_string());
+        assert_eq!(status["revision"], next["revision"]);
+        assert!(status.get("data").is_none());
+        let checked = host.dispatch(bound(ReferenceRead::Content)).await.unwrap();
+        assert_eq!(checked["data"], next["data"]);
+        assert_eq!(checked["mime"], first["mime"]);
         // A replacement at the same path must not take over an earlier reference.
         std::fs::rename(&path, project.join("original.PPTX")).unwrap();
         std::fs::write(&path, original).unwrap();
@@ -520,6 +563,7 @@ mod tests {
                 .contains("文件身份已改变")
         );
 
+        assert!(host.dispatch(bound(ReferenceRead::Content)).await.is_err());
         let oversized = std::fs::File::create(project.join("large.pptx")).unwrap();
         oversized.set_len(24 * 1024 * 1024 + 1).unwrap();
         std::fs::create_dir(project.join("directory.pptx")).unwrap();

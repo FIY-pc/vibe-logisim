@@ -20,9 +20,8 @@ import type {
 } from "./references";
 import { DialogFrame, DialogBody } from "../shared/Dialog";
 import { useWorkbench } from "../app/provider";
-import type { PreviewFile } from "../workspace/FilePreview";
 import { fileReference } from "../workspace/fileReference";
-import { usesFolderPreview } from "../workspace/materialPreview";
+import { readLinkedFile } from "../workspace/reader/sources";
 
 const EMPTY_MESSAGES: Message[] = [];
 const REFERENCE_MIME = "application/x-vibe-reference";
@@ -365,11 +364,12 @@ export function useChatReferences({
   }, [quotation?.id, ready, draftKey, documentId]);
   const open = async (id: string) => {
     const capturedKey = draftKey;
+    const current = workbench.actions.workspace.beginVisit();
     try {
       const [ref] = await runtime<StoredReference[]>("readReferences", {
         ids: [id],
       });
-      if (liveKey.current !== capturedKey) return;
+      if (!current() || liveKey.current !== capturedKey) return;
       if (ref?.textSelection || ref?.truncated) {
         setPreview(ref);
         return;
@@ -379,29 +379,28 @@ export function useChatReferences({
         ref?.kind === "material" &&
         ref.path &&
         folder &&
-        (!ref.folderId || ref.folderId === folder.id)
+        ref.folderId === folder.id &&
+        ref.pathVersion !== undefined
       ) {
         try {
-          const file = await command<PreviewFile>({
-            op: usesFolderPreview(ref.path) ? "folderPreview" : "folderRead",
-            folder_id: folder.id,
+          const file = await readLinkedFile({
+            folderId: folder.id,
             path: ref.path,
+            pathVersion: ref.pathVersion,
           });
           if (
+            !current() ||
             liveKey.current !== capturedKey ||
             workbench.stores.files.getState().folder?.id !== folder.id
           )
             return;
           // A changed source is opened as current data, without pretending its old region still matches.
-          const unchanged =
-            ref.revision === undefined || ref.revision === file.revision;
+          const unchanged = ref.revision === file.revision;
           workbench.stores.files.getState().setPreview({
             ...file,
-            name: ref.label,
-            path: ref.path,
-            folderId: folder.id,
             ...(unchanged ? { page: ref.page, region: ref.region } : {}),
           });
+          workbench.stores.shell.getState().closeDrawers();
           if (!unchanged)
             workbench.stores.notices
               .getState()
@@ -411,9 +410,9 @@ export function useChatReferences({
           /* A removed source remains readable as the saved quotation. */
         }
       }
-      setPreview(ref);
+      if (current() && liveKey.current === capturedKey) setPreview(ref);
     } catch (error) {
-      if (liveKey.current === capturedKey) onError(error);
+      if (current() && liveKey.current === capturedKey) onError(error);
     }
   };
   const chips = (refs: ReferenceSummary[], removable = false) => (
@@ -588,6 +587,9 @@ function ReferencePreview({
       onClose={onClose}
     >
       <DialogBody>
+        {reference.kind === "material" && (
+          <p className="muted">引用时保存的内容</p>
+        )}
         {reference.image && <img src={reference.image} alt={reference.label} />}
         {reference.text && <pre>{reference.text}</pre>}
         {reference.truncated && (

@@ -171,6 +171,7 @@ impl References {
         folder: &Folder,
         relative: &str,
         limit: u64,
+        binding: Option<u32>,
     ) -> Result<(Vec<u8>, Value)> {
         let path = folder.resolve(relative, true).map_err(|e| e.to_string())?;
         // Opening a directory as a file can report permission denied
@@ -187,6 +188,27 @@ impl References {
             return Err(format!("文件超过 {} MB，无法预览", limit / 1024 / 1024).into());
         }
         let key = file_key(&file)?;
+        let relative = relative_path(folder, &path)?;
+        // A path can be replaced outside the app after resolve(). Check the
+        // handle used for this read before accepting or registering any bytes.
+        let bound = if let Some(version) = binding {
+            let anchor = self
+                .journal
+                .anchors
+                .get(&version)
+                .ok_or("缺少原文件的路径记录")?;
+            let node = self
+                .journal
+                .nodes
+                .get(&anchor.node)
+                .ok_or("文件身份记录不存在")?;
+            if node.retired || node.key != key || node.path != relative {
+                return Err("文件身份已改变，未读取同名的新文件".into());
+            }
+            Some(anchor.node.clone())
+        } else {
+            None
+        };
         let mut bytes = Vec::new();
         file.take(limit + 1)
             .read_to_end(&mut bytes)
@@ -197,45 +219,62 @@ impl References {
         if file_key(&fs::File::open(&path).map_err(|e| e.to_string())?)? != key {
             return Err("文件在读取时被替换，请重试".into());
         }
-        let relative = relative_path(folder, &path)?;
-        let existing = self
-            .journal
-            .nodes
-            .iter()
-            .find(|(_, node)| !node.retired && node.path == relative && node.key == key)
-            .map(|(id, _)| id.clone());
-        let node = existing.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        for (id, other) in self
-            .journal
-            .nodes
-            .iter_mut()
-            .filter(|(_, other)| !other.retired && other.path == relative)
-        {
-            if id != &node {
-                other.retired = true;
+        let node = bound.unwrap_or_else(|| {
+            self.journal
+                .nodes
+                .iter()
+                .find(|(_, node)| !node.retired && node.path == relative && node.key == key)
+                .map(|(id, _)| id.clone())
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
+        });
+        let reusable = binding.and_then(|version| {
+            let same = |a: &Anchor| a.node == node && a.path == relative;
+            if self.journal.anchors.get(&version).is_some_and(same) {
+                return Some(version);
             }
-        }
-        self.journal.nodes.insert(
-            node.clone(),
-            FileIdentity {
-                path: relative.clone(),
-                key,
-                retired: false,
-            },
-        );
-        let version = self.next()?;
-        self.journal.anchors.insert(
-            version,
-            Anchor {
-                path: relative.clone(),
-                node,
-            },
-        );
-        self.save()?;
-        Ok((
-            bytes.clone(),
-            json!({"path":relative,"relativePath":relative,"folderId":folder.id,"pathVersion":version,"revision":digest(&bytes),"url":reference_url(&relative,version)}),
-        ))
+            self.journal
+                .anchors
+                .iter()
+                .rev()
+                .find(|(_, a)| same(a))
+                .map(|(v, _)| *v)
+        });
+        // Checking the same open file repeatedly must not grow the journal.
+        // After a move, a quotation needs an anchor for the current path.
+        let version = if let Some(version) = reusable {
+            version
+        } else {
+            for (id, other) in self
+                .journal
+                .nodes
+                .iter_mut()
+                .filter(|(_, other)| !other.retired && other.path == relative)
+            {
+                if id != &node {
+                    other.retired = true;
+                }
+            }
+            self.journal.nodes.insert(
+                node.clone(),
+                FileIdentity {
+                    path: relative.clone(),
+                    key,
+                    retired: false,
+                },
+            );
+            let version = self.next()?;
+            self.journal.anchors.insert(
+                version,
+                Anchor {
+                    path: relative.clone(),
+                    node: node.clone(),
+                },
+            );
+            self.save()?;
+            version
+        };
+        let result = json!({"path":relative,"relativePath":relative,"folderId":folder.id,"fileId":node,"pathVersion":version,"revision":digest(&bytes),"url":reference_url(&relative,version)});
+        Ok((bytes, result))
     }
     pub fn resolve(&self, folder: &Folder, path: &str, version: Option<u32>) -> Result<Value> {
         let version = version.ok_or("此引用缺少路径版本，无法确认原文件")?;
@@ -395,6 +434,41 @@ impl Host {
 }
 
 #[cfg(test)]
+mod reference_tests {
+    use super::*;
+
+    #[test]
+    fn bound_handle_does_not_read_a_replacement_after_resolution() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("project");
+        fs::create_dir(&dir).unwrap();
+        let folder = Folder::open(&dir).unwrap();
+        let original = dir.join("notes.txt");
+        fs::write(&original, "same text").unwrap();
+        let mut refs = References::open(temp.path(), &folder).unwrap();
+        let (_, file) = refs.read(&folder, "notes.txt", 128, None).unwrap();
+        let version = Some(file["pathVersion"].as_u64().unwrap() as u32);
+        let before = fs::read(&refs.file).unwrap();
+        assert!(refs.resolve(&folder, "notes.txt", version).is_ok());
+        fs::rename(&original, dir.join("old.txt")).unwrap();
+        fs::write(&original, "same text").unwrap();
+        assert!(
+            refs.read(&folder, "notes.txt", 128, version)
+                .unwrap_err()
+                .to_string()
+                .contains("文件身份已改变")
+        );
+        assert_eq!(fs::read(&refs.file).unwrap(), before);
+        fs::remove_file(&original).unwrap();
+        fs::rename(dir.join("old.txt"), &original).unwrap();
+        let (bytes, checked) = refs.read(&folder, "notes.txt", 128, version).unwrap();
+        assert_eq!(bytes, b"same text");
+        assert_eq!(checked, file);
+        assert_eq!(fs::read(&refs.file).unwrap(), before);
+    }
+}
+
+#[cfg(test)]
 mod autosave_tests {
     use crate::{DocumentRequest, FolderRequest, Host};
     use serde_json::Value;
@@ -510,6 +584,7 @@ mod autosave_tests {
             folder_id: folder["id"].as_str().unwrap().into(),
             path: "main.circ".into(),
             path_version: Some(reference["pathVersion"].as_u64().unwrap() as u32),
+            read: None,
         })
         .await
         .unwrap();

@@ -74,6 +74,7 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
 
   /** Shows the last valid path of an open document. */
   const activateDocument = (view: View, d: Document) => {
+    notices.getState().clearFileError("open");
     stores.files.getState().showCircuit();
     shell.getState().closeDrawers();
     // Returning from a material tab must not reset the selected subcircuit.

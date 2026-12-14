@@ -1,7 +1,7 @@
-import { IconButton } from "../design/ui";
+import { Button, IconButton } from "../design/ui";
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
-import { useNotices, useView } from "../app/hooks";
+import { useNotices, useShell, useView } from "../app/hooks";
 
 const NOTICE_TIME = 6000;
 
@@ -49,10 +49,22 @@ export function Notice() {
 export function ErrorBar() {
   const error = useNotices((state) => state.error);
   const setError = useNotices((state) => state.setError);
+  const retryOpen = useNotices((state) => state.retryOpen);
+  const busy = useShell((state) => !!state.pending);
   if (!error) return null;
   return (
     <div className="error-bar" role="alert">
-      <span>{error}</span>
+      <span tabIndex={0}>{error}</span>
+      {retryOpen && (
+        <Button
+          color="red"
+          variant="soft"
+          disabled={busy}
+          onClick={() => retryOpen()}
+        >
+          重试
+        </Button>
+      )}
       <IconButton aria-label="关闭错误" onClick={() => setError("")}>
         <X size={15} />
       </IconButton>

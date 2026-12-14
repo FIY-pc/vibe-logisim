@@ -18,12 +18,17 @@ export interface PreviewFile {
   region?: ReferenceRegion;
   pathVersion?: number;
   folderId?: string;
+  fileId?: string;
+  snapshot?: { changed: boolean; reason: string };
   unavailable?: string;
   location?: string;
 }
 export const readerKey = (file: PreviewFile) =>
-  `${file.folderId || ""}:${file.path || file.name}`;
-const storageKey = (file: PreviewFile) => "vibe:reading:" + readerKey(file);
+  file.fileId
+    ? JSON.stringify([file.folderId, file.fileId])
+    : `${file.folderId || ""}:${file.path || file.name}`;
+const storageKey = (file: PreviewFile) =>
+  "vibe:reading:" + readerKey(file) + (file.fileId ? ":" + file.revision : "");
 export function readingPosition(file: PreviewFile): ReadingPosition {
   let saved = {};
   try {

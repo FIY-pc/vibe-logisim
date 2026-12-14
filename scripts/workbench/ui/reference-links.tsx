@@ -69,27 +69,20 @@ export async function verifyReferenceLinks() {
           })
         : {
             folderId: folder.id,
-            path:
-              request.path === "slides.PPTX"
-                ? "renamed/slides.PPTX"
-                : "renamed/notes.txt",
+            ...(request.path === "slides.PPTX"
+              ? {
+                  path: "renamed/slides.PPTX",
+                  data: "cHJlc2VudGF0aW9u",
+                  mime: PPTX_MIME,
+                  revision: "slides-v1",
+                }
+              : {
+                  path: "renamed/notes.txt",
+                  text: "saved notes",
+                  revision: "file-v1",
+                }),
             pathVersion: 1,
           };
-    if (request.op === "folderPreview")
-      return {
-        folderId: folder.id,
-        data: "cHJlc2VudGF0aW9u",
-        mime: PPTX_MIME,
-        revision: "slides-v1",
-        pathVersion: 1,
-      };
-    if (request.op === "folderRead")
-      return {
-        folderId: folder.id,
-        text: "saved notes",
-        revision: "file-v1",
-        pathVersion: 1,
-      };
     if (request.op === "agent") {
       if (request.method === "conversations")
         return {
@@ -248,7 +241,7 @@ export async function verifyReferenceLinks() {
       0,
     );
     assert.equal(
-      calls.filter((call) => call.op === "folderRead").at(-1).folder_id,
+      calls.filter((call) => call.op === "folderResolve").at(-1).folder_id,
       folder.id,
     );
     await act(async () =>
@@ -261,6 +254,7 @@ export async function verifyReferenceLinks() {
         folder_id: folder.id,
         path: "Notes/report.txt",
         path_version: 7,
+        read: "content",
       },
       "Host-generated links use their own durable path version",
     );
@@ -268,9 +262,11 @@ export async function verifyReferenceLinks() {
       follow!("workspace://slides.PPTX?pathVersion=7&page=3", context),
     );
     assert.deepEqual(calls.at(-1), {
-      op: "folderPreview",
+      op: "folderResolve",
       folder_id: folder.id,
-      path: "renamed/slides.PPTX",
+      path: "slides.PPTX",
+      path_version: 7,
+      read: "content",
     });
     assert.equal(previews.at(-1).path, "renamed/slides.PPTX");
     assert.equal(previews.at(-1).mime, PPTX_MIME);

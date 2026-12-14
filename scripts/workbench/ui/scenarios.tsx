@@ -1,5 +1,6 @@
 import { verifySimulationOrder } from "./simulation-order";
 import { verifyExternal } from "./external";
+import { verifyOpenFiles } from "./open-files";
 import { verifyWelcome } from "./welcome";
 import { verifyUpdates } from "./updates";
 import { verifyDocumentWorkspace } from "./document-workspace";
@@ -716,6 +717,20 @@ assert.equal(
   document.querySelector<HTMLElement>(".workspace-rail")?.style.display,
   "none",
 );
+await appKey("b", { ctrlKey: true });
+assert(document.querySelector(".workspace-center")?.closest("[inert]"));
+assert(document.activeElement?.closest(".workspace-rail"));
+await act(async () =>
+  document.activeElement!.dispatchEvent(
+    new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    }),
+  ),
+);
+assert(!document.querySelector(".workspace-center")?.closest("[inert]"));
+assert.equal(document.activeElement, document.querySelector(".canvas"));
 Object.defineProperty(window, "innerWidth", {
   configurable: true,
   value: wide,
@@ -1976,6 +1991,7 @@ await verifyFilesUI();
 await verifyFileClipboard();
 await verifyCloseFolder();
 await verifyWelcome();
+await verifyOpenFiles();
 await verifyUpdates();
 await verifyExternal();
 await verifySimulationOrder();

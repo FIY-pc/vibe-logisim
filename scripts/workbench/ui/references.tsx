@@ -311,6 +311,7 @@ export async function verifyReferencesUI() {
       label: "slides.PPTX",
       path: "slides.PPTX",
       folderId: "slides-folder",
+      pathVersion: 12,
       revision: "slides-v1",
       page: 3,
       hasImage: true,
@@ -319,10 +320,11 @@ export async function verifyReferencesUI() {
     let revision = slide.revision;
     (globalThis as any).__command = async (request: any) => {
       if (request.method === "readReferences") return [slide];
-      assert.equal(request.op, "folderPreview");
+      assert.equal(request.op, "folderResolve");
       previewCalls.push(request);
       return {
-        path: slide.path,
+        path: "slides-renamed.PPTX",
+        pathVersion: 19,
         folderId: slide.folderId,
         revision,
         mime: PPTX_MIME,
@@ -347,11 +349,18 @@ export async function verifyReferencesUI() {
       });
     await openSlide();
     assert.deepEqual(previewCalls.at(-1), {
-      op: "folderPreview",
+      op: "folderResolve",
       folder_id: slide.folderId,
       path: slide.path,
+      path_version: 12,
+      read: "content",
     });
     assert.equal(workbench!.stores.files.getState().preview?.page, 3);
+    assert.equal(
+      workbench!.stores.files.getState().preview?.name,
+      "slides-renamed.PPTX",
+    );
+    assert.equal(workbench!.stores.files.getState().preview?.pathVersion, 19);
     assert.equal(workbench!.stores.files.getState().preview?.mime, PPTX_MIME);
     revision = "slides-v2";
     await openSlide();
@@ -359,6 +368,20 @@ export async function verifyReferencesUI() {
       workbench!.stores.files.getState().preview?.page,
       undefined,
       "A changed presentation must not reuse the quoted slide location",
+    );
+    await act(async () => workbench!.stores.files.getState().setPreview(null));
+    (globalThis as any).__command = async (request: any) => {
+      if (request.method === "readReferences")
+        return [{ ...slide, text: "original notes" }];
+      assert.equal(request.op, "folderResolve");
+      throw Error("replaced");
+    };
+    await openSlide();
+    assert.equal(workbench!.stores.files.getState().preview, null);
+    assert(
+      document
+        .querySelector(".reference-preview")
+        ?.textContent?.includes("original notes"),
     );
     assert.deepEqual(errors, []);
     console.log(

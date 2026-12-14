@@ -20,6 +20,7 @@ export interface NoticesState {
    * failed: the error goes once the document leaves that revision. */
   errorRevision: DocumentRevision | null;
   errorAction: FileAction | null;
+  retryOpen: (() => void) | null;
   clearFileError(action: FileAction): void;
   /** A pending confirmation, such as closing a document with unsaved changes. */
   decision: Decision | null;
@@ -27,7 +28,12 @@ export interface NoticesState {
   setError(error: Update<string>): void;
   setDecision(decision: Update<Decision | null>): void;
   /** Shows a failure in the error bar; `about` ties it to a document revision. */
-  onError(error: unknown, about?: DocumentRevision, action?: FileAction): void;
+  onError(
+    error: unknown,
+    about?: DocumentRevision,
+    action?: FileAction,
+    retryOpen?: () => void,
+  ): void;
   /** Hides the error tied to a document revision once that document is
    * closed or at another revision. */
   dropOutdatedError(docs: readonly DocumentRevision[]): void;
@@ -43,6 +49,7 @@ export function createNoticesStore() {
     error: "",
     errorRevision: null,
     errorAction: null,
+    retryOpen: null,
     clearFileError: (action) => {
       if (get().errorAction === action) get().setError("");
     },
@@ -61,11 +68,12 @@ export function createNoticesStore() {
           typeof update === "function" ? update(state.error) : update;
         return error === state.error
           ? {}
-          : { error, errorRevision: null, errorAction: null };
+          : { error, errorRevision: null, errorAction: null, retryOpen: null };
       }),
     setDecision: field(set, "decision"),
-    onError: (error, about, action) =>
+    onError: (error, about, action, retryOpen) =>
       set({
+        retryOpen: retryOpen ?? null,
         errorAction: action ?? null,
         error: error instanceof Error ? error.message : String(error),
         errorRevision: about
@@ -80,7 +88,12 @@ export function createNoticesStore() {
           (doc) => doc.id === about.id && doc.revision === about.revision,
         )
       )
-        set({ error: "", errorRevision: null, errorAction: null });
+        set({
+          error: "",
+          errorRevision: null,
+          errorAction: null,
+          retryOpen: null,
+        });
     },
     warn: (key, message) => {
       if (shown.has(key)) return;

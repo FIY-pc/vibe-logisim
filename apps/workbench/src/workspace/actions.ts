@@ -15,23 +15,14 @@ import type { View } from "../app/view";
 import { exportProject } from "./projectExport";
 import { requiresCopy } from "./documents";
 import { within, samePath } from "./paths";
+import { createReaderActions } from "./reader/sources";
 
 /** Opening, saving, reloading and closing documents, and the project folder. */
 export function createWorkspaceActions(stores: Stores) {
   const { documents, editor, files, notices, shell } = stores;
+  const readers = createReaderActions(files);
   const busy = <T>(action: () => Promise<T>) => shell.getState().busy(action);
   const onError = (error: unknown) => notices.getState().onError(error);
-  const openError = (path: string | null, error: unknown) => {
-    const name = path?.split(/[\\/]/).at(-1);
-    const detail = error instanceof Error ? error.message : String(error);
-    notices
-      .getState()
-      .onError(
-        name ? `未打开「${name}」 · ${detail}` : detail,
-        undefined,
-        "open",
-      );
-  };
   let recentRequest = 0;
   const refreshRecentProjects = async () => {
     const request = ++recentRequest;
@@ -55,13 +46,27 @@ export function createWorkspaceActions(stores: Stores) {
     busy(async () => {
       ++recentRequest;
       await command({ op: "folderForget", path });
+      notices.getState().clearFileError("open");
       await refreshRecentProjects();
     }).catch((error) => {
       files.setState({ recentLoading: false });
       onError(error);
     });
+  const beginVisit = () => {
+    const { visit } = files.getState();
+    const request = visit.next();
+    notices.getState().clearFileError("open");
+    return () => request === visit.current;
+  };
+  const failedToOpen = (name: string, error: unknown, retry?: () => void) => {
+    const why = error instanceof Error ? error.message : String(error);
+    notices
+      .getState()
+      .onError("未能打开「" + name + "」 · " + why, undefined, "open", retry);
+  };
   /** New documents open at their main circuit. Open ones keep their path. */
   const showDocument = (d: Document) => {
+    notices.getState().clearFileError("open");
     if (!files.getState().folder && !documents.getState().docs.length) {
       shell
         .getState()
@@ -70,8 +75,63 @@ export function createWorkspaceActions(stores: Stores) {
     }
     shell.getState().closeDrawers();
     files.getState().showCircuit();
-    notices.getState().clearFileError("open");
     documents.getState().update(d);
+  };
+
+  // Opening a document also activates it in the host. Keep background
+  // results as tabs, but never overwrite a newer view or steal focus from
+  // a material, another document or a later command. After overlapping
+  // opens settle, align the host for the next launch.
+  let opening = 0,
+    restoreActive = false;
+  const loadDocument = async (
+    name: string,
+    load: () => Promise<Document>,
+    retry?: () => void,
+  ) => {
+    const current = beginVisit();
+    const folderId = files.getState().folder?.id;
+    opening++;
+    try {
+      const result = await busy(load);
+      const state = documents.getState();
+      const existing = state.docs.find((doc) => doc.id === result.id);
+      if (current()) {
+        const selected = existing ?? result;
+        showDocument(selected);
+        return selected;
+      }
+      restoreActive = true;
+      if (files.getState().folder?.id !== folderId) {
+        await state.refreshWorkspace();
+      } else if (!existing) {
+        state.setDocs((docs) => [...docs, result]);
+      }
+    } catch (error) {
+      if (current()) failedToOpen(name, error, retry);
+    } finally {
+      if (--opening === 0 && restoreActive) {
+        restoreActive = false;
+        const state = documents.getState();
+        if (!state.active && state.docs[0]) {
+          // Keep a later failed-open message when the first successful
+          // document only becomes available in the background.
+          const previous = notices.getState();
+          state.setActive(state.docs[0].id);
+          if (previous.errorAction === "open")
+            notices
+              .getState()
+              .onError(
+                previous.error,
+                undefined,
+                "open",
+                previous.retryOpen ?? undefined,
+              );
+        }
+        const id = documents.getState().active;
+        if (id) void command({ op: "activate", id }).catch(onError);
+      }
+    }
   };
 
   /** A new circuit: a file in the project folder when one is open, named in
@@ -81,9 +141,9 @@ export function createWorkspaceActions(stores: Stores) {
       files.getState().setNewFilePrompt(true);
       return Promise.resolve();
     }
-    return busy(async () => {
-      showDocument(await command<Document>({ op: "new", name: "未命名.circ" }));
-    }).catch(onError);
+    return loadDocument("未命名.circ", () =>
+      command<Document>({ op: "new", name: "未命名.circ" }),
+    );
   };
 
   /** Creates a circuit file in the project folder and opens it. */
@@ -92,14 +152,16 @@ export function createWorkspaceActions(stores: Stores) {
     if (!folder) return;
     if (/[\\/]/.test(name)) throw new Error("文件名不能包含路径分隔符");
     const path = name.endsWith(".circ") ? name : name + ".circ";
+    const current = beginVisit();
     await command({
       op: "folderCreate",
       folder_id: folder.id,
       path,
       directory: false,
     });
+    if (files.getState().folder?.id !== folder.id) return;
     files.getState().refreshTree();
-    return openDocument(absolutePath(folder.path, path));
+    if (current()) return openDocument(absolutePath(folder.path, path));
   };
 
   // Never delay the system picker (or its required user gesture) for a hint.
@@ -123,53 +185,47 @@ export function createWorkspaceActions(stores: Stores) {
       return;
     }
     prepareOpen(true);
-    let path: string | null = null;
-    void busy(async () => {
-      path = await openPath();
-      if (path) showDocument(await command<Document>({ op: "open", path }));
-      else cancelOpen();
-    }).catch((error) => {
-      cancelOpen();
-      openError(path, error);
-    });
+    void busy(openPath)
+      .then((path) => (path ? openDocument(path) : undefined))
+      .catch(onError)
+      .finally(cancelOpen);
   };
 
   /** Opens a circuit file from the project folder; an open one is only shown. */
-  const openDocument = (path: string) => {
+  const openDocument = (path: string): Promise<Document | undefined> => {
     const { docs, active } = documents.getState();
     const open = docs.find((d) => d.path && samePath(d.path, path));
-    if (!open)
-      return busy(() => command<Document>({ op: "open", path }))
-        .then((doc) => {
-          showDocument(doc);
-          return doc;
-        })
-        .catch((error) => openError(path, error));
+    if (!open) {
+      const name = path.split(/[\\/]/).at(-1) || path;
+      return loadDocument(
+        name,
+        () => command<Document>({ op: "open", path }),
+        () => void openDocument(path),
+      );
+    }
     // Returning to an open document also dismisses the narrow file drawer.
+    notices.getState().clearFileError("open");
     shell.getState().closeDrawers();
     files.getState().showCircuit();
-    if (open.id === active) notices.getState().clearFileError("open");
-    else {
+    if (open.id !== active) {
       documents.getState().setActive(open.id);
       void command({ op: "activate", id: open.id }).catch(onError);
     }
-    return open;
+    return Promise.resolve(open);
   };
 
   /** Imports a circuit file chosen in the upload input. */
   const importFile = (file: File) =>
-    void busy(async () => {
-      showDocument(
-        await command<Document>({
+    loadDocument(
+      file.name,
+      async () =>
+        command<Document>({
           op: "import",
           name: file.name,
           xml: await file.text(),
         }),
-      );
-    }).catch((error) => {
-      cancelOpen();
-      openError(file.name, error);
-    });
+      openFile,
+    ).finally(cancelOpen);
 
   const needsCopy = (target: Document) =>
     requiresCopy(documents.getState(), target);
@@ -268,11 +324,15 @@ export function createWorkspaceActions(stores: Stores) {
         discard,
       }),
     );
+    const index = documents
+      .getState()
+      .docs.findIndex((d) => d.id === target.id);
     documents
       .getState()
       .setDocs((previous) => previous.filter((d) => d.id !== target.id));
     if (documents.getState().active === target.id) {
-      const next = documents.getState().docs[0];
+      const { docs } = documents.getState();
+      const next = docs[index] ?? docs.at(-1);
       documents.getState().setActive(next?.id || null);
       if (next) await command({ op: "activate", id: next.id });
     }
@@ -356,6 +416,7 @@ export function createWorkspaceActions(stores: Stores) {
    * previous folder close with it, as when an editor opens a folder in
    * place; one with unsaved changes stays open. */
   const onFolder = (next: ProjectFolder) => {
+    beginVisit();
     documents.getState().invalidate();
     files.getState().setFolder(next);
     shell.getState().setResourceTab("files");
@@ -367,6 +428,14 @@ export function createWorkspaceActions(stores: Stores) {
   };
   const openFolderAt = (path: string) =>
     busy(() => openFolderPath(path, onFolder, onError));
+  const openRecentProject = (path: string): Promise<void> => {
+    const current = beginVisit();
+    return openFolderAt(path).catch((error) => {
+      if (!current()) return;
+      failedToOpen(path, error, () => void openRecentProject(path));
+      void refreshRecentProjects();
+    });
+  };
   /** Stops the current answer before asking about drafts, then closes the
    * workspace in one host operation. Cancelling never closes a subset. */
   const closeFolder = () =>
@@ -444,7 +513,7 @@ export function createWorkspaceActions(stores: Stores) {
     chooseFolder(
       openFolderAt,
       () => files.getState().setFolderPrompt(true),
-      onError,
+      (error) => notices.getState().onError(error, undefined, "open"),
     );
 
   /** Asks the host about the active document's file when the window regains
@@ -452,12 +521,19 @@ export function createWorkspaceActions(stores: Stores) {
    * the open documents' files and broadcast what it found (`change`,
    * `source`), so the window neither polls nor checks after its requests. */
   const watchSource = () => {
-    const check = () => void documents.getState().recheck();
+    const check = () => {
+      void documents.getState().recheck();
+      const { preview } = files.getState();
+      if (preview) void readers.checkReader(preview);
+    };
     window.addEventListener("focus", check);
     return () => window.removeEventListener("focus", check);
   };
 
   return {
+    ...readers,
+    beginVisit,
+    openRecentProject,
     showDocument,
     exportProject: (doc: Document) =>
       busy(() => exportProject(doc, notices.getState())).catch(onError),

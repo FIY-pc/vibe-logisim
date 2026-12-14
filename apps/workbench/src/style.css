@@ -527,9 +527,13 @@
   max-height: 96px;
   overflow: auto;
 }
-.error-bar span {
+.error-bar > span {
   flex: 1;
+  min-width: 0;
+  max-height: min(76px, 20vh);
+  overflow: auto;
   overflow-wrap: anywhere;
+  user-select: text;
 }
 .spinner {
   width: 12px;

@@ -25,6 +25,7 @@
 @import "../workspace/reader/Reader.css" layer(layout);
 @import "../workspace/DocumentWorkspace.css" layer(layout);
 @import "../workspace/Files.css" layer(layout);
+@import "../workspace/Welcome.css" layer(layout);
 @import "../workspace/FileHistoryDialog.css" layer(layout);
 @import "../workspace/ProjectInfo.css" layer(layout);
 @import "./controls.css" layer(controls);

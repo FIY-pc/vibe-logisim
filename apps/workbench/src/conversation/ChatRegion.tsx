@@ -34,7 +34,11 @@ export function ChatRegion() {
     folder,
     onCircuit: (name, id) => navigation.focusObject(view, name, id),
     onDocument: actions.workspace.showDocument,
-    onPreview: stores.files.getState().setPreview,
+    beginVisit: actions.workspace.beginVisit,
+    onPreview: (file) => {
+      stores.files.getState().setPreview(file);
+      stores.shell.getState().closeDrawers();
+    },
     onNotice: setNotice,
     onError,
   });

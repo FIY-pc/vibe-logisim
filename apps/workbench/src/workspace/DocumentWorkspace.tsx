@@ -107,7 +107,11 @@ export function DocumentWorkspace({ children }: { children: ReactNode }) {
       const target = readers.find(
         (item) => `material:${readerKey(item)}` === key,
       );
-      if (target) files.setPreview(target);
+      if (target) {
+        stores.notices.getState().clearFileError("open");
+        files.setPreview(target);
+        void actions.workspace.checkReader(target);
+      }
     }
   };
 
@@ -166,7 +170,15 @@ export function DocumentWorkspace({ children }: { children: ReactNode }) {
                   value={`material:${readerKey(file)}`}
                   title={file.path || file.name}
                 >
-                  <FileText size={16} />
+                  {file.snapshot ? (
+                    <AlertTriangle
+                      size={16}
+                      aria-label="正在显示旧版资料"
+                      color="var(--amber-11)"
+                    />
+                  ) : (
+                    <FileText size={16} />
+                  )}
                   <span className="document-tab-name">{file.name}</span>
                 </Tabs.Trigger>
                 <IconButton
