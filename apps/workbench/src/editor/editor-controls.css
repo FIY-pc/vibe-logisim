@@ -24,17 +24,45 @@
 .canvas-bottom > * {
   pointer-events: auto;
 }
+.workbench-tools {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--space-1);
+  padding-inline-end: var(--space-3);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: var(--font-size-2);
+  white-space: nowrap;
+}
+.workbench-tools[inert] {
+  opacity: 0.5;
+}
+.editing-tools {
+  container-type: inline-size;
+  flex: 1;
+  min-width: 0;
+}
+.simulation-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding-inline-start: var(--space-2);
+  border-left: 1px solid var(--border);
+}
+.editor-toolbar.canvas-tools::-webkit-scrollbar {
+  display: none;
+}
 .editor-toolbar.canvas-tools {
   display: flex;
   align-items: center;
   flex: none;
   gap: var(--space-2);
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
   padding: var(--space-1) var(--space-3);
   white-space: nowrap;
   overflow-x: auto;
-  scrollbar-width: thin;
+  scrollbar-width: none;
 }
 .canvas-tools > div {
   display: flex;
@@ -45,9 +73,6 @@
 .canvas-tools > div + div {
   border-left: 1px solid var(--border);
   padding-inline-start: var(--space-2);
-}
-.canvas-tools > div:last-child {
-  margin-inline-start: auto;
 }
 .canvas-tools .ui-button.rt-variant-ghost {
   padding-inline: var(--space-2);
@@ -101,34 +126,20 @@
 .copy-hint strong {
   color: var(--accent);
 }
-.canvas-zoom {
-  text-align: center;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-  font-size: var(--font-size-1);
-  min-width: var(--control-height);
-}
-@container (max-width: 1190px) {
-  .canvas-tools kbd,
-  .canvas-tool-actions > button span {
+/* Budget the remaining space after placement and simulation, independent
+   of the number of panels, with mode names outlasting the gate shortcuts. */
+@container (max-width: 1030px) {
+  .canvas-tools kbd {
     display: none;
   }
   .canvas-tools > div {
     gap: 0;
   }
 }
-@container (max-width: 970px) {
-  .canvas-tools .canvas-tool-modes span,
-  .canvas-tools .browse-parts span {
-    display: none;
-  }
+@container (max-width: 945px) {
   .canvas-tools .ui-button.rt-variant-ghost {
-    padding-inline: var(--space-2);
-  }
-}
-@container (max-width: 870px) {
-  .canvas-tools .quick-gate.ui-button {
-    display: none;
+    padding-inline: var(--space-1);
+    min-width: var(--control-height);
   }
   .editor-toolbar.canvas-tools {
     padding-inline: var(--space-2);
@@ -138,22 +149,42 @@
     padding-inline-start: var(--space-1);
   }
 }
-@container (max-width: 685px) {
+@container (max-width: 900px) {
+  .canvas-tools .quick-gate.ui-button {
+    display: none;
+  }
+}
+@container (max-width: 735px) {
+  .canvas-tools .canvas-tool-modes span,
+  .canvas-tools .browse-parts span {
+    display: none;
+  }
+}
+@container (max-width: 570px) {
   .canvas-tools .quick-pin span {
     display: none;
   }
 }
-@container (max-width: 600px) {
-  .editor-toolbar.canvas-tools {
-    flex-wrap: wrap;
-    justify-content: center;
+@container (max-width: 505px) {
+  .canvas-tools .quick-pin.ui-button {
+    display: none;
   }
-  .canvas-tools > div:last-child {
-    margin: 0;
+}
+@container (max-width: 420px) {
+  .canvas-tools .canvas-tool-actions {
+    display: none;
   }
-  .canvas-tools > div:nth-child(3) {
-    border: 0;
-    padding: 0;
+}
+@media (max-width: 960px) {
+  .workbench-tools {
+    padding-inline-end: var(--space-1);
+  }
+  .workbench-tools .placing.ui-button {
+    max-width: 7em;
+  }
+  .workbench-tools:has(.placing) .runtime-transport output,
+  .workbench-tools:has(.placing) .clock-root {
+    display: none;
   }
 }
 .simulation-menu-trigger > svg {
@@ -162,61 +193,43 @@
 .simulation-menu-trigger.running {
   color: var(--accent);
 }
-.circuit-path {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  gap: var(--space-1);
-  white-space: nowrap;
-}
-.circuit-path > svg {
-  flex: none;
-}
-.circuit-path > .ui-button.rt-variant-ghost {
-  min-width: 0;
-  max-width: 13em;
-  padding-inline: var(--space-1);
-  margin: 0;
-}
-.circuit-path .ui-button span,
 .return-simulation span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.circuit-path strong {
-  padding-inline: 2px;
-  max-width: 23em;
-}
-.shared-definition {
-  font-size: var(--font-size-1);
-  margin-inline-start: var(--space-1);
-  color: var(--muted);
-}
-.breadcrumbs .return-simulation {
+.simulation-tools .return-simulation {
   min-width: 0;
-  max-width: 28%;
+  max-width: min(20vw, 18em);
   color: var(--accent);
 }
-.breadcrumbs .static-state {
+.simulation-tools .static-state {
   color: var(--muted);
   font-size: var(--font-size-2);
   padding-inline: var(--space-2);
   white-space: nowrap;
 }
-@container (max-width:720px) {
-  .shared-definition span {
-    display: none;
-  }
-  .circuit-path .ui-button.rt-variant-ghost {
-    max-width: 7.5em;
-  }
-}
 .runtime-transport {
   display: flex;
   align-items: center;
   gap: var(--space-1);
+}
+.clock-root {
+  max-width: min(14vw, 14em);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+  font-weight: 500;
+}
+.clock-ticks {
+  font-variant-numeric: tabular-nums;
+  min-width: 5ch;
+}
+@media (max-width: 780px) {
+  .runtime-transport .clock-root {
+    display: none;
+  }
 }
 .runtime-transport output {
   padding: 0 8px;

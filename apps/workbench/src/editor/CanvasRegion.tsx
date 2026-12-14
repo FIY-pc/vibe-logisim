@@ -2,7 +2,7 @@ import { PictureView } from "../peripherals/Display";
 import { viewOf } from "../app/view";
 import type { CircuitPage } from "./circuitPages";
 import { CanvasCommands } from "./CanvasCommands";
-import { Canvas } from "./Canvas";
+import { Canvas, type ZoomRequest } from "./Canvas";
 import type { PlacementState } from "./usePlacement";
 import { live, mirrored } from "../simulation/store";
 import {
@@ -20,10 +20,14 @@ export function CanvasRegion({
   placement,
   page,
   active = true,
+  zoomRequest,
+  onZoomChange,
 }: {
   placement: PlacementState;
   page?: CircuitPage;
   active?: boolean;
+  zoomRequest?: ZoomRequest;
+  onZoomChange?: (scale: number) => void;
 }) {
   const { stores, actions } = useWorkbench();
   const currentView = useView();
@@ -42,7 +46,6 @@ export function CanvasRegion({
   const tool = useEditor((state) => state.tool);
   const place = useEditor((state) => state.place);
   const fitToken = useEditor((state) => state.fitToken);
-  const zoomRequest = useEditor((state) => state.zoomRequest);
   const duplicateRequest = useEditor((state) => state.duplicateRequest);
   const deleteRequest = useEditor((state) => state.deleteRequest);
   const showGrid = useEditor((state) => state.showGrid);
@@ -67,7 +70,7 @@ export function CanvasRegion({
       )
     );
   };
-  const { setZoom, setCanvasObservation, setPlace, setSignalView } =
+  const { setCanvasObservation, setPlace, setSignalView } =
     stores.editor.getState();
   const { editor: editing, simulation: simulating, navigation } = actions;
   return (
@@ -108,7 +111,7 @@ export function CanvasRegion({
         zoomRequest={zoomRequest}
         duplicateRequest={duplicateRequest}
         deleteRequest={deleteRequest}
-        onZoomChange={active ? setZoom : undefined}
+        onZoomChange={onZoomChange}
         onObservation={active ? setCanvasObservation : undefined}
         showGrid={showGrid}
         placement={

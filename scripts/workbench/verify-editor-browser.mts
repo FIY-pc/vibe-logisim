@@ -98,10 +98,11 @@ try {
     channel: process.env.BROWSER_CHANNEL || "chrome",
     executablePath: process.env.BROWSER_PATH,
   });
-  const page = await browser.newPage({
+  const context = await browser.newContext({
     viewport: { width: 1366, height: 768 },
     reducedMotion: "no-preference",
   });
+  const page = await context.newPage();
   page.setDefaultTimeout(7000);
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));

@@ -1,17 +1,14 @@
 import { mouseIndex, type MouseGroup } from "./mouse";
 import { isPictureDevice, pictureData } from "./picture";
 import type { MouseControl } from "./MouseSurface";
-import { useEffect, useRef, useState, useMemo } from "react";
+import { useLayoutEffect, useEffect, useRef, useState, useMemo } from "react";
 import {
   LocateFixed,
   ArrowLeft,
   ArrowRight,
   ArrowUp,
   ArrowDown,
-  Pause,
-  Play,
   StepForward,
-  RotateCcw,
   Settings2,
 } from "lucide-react";
 import { useView, useSimulation, useShell, useSelection } from "../app/hooks";
@@ -24,6 +21,7 @@ import { Artwork } from "./Artwork";
 import { Button, IconButton } from "../design/ui";
 import { Setup } from "./PanelSetup";
 import { Switches, Screen, Readouts } from "./Instruments";
+import { SimulationTransportRegion } from "../simulation/SimulationTransportRegion";
 import { ofView } from "../simulation/store";
 import type { Document } from "../shared/types";
 import type { Peripheral } from "../generated/Peripheral";
@@ -609,17 +607,25 @@ function Board({ doc, root }: { doc: Document; root: string }) {
     )
       controls.current?.focus({ preventScroll: true });
   };
-  const toggleClock = async () => {
-    if (
-      !running &&
-      verified?.frequency &&
-      frame?.clock.frequency === 2 &&
-      !(await sim.changeFrequency(view, verified.frequency))
-    )
-      return;
-    if ((await sim.run(view, "toggle-clock")) && !running && hot)
-      controls.current?.focus({ preventScroll: true });
-  };
+  const narrow = useShell((s) => s.narrow);
+  const speed = verified?.frequency;
+  const clockRun = connected && !editing ? run?.runId : undefined;
+  useLayoutEffect(() => {
+    if (!clockRun) return;
+    const panelClock = {
+      runId: clockRun,
+      frequency: speed,
+      focusKeys: hot
+        ? () => controls.current?.focus({ preventScroll: true })
+        : undefined,
+      busy,
+    };
+    stores.shell.setState({ panelClock });
+    return () => {
+      if (stores.shell.getState().panelClock === panelClock)
+        stores.shell.setState({ panelClock: undefined });
+    };
+  }, [stores, clockRun, speed, hot, busy]);
   return (
     <section className="peripherals" aria-label="外设">
       <div className="panel-row panel-root">
@@ -732,11 +738,6 @@ function Board({ doc, root }: { doc: Document; root: string }) {
               {binding.commit && panel.committed && panel.captured != null && (
                 <small>提交 T{panel.captured}</small>
               )}
-              {canStepFrame && (
-                <small>
-                  {running ? "运行" : "暂停"} T{frame.clock.ticks}
-                </small>
-              )}
               {pointer && (
                 <Button
                   variant="soft"
@@ -796,54 +797,17 @@ function Board({ doc, root }: { doc: Document; root: string }) {
               })}
             </div>
           )}
-          {(device ||
-            running ||
-            parts.some((c) => c.name === "Clock" || isDevice(doc, c))) && (
-            <div className="panel-row panel-clock">
-              <Button
-                variant={running ? "soft" : "solid"}
-                disabled={busy}
-                onClick={() => void toggleClock()}
-              >
-                {running ? <Pause size={14} /> : <Play size={14} />}{" "}
-                {running ? "暂停" : "运行时钟"}
-                {!running && verified?.frequency && frame.clock.frequency === 2
-                  ? " · " + verified.frequency + " tick/s"
-                  : ""}
-              </Button>
-              {canStepFrame ? (
-                <Button
-                  variant="soft"
-                  color="gray"
-                  disabled={busy || running || !ready}
-                  data-tip="快进到下一次画面更新并暂停，最多 1024 tick"
-                  onClick={() => void nextFrame()}
-                >
-                  <StepForward size={16} /> 下一帧
-                </Button>
-              ) : (
-                <IconButton
-                  aria-label="时钟一步"
-                  data-tip="时钟一步"
-                  disabled={running}
-                  onClick={() => void sim.run(view, "tick")}
-                >
-                  <StepForward size={16} />
-                </IconButton>
-              )}
-              <IconButton
-                aria-label="复位仿真"
-                data-tip="复位仿真"
-                onClick={() => void sim.run(view, "reset")}
-              >
-                <RotateCcw size={16} />
-              </IconButton>
-              {!canStepFrame && (
-                <small>
-                  {running ? "运行" : "暂停"} T{frame.clock.ticks}
-                </small>
-              )}
-            </div>
+          {narrow && <SimulationTransportRegion />}
+          {canStepFrame && (
+            <Button
+              variant="soft"
+              color="gray"
+              disabled={busy || running || !ready}
+              data-tip="快进到下一次画面更新并暂停，最多 1024 tick"
+              onClick={() => void nextFrame()}
+            >
+              <StepForward size={16} /> 下一帧
+            </Button>
           )}
           {panel.limitReached && (
             <p role="status">

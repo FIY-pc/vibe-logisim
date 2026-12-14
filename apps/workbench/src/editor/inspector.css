@@ -35,22 +35,22 @@
   font-size: var(--font-size-2);
   line-height: 1.55;
 }
-.breadcrumbs .pinout-warning.ui-button {
+.workbench-tools .pinout-warning.ui-button {
   color: var(--warning);
   background: var(--warning-soft);
 }
-.breadcrumbs .pinout-warning small {
+.workbench-tools .pinout-warning small {
   font-size: inherit;
 }
-@container (max-width:580px) {
-  .breadcrumbs .pinout-warning small {
+@media (max-width: 960px) {
+  .workbench-tools .pinout-warning small {
     display: none;
   }
-  .breadcrumbs .pinout-warning span::after {
+  .workbench-tools .pinout-warning span::after {
     content: "有差异";
   }
 }
-.canvas-surface > .part-warning {
+.workbench-tools ~ .part-warning {
   margin: 0;
   padding: var(--space-1) var(--space-3);
   border-radius: 0;

@@ -1,12 +1,24 @@
-import { useLayoutEffect, useRef, useMemo } from "react";
+import { memo, useLayoutEffect, useRef, useMemo, useState } from "react";
 import { flushSync } from "react-dom";
 import * as Tabs from "@radix-ui/react-tabs";
 import { Group, Panel, Separator } from "react-resizable-panels";
-import { ArrowLeftRight, ChevronDown, Columns2, Square, X } from "lucide-react";
-import { useEditor, useSimulation, useView } from "../app/hooks";
+import {
+  ArrowLeftRight,
+  ChevronDown,
+  Columns2,
+  ListTree,
+  Maximize,
+  Minus,
+  Plus,
+  Square,
+  X,
+} from "lucide-react";
+import { useEditor, useSettings, useSimulation, useView } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 import { Menu, MenuItem } from "../shared/Menu";
-import { Button, IconButton } from "../design/ui";
+import { InstancePath } from "../simulation/InstanceBar";
+import type { ZoomRequest } from "./Canvas";
+import { IconButton } from "../design/ui";
 import { CanvasRegion } from "./CanvasRegion";
 import { instanceLevels } from "./circuitPath";
 import {
@@ -26,6 +38,9 @@ import type { PlacementState } from "./usePlacement";
 
 // Radix also uses each value in aria-controls. Circuit names can contain spaces.
 const tabId = (page: CircuitPage) => encodeURIComponent(pageKey(page));
+
+// Reporting a new zoom percentage to the header should not draw the canvas twice.
+const PaneCanvas = memo(CanvasRegion);
 
 /** If more than one instance can provide values, let the user choose.
  * Opening a concrete part directly from its parent always works, even
@@ -51,9 +66,12 @@ function InstancePicker({ page }: { page: CircuitPage }) {
   return (
     <Menu
       label="选择实例"
+      className="circuit-instance-picker"
+      title="选择实例"
       trigger={
         <>
-          选择实例
+          <ListTree aria-hidden />
+          <span>选择实例</span>
           <ChevronDown size={14} />
         </>
       }
@@ -85,6 +103,55 @@ function InstancePicker({ page }: { page: CircuitPage }) {
   );
 }
 
+function ZoomMenu({
+  label,
+  active,
+  zoom,
+  request,
+}: {
+  label: string;
+  active: boolean;
+  zoom: number;
+  request: (command: ZoomRequest) => void;
+}) {
+  const fit = useSettings((state) => state.labels.fit);
+  return (
+    <Menu
+      className="circuit-zoom"
+      label={`缩放 ${label}`}
+      title={`缩放 ${label}`}
+      trigger={
+        <>
+          <span>{Math.round(zoom * 100)}%</span>
+          <ChevronDown aria-hidden />
+        </>
+      }
+    >
+      <MenuItem
+        icon={<Plus />}
+        disabled={zoom >= 8}
+        onSelect={() => request({ factor: 1.2 })}
+      >
+        放大
+      </MenuItem>
+      <MenuItem
+        icon={<Minus />}
+        disabled={zoom <= 0.05}
+        onSelect={() => request({ factor: 1 / 1.2 })}
+      >
+        缩小
+      </MenuItem>
+      <MenuItem
+        icon={<Maximize />}
+        shortcut={active ? fit : null}
+        onSelect={() => request({ fit: true })}
+      >
+        适合窗口
+      </MenuItem>
+    </Menu>
+  );
+}
+
 function CircuitPane({
   side,
   group,
@@ -100,6 +167,9 @@ function CircuitPane({
   const pages = useEditor((state) => state.pages);
   const active = side === pages.focus;
   const { tabs, shown } = group;
+  const single = !pages.right && tabs.length === 1;
+  const [zoom, setZoom] = useState(1);
+  const [zoomRequest, requestZoom] = useState<ZoomRequest>();
   const strip = useRef<HTMLDivElement>(null);
   const labels = useMemo(() => {
     const paths = new Map(
@@ -151,25 +221,47 @@ function CircuitPane({
       });
   };
   useLayoutEffect(() => {
-    strip.current
-      ?.querySelector('[aria-selected="true"]')
-      ?.parentElement?.scrollIntoView?.({
-        block: "nearest",
-        inline: "nearest",
-      });
+    const list = strip.current;
+    if (!list) return;
+    const reveal = () =>
+      list
+        .querySelector('[aria-selected="true"]')
+        ?.parentElement?.scrollIntoView?.({
+          block: "nearest",
+          inline: "nearest",
+        });
+    reveal();
+    if (typeof ResizeObserver === "undefined") return;
+    const resize = new ResizeObserver(reveal);
+    resize.observe(list);
+    return () => resize.disconnect();
   }, [shown]);
   return (
     <Tabs.Root
       className="circuit-pane"
       data-side={side}
       data-active={active}
+      data-single={single}
       value={tabId(shown)}
       onValueChange={(key) => {
         const page = tabs.find((t) => tabId(t) === key);
         if (page) choose(page);
       }}
     >
-      <header className="circuit-tab-bar">
+      <header
+        className="circuit-tab-bar"
+        onWheel={(event) => {
+          if (event.deltaX || event.ctrlKey || event.metaKey) return;
+          const list = strip.current;
+          if (list?.contains(event.target as Node)) {
+            const before = list.scrollLeft;
+            list.scrollLeft += event.deltaY;
+            if (before !== list.scrollLeft) return;
+          }
+          // An exceptionally narrow split may also need to reveal its controls.
+          event.currentTarget.scrollLeft += event.deltaY;
+        }}
+      >
         <Tabs.List
           className="circuit-tabs"
           aria-label={
@@ -180,9 +272,6 @@ function CircuitPane({
               : "已打开的电路"
           }
           ref={strip}
-          onWheel={(e) => {
-            if (!e.deltaX && !e.ctrlKey) e.currentTarget.scrollLeft += e.deltaY;
-          }}
         >
           {tabs.map((page) => {
             const key = tabId(page);
@@ -192,7 +281,7 @@ function CircuitPane({
                 className="circuit-tab"
                 key={key}
                 onAuxClick={(e) => {
-                  if (e.button === 1) {
+                  if (!single && e.button === 1) {
                     e.preventDefault();
                     close(page);
                   }
@@ -200,12 +289,16 @@ function CircuitPane({
               >
                 <Tabs.Trigger
                   value={key}
-                  data-tip={title}
+                  data-tip={
+                    page.ancestors.length
+                      ? `${title}\n修改「${page.circuitName}」会影响它的所有实例`
+                      : title
+                  }
                   onClick={() => {
                     if (page === shown) choose(page);
                   }}
                   onKeyDown={(e) => {
-                    if (e.key === "Delete") {
+                    if (!single && e.key === "Delete") {
                       e.preventDefault();
                       close(page);
                     }
@@ -213,29 +306,37 @@ function CircuitPane({
                 >
                   <span>{label}</span>
                 </Tabs.Trigger>
-                <IconButton
-                  aria-label={`关闭标签页 ${label}`}
-                  data-tip="关闭标签页"
-                  onClick={() => close(page)}
-                >
-                  <X size={13} />
-                </IconButton>
+                {page === shown && page.ancestors.length > 0 && (
+                  <InstancePath page={page} side={side} label={label} />
+                )}
+                {!single && (
+                  <IconButton
+                    aria-label={`关闭标签页 ${label}`}
+                    data-tip="关闭标签页"
+                    onClick={() => close(page)}
+                  >
+                    <X size={13} />
+                  </IconButton>
+                )}
               </div>
             );
           })}
         </Tabs.List>
         <InstancePicker page={shown} />
-        {!pages.right ? (
-          <Button
-            color="gray"
-            variant="ghost"
+        <ZoomMenu
+          label={labels.get(shown)!.label}
+          active={active}
+          zoom={zoom}
+          request={requestZoom}
+        />
+        {single ? null : !pages.right ? (
+          <IconButton
             aria-label="并排显示"
             data-tip="在右侧显示当前电路"
             onClick={() => navigation.openBeside(view, shown)}
           >
             <Columns2 size={15} />
-            并排显示
-          </Button>
+          </IconButton>
         ) : side === "left" ? (
           <IconButton
             aria-label="交换左右电路"
@@ -268,10 +369,12 @@ function CircuitPane({
         onPointerDownCapture={(e) => selectCanvas(e.target)}
         onFocusCapture={(e) => selectCanvas(e.target)}
       >
-        <CanvasRegion
+        <PaneCanvas
           key={pageKey(shown)}
           placement={placement}
           active={active}
+          zoomRequest={zoomRequest}
+          onZoomChange={setZoom}
           page={shown}
         />
       </Tabs.Content>
@@ -281,14 +384,6 @@ function CircuitPane({
 
 export function CircuitWorkspace({ placement }: { placement: PlacementState }) {
   const pages = useEditor((state) => state.pages);
-  if (!pages.right && pages.left.tabs.length === 1)
-    return (
-      <CanvasRegion
-        key={pageKey(pages.left.shown)}
-        placement={placement}
-        page={pages.left.shown}
-      />
-    );
   const left = (
     <CircuitPane group={pages.left} side="left" placement={placement} />
   );

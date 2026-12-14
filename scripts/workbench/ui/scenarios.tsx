@@ -709,7 +709,9 @@ const goToPage = (isComposing: boolean) =>
   );
 await goToPage(true);
 assert.notEqual(
-  document.querySelector(".breadcrumbs strong")!.textContent,
+  document.querySelector(
+    '.circuit-pane[data-active="true"] .circuit-tab [role="tab"][aria-selected="true"] span',
+  )!.textContent,
   "ancestor",
 );
 await goToPage(false);
@@ -738,7 +740,9 @@ Object.defineProperty(window, "innerWidth", {
 });
 await act(async () => window.dispatchEvent(new Event("resize")));
 assert.equal(
-  document.querySelector(".breadcrumbs strong")!.textContent,
+  document.querySelector(
+    '.circuit-pane[data-active="true"] .circuit-tab [role="tab"][aria-selected="true"] span',
+  )!.textContent,
   "ancestor",
 );
 await appKey("f", { ctrlKey: true });

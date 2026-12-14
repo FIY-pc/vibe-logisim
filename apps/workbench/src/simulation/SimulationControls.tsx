@@ -291,7 +291,8 @@ export function SimulationTransport({
   shortcuts,
   run,
   tool,
-}: SimulationProps & { tool: Tool }) {
+  startFrequency,
+}: SimulationProps & { tool: Tool; startFrequency?: number }) {
   const active = status.current;
   if (active && !status.live)
     return (
@@ -325,7 +326,7 @@ export function SimulationTransport({
         ? "传播已暂停"
         : running
           ? "时钟运行"
-          : "交互中";
+          : "时钟暂停";
   const dispatch = (action: RunAction) => run(action);
   return (
     <div
@@ -334,9 +335,17 @@ export function SimulationTransport({
       aria-label="仿真控制"
       data-running={running}
     >
+      {active && (
+        <span className="clock-root" data-tip={status.circuit}>
+          {status.circuit}
+        </span>
+      )}
       <output role="status" aria-live="polite">
         {text}
       </output>
+      {active && status.ticks !== undefined && (
+        <span className="clock-ticks">T{status.ticks}</span>
+      )}
       {status.refreshing ? (
         <IconButton
           aria-label="结束本次仿真"
@@ -349,7 +358,14 @@ export function SimulationTransport({
         <>
           <IconButton
             aria-label={running ? "暂停时钟" : "运行时钟"}
-            {...tip(running ? "暂停时钟" : "运行时钟", shortcuts.clock)}
+            {...tip(
+              running
+                ? "暂停时钟"
+                : startFrequency
+                  ? "运行时钟 · " + startFrequency + " tick/s"
+                  : "运行时钟",
+              shortcuts.clock,
+            )}
             disabled={disabled}
             onClick={() => dispatch("toggle-clock")}
           >

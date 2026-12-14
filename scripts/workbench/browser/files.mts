@@ -2,7 +2,8 @@ import { writeMeter, verifyArtwork } from "./peripherals.mts";
 import assert from "node:assert/strict";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { Page, Request } from "playwright";
+import { Presentation } from "ooxml-core/pptx";
+import type { Locator, Page, Request } from "playwright";
 
 export async function verifyFiles(page: Page, folder: string) {
   await mkdir(folder);
@@ -17,6 +18,26 @@ export async function verifyFiles(page: Page, folder: string) {
   await writeFile(file("notes.circ"), notes);
   await writeFile(file("broken.circ"), invalid);
   await writeFile(file("guide.txt"), "original text");
+  const deck = await Presentation.create();
+  try {
+    deck.addSlide("Blank").addText("Carry = A AND B", {
+      x: 40,
+      y: 40,
+      width: 600,
+      height: 60,
+      fontSize: 28,
+    });
+    await writeFile(file("slides.pptx"), Buffer.from(await deck.save()));
+  } finally {
+    deck.dispose();
+  }
+  const sheet = await page.context().newPage();
+  try {
+    await sheet.setContent("<h1>Carry = A AND B</h1>");
+    await sheet.pdf({ path: file("notes.pdf") });
+  } finally {
+    await sheet.close();
+  }
   const key = (name: string) => page.keyboard.press(name);
   const entry = (name: string) =>
     page.locator(`[data-file-path="${name}"] .file-entry`);
@@ -140,6 +161,100 @@ export async function verifyFiles(page: Page, folder: string) {
   assert(await quote.isDisabled());
   console.log(
     "Reader follows project rename, reloads changed content explicitly and rejects an external replacement",
+  );
+  await open("board.circ");
+  await verifyReadingLayout(page, entry);
+}
+
+async function verifyReadingLayout(
+  page: Page,
+  entry: (name: string) => Locator,
+) {
+  const wide = page.viewportSize()!;
+  const toolbar = page.locator(".workbench-tools");
+  const canvas = page.locator('.canvas[data-circuit="Part"]');
+  const slide = page.getByRole("region", { name: "幻灯片画布" });
+  const resource = (name: string) =>
+    page.getByRole("tab", { name, exact: true });
+  await resource("电路").click();
+  await page.locator('[data-circuit-name="Part"]').click();
+  await canvas.waitFor();
+  await resource("文件").click();
+  const top = (await canvas.boundingBox())!.y;
+
+  await entry("notes.pdf").click();
+  await page
+    .getByRole("button", { name: "框选引用", disabled: false })
+    .waitFor();
+  assert(await toolbar.isHidden());
+  await entry("slides.pptx").click();
+  await slide.waitFor();
+  assert(await toolbar.isHidden(), "Reading alone hides circuit tools");
+  assert(await canvas.isHidden());
+  const documents = page.locator(".titlebar .document-tabs");
+  await documents.getByRole("tab", { name: /board\.circ/ }).click();
+  await canvas.waitFor();
+  assert(await slide.isHidden());
+  assert.equal((await canvas.boundingBox())!.y, top);
+
+  await page.getByRole("button", { name: "并排查看电路与资料" }).click();
+  await slide.waitFor();
+  const bar = (locator: Locator) =>
+    locator.evaluate((node) => {
+      const { top, bottom, width } = node.getBoundingClientRect();
+      return {
+        top,
+        bottom,
+        width,
+        overflow: node.scrollWidth - node.clientWidth,
+      };
+    });
+  for (const size of [wide, { width: 840, height: 600 }]) {
+    if (size !== wide) {
+      await page.setViewportSize(size);
+      await page.locator("#workspace-projects").waitFor({ state: "hidden" });
+    }
+    const drawing = (await canvas.boundingBox())!;
+    const reader = (await slide.boundingBox())!;
+    assert(drawing.width > 0 && reader.width > 0);
+    assert(drawing.x + drawing.width <= reader.x + 1);
+    assert(reader.x + reader.width <= size.width + 1);
+    assert(drawing.y <= top + 2, "No extra row above the circuit");
+    const title = await bar(page.locator(".titlebar"));
+    const tools = await bar(toolbar);
+    const tabs = await bar(page.locator(".circuit-tab-bar"));
+    assert(Math.abs(tabs.width - drawing.width) <= 2);
+    for (const row of [title, tools, tabs])
+      assert(row.overflow <= 1, JSON.stringify(row));
+    assert(Math.abs(tools.width - size.width) <= 1);
+    assert(Math.abs(title.bottom - tools.top) <= 2);
+    assert(Math.abs(tools.bottom - tabs.top) <= 2);
+    assert(Math.abs(tabs.bottom - drawing.y) <= 2);
+    assert((await bar(page.locator(".editor-toolbar"))).overflow <= 1);
+    if (size !== wide) {
+      const picker = page.getByRole("button", {
+        name: "切换文件",
+        exact: true,
+      });
+      await picker.click();
+      await page
+        .getByRole("menuitem", { name: "notes.pdf", exact: true })
+        .click();
+      await page
+        .getByRole("button", { name: "框选引用", disabled: false })
+        .waitFor();
+      assert.equal((await canvas.boundingBox())!.y, top);
+      await picker.click();
+      await page
+        .getByRole("menuitem", { name: "slides.pptx", exact: true })
+        .click();
+      await slide.waitFor();
+      assert.equal((await canvas.boundingBox())!.y, top);
+    }
+  }
+  await page.setViewportSize(wide);
+  console.log(
+    "PDF and slide tabs preserve the active subcircuit and keep its canvas in place",
   );
 }
 

@@ -1,5 +1,5 @@
 import { Button } from "../design/ui";
-import { MessagesSquare, History } from "lucide-react";
+import { MessagesSquare, History, PanelsTopLeft } from "lucide-react";
 import type { FeedbackController } from "./Feedback";
 import { UpdatePopover } from "./UpdatePopover";
 import { ExternalConnection } from "../external/ExternalConnection";
@@ -13,12 +13,15 @@ import { FileTitle } from "../workspace/FileTitle";
 import { bindingLabel } from "../shared/shortcuts";
 import { tip } from "../shared/Tooltips";
 import { readingOnly } from "../workspace/filesStore";
+import { useWorkbench } from "../app/provider";
 import { useFiles, useShell, useView } from "../app/hooks";
 
 /** The window's title bar: panel toggles, the file title and the menus. */
 export function Titlebar({ feedback }: { feedback: FeedbackController }) {
   const { showRight, setShowRight, narrow } = useWorkspaceLayout();
-  const { doc } = useView();
+  const { actions } = useWorkbench();
+  const view = useView();
+  const { doc, circuit } = view;
   const reading = useFiles(readingOnly);
   const right = useShell((state) => state.right);
   const setRight = useShell((state) => state.setRight);
@@ -48,6 +51,25 @@ export function Titlebar({ feedback }: { feedback: FeedbackController }) {
         <UpdatePopover feedback={feedback} />
         <Settings feedback={feedback} />
         <ExternalConnection />
+        {doc && circuit && !reading && (
+          <Button
+            variant={showRight && right === "peripherals" ? "soft" : "ghost"}
+            color="gray"
+            className="review-toggle"
+            aria-label="作品视图"
+            aria-controls="workspace-review"
+            data-tip="作品视图"
+            aria-expanded={showRight && right === "peripherals"}
+            onClick={(event) => {
+              if (narrow) event.currentTarget.focus({ preventScroll: true });
+              if (showRight && right === "peripherals") setShowRight(false);
+              else actions.simulation.openPanel(view);
+            }}
+          >
+            <PanelsTopLeft size={16} />
+            <span>作品</span>
+          </Button>
+        )}
         {doc && !reading && (
           <Button
             variant={showRight && right === "changes" ? "soft" : "ghost"}

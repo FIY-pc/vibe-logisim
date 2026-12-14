@@ -41,9 +41,6 @@
   padding-bottom: 10px;
   border-bottom: 1px solid var(--border);
 }
-.panel-clock small {
-  margin-left: auto;
-}
 .panel-setup,
 .panel-inputs,
 .panel-keys {

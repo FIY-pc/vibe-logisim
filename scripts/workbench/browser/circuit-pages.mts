@@ -46,12 +46,22 @@ export async function verifyCircuitPages(
         ?.getAttribute("viewBox") !== before,
     right,
   );
-  const zoomed = await box("Counter");
+  const scrolled = await box("Counter");
   assert.equal(await box("main"), left);
   await canvas("main").click();
   await active("main");
-  await button("适合窗口").click();
-  assert.equal(await box("Counter"), zoomed);
+  await page.locator('.circuit-pane[data-active="true"] .circuit-zoom').click();
+  await page.getByRole("menuitem", { name: /^适合窗口/ }).click();
+  assert.equal(await box("Counter"), scrolled);
+  const fitted = await box("main");
+  await page
+    .locator('.circuit-pane[data-active="false"] .circuit-zoom')
+    .click();
+  await page.getByRole("menuitem", { name: "放大", exact: true }).click();
+  await active("main");
+  const zoomed = await box("Counter");
+  assert.notEqual(zoomed, scrolled);
+  assert.equal(await box("main"), fitted);
   await button("交换左右电路").click();
   await active("main");
   await page

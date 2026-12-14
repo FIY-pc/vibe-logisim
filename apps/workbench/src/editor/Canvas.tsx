@@ -66,6 +66,9 @@ import { usePlacementQueue, type PlaceDrawing } from "./usePlacementQueue";
 import { eventBinding, isComposing } from "../shared/shortcuts";
 import { type PastePreview, useCanvasClipboard } from "./useCanvasClipboard";
 
+/** A menu command is scoped to its own pane, even when another pane has focus. */
+export type ZoomRequest = { factor: number } | { fit: true };
+
 interface Props {
   commands?: (insert: () => void) => ReactNode;
   active?: boolean;
@@ -102,7 +105,7 @@ interface Props {
    * moved on (another revision exists); read the workspace again. */
   onStale?: () => void;
   fitToken: number;
-  zoomRequest?: { token: number; factor: number };
+  zoomRequest?: ZoomRequest;
   duplicateRequest?: number;
   /** A deletion asked for outside the canvas (the toolbar); committed here
    * like the Delete key, so the objects leave the picture at once. */
@@ -188,18 +191,9 @@ export function Canvas({
   const [view, setView] = useState<View>(
     viewport?.current ?? { x: -40, y: -40, scale: 1 },
   );
-  const lastZoom = useRef(zoomRequest?.token);
-  useEffect(() => {
+  useLayoutEffect(() => {
     onZoomChange?.(view.scale);
   }, [view.scale, onZoomChange]);
-  useEffect(() => {
-    if (!zoomRequest || lastZoom.current === zoomRequest.token) return;
-    lastZoom.current = zoomRequest.token;
-    if (!active) return;
-    setView((previous) =>
-      zoomAt(previous, zoomRequest.factor, size.width / 2, size.height / 2),
-    );
-  }, [zoomRequest, size, active]);
   const template = placement.template;
   const [heldSpace, setHeldSpace] = useState(false);
   const spaceHeld = useRef(false);
@@ -831,6 +825,7 @@ export function Canvas({
   // Only a manually adjusted camera survives leaving this page. An untouched
   // page should still open fitted when the next group has a different size.
   const fitRequest = useRef(fitToken);
+  const localRequest = useRef(zoomRequest);
   const shownView = useRef(view);
   const initialView = useRef(view);
   useLayoutEffect(() => {
@@ -845,8 +840,19 @@ export function Canvas({
   shownView.current = view;
   useLayoutEffect(() => {
     const fitScope = `${doc.id}:${circuit.name}`;
-    const requested = active && fitRequest.current !== fitToken;
+    // F and the context menu target the active circuit. The title menu
+    // targets this canvas directly and never changes the editing scope.
     if (!active) fitRequest.current = fitToken;
+    const local =
+      localRequest.current !== zoomRequest ? zoomRequest : undefined;
+    if (local && "factor" in local) {
+      localRequest.current = local;
+      setView((previous) =>
+        zoomAt(previous, local.factor, size.width / 2, size.height / 2),
+      );
+      return;
+    }
+    const requested = local?.fit || fitRequest.current !== fitToken;
     const sized = `${size.width}x${size.height}`;
     const last = fitted.current;
     if (
@@ -866,6 +872,7 @@ export function Canvas({
       scale: 1,
     };
     fitRequest.current = fitToken;
+    localRequest.current = zoomRequest;
     if (viewport) viewport.current = undefined;
     fitted.current = { scope: fitScope, size: sized, view: next };
     setView(next);
@@ -873,6 +880,7 @@ export function Canvas({
     doc.id,
     circuit.name,
     fitToken,
+    zoomRequest,
     size,
     symbols.ready,
     scene,

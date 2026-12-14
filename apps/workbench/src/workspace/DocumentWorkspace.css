@@ -8,17 +8,14 @@
 }
 .document-header {
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
   align-items: center;
   min-width: 0;
-  gap: var(--space-2);
-  padding-inline-end: var(--space-2);
-  background: var(--surface-subtle);
-  border-bottom: 1px solid var(--border);
+  gap: var(--space-1);
 }
 .document-tabs {
+  --tab-min: 126px;
   display: flex;
-  flex: 1;
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
@@ -29,18 +26,22 @@
 .document-tab {
   position: relative;
   display: flex;
-  flex: none;
+  flex: 1 1 auto;
   align-items: center;
-  min-width: 0;
-  max-width: 260px;
-  height: var(--space-7);
+  min-width: min(var(--tab-min), 100%);
+  max-width: min(220px, 100%);
+  height: calc(var(--control-height) + var(--space-4) - 1px);
   border-right: 1px solid var(--border);
+}
+.document-tabs[data-overflow="true"] .document-tab {
+  flex: 0 0 var(--tab-slot, 100%);
+  max-width: 100%;
 }
 .document-tab:hover {
   background: var(--hover);
 }
 .document-tab:has([data-state="active"]) {
-  background: var(--surface);
+  background: var(--surface-subtle);
 }
 .document-tab:has([data-state="active"])::after {
   content: "";
@@ -68,6 +69,19 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.document-picker.ui-button {
+  flex: none;
+  width: var(--control-height);
+}
+@media (max-width: 890px) {
+  .document-tab [role="tab"] {
+    padding-inline: var(--space-2) var(--space-1);
+    gap: var(--space-1);
+  }
+  .document-tab [role="tab"] > svg:not([aria-label]) {
+    display: none;
+  }
 }
 .document-tab svg {
   flex: none;

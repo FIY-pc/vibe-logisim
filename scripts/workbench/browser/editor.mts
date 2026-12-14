@@ -89,7 +89,8 @@ export async function verifyEditor(
   console.log(
     "Search, tool switches and dialog placement → Space pans without drawing",
   );
-  await button("适合窗口").click();
+  await page.locator('.circuit-pane[data-active="true"] .circuit-zoom').click();
+  await page.getByRole("menuitem", { name: /^适合窗口/ }).click();
   await verifyGestures(controls);
   await drawers(controls);
   await verifyProperties(controls);

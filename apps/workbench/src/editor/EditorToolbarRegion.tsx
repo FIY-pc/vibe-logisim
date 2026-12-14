@@ -9,7 +9,7 @@ import {
 } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 
-/** Tools, history, deletion, zoom and grid for the shown circuit. */
+/** Tools, history, deletion and grid for the shown circuit. */
 export function EditorToolbarRegion() {
   const { stores, actions } = useWorkbench();
   const view = useView();
@@ -17,20 +17,13 @@ export function EditorToolbarRegion() {
   const selection = useSelection();
   const tool = useEditor((state) => state.tool);
   const place = useEditor((state) => state.place);
-  const zoom = useEditor((state) => state.zoom);
   const showGrid = useEditor((state) => state.showGrid);
   const catalog = useEditor((state) => state.catalog);
   const pending = useShell((state) => state.pending);
   const shortcuts = useSettings((state) => state.labels);
   if (!doc) return null;
-  const {
-    setTool,
-    requestFit,
-    requestZoom,
-    requestDelete,
-    requestDuplicate,
-    setShowGrid,
-  } = stores.editor.getState();
+  const { setTool, requestDelete, requestDuplicate, setShowGrid } =
+    stores.editor.getState();
   const editing = actions.editor;
   return (
     <EditorToolbar
@@ -52,9 +45,6 @@ export function EditorToolbarRegion() {
         requestDuplicate();
       }}
       onDelete={() => requestDelete(selection)}
-      onFit={requestFit}
-      zoom={zoom}
-      onZoom={requestZoom}
       showGrid={showGrid}
       onToggleGrid={() => setShowGrid((shown) => !shown)}
     />

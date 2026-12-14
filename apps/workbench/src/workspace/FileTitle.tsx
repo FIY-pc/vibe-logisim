@@ -1,5 +1,6 @@
 import { Button, IconButton } from "../design/ui";
 import { Save } from "lucide-react";
+import { DocumentTabs } from "./DocumentWorkspace";
 import { requiresCopy } from "./documents";
 import {
   useDocuments,
@@ -18,6 +19,8 @@ export function FileTitle() {
   const { actions } = useWorkbench();
   const view = useView();
   const { doc } = view;
+  const multiple = useDocuments((s) => s.docs.length > 1);
+  const hasReader = useFiles((s) => s.readers.length > 0);
   const copy = useDocuments((s) => requiresCopy(s, doc));
   const setInfoTarget = useFiles((state) => state.setInfoTarget);
   const automatic = useAutoSave(doc?.path);
@@ -29,9 +32,7 @@ export function FileTitle() {
   if (reader)
     return (
       <div className="file-title">
-        <span className="file-name" data-tip={reader.path || reader.name}>
-          {reader.name}
-        </span>
+        <DocumentTabs />
         <span className="file-mode">
           {reader.snapshot ? "资料快照" : "只读资料"}
         </span>
@@ -56,23 +57,29 @@ export function FileTitle() {
         : "首次保存时选择文件位置";
   return (
     <div className="file-title">
-      <Button
-        variant="ghost"
-        color="gray"
-        className="file-name"
-        data-tip={`文件信息
+      {multiple || hasReader ? (
+        <DocumentTabs />
+      ) : (
+        <>
+          <Button
+            variant="ghost"
+            color="gray"
+            className="file-name"
+            data-tip={`文件信息
 ${doc.path || doc.name}`}
-        onClick={() => setInfoTarget(doc.id)}
-      >
-        <span>{doc.name}</span>
-      </Button>
-      {doc.dirty && (
-        <span
-          className="dirty-dot"
-          role="img"
-          aria-label="有未保存的修改"
-          data-tip="有未保存的修改"
-        />
+            onClick={() => setInfoTarget(doc.id)}
+          >
+            <span>{doc.name}</span>
+          </Button>
+          {doc.dirty && (
+            <span
+              className="dirty-dot"
+              role="img"
+              aria-label="有未保存的修改"
+              data-tip="有未保存的修改"
+            />
+          )}
+        </>
       )}
       <span className="file-mode" data-tip={hint}>
         {status}

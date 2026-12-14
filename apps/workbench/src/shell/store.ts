@@ -72,6 +72,14 @@ export interface ShellState {
   drawer: Side | null;
   /** The review panel's tab. */
   right: ReviewTab;
+  /** A connected artwork can suggest a start speed and take keyboard focus
+   * when the shared clock starts. Only valid while that artwork is open. */
+  panelClock?: {
+    runId: string;
+    frequency?: number;
+    focusKeys?: () => void;
+    busy: boolean;
+  };
   panelRequest?: {
     documentId: string;
     revision: string;

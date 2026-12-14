@@ -11,6 +11,9 @@
   flex-direction: column;
   height: 100%;
 }
+.circuit-pane {
+  container: circuit-pane / inline-size;
+}
 .circuit-page:focus {
   outline: none;
 }
@@ -19,7 +22,11 @@
   align-items: center;
   flex: none;
   min-width: 0;
+  height: calc(var(--space-7) + 1px);
   padding-right: var(--space-1);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
   border-bottom: 1px solid var(--border);
   background: var(--surface-subtle);
   gap: var(--space-1);
@@ -27,10 +34,12 @@
 .circuit-tabs {
   display: flex;
   flex: 1;
-  min-width: 0;
+  min-width: 116px;
   overflow-x: auto;
+  overflow-y: hidden;
   scrollbar-width: none;
 }
+.circuit-tab-bar::-webkit-scrollbar,
 .circuit-tabs::-webkit-scrollbar {
   display: none;
 }
@@ -67,11 +76,12 @@
 }
 .circuit-tab [aria-selected="true"] {
   color: var(--text);
+  font-weight: 500;
 }
 .circuit-tab:has([aria-selected="true"])::after {
   content: "";
   position: absolute;
-  inset: auto 0 0;
+  inset: 0 0 auto;
   height: 2px;
   background: var(--border);
   pointer-events: none;
@@ -79,6 +89,55 @@
 .circuit-pane[data-active="true"]
   .circuit-tab:has([aria-selected="true"])::after {
   background: var(--accent);
+}
+.circuit-pane[data-active="true"] .circuit-tab [aria-selected="true"] {
+  color: var(--accent);
+}
+.circuit-pane[data-single="true"] .circuit-tab {
+  max-width: 100%;
+  border-right: 0;
+  background: transparent;
+}
+.circuit-pane[data-single="true"] .circuit-tab::after {
+  display: none;
+}
+.circuit-pane[data-single="true"] .circuit-tab [aria-selected="true"] {
+  color: var(--text);
+  cursor: default;
+}
+.circuit-tab .circuit-path-menu {
+  flex: none;
+  width: var(--control-height);
+}
+.circuit-tab-bar > button {
+  flex: none;
+}
+.circuit-zoom {
+  font-variant-numeric: tabular-nums;
+  gap: var(--space-1);
+}
+.circuit-instance-picker > svg:first-child {
+  display: none;
+}
+@container circuit-pane (max-width: 380px) {
+  .circuit-instance-picker span,
+  .circuit-instance-picker > svg:last-child {
+    display: none;
+  }
+  .circuit-instance-picker > svg:first-child {
+    display: block;
+  }
+  .circuit-instance-picker {
+    width: var(--control-height);
+  }
+}
+@container circuit-pane (max-width: 285px) {
+  .circuit-zoom svg {
+    display: none;
+  }
+  .circuit-tab-bar {
+    gap: 0;
+  }
 }
 .circuit-row > button.circuit-open-beside {
   flex: none;
@@ -95,7 +154,4 @@
   )::after {
   width: 1px;
   background: var(--border);
-}
-.circuit-tab-bar > button {
-  flex: none;
 }

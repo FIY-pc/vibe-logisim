@@ -70,10 +70,6 @@ export interface EditorState extends CircuitPath {
   selected: Selected;
   /** Changes whenever the canvas should fit its content. */
   fitToken: number;
-  /** The canvas zoom, as the canvas reports it. */
-  zoom: number;
-  /** Zoom steps requested from the toolbar. */
-  zoomRequest: { token: number; factor: number };
   /** Canvas commands requested outside the canvas. */
   duplicateRequest: number;
   deleteRequest: { token: number; ids: string[] };
@@ -120,8 +116,6 @@ export interface EditorState extends CircuitPath {
   setSearch(search: Update<string>): void;
   setSelected(selected: Update<Selected>): void;
   requestFit(): void;
-  setZoom(zoom: Update<number>): void;
-  requestZoom(factor: number): void;
   requestDuplicate(): void;
   requestDelete(ids: string[]): void;
   setCanvasObservation(
@@ -157,8 +151,6 @@ export function createEditorStore() {
     search: "",
     selected: { scope: "", ids: [] },
     fitToken: 0,
-    zoom: 1,
-    zoomRequest: { token: 0, factor: 1 },
     duplicateRequest: 0,
     deleteRequest: { token: 0, ids: [] },
     canvasObservation: { scope: "", focus: null },
@@ -206,11 +198,6 @@ export function createEditorStore() {
     setSearch: field(set, "search"),
     setSelected: field(set, "selected"),
     requestFit: () => set((state) => ({ fitToken: state.fitToken + 1 })),
-    setZoom: field(set, "zoom"),
-    requestZoom: (factor) =>
-      set((state) => ({
-        zoomRequest: { token: state.zoomRequest.token + 1, factor },
-      })),
     requestDuplicate: () =>
       set((state) => ({ duplicateRequest: state.duplicateRequest + 1 })),
     requestDelete: (ids) =>

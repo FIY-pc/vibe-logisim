@@ -7,6 +7,7 @@
 /* Desktop controls and the drawing surface are not text documents. Keep
    editing, copy from reports and conversation text browser-native. */
 .titlebar,
+.workbench-tools,
 .workspace-rail,
 .canvas-surface,
 .chat-header,
@@ -26,6 +27,11 @@
   align-items: center;
   padding: var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--border);
+}
+.right-panel > .trace-heading {
+  height: calc(var(--space-7) + 1px);
+  flex: none;
+  padding-block: 0;
 }
 .titlebar {
   flex: none;
@@ -112,22 +118,21 @@
 .app[data-workspace="empty"] :is(.workspace-rail, .review-toggle) {
   display: none;
 }
-@media (max-width: 850px) {
+@media (max-width: 1040px) {
   .review-toggle > span {
     display: none;
   }
 }
-@media (max-width: 640px) {
+@media (max-width: 890px) {
+  .main-menus button > svg {
+    display: none;
+  }
   .titlebar {
     padding-inline: 8px;
     gap: 6px;
   }
   .title-actions {
     gap: 3px;
-  }
-  .main-menus button > svg,
-  .file-title .file-mode {
-    display: none;
   }
   .titlebar .title-actions .ui-button {
     padding-inline: var(--space-2);
@@ -361,38 +366,6 @@
 .simulation.active {
   color: var(--accent);
   background: var(--accent-soft);
-}
-.breadcrumbs {
-  display: flex;
-  align-items: center;
-  font-size: var(--font-size-2);
-  color: var(--muted);
-  border-bottom: 1px solid var(--border);
-  flex-shrink: 0;
-  min-height: var(--section-height);
-  gap: var(--space-2);
-  padding: var(--space-1) var(--space-3);
-}
-.breadcrumbs strong {
-  font-weight: 500;
-  color: var(--text);
-}
-.breadcrumbs strong,
-.breadcrumbs .muted {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.breadcrumbs-spacer {
-  flex: 1;
-}
-.breadcrumbs {
-  flex-wrap: nowrap;
-  background: var(--surface-subtle);
-}
-.breadcrumbs > .muted {
-  font-size: var(--font-size-2);
 }
 .placing {
   font-size: var(--font-size-2);
@@ -665,9 +638,6 @@
   }
   .simulation-controls {
     margin-left: 0;
-  }
-  .breadcrumbs {
-    padding: 0 8px;
   }
   .palette-search {
     margin: 7px;

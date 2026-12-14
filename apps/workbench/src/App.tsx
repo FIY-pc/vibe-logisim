@@ -3,10 +3,10 @@ import { WorkbenchTheme } from "./design/Theme";
 import { useFeedback } from "./shell/Feedback";
 import { useWorkspaceLayout, WorkspacePanels } from "./shell/WorkspaceLayout";
 import { usePlacement } from "./editor/usePlacement";
-import { Breadcrumbs } from "./editor/Breadcrumbs";
+import { WorkbenchTools } from "./editor/WorkbenchTools";
+import { readingOnly } from "./workspace/filesStore";
 import { CircuitWorkspace } from "./editor/CircuitWorkspace";
 import { CircuitPrompts } from "./editor/CircuitPrompts";
-import { EditorToolbarRegion } from "./editor/EditorToolbarRegion";
 import { FindRegion } from "./editor/FindRegion";
 import { LogicDialogRegion } from "./editor/LogicDialog";
 import { InterfaceEditorRegion } from "./editor/InterfaceEditorRegion";
@@ -22,7 +22,10 @@ import { ObservationsRegion } from "./simulation/ObservationsRegion";
 import { SimulationAlerts } from "./simulation/SimulationAlerts";
 import { SimulationDock } from "./simulation/SimulationDock";
 import { FeedbackDialogRegion } from "./shell/FeedbackDialogRegion";
-import { DocumentWorkspace } from "./workspace/DocumentWorkspace";
+import {
+  DocumentWorkspace,
+  DocumentPanes,
+} from "./workspace/DocumentWorkspace";
 import { FolderPrompt } from "./workspace/FolderPrompt";
 import { NewFilePrompt } from "./workspace/NewFilePrompt";
 import { ProjectInfoRegion } from "./workspace/ProjectInfoRegion";
@@ -97,6 +100,7 @@ function Shell() {
   });
   const { setNotice, onError } = stores.notices.getState();
   const feedback = useFeedback(setNotice, onError);
+  const reading = useFiles(readingOnly);
   const layout = useWorkspaceLayout();
   return (
     <div
@@ -106,40 +110,41 @@ function Shell() {
       <FolderPrompt />
       <NewFilePrompt />
       <UploadInput />
-      <Titlebar feedback={feedback} />
-      <WorkspacePanels
-        layout={layout}
-        railAvailable={Boolean(doc || folder)}
-        reviewAvailable={Boolean(doc || folder)}
-        rail={<Rail placement={placement} />}
-        review={<Aside />}
-      >
-        <DocumentWorkspace>
-          <main className="editor">
-            {doc && circuit ? (
-              <>
-                <SourceNotices />
-                <div className="canvas-surface">
-                  <EditorToolbarRegion />
-                  <Breadcrumbs placement={placement} />
-                  <div className="canvas-bottom">
-                    <Toasts />
+      <DocumentWorkspace>
+        <Titlebar feedback={feedback} />
+        {!reading && doc && circuit && <WorkbenchTools placement={placement} />}
+        <WorkspacePanels
+          layout={layout}
+          railAvailable={Boolean(doc || folder)}
+          reviewAvailable={Boolean(doc || folder)}
+          rail={<Rail placement={placement} />}
+          review={<Aside />}
+        >
+          <DocumentPanes>
+            <main className="editor">
+              {doc && circuit ? (
+                <>
+                  <SourceNotices />
+                  <div className="canvas-surface">
+                    <div className="canvas-bottom">
+                      <Toasts />
+                    </div>
+                    <CircuitWorkspace placement={placement} />
                   </div>
-                  <CircuitWorkspace placement={placement} />
-                </div>
-                <SimulationAlerts />
-                <SimulationDock />
-                <MemoryRegion />
-              </>
-            ) : (
-              <>
-                <Welcome />
-                <Toasts />
-              </>
-            )}
-          </main>
-        </DocumentWorkspace>
-      </WorkspacePanels>
+                  <SimulationAlerts />
+                  <SimulationDock />
+                  <MemoryRegion />
+                </>
+              ) : (
+                <>
+                  <Welcome />
+                  <Toasts />
+                </>
+              )}
+            </main>
+          </DocumentPanes>
+        </WorkspacePanels>
+      </DocumentWorkspace>
       <ErrorBar />
       <FeedbackDialogRegion feedback={feedback} />
       <DecisionRegion />
