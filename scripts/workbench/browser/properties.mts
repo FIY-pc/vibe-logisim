@@ -44,7 +44,27 @@ export async function verifyProperties(controls: EditorControls) {
     await canvas.evaluate((el) => document.activeElement === el),
     "Cancelling the label must return the next key to the selection",
   );
-  await label.fill("DATA");
+  await label.click();
+  await page.keyboard.type("DATA");
+  await key("Control+a");
+  await key("Backspace");
+  assert.equal(await label.inputValue(), "");
+  await key("Control+z");
+  assert.equal(
+    await label.inputValue(),
+    "DATA",
+    "Undo must restore a deleted draft",
+  );
+  await key("Control+y");
+  assert.equal(await label.inputValue(), "");
+  await key("Control+z");
+  assert.equal(await label.inputValue(), "DATA");
+  await key("Control+z");
+  await key("Control+z");
+  assert.equal(await label.inputValue(), "");
+  assert(await label.evaluate((el) => el === document.activeElement));
+  await key("Control+Shift+z");
+  assert.equal(await label.inputValue(), "DATA");
   const renamed = await commit(() => key("Enter"));
   assert.equal(renamed.components[0].attributes.label, "DATA");
   await rail.locator('input[aria-label="标签"][value="DATA"]').waitFor();

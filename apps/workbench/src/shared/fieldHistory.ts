@@ -5,7 +5,7 @@ import { desktop } from "./transport";
 type Field = HTMLInputElement | HTMLTextAreaElement;
 const sessions = new WeakMap<
   Field,
-  { initial: string; latest: string; undone: number }
+  { initial: string; latest: string; canUndo: boolean; undone: number }
 >();
 
 // Browser history can continue in another field once the last local edit
@@ -16,6 +16,7 @@ export const fieldHistory = {
     sessions.set(field, {
       initial: field.value,
       latest: field.value,
+      canUndo: false,
       undone: 0,
     });
   },
@@ -24,10 +25,16 @@ export const fieldHistory = {
     if (!session) return;
     session.latest = field.value;
     const type = (nativeEvent as InputEvent).inputType;
-    if (type === "historyUndo") session.undone++;
-    else if (type === "historyRedo")
-      session.undone = Math.max(0, session.undone - 1);
-    else session.undone = 0;
+    // Deleting a draft back to its initial value is itself an edit. Only
+    // undoing to that value should close the current undo group.
+    if (type === "historyUndo") {
+      session.undone++;
+      session.canUndo = field.value !== session.initial;
+    } else {
+      session.canUndo ||= field.value !== session.initial;
+      session.undone =
+        type === "historyRedo" ? Math.max(0, session.undone - 1) : 0;
+    }
   },
   onKeyDownCapture(event: KeyboardEvent<Field>) {
     if (event.defaultPrevented || !(event.ctrlKey || event.metaKey)) return;
@@ -40,7 +47,7 @@ export const fieldHistory = {
       !session ||
       field.readOnly ||
       field.value !== session.latest ||
-      (redo ? !session.undone : field.value === session.initial)
+      (redo ? !session.undone : !session.canUndo)
     ) {
       event.preventDefault();
       return;
