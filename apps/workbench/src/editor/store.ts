@@ -1,3 +1,9 @@
+import {
+  type CircuitPages,
+  openPage,
+  onePage,
+  pageFields,
+} from "./circuitPages";
 import { createRef, type ReactNode, type RefObject } from "react";
 import { createStore } from "zustand/vanilla";
 import type { ConnectionFocus } from "./connectivity";
@@ -52,6 +58,8 @@ export interface LogicTarget {
 }
 
 export interface EditorState extends CircuitPath {
+  pages: CircuitPages;
+  setPages(pages: CircuitPages): void;
   tool: Tool;
   /** The catalog tool being placed. */
   place: CatalogTool | null;
@@ -142,7 +150,7 @@ function savedGrid() {
 
 export function createEditorStore() {
   return createStore<EditorState>()((set) => ({
-    ...standalone("main"),
+    ...pageFields(onePage("main")),
     tool: "select",
     place: null,
     catalog: [],
@@ -173,13 +181,25 @@ export function createEditorStore() {
     partDrag: { current: null },
     setCircuitName: (name) =>
       set((state) => ({
-        ...standalone(
-          typeof name === "function" ? name(state.circuitName) : name,
+        ...pageFields(
+          openPage(
+            state.pages,
+            standalone(
+              typeof name === "function" ? name(state.circuitName) : name,
+            ),
+          ),
         ),
         place: null,
         focusTarget: null,
       })),
-    showPath: (path) => set({ ...path, place: null, focusTarget: null }),
+    showPath: (path) =>
+      set((state) => ({
+        ...pageFields(openPage(state.pages, path)),
+        place: null,
+        focusTarget: null,
+      })),
+    setPages: (pages) =>
+      set({ ...pageFields(pages), place: null, focusTarget: null }),
     setTool: field(set, "tool"),
     setPlace: field(set, "place"),
     setCatalog: field(set, "catalog"),

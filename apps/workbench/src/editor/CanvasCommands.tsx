@@ -49,13 +49,23 @@ export function CanvasCommands({ insert }: { insert: () => void }) {
       {part &&
         !part.library &&
         doc.circuits.some((c) => c.name === part.name) && (
-          <MenuItem
-            onSelect={() =>
-              actions.navigation.enterCircuit(view, part.name, part.id)
-            }
-          >
-            进入 {part.name}
-          </MenuItem>
+          <>
+            <MenuItem
+              onSelect={() =>
+                actions.navigation.enterCircuit(view, part.name, part.id)
+              }
+            >
+              进入 {part.name}
+            </MenuItem>
+            <MenuItem
+              onSelect={() =>
+                actions.navigation.enterCircuit(view, part.name, part.id, true)
+              }
+            >
+              在{stores.editor.getState().pages.focus === "left" ? "右" : "左"}
+              侧打开 {part.name}
+            </MenuItem>
+          </>
         )}
       {instruments.length > 0 && (
         <MenuItem

@@ -4,6 +4,7 @@ import { displayBounds, isPictureDevice } from "../peripherals/picture";
 import {
   useEffect,
   useLayoutEffect,
+  useImperativeHandle,
   useMemo,
   useRef,
   useState,
@@ -65,6 +66,8 @@ import { type PastePreview, useCanvasClipboard } from "./useCanvasClipboard";
 
 interface Props {
   commands?: (insert: () => void) => ReactNode;
+  active?: boolean;
+  viewport?: { current?: View };
   canvasRef?: RefObject<HTMLDivElement | null>;
   partDrag?: PartDrag;
   onStartPart?: (tool: CatalogTool) => void;
@@ -139,6 +142,8 @@ const route = (a: Point, b: Point): Point[] =>
 
 export function Canvas({
   commands,
+  active = true,
+  viewport,
   canvasRef,
   partDrag,
   onStartPart,
@@ -175,10 +180,12 @@ export function Canvas({
   onSignalOpen,
   onOpenMemory,
 }: Props) {
-  const local = useRef<HTMLDivElement>(null);
-  const container = canvasRef ?? local;
+  const container = useRef<HTMLDivElement>(null);
+  useImperativeHandle(canvasRef, () => container.current!, []);
   const [size, setSize] = useState({ width: 0, height: 0 });
-  const [view, setView] = useState<View>({ x: -40, y: -40, scale: 1 });
+  const [view, setView] = useState<View>(
+    viewport?.current ?? { x: -40, y: -40, scale: 1 },
+  );
   const lastZoom = useRef(zoomRequest?.token);
   useEffect(() => {
     onZoomChange?.(view.scale);
@@ -186,10 +193,11 @@ export function Canvas({
   useEffect(() => {
     if (!zoomRequest || lastZoom.current === zoomRequest.token) return;
     lastZoom.current = zoomRequest.token;
+    if (!active) return;
     setView((previous) =>
       zoomAt(previous, zoomRequest.factor, size.width / 2, size.height / 2),
     );
-  }, [zoomRequest, size]);
+  }, [zoomRequest, size, active]);
   const template = placement.template;
   const [heldSpace, setHeldSpace] = useState(false);
   const spaceHeld = useRef(false);
@@ -479,6 +487,11 @@ export function Canvas({
     setTraceRequest(null);
   }, [doc.id, doc.revision, circuit.name]);
   useEffect(() => {
+    if (!active) {
+      spaceHeld.current = false;
+      setHeldSpace(false);
+      return;
+    }
     const down = (e: KeyboardEvent) => {
       if (
         e.code !== "Space" ||
@@ -514,7 +527,7 @@ export function Canvas({
       window.removeEventListener("keyup", up);
       window.removeEventListener("blur", release);
     };
-  }, []);
+  }, [active]);
 
   const clipboard = useCanvasClipboard({
     container,
@@ -526,6 +539,7 @@ export function Canvas({
     selection,
     cursor,
     enabled:
+      active &&
       !place &&
       !wire.length &&
       !wireGesture.current &&
@@ -708,6 +722,7 @@ export function Canvas({
   ]);
   useEffect(() => () => onSignalView?.(null), [onSignalView]);
   useEffect(() => {
+    if (!active) return;
     const listener = (e: KeyboardEvent) => {
       if (
         e.altKey &&
@@ -725,7 +740,7 @@ export function Canvas({
     };
     window.addEventListener("keydown", listener, true);
     return () => window.removeEventListener("keydown", listener, true);
-  }, [signalHistory]);
+  }, [signalHistory, active]);
   const startSignal = (target: SignalTarget | null, jump = true) => {
     if (!connections || !target) {
       onError("未读取到此信号的连接信息");
@@ -791,18 +806,35 @@ export function Canvas({
   const fitted = useRef<{ scope: string; size: string; view: View } | null>(
     null,
   );
+  // Only a manually adjusted camera survives leaving this page. An untouched
+  // page should still open fitted when the next group has a different size.
+  const fitRequest = useRef(fitToken);
   const shownView = useRef(view);
+  const initialView = useRef(view);
+  useLayoutEffect(() => {
+    if (
+      viewport &&
+      view !== fitted.current?.view &&
+      (fitted.current || viewport.current || view !== initialView.current)
+    ) {
+      viewport.current = view;
+    }
+  }, [view, viewport]);
   shownView.current = view;
   useLayoutEffect(() => {
-    const fitScope = `${doc.id}:${circuit.name}:${fitToken}`;
+    const fitScope = `${doc.id}:${circuit.name}`;
+    const requested = active && fitRequest.current !== fitToken;
+    if (!active) fitRequest.current = fitToken;
     const sized = `${size.width}x${size.height}`;
     const last = fitted.current;
     if (
       size.width < 2 ||
       size.height < 2 ||
       !symbols.ready ||
-      (last?.scope === fitScope &&
-        (last.size === sized || last.view !== shownView.current))
+      (!requested &&
+        (viewport?.current ||
+          (last?.scope === fitScope &&
+            (last.size === sized || last.view !== shownView.current))))
     )
       return;
     // The tool and status rows are outside the observed drawing area.
@@ -811,9 +843,20 @@ export function Canvas({
       y: -40,
       scale: 1,
     };
+    fitRequest.current = fitToken;
+    if (viewport) viewport.current = undefined;
     fitted.current = { scope: fitScope, size: sized, view: next };
     setView(next);
-  }, [doc.id, circuit.name, fitToken, size, symbols.ready, scene]);
+  }, [
+    doc.id,
+    circuit.name,
+    fitToken,
+    size,
+    symbols.ready,
+    scene,
+    active,
+    viewport,
+  ]);
   useEffect(() => {
     const bounds = focusTarget && scene.bounds.get(focusTarget.id);
     if (!bounds || !size.width || !size.height) return;
@@ -828,8 +871,8 @@ export function Canvas({
   useEffect(() => {
     if (!deleteRequest || lastDelete.current === deleteRequest.token) return;
     lastDelete.current = deleteRequest.token;
-    if (deleteRequest.ids.length) commitDelete(deleteRequest.ids);
-  }, [deleteRequest]);
+    if (active && deleteRequest.ids.length) commitDelete(deleteRequest.ids);
+  }, [deleteRequest, active]);
   useEffect(cancelGesture, [tool, place?.name, place?.library, place?.pinRole]);
   // A one-shot click normally leaves the tool immediately. When the press
   // also submitted a default, keep the inspector until the native reply.
@@ -965,6 +1008,8 @@ export function Canvas({
   const surface = (
     <div
       ref={container}
+      data-background={!active || undefined}
+      data-circuit={circuit.name}
       className={
         "canvas tool-" +
         (heldSpace

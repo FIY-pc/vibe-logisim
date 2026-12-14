@@ -66,6 +66,14 @@ export interface FrameHeader {
   clock: ClockState;
 }
 
+/** Read-only picture of the second visible instance sampled in the same tick. */
+export interface MirrorView {
+  circuit: string;
+  instancePath: string[];
+  paint: LivePaint;
+  components: Record<string, LiveComponent>;
+}
+
 /** The run as the `simulation` events describe it, which only `onEvent`
  * writes, and the window's own state around it. */
 export interface SimulationState {
@@ -74,6 +82,7 @@ export interface SimulationState {
   /** Navigation accepted by the host may still be waiting on its frame. */
   navigating: boolean;
   frame: FrameHeader | null;
+  mirror: MirrorView | null;
   peripheral: Peripheral | null;
   /** The shown instance's components as of the newest frame, by id. */
   components: Record<string, LiveComponent>;
@@ -106,6 +115,7 @@ export const initialRun = () => ({
   run: null,
   navigating: false,
   frame: null,
+  mirror: null,
   peripheral: null,
   components: {},
   paint: null,
@@ -186,6 +196,20 @@ export function ofView(
     run.revision === doc.revision &&
     run.rootCircuit === root,
   );
+}
+
+/** A mirror never grants permission to send commands or change the main view. */
+export function mirrored(
+  state: Pick<SimulationState, "run" | "mirror">,
+  view: Shown,
+) {
+  const { mirror } = state;
+  return mirror &&
+    ofView(state, view) &&
+    mirror.circuit === view.circuit?.name &&
+    samePath(mirror.instancePath, view.instance)
+    ? mirror
+    : null;
 }
 
 /** What the simulation controls show for the shown view. */

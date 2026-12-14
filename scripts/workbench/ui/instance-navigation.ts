@@ -1,5 +1,17 @@
 import assert from "node:assert/strict";
 import { createWorkbench } from "../../../apps/workbench/src/app/createWorkbench";
+import {
+  activePage,
+  chooseInstance,
+  instancesIn,
+  mergePages,
+  openPage,
+  otherPage,
+  pageKey,
+  uniqueInstance,
+} from "../../../apps/workbench/src/editor/circuitPages";
+import { mirrorFrame } from "../../../apps/workbench/src/simulation/actions";
+import type { MirrorFrame } from "../../../apps/workbench/src/generated/MirrorFrame";
 import { currentView } from "../../../apps/workbench/src/app/view";
 import type { RunInfo } from "../../../apps/workbench/src/generated/RunInfo";
 import type {
@@ -345,6 +357,110 @@ export async function verifyInstanceNavigation(doc: Document) {
     sim.onEvent({ ...ended, ended: { ...ended.ended, at: 20 } });
     assert.equal(simulation.getState().run, null);
     assert.equal(simulation.getState().ended, null);
+
+    // Opening a second pane observes the original run, never a parallel one.
+    const mirrors: (string[] | null)[] = [];
+    (globalThis as any).__command = async (request: any) => {
+      if (request.op === "simulationMirror") mirrors.push(request.instancePath);
+      return { commandSequence: ++sequence };
+    };
+    const pages = () => editor.getState().pages;
+    const child = () => pages().right!.shown;
+    sim.onEvent({ kind: "run", run: owner(b, 19) });
+    frame("root", [], 0);
+    await flush();
+    nav.browseCircuit(shown(), "cell", true);
+    await flush();
+    assert.equal(shown().root, "root");
+    assert.equal(child().circuitName, "cell");
+    assert.deepEqual(child().ancestors, []);
+    assert.deepEqual(
+      mirrors,
+      [],
+      "a definition alone does not guess its live instance",
+    );
+    const choices = instancesIn(b, "root", "cell", 3);
+    assert.equal(choices.length, 2);
+    assert.equal(
+      uniqueInstance(b, "root", "leaf"),
+      undefined,
+      "an ambiguous parent makes the child ambiguous too",
+    );
+    nav.showPages(shown(), chooseInstance(pages(), child(), choices[1]));
+    await flush();
+    assert.deepEqual(shown().instance, ["right"]);
+    assert.deepEqual(mirrors, [[]]);
+    frame("cell", ["right"], ++sequence);
+    await flush();
+    nav.showPages(shown(), openPage(pages(), pages().left.shown));
+    await flush();
+    assert.deepEqual(mirrors, [[], ["right"]]);
+    const camera = child().viewport;
+    camera.current = { x: 1, y: 2, scale: 1.75 };
+    assert.equal(activePage(pages()).viewport.current, undefined);
+    frame("root", [], ++sequence);
+    nav.enterCircuit(shown(), "cell", "left");
+    await flush();
+    assert.notEqual(pageKey(activePage(pages())), pageKey(otherPage(pages())!));
+    assert.deepEqual(
+      activePage(pages()).ancestors.map((a) => a.id),
+      ["left"],
+    );
+    assert.deepEqual(
+      child().ancestors.map((a) => a.id),
+      ["right"],
+    );
+    frame("cell", ["left"], ++sequence);
+    await flush();
+    nav.showPages(shown(), mergePages(pages()));
+    await flush();
+    assert.equal(mirrors.at(-1), null);
+    assert.equal(pages().left.tabs.length, 3);
+    assert(nav.closeCurrentPage(shown()));
+    assert.equal(activePage(pages()).viewport, camera);
+    assert(nav.closeCurrentPage(shown()));
+    assert(
+      !nav.closeCurrentPage(shown()),
+      "the last sheet cannot close its file",
+    );
+    assert.equal(shown().doc?.revision, b.revision);
+
+    const initial: MirrorFrame = {
+      full: true,
+      circuit: "cell",
+      instancePath: ["left"],
+      components: { a: { ports: ["1"] }, b: { ports: ["0"] } },
+      paint: {
+        wires: { red: [10, 20, 30, 40] },
+        components: {},
+        dots: {},
+        ops: [],
+        lists: [],
+      },
+    };
+    const picture = mirrorFrame(null, initial);
+    const delta = {
+      ...initial,
+      full: false,
+      components: { b: { ports: ["1"] } },
+      paint: { ...initial.paint, wires: { green: [10, 20, 30, 40] } },
+    };
+    const updated = mirrorFrame(picture, delta);
+    assert.deepEqual(updated?.components, {
+      a: { ports: ["1"] },
+      b: { ports: ["1"] },
+    });
+    assert.equal(updated?.paint.wires.get("10,20,30,40")?.[4], "green");
+    assert.equal(mirrorFrame(updated, undefined), null);
+    assert.equal(mirrorFrame(null, delta), null);
+    assert.equal(
+      mirrorFrame(updated, { ...delta, instancePath: ["right"] }),
+      null,
+    );
+    assert.equal(
+      mirrorFrame(updated, { ...delta, full: true })?.components.a,
+      undefined,
+    );
   } finally {
     gate.done();
     end();

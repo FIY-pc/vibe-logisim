@@ -14,6 +14,7 @@ import type { DocumentView } from "../../apps/workbench/src/generated/DocumentVi
 import type { DocumentRequest } from "../../apps/workbench/src/generated/DocumentRequest.ts";
 import { verifyFiles } from "./browser/files.mts";
 import { verifyLogic } from "./browser/logic.mts";
+import { verifyCircuitPages, exampleSheets } from "./browser/circuit-pages.mts";
 import { verifyEditor } from "./browser/editor.mts";
 
 const root = path.resolve(import.meta.dirname, "../..");
@@ -69,7 +70,7 @@ try {
     });
   });
   const command = async (
-    request: Extract<DocumentRequest, { op: "new" | "read" }>,
+    request: Extract<DocumentRequest, { op: "new" | "read" | "import" }>,
   ): Promise<DocumentView> => {
     const response = await fetch(url + "/api/command", {
       method: "POST",
@@ -111,6 +112,13 @@ try {
   await verifyLogic(page, read);
   await page.reload();
   await verifyEditor(page, read);
+  const sheets = await command({
+    op: "import",
+    name: "views.circ",
+    xml: exampleSheets,
+  });
+  await page.reload();
+  await verifyCircuitPages(page, () => command({ op: "read", id: sheets.id }));
   await verifyFiles(page, path.join(state, "project"));
   assert.deepEqual(errors, []);
 } finally {

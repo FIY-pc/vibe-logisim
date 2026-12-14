@@ -23,7 +23,7 @@ function revealTab(element: Element | null) {
   });
 }
 
-/** Files are peers; subcircuits remain navigation within a circuit document.
+/** File tabs contain their own circuit tabs and optional side-by-side views.
  * Focus and split layout are explicit state, independent of viewport width. */
 export function DocumentWorkspace({ children }: { children: ReactNode }) {
   const { stores, actions } = useWorkbench();

@@ -203,7 +203,7 @@ export function MemoryPanel({
             // Keyboard focus moves on to the canvas instead of leaving with the panel.
             event.currentTarget
               .closest("main")
-              ?.querySelector<HTMLElement>(".canvas")
+              ?.querySelector<HTMLElement>(".canvas:not([data-background])")
               ?.focus({ preventScroll: true });
             onClose();
           }}

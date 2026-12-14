@@ -1,7 +1,7 @@
 import { isComposing } from "../shared/shortcuts";
 import { useEffect, useRef } from "react";
-import { Button } from "../design/ui";
-import { House, Plus } from "lucide-react";
+import { Button, IconButton } from "../design/ui";
+import { House, Plus, Columns2 } from "lucide-react";
 import { CircuitActions } from "./CircuitActions";
 import type { Document } from "../shared/types";
 import { useEditor, useView } from "../app/hooks";
@@ -13,6 +13,14 @@ export function CircuitList({ doc: d }: { doc: Document }) {
   const { stores, actions } = useWorkbench();
   const view = useView();
   const { circuit } = view;
+  const { focus, left, right } = useEditor((state) => state.pages);
+  const direction = focus === "left" ? "右" : "左";
+  const visit = (name: string, beside = false) => {
+    navigation.browseCircuit(view, name, beside);
+    requestAnimationFrame(() =>
+      stores.editor.getState().canvas.current?.focus({ preventScroll: true }),
+    );
+  };
   const circuitSearch = useEditor((state) => state.circuitSearch);
   const { setCircuitPrompt, circuitSearchInput } = stores.editor.getState();
   const { navigation } = actions;
@@ -79,15 +87,7 @@ export function CircuitList({ doc: d }: { doc: Document }) {
             className={c.name === circuit?.name ? "active" : ""}
             data-circuit-name={c.name}
             aria-current={c.name === circuit?.name ? "page" : undefined}
-            onClick={() => {
-              const workspace = list.current?.closest(".workspace");
-              navigation.switchCircuit(view, c.name);
-              requestAnimationFrame(() =>
-                workspace
-                  ?.querySelector<HTMLElement>(".canvas")
-                  ?.focus({ preventScroll: true }),
-              );
-            }}
+            onClick={() => visit(c.name)}
             {...fullText(c.name)}
           >
             <span>{c.name}</span>
@@ -102,6 +102,18 @@ export function CircuitList({ doc: d }: { doc: Document }) {
               </span>
             )}
           </Button>
+          {c.name !== circuit?.name &&
+            c.name !== left.shown.circuitName &&
+            c.name !== right?.shown.circuitName && (
+              <IconButton
+                className="circuit-open-beside"
+                data-tip={`在${direction}侧打开`}
+                aria-label={`在${direction}侧打开 ${c.name}`}
+                onClick={() => visit(c.name, true)}
+              >
+                <Columns2 size={14} />
+              </IconButton>
+            )}
           {c.name === circuit?.name && <CircuitActions compact />}
         </div>
       ))}

@@ -4,6 +4,7 @@ import { bindingLabel } from "../shared/shortcuts";
 import { desktop } from "../shared/transport";
 import {
   useDocuments,
+  useEditor,
   useFiles,
   useNotices,
   useSettings,
@@ -37,6 +38,9 @@ export function FileMenu() {
   const { setInfoTarget } = stores.files.getState();
   const save = (saveAs = false) => workspace.save(view, saveAs);
   const busy = Boolean(pending);
+  const multiple = useEditor(
+    (state) => !!state.pages.right || state.pages.left.tabs.length > 1,
+  );
   const closing = reader?.name ?? doc?.name;
   return (
     <Menu
@@ -122,9 +126,20 @@ export function FileMenu() {
           </MenuItem>
         </>
       )}
-      {(reader || doc) && (
+      {!reader && doc && multiple && (
         <MenuItem
           shortcut={bindingLabel("Mod+W")}
+          disabled={busy}
+          onSelect={() => {
+            actions.navigation.closeCurrentPage(view);
+          }}
+        >
+          关闭当前标签页
+        </MenuItem>
+      )}
+      {(reader || doc) && (
+        <MenuItem
+          shortcut={!reader && multiple ? undefined : bindingLabel("Mod+W")}
           disabled={busy}
           onSelect={() =>
             reader

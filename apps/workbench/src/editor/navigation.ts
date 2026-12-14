@@ -1,3 +1,15 @@
+import {
+  activePage,
+  closePage,
+  movePage,
+  openPage,
+  pairPages,
+  rootOf,
+  restorePages,
+  renamedPages,
+  uniqueInstance,
+  type CircuitPages,
+} from "./circuitPages";
 import { resolvePath, standalone, type CircuitPath } from "./circuitPath";
 import { command } from "../shared/transport";
 import type { Document } from "../shared/types";
@@ -15,14 +27,74 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
   const { documents, editor, notices, shell, simulation } = stores;
   const onError = (error: unknown) => notices.getState().onError(error);
 
-  const showPath = (view: View, path: CircuitPath) => {
+  const showPages = (view: View, pages: CircuitPages) => {
     if (!view.doc || documents.getState().active !== view.doc.id) return;
     stores.files.getState().showCircuit();
-    editor.getState().navigation.next();
+    const same = activePage(editor.getState().pages) === activePage(pages);
+    if (!same) editor.getState().navigation.next();
     editor.getState().setCircuitSearch("");
     shell.getState().closeDrawers();
-    editor.getState().showPath(path);
-    editing.select(view, []);
+    if (same) editor.setState({ pages });
+    else {
+      editor.getState().setPages(pages);
+      editing.select(view, []);
+    }
+  };
+
+  const showPath = (view: View, path: CircuitPath) =>
+    showPages(view, openPage(editor.getState().pages, path));
+
+  const pair = (view: View, pages: CircuitPages) => {
+    const { run } = simulation.getState();
+    if (!view.doc) return;
+    const root =
+      run &&
+      run.documentId === view.doc.id &&
+      run.revision === view.doc.revision
+        ? run.rootCircuit
+        : undefined;
+    const paired = pairPages(view.doc, pages, root);
+    // An unconnected definition (e.g. one of two identical chips) has
+    // no known live values. Keep the running side and its controls in
+    // focus until an instance is selected or the user activates the sheet.
+    if (root && paired.right && rootOf(activePage(paired)) !== root) {
+      const opposite = paired.focus === "left" ? "right" : "left";
+      if (rootOf(paired[opposite]!.shown) === root)
+        return showPages(view, { ...paired, focus: opposite });
+    }
+    showPages(view, paired);
+  };
+  const browseCircuit = (view: View, name: string, beside = false) => {
+    const { pages } = editor.getState();
+    const { run } = simulation.getState();
+    const tabs = [...pages.left.tabs, ...(pages.right?.tabs ?? [])];
+    const existing = [activePage(pages), ...tabs].find(
+      (t) => t.circuitName === name,
+    );
+    const linked =
+      run &&
+      view.doc &&
+      run.documentId === view.doc.id &&
+      run.revision === view.doc.revision
+        ? uniqueInstance(view.doc, run.rootCircuit, name)
+        : undefined;
+    const path = existing ?? linked ?? standalone(name);
+    if (beside) openBeside(view, path);
+    else showPages(view, openPage(pages, path));
+  };
+  const openBeside = (view: View, path: CircuitPath) => {
+    const { pages } = editor.getState();
+    pair(
+      view,
+      movePage(pages, path, pages.focus === "left" ? "right" : "left"),
+    );
+  };
+  const closeCurrentPage = (view: View) => {
+    const { pages } = editor.getState();
+    const next = closePage(pages, activePage(pages));
+    if (next === pages) return false;
+    showPages(view, next);
+    return true;
   };
 
   /** Selecting a definition explicitly leaves its enclosing instances. */
@@ -30,7 +102,12 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
     showPath(view, standalone(name));
 
   /** The circuit hierarchy exists even before the run supplies a frame. */
-  const enterCircuit = (view: View, name: string, id: string) => {
+  const enterCircuit = (
+    view: View,
+    name: string,
+    id: string,
+    beside = false,
+  ) => {
     const { doc, circuit, root } = view;
     if (!doc || !circuit || !root) return;
     const path = resolvePath(doc, root, [...view.instance, id]);
@@ -38,7 +115,7 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
       path.circuitName === name &&
       path.ancestors.length === view.instance.length + 1
     )
-      showPath(view, path);
+      (beside ? openBeside : showPath)(view, path);
     else onError("此实例已变化，无法进入。请重新选择。");
   };
   const leaveInstance = (view: View, level = view.ancestors.length - 1) => {
@@ -113,7 +190,7 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
 
   /** Renames the shown circuit and keeps showing it. */
   const renameCircuit = async (view: View, name: string) => {
-    const { navigation } = editor.getState();
+    const { navigation, pages } = editor.getState();
     const origin = navigation.current;
     await editing.edit(view, { kind: "renameCircuit", name });
     if (origin !== navigation.current) return;
@@ -121,12 +198,14 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
       .getState()
       .docs.find((doc) => doc.id === view.doc?.id);
     if (!changed) return;
-    const path = resolvePath(
-      changed,
-      view.ancestors[0]?.circuit ?? name,
-      view.instance,
-    );
-    if (path.circuitName === name) showPath(view, path);
+    if (!view.circuit || !changed.circuits.some((c) => c.name === name)) return;
+    // A host broadcast can beat the edit receipt and temporarily drop
+    // the old name. Restore the original layout only for this navigation.
+    if (editor.getState().circuitName !== name)
+      showPages(
+        view,
+        restorePages(changed, renamedPages(pages, view.circuit.name, name)),
+      );
   };
 
   /** Asks to delete the shown circuit, then shows another circuit. */
@@ -155,6 +234,10 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
   };
 
   return {
+    showPages,
+    browseCircuit,
+    openBeside,
+    closeCurrentPage,
     switchCircuit,
     enterCircuit,
     leaveInstance,

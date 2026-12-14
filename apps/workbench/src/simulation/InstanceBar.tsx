@@ -1,3 +1,4 @@
+import { instanceLevels } from "../editor/circuitPath";
 import { Fragment, useMemo } from "react";
 import { ArrowUp, ChevronRight, CornerUpLeft } from "lucide-react";
 import { Button, IconButton } from "../design/ui";
@@ -15,30 +16,7 @@ export function InstancePath() {
   const { doc, circuit, ancestors } = view;
   const levels = useMemo(() => {
     if (!doc || !circuit) return [];
-    return [...ancestors.map((a) => a.circuit), circuit.name].map((name, i) => {
-      const via = ancestors[i - 1];
-      if (!via) return { text: name, detail: name };
-      const siblings =
-        doc.circuits
-          .find((c) => c.name === via.circuit)
-          ?.components.filter((c) => !c.library && c.name === name) ?? [];
-      const part = siblings.find((c) => c.id === via.id);
-      if (!part) return { text: name, detail: name };
-      const label = part.attributes.label?.trim();
-      const at = `(${part.location.x}, ${part.location.y})`;
-      const unique =
-        label &&
-        !siblings.some(
-          (c) => c !== part && c.attributes.label?.trim() === label,
-        );
-      const text =
-        unique && label !== name
-          ? `${name} · ${label}`
-          : siblings.length > 1
-            ? `${name} ${at}`
-            : name;
-      return { text, detail: `${text} · 位于 ${via.circuit} ${at}` };
-    });
+    return instanceLevels(doc, { circuitName: circuit.name, ancestors });
   }, [doc, circuit, ancestors]);
   if (!doc || !circuit) return null;
   const current = levels.at(-1)!;
@@ -101,7 +79,7 @@ export function InstancePath() {
         <span
           className="shared-definition"
           {...tip(`修改「${circuit.name}」会影响所有使用它的实例。
-从电路列表打开可单独仿真。`)}
+可从「电路」菜单单独打开。`)}
         >
           共享<span>定义</span>
         </span>

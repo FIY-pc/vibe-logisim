@@ -1,3 +1,5 @@
+import type { MirrorFrame } from "../generated/MirrorFrame";
+import { otherPage, rootOf } from "../editor/circuitPages";
 import type { Command } from "../generated/Command";
 import type { MemoryPage } from "../generated/MemoryPage";
 import type { ObservationRecord } from "../generated/ObservationRecord";
@@ -18,6 +20,7 @@ import {
   initialRun,
   samePath,
   type LivePaint,
+  type MirrorView,
   type MemoryTarget,
   type PendingInput,
   type SimulationState,
@@ -119,6 +122,35 @@ function painted(previous: LivePaint | null, event: PaintEvent): LivePaint {
   for (const id in event.components)
     paint.components.set(id, paint.lists[event.components[id]]);
   return { ...paint, version: paint.version + 1 };
+}
+
+/** The two encoders have independent paint dictionaries. A delta cannot
+ * be applied across paths or after a missing frame. */
+export function mirrorFrame(
+  previous: MirrorView | null,
+  next?: MirrorFrame,
+): MirrorView | null {
+  if (!next) return null;
+  const { circuit, instancePath, components, full, paint } = next;
+  if (full)
+    return { circuit, instancePath, components, paint: painted(null, paint) };
+  if (
+    !previous ||
+    previous.circuit !== circuit ||
+    !samePath(previous.instancePath, instancePath)
+  )
+    return null;
+  const picture = painted(previous.paint, paint);
+  const changed = Object.keys(components).length;
+  if (!changed && picture === previous.paint) return previous;
+  return {
+    circuit,
+    instancePath,
+    paint: picture,
+    components: changed
+      ? { ...previous.components, ...components }
+      : previous.components,
+  };
 }
 
 /** Drives the run through the host and follows it by its events: `onEvent`
@@ -1125,6 +1157,7 @@ export function createSimulationActions(stores: Stores) {
         ? event.components
         : { ...current.components, ...event.components },
       paint: painted(full ? null : current.paint, event.paint),
+      mirror: mirrorFrame(current.mirror, event.mirror),
       trace: full
         ? (event.trace ?? null)
         : event.trace
@@ -1292,6 +1325,49 @@ export function createSimulationActions(stores: Stores) {
       },
       follow,
     );
+    // Subscribe only the other visible page, never hidden tabs. Follow
+    // the active path with normal navigation, preserving its input checks.
+    let subscribed: string | undefined;
+    const mirrorTarget = () => {
+      const page = otherPage(editor.getState().pages);
+      if (!page) return null;
+      const { run, frame } = state();
+      const { doc, root } = currentView(stores);
+      if (
+        !run ||
+        run.documentId !== doc?.id ||
+        run.revision !== doc.revision ||
+        rootOf(page) !== run.rootCircuit
+      )
+        return null;
+      const ids = page.ancestors.map((step) => step.id);
+      if (
+        root !== run.rootCircuit &&
+        frame &&
+        samePath(frame.instancePath, ids)
+      )
+        return null;
+      return JSON.stringify(ids);
+    };
+    const watchMirror = reaction(
+      [simulation, documents, editor],
+      () => [state().run?.runId, mirrorTarget()] as const,
+      ([runId, key]) => {
+        if (!runId || (!key && subscribed !== runId)) return;
+        subscribed = key ? runId : undefined;
+        const valid = () =>
+          state().run?.runId === runId && mirrorTarget() === key;
+        void request(
+          {
+            op: "simulationMirror",
+            runId,
+            instancePath: key ? JSON.parse(key) : null,
+          },
+          () => !valid(),
+          valid,
+        );
+      },
+    );
     // A hidden bank must never reopen in a different instance that shares
     // its ids. A ROM write keeps its component and the page stays open.
     const watchMemory = reaction(
@@ -1334,6 +1410,7 @@ export function createSimulationActions(stores: Stores) {
       cancelRefresh();
       forgetClosed();
       following();
+      watchMirror();
       moving = null;
       watchMemory();
       window.removeEventListener("blur", letGo);

@@ -4,7 +4,7 @@ import { useFeedback } from "./shell/Feedback";
 import { useWorkspaceLayout, WorkspacePanels } from "./shell/WorkspaceLayout";
 import { usePlacement } from "./editor/usePlacement";
 import { Breadcrumbs } from "./editor/Breadcrumbs";
-import { CanvasRegion } from "./editor/CanvasRegion";
+import { CircuitWorkspace } from "./editor/CircuitWorkspace";
 import { CircuitPrompts } from "./editor/CircuitPrompts";
 import { EditorToolbarRegion } from "./editor/EditorToolbarRegion";
 import { FindRegion } from "./editor/FindRegion";
@@ -125,7 +125,7 @@ function Shell() {
                   <div className="canvas-bottom">
                     <Toasts />
                   </div>
-                  <CanvasRegion placement={placement} />
+                  <CircuitWorkspace placement={placement} />
                 </div>
                 <SimulationAlerts />
                 <SimulationDock />

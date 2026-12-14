@@ -1,0 +1,101 @@
+.circuit-panes,
+.circuit-pane,
+.circuit-page {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.circuit-pane,
+.circuit-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.circuit-page:focus {
+  outline: none;
+}
+.circuit-tab-bar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-width: 0;
+  padding-right: var(--space-1);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-subtle);
+  gap: var(--space-1);
+}
+.circuit-tabs {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.circuit-tabs::-webkit-scrollbar {
+  display: none;
+}
+.circuit-tab {
+  display: flex;
+  align-items: center;
+  position: relative;
+  height: var(--space-7);
+  flex: none;
+  max-width: min(220px, 100%);
+  border-right: 1px solid var(--border);
+  padding-right: var(--space-1);
+}
+.circuit-tab [role="tab"] {
+  flex: 1;
+  background: transparent;
+  color: var(--muted);
+  padding-inline: var(--space-3) var(--space-1);
+  height: 100%;
+  border-radius: 0;
+  min-width: 0;
+  outline-offset: -3px;
+}
+.circuit-tab [role="tab"] span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.circuit-tab:hover {
+  background: var(--hover);
+}
+.circuit-tab:has([aria-selected="true"]) {
+  background: var(--surface);
+}
+.circuit-tab [aria-selected="true"] {
+  color: var(--text);
+}
+.circuit-tab:has([aria-selected="true"])::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  background: var(--border);
+  pointer-events: none;
+}
+.circuit-pane[data-active="true"]
+  .circuit-tab:has([aria-selected="true"])::after {
+  background: var(--accent);
+}
+.circuit-row > button.circuit-open-beside {
+  flex: none;
+  opacity: 0;
+  color: var(--muted);
+}
+.circuit-row:is(:hover, :focus-within) > button.circuit-open-beside {
+  opacity: 1;
+}
+
+.circuit-panes
+  > .panel-resizer:not(
+    :is(:hover, :focus-visible, [data-separator="active"])
+  )::after {
+  width: 1px;
+  background: var(--border);
+}
+.circuit-tab-bar > button {
+  flex: none;
+}

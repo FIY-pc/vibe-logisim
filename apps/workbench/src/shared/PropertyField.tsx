@@ -21,7 +21,9 @@ interface Props {
 function editTarget(field: HTMLElement) {
   return (
     field.closest<HTMLElement>(".workspace-drawer") ??
-    field.closest(".workspace")?.querySelector<HTMLElement>(".canvas")
+    field
+      .closest(".workspace")
+      ?.querySelector<HTMLElement>(".canvas:not([data-background])")
   );
 }
 
