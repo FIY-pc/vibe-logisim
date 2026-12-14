@@ -458,6 +458,9 @@ export function createSimulationActions(stores: Stores) {
       // A fresh start already enables propagation. A refresh preserves
       // its previous setting, so the user's toggle must still be sent.
       if (action === "toggle-propagation" && !had && !resuming) return true;
+      // The host refuses panel writes once automatic propagation stops.
+      if (action === "step" || action === "toggle-propagation")
+        await cancelPointer(owner);
       const accepted = (await sendHere(view, { kind: action }, owner)) !== null;
       if (
         accepted &&
@@ -470,13 +473,43 @@ export function createSimulationActions(stores: Stores) {
     });
   };
 
+  // A screen can disappear after the active document has already changed.
+  // Only the zero for the last accepted input may follow its original owner.
+  let lastPointer:
+    | {
+        owner: RunInfo;
+        generation: number;
+        id: string;
+        opening: symbol;
+      }
+    | undefined;
+  const cancelPointer = async (owner: RunInfo) => {
+    const last = lastPointer;
+    if (!last || !sameRun(last.owner, owner)) return null;
+    const { generation, id, opening } = last;
+    const result = await send(
+      { kind: "drive", generation, values: { [id]: "0".repeat(32) } },
+      owner,
+      false,
+      () =>
+        sameRun(state().run, owner) &&
+        documents.getState().opening(owner.documentId) === opening &&
+        state().peripheral?.generation === generation &&
+        !!state().peripheral?.pins[id]?.input,
+    );
+    if (result !== null) lastPointer = undefined;
+    return result;
+  };
+
   // Panel actions belong to a root, never to the child the camera happens to show.
   const panelCommand = (
     owner: RunInfo,
-    change: Extract<
-      Command,
-      { kind: "drive" | "pin-pulse" | "next-frame" | "peripheral" }
-    >,
+    change:
+      | Extract<
+          Command,
+          { kind: "drive" | "pin-pulse" | "next-frame" | "peripheral" }
+        >
+      | { kind: "pointer"; generation: number; id: string; word: number },
   ) => {
     const opening = documents.getState().opening(owner.documentId);
     const valid = () => {
@@ -491,6 +524,34 @@ export function createSimulationActions(stores: Stores) {
       );
     };
     return ordered(async () => {
+      if (change.kind === "pointer") {
+        const { generation, id, word } = change;
+        if (!word) {
+          if (lastPointer?.generation !== generation || lastPointer.id !== id)
+            return null;
+          return cancelPointer(owner);
+        }
+        if (
+          !opening ||
+          !valid() ||
+          !state().peripheral?.pins[id]?.input ||
+          !state().frame?.clock.automatic
+        )
+          return null;
+        stimuli?.transient(id);
+        const sequence = await send(
+          {
+            kind: "drive",
+            generation,
+            values: { [id]: word.toString(2).padStart(32, "0") },
+          },
+          owner,
+          false,
+          valid,
+        );
+        if (sequence !== null) lastPointer = { owner, generation, id, opening };
+        return sequence;
+      }
       const sequence = await send(change, owner, false, valid);
       if (sequence === null || change.kind !== "peripheral") return sequence;
       // A command acknowledgement can arrive before or after its frame.
@@ -1044,6 +1105,7 @@ export function createSimulationActions(stores: Stores) {
             doc.id === event.run.documentId &&
             doc.revision === event.run.revision,
         );
+      lastPointer = undefined;
       stimuli = source ? rootStimuli(source, event.run) : null;
       patch({ ...initialRun(), run: event.run });
       if (reset) toast("已更新仿真，时钟暂停，时序状态和波形已重置。");

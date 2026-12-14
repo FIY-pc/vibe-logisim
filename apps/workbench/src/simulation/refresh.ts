@@ -33,6 +33,12 @@ export function rootStimuli(doc: Document, run: RunInfo) {
   const known = pins(doc, run.rootCircuit);
   const values = new Map<string, string>();
   return {
+    // An authorized live controller owns this input for the run. Never
+    // replay a held gesture as an ordinary switch after a structural edit.
+    transient(id: string) {
+      known.delete(id);
+      values.delete(id);
+    },
     retain(next: Document) {
       if (!known.size) return;
       const current = pins(next, run.rootCircuit);
