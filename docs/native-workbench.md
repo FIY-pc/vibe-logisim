@@ -138,7 +138,12 @@ Put 1–10 single-bit inputs on the left and 1–8 outputs on the right. Include
 
 Cell edits preserve the pasted row order, delimiters and quoting. Select an output heading to paste one complete column, or the first output to paste all outputs in display order or a complete table. An optional header on a grid paste must match the displayed names in order. Output-only rows follow binary order. Cell edits, complete text replacements, column pastes and filling x cells with zero share table undo history. Hand-built grids produce tab-separated text ready to copy to a spreadsheet. Preview and application remain separate steps.
 
-The text field accepts tab-separated, comma-separated or space-aligned data up to 65,536 UTF-16 code units. Runs of spaces separate fields in plain text. Empty tab or comma fields and blank data rows are errors. Simple quoted cells are accepted. Embedded delimiters, multiline cells, formulas and direct file import are unsupported.
+The text field accepts tab-separated, comma-separated or space-aligned data up to 65,536 UTF-16 code units. Runs of spaces separate fields in plain text. Empty tab or comma fields and blank data rows are errors. Simple quoted cells are accepted. Embedded delimiters, multiline cells and formulas are unsupported.
+
+Drop one `.csv`, `.xlsx` or `.xls` file onto **粘贴真值表** to replace the draft in one undoable step. The source file stays unchanged. An unreadable file leaves the draft intact. If the file contains a table with invalid rows, correct them in the text field or choose **恢复文本**.
+
+- CSV files can be up to 256 KiB. The editor reads UTF-8, UTF-16 with a byte order mark and legacy GB18030 text.
+- Excel files can be up to 8 MiB. A single nonempty visible sheet opens automatically. For multiple sheets, use **选择工作表**. The editor converts values to tab-separated text, trimming empty outer rows and columns while preserving gaps within the data. Use plain cells without hidden rows or columns, merged cells or formulas. For a sheet with notes or calculated values, copy just the result range and paste it into the field.
 
 A named, driven output can supply another branch even when the original gate is wired straight to the pin. The router tries existing terminals on the same bit net. Between closely spaced rows it can turn at a pin and lead a wire below or above its body into a free side lane. The wire must clear the measured font box. The whole tunnel must clear the padded label bounds. If the lead would cut a retained segment or obstruct text, clear space or connect a matching tunnel before previewing again.
 

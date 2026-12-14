@@ -52,7 +52,7 @@ export function useTableEditor(
       : { text: "" });
 
   function parse(next: TableSource, destination = fields.newPage) {
-    if (!sheet) return;
+    if (!sheet) return false;
     const result = next.text
       ? inspectTable(next, fields, destination ? blankPage : sheet)
       : undefined;
@@ -61,7 +61,7 @@ export function useTableEditor(
         next.text || grid.outputs.length ? { source: next, result } : undefined,
       );
       change({ newPage: destination });
-      return;
+      return false;
     }
     const { inputs, outputs, header, edits } = result;
     const left = names(inputs);
@@ -80,6 +80,7 @@ export function useTableEditor(
             )
           : format,
     });
+    return true;
   }
 
   function edit(patch: Partial<LogicFields>) {
@@ -144,8 +145,9 @@ export function useTableEditor(
     put,
     edit,
     update(next: TableSource, type?: string) {
-      if (history.restoreText(next.text, type)) setPending(undefined);
-      else parse(next);
+      if (!history.restoreText(next.text, type)) return parse(next);
+      setPending(undefined);
+      return true;
     },
     display:
       table && pending

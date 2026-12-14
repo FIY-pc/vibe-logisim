@@ -3,6 +3,7 @@ mod chat_image;
 mod external;
 mod file_clipboard;
 mod installation_check;
+mod table_drop;
 use std::sync::Mutex;
 use tauri::{Manager, async_runtime::JoinHandle, ipc::Channel};
 use vibe_workbench_host::{Event, Host, HostError, Reply, Request, timing, timing_label};
@@ -46,6 +47,8 @@ async fn events(
 fn main() {
     external::adapter_mode();
     tauri::Builder::default()
+        .manage(table_drop::TableDrop::default())
+        .on_window_event(table_drop::record)
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
@@ -106,6 +109,7 @@ fn main() {
             external::external_decline,
             external::external_apply,
             chat_image::read_chat_image,
+            table_drop::read_table_drop,
             file_clipboard::file_clipboard_focus,
             command,
             events,

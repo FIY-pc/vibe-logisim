@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { verifyTableDrop } from "./logic-drop.mts";
 import type { Page } from "playwright";
 import type { DocumentView } from "../../../apps/workbench/src/generated/DocumentView.ts";
 
@@ -33,6 +34,7 @@ export async function verifyLogic(
   const wrong = half.replace("1 1 0 1", "0 1 0 1");
   await source.and(page.locator(":focus")).waitFor();
   assert.equal(await bits(), "xxxx");
+  await verifyTableDrop(page);
   await paste(half);
   assert.equal(await source.inputValue(), half);
   assert.equal(await bits(), "00101001");

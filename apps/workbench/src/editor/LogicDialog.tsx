@@ -31,6 +31,8 @@ import { LogicPreviewPanel } from "./LogicPreviewPanel";
 import { LogicComparePanel } from "./LogicComparePanel";
 import { LogicTable } from "./LogicTable";
 import { LogicTableImport, locateTableLine } from "./LogicTableImport";
+import { useTableDrop } from "./useTableDrop";
+import { LogicTableDropStatus } from "./LogicTableDropStatus";
 import { useTableEditor } from "./useTableEditor";
 import { tableDiffers, tableValues } from "./logicTableDraft";
 import { sourceRow } from "./logicTableText";
@@ -191,6 +193,18 @@ function LogicDialog({
   const area = useRef<HTMLTextAreaElement>(null);
   const editButton = useRef<HTMLButtonElement>(null);
   const cursor = useTableCursor(tableEditor.visible);
+  const drop = useTableDrop(
+    area,
+    table && !!sheet && active && open && !checked && !pending,
+    fields,
+    (text) => {
+      setPasteError("");
+      cursor.reset();
+      if (tableEditor.update({ text })) cursor.go(0, 0);
+      else area.current?.focus();
+      area.current?.scrollTo(0, 0);
+    },
+  );
   useEffect(() => {
     if (sheet && table && !checked) {
       if (tableEditor.pending || !grid.outputs.length) area.current?.focus();
@@ -312,7 +326,15 @@ function LogicDialog({
     setFields((old) => ({ ...old, ...patch }));
   }
   async function preview(click?: MouseEvent) {
-    if (pending || !active || !open || blocked || tableEditor.pending) return;
+    if (
+      pending ||
+      !active ||
+      !open ||
+      blocked ||
+      tableEditor.pending ||
+      drop.status
+    )
+      return;
     if (
       independent &&
       (!newCircuit || doc?.circuits.some((c) => c.name === newCircuit))
@@ -664,7 +686,9 @@ function LogicDialog({
       footer={
         <>
           <div className="logic-footer-note">
-            {feedback ? (
+            {drop.status ? (
+              <LogicTableDropStatus drop={drop} />
+            ) : feedback ? (
               <span role="alert">{feedback}</span>
             ) : tableEditor.pending ? (
               <span role="alert">
@@ -691,7 +715,7 @@ function LogicDialog({
               <span>预览不改动电路或文件 · {bindingLabel("Mod+Enter")}</span>
             )}
           </div>
-          {tableEditor.pending && (
+          {!drop.status && tableEditor.pending && (
             <>
               {!!issueLine && (
                 <Button
@@ -713,7 +737,7 @@ function LogicDialog({
               </Button>
             </>
           )}
-          {!review && !tableEditor.pending && (
+          {!review && !drop.status && !tableEditor.pending && (
             <Button
               color="gray"
               variant="soft"
@@ -723,7 +747,20 @@ function LogicDialog({
               {comparing ? "关闭" : "取消"}
             </Button>
           )}
-          {blocked ? (
+          {drop.status ? (
+            <Button
+              color="gray"
+              variant="soft"
+              onClick={() => {
+                drop.clear();
+                area.current?.focus();
+              }}
+            >
+              {drop.status.sheets || drop.status.loading
+                ? "取消导入"
+                : "返回编辑"}
+            </Button>
+          ) : blocked ? (
             <Button onClick={keepDraft}>
               {table ? "沿用原表" : "沿用原式"}
             </Button>
@@ -811,6 +848,7 @@ function LogicDialog({
                 tableEditor={
                   <LogicTableImport
                     area={area}
+                    hovering={drop.hover}
                     source={tableEditor.source}
                     result={tableEditor.pending?.result}
                     width={

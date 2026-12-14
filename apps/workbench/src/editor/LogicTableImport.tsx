@@ -10,6 +10,7 @@ type Props = {
   result?: ReturnType<typeof inspectTable>;
   width: number;
   invalid: boolean;
+  hovering: boolean;
   update: (source: TableSource, inputType?: string) => void;
   onReplace: () => void;
   placeholder?: string;
@@ -21,6 +22,7 @@ export function LogicTableImport({
   result,
   width,
   invalid,
+  hovering,
   update,
   onReplace,
   placeholder,
@@ -32,12 +34,12 @@ export function LogicTableImport({
     <>
       <div className="logic-row">
         <label htmlFor="logic-paste">粘贴真值表</label>
-        <span className="logic-note">Excel / CSV / 空格分列</span>
+        <span className="logic-note">或拖入 CSV / Excel 文件</span>
       </div>
       <TextArea
         id="logic-paste"
         ref={area}
-        className="logic-paste"
+        className={hovering ? "logic-paste logic-file-over" : "logic-paste"}
         {...fieldHistory}
         wrap="off"
         spellCheck={false}
