@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, type RefObject } from "react";
-import { isMac } from "../shared/shortcuts";
 
 export function nativeDropPoint(position: { x: number; y: number }) {
-  // Wry 0.57's WKWebView handler reports AppKit points, although Tauri labels
-  // them PhysicalPosition. Keep the other platforms' conversion unchanged.
-  const scale = isMac() ? 1 : window.devicePixelRatio;
+  // Tauri labels all positions physical, but Wry 0.57 forwards GTK widget
+  // coordinates and AppKit points directly. Only WebView2 sends device pixels.
+  const scale = navigator.platform.startsWith("Win")
+    ? window.devicePixelRatio
+    : 1;
   return { x: position.x / scale, y: position.y / scale };
 }
 

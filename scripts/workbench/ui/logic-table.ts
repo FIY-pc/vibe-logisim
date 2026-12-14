@@ -109,11 +109,11 @@ export async function verifyEditableTable(
     });
   const invalid = "0\t1\n0\t1\n0\t1\n1\t2";
   assert.throws(
-    () => pastedColumns(invalid, 4, ["合", "Y"], 0),
+    () => pastedColumns(invalid, ["A", "B"], ["合", "Y"], 0),
     /第 4 行「Y」，输入 11/,
   );
   assert.throws(
-    () => pastedColumns("01?1", 4, ["合"], 0),
+    () => pastedColumns("01?1", ["A", "B"], ["合"], 0),
     /第 3 行「合」，输入 10/,
   );
   await paste(invalid);

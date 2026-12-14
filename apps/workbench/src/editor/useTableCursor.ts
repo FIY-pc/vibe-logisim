@@ -83,6 +83,10 @@ export function useTableCursor({ inputs, outputs }: LogicDraft) {
     row,
     column,
     go,
+    reset() {
+      if (frame.current) frame.current.scrollTop = 0;
+      setCursor({ row: 0, column: 0 });
+    },
     restore: () => go(row, column),
     navigate,
     frame,

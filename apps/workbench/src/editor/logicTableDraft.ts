@@ -28,66 +28,133 @@ export function tableHeaderIssue(fields: LogicFields) {
   }
 }
 
-function badCell(rows: number, row: number, name: string) {
+function badCell(rows: number, row: number, name: string, address = row) {
   const bits =
-    rows > 1 ? "，输入 " + row.toString(2).padStart(Math.log2(rows), "0") : "";
-  return new Error(
+    rows > 1
+      ? "，输入 " + address.toString(2).padStart(Math.log2(rows), "0")
+      : "";
+  return new TableIssue(
+    row + 1,
     "第 " + (row + 1) + " 行「" + name + "」" + bits + "，请填 0、1 或 x。",
   );
 }
 
+// Signal names and bit values cannot contain delimiters or line breaks.
+// Accept quoted spreadsheet cells but never join malformed rows or formulas.
+export function readCell(value: string) {
+  const cell = value.trim();
+  if (!cell.includes('"')) return cell;
+  if (!/^"[^"]*"$/.test(cell)) throw new Error("请检查单元格的双引号。");
+  return cell.slice(1, -1).trim();
+}
+
 export function pastedColumns(
   text: string,
-  rows: number,
+  inputs: string[],
   outputs: string[],
   column: number,
 ): ColumnEdit[] {
   if (text.length > 65536) throw new Error("内容太长。请只复制输出列。");
-  if (new Set(outputs).size !== outputs.length)
-    throw new Error("请先修改重复的输出名称。");
-  const normalized = text.replace(/\r\n?/g, "\n").replace(/\n$/, "");
-  // A single run such as "0 1 1 0" is a column. Never flatten spreadsheet
-  // rows: the first half of two adjacent columns can look like one full one.
-  if (!/[\t\n]/.test(normalized)) {
-    const bits = normalized.replace(/ /g, "").toLowerCase();
-    if (bits.length === rows) {
-      const bad = bits.search(/[^01x]/);
-      if (bad !== -1) throw badCell(rows, bad, outputs[column]);
-      return [[outputs[column], bits]];
-    }
-    throw new Error(
-      `「${outputs[column]}」需要 ${rows} 位，只能填写 0、1、x。`,
-    );
+  const names = [...inputs, ...outputs];
+  if (new Set(names).size !== names.length)
+    throw new Error("请先修改重复的输入或输出名称。");
+  const rows = 2 ** inputs.length;
+  const normalized = text
+    .replace(/^\uFEFF/, "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/\n$/, "");
+  // Preserve compact bit strings. A delimited row is never a column.
+  if (!/[,\t\n]/.test(normalized)) {
+    const bits = readCell(normalized).replace(/ /g, "").toLowerCase();
+    if (bits.length !== rows)
+      throw new Error(
+        `「${outputs[column]}」需要 ${rows} 位，只能填写 0、1、x。`,
+      );
+    const bad = bits.search(/[^01x]/);
+    if (bad !== -1) throw badCell(rows, bad, outputs[column]);
+    return [[outputs[column], bits]];
   }
+
+  const separator = normalized.includes("\t") ? "\t" : ",";
   const grid = normalized
     .split("\n")
-    .map((line) => line.split("\t").map((cell) => cell.trim().toLowerCase()));
+    .map((line) => line.split(separator).map(readCell));
   const width = grid[0].length;
-  if (grid.length !== rows)
-    throw new Error(
-      `需要 ${rows} 行输出值，收到 ${grid.length} 行。请勿包含标题。`,
-    );
-  if (width > 1 && (column !== 0 || width !== outputs.length))
-    throw new Error(
-      `多列请从「${outputs[0]}」开始，按表中顺序复制全部 ${outputs.length} 个输出列。`,
-    );
-  for (const [index, row] of grid.entries()) {
-    if (row.length !== width)
-      throw new Error(
-        "第 " +
-          (index + 1) +
-          " 行应有 " +
-          width +
-          " 个值，收到 " +
-          row.length +
-          " 个。",
-      );
-    const bad = row.findIndex((cell) => !/^[01x]$/.test(cell));
-    if (bad !== -1) throw badCell(rows, index, outputs[column + bad]);
+  const complete = inputs.length > 0 && width === names.length;
+  if (width > 1 && (column !== 0 || (!complete && width !== outputs.length)))
+    throw new Error(`请从「${outputs[0]}」开始，复制全部输出列或整张真值表。`);
+  const expected = complete ? names : width === 1 ? [outputs[column]] : outputs;
+  if (grid.length === rows + 1) {
+    const header = grid.shift()!;
+    if (!expected.every((name, i) => name === header[i]))
+      throw new Error(`表头应依次为 ${expected.join("、")}。`);
   }
-  return grid[0].map((_, i) => [
-    outputs[column + i],
-    grid.map((row) => row[i]).join(""),
+  return tableColumns(
+    grid,
+    complete ? inputs : [],
+    complete ? outputs : expected,
+    rows,
+  );
+}
+
+export class TableIssue extends Error {
+  constructor(
+    readonly line: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export function tableColumns(
+  grid: string[][],
+  inputs: string[],
+  outputs: string[],
+  rows: number,
+  firstLine = 1,
+): ColumnEdit[] {
+  const width = inputs.length + outputs.length;
+  if (grid.length !== rows)
+    throw new Error(`需要 ${rows} 行数据，收到 ${grid.length} 行。`);
+
+  // An explicit input vector identifies its own row, even after sorting in
+  // a spreadsheet. Validate the entire table before returning any edits.
+  const values: string[][] = [];
+  const offset = inputs.length;
+  const seen = new Map<number, number>();
+  for (const [index, row] of grid.entries()) {
+    const line = index + firstLine;
+    if (row.length !== width)
+      throw new TableIssue(
+        line,
+        `第 ${line} 行应有 ${width} 个值，收到 ${row.length} 个。`,
+      );
+    let address = index;
+    if (offset) {
+      const bits = row.slice(0, offset);
+      const invalid = bits.findIndex((bit) => !/^[01]$/.test(bit));
+      if (invalid !== -1)
+        throw new TableIssue(
+          line,
+          `第 ${line} 行「${inputs[invalid]}」的输入只能填 0 或 1。`,
+        );
+      const key = bits.join("");
+      address = Number.parseInt(key, 2);
+      if (seen.has(address))
+        throw new TableIssue(
+          line,
+          `第 ${line} 行的输入 ${key} 与第 ${seen.get(address)} 行重复。`,
+        );
+      seen.set(address, line);
+    }
+    const data = row.slice(offset).map((value) => value.toLowerCase());
+    const bad = data.findIndex((cell) => !/^[01x]$/.test(cell));
+    if (bad !== -1) throw badCell(rows, line - 1, outputs[bad], address);
+    values[address] = data;
+  }
+  return values[0].map((_, i) => [
+    outputs[i],
+    values.map((row) => row[i]).join(""),
   ]);
 }
 

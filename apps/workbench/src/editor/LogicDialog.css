@@ -579,3 +579,30 @@
     height: calc(100dvh - 148px);
   }
 }
+.logic-settings > .logic-table-drop {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+  flex: 1 0 auto;
+}
+.logic-settings .logic-paste {
+  flex: 1 0 138px;
+  font-family: var(--code-font-family, monospace);
+  font-size: var(--font-size-3);
+  line-height: 1.6;
+  tab-size: 4;
+}
+.logic-paste textarea {
+  white-space: pre;
+  overflow: auto;
+  resize: none;
+}
+.logic-headings {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+.logic-settings .logic-paste.logic-file-over {
+  outline: 2px solid var(--accent-9);
+  background: var(--accent-3);
+}

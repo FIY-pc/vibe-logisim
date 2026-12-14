@@ -17,6 +17,7 @@ export function LogicTable({
   onError,
   cursor,
   review,
+  frozen,
 }: {
   draft: LogicDraft;
   undo?: () => void;
@@ -24,6 +25,7 @@ export function LogicTable({
   onChange?: (edits: ColumnEdit[]) => void;
   onError?: (message: string) => void;
   cursor: ReturnType<typeof useTableCursor>;
+  frozen?: boolean;
   review?: {
     specified: Column[];
     selectedRows: number[];
@@ -35,8 +37,6 @@ export function LogicTable({
   const { total, free, specified } = coverage(draft);
   if (inputs.length > 10 || outputs.length > 8)
     return <p role="alert">支持至多 10 个输入和 8 个输出。</p>;
-  if (!outputs.length)
-    return <p className="muted">先填写输入和输出名称，再逐行指定真值。</p>;
   function put(out: Column, i: number, value: string) {
     const text = out.column!;
     if (text[i] === value) return;
@@ -89,7 +89,9 @@ export function LogicTable({
             )}
           </div>
         ) : (
-          <span>综合后的真值（x 表示无关项）</span>
+          <span>
+            {frozen ? "文本有误，表格暂时只读" : "综合后的真值（x 表示无关项）"}
+          </span>
         )}
         {(first > 0 || last < rows) && (
           <div className="logic-row logic-table-pages">
@@ -208,7 +210,7 @@ export function LogicTable({
                                 onChange(
                                   pastedColumns(
                                     event.clipboardData.getData("text"),
-                                    rows,
+                                    inputs,
                                     outputs.map((o) => o.name),
                                     i,
                                   ),
@@ -256,8 +258,7 @@ export function LogicTable({
       </div>
       {onChange && (
         <span className="logic-note">
-          方向键移格，按 0、1、x 或点击修改。x 可取 0 或 1，首个输入为高位。
-          点输出列名可定位，再粘贴整列。首列可粘贴全部输出，用制表符分隔，不含标题。
+          方向键移格，按 0、1 或 x 修改。点输出列名可粘贴整列。
         </span>
       )}
     </>
