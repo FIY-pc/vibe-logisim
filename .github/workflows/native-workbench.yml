@@ -30,7 +30,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: node --test scripts/workbench/ci-scope.test.mts
+      - run: node --test scripts/workbench/ci-scope.test.mts scripts/workbench/icons.test.mts
       - id: scope
         run: node scripts/workbench/ci-scope.mts
 

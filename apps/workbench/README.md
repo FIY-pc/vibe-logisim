@@ -6,7 +6,7 @@ The window. React 19 + Zustand, one `Workbench` per mount (`app/createWorkbench.
 
 The application name comes from `productName` in `src-tauri/tauri.conf.json`. [brand.ts](brand.ts) selects the [brand kit](brand/README.md) assets for the 22 px title bar, welcome screen, browser tab and native icons.
 
-After updating the kit, run `npm run icons` in this directory. The script preserves the supplied Windows ICO and matching PNGs, then uses the 1024 px application tile for other formats and sizes. Commit the results in `src-tauri/icons` for direct Cargo builds. The frontend build checks the bundled icons against the selected kit.
+After updating the kit, run `npm run icons` in this directory. The script copies the supplied Windows ICO and desktop PNGs and packs the matching PNGs directly into the macOS ICNS. Tauri generates supplementary assets from the 1024 px tile. Commit the results in `src-tauri/icons` for direct Cargo builds. The frontend build checks all desktop icons against the selected kit without running a native image encoder.
 
 ## Owns
 
