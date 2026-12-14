@@ -4,6 +4,7 @@ import type { PreviewFile } from "./FilePreview";
 import type { ProjectFolder } from "./Files";
 import type { RecentProject } from "../generated/RecentProject";
 import { field, type Update } from "../shared/setter";
+import { createCounter, type Counter } from "../shared/counter";
 import { readerKey } from "./reader/types";
 
 export interface CopiedFile {
@@ -12,6 +13,8 @@ export interface CopiedFile {
   text: string;
 }
 export interface FilesState {
+  /** A circuit and a material compete for the same foreground pane. */
+  visit: Counter;
   copiedFile: CopiedFile | null;
   setCopiedFile(value: CopiedFile | null): void;
   /** The open project folder. */
@@ -30,7 +33,7 @@ export interface FilesState {
   setEditorFocus(focus: "circuit" | "material"): void;
   setReaderMode(mode: "single" | "split"): void;
   setReaderShare(share: number): void;
-  /** The document whose information and export dialog is open. */
+  /** The document whose information dialog is open. */
   infoTarget: string | null;
   /** Whether the prompt for a folder path is open (outside the desktop app). */
   folderPrompt: boolean;
@@ -56,6 +59,7 @@ export const readingOnly = (state: FilesState) =>
 
 export function createFilesStore() {
   return createStore<FilesState>()((set, get) => ({
+    visit: createCounter(),
     folder: null,
     copiedFile: null,
     setCopiedFile: (copiedFile) => set({ copiedFile }),
@@ -67,9 +71,16 @@ export function createFilesStore() {
     editorFocus: "circuit",
     readerMode: "single",
     readerShare: 50,
-    showCircuit: () => set({ editorFocus: "circuit" }),
-    setEditorFocus: (editorFocus) => set({ editorFocus }),
+    showCircuit: () => {
+      get().visit.next();
+      set({ editorFocus: "circuit" });
+    },
+    setEditorFocus: (editorFocus) => {
+      if (editorFocus !== get().editorFocus) get().visit.next();
+      set({ editorFocus });
+    },
     closeReader(key) {
+      get().visit.next();
       const state = get(),
         readers = state.readers.filter((file) => readerKey(file) !== key);
       set({
@@ -93,6 +104,7 @@ export function createFilesStore() {
     uploadInput: createRef<HTMLInputElement>(),
     setFolder(value) {
       const folder = typeof value === "function" ? value(get().folder) : value;
+      if (folder?.id !== get().folder?.id) get().visit.next();
       set({
         folder,
         ...(folder?.id !== get().folder?.id
@@ -107,6 +119,7 @@ export function createFilesStore() {
       });
     },
     setPreview(value) {
+      get().visit.next();
       const preview =
         typeof value === "function" ? value(get().preview) : value;
       if (!preview) {

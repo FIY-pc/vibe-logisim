@@ -114,6 +114,7 @@ export function createDocumentsStore({
   // This is window state, not a file edit. Closing a document forgets it,
   // even if reopening the same file gives it the same id.
   const locations = new Map<string, CircuitPath>();
+  const tools = new Map<string, EditorState["tool"]>();
   const openings = new Map<string, symbol>();
   const recover = (doc: Document, saved: CircuitPath) => {
     const path = restorePath(doc, saved);
@@ -148,6 +149,7 @@ export function createDocumentsStore({
         if (doc) transferBindings(previous, doc);
         if (!doc) {
           locations.delete(previous.id);
+          tools.delete(previous.id);
           openings.delete(previous.id);
         }
         if (
@@ -201,8 +203,10 @@ export function createDocumentsStore({
       if (get().active !== id) {
         const { docs, active } = get();
         const { circuitName, ancestors, navigation } = editor.getState();
-        if (active && docs.some((d) => d.id === active))
+        if (active && docs.some((d) => d.id === active)) {
           locations.set(active, { circuitName, ancestors });
+          tools.set(active, editor.getState().tool);
+        }
         const doc = docs.find((d) => d.id === id);
         notices.getState().dropOutdatedError(doc ? [doc] : []);
         notices.getState().clearFileError("open");
@@ -214,6 +218,7 @@ export function createDocumentsStore({
             : standalone(doc?.main ?? "main")),
           selected: { scope: "", ids: [] },
           focusTarget: null,
+          tool: (id && tools.get(id)) || "select",
           place: null,
           search: "",
           circuitSearch: "",
@@ -243,7 +248,16 @@ export function createDocumentsStore({
           ? active
           : status.active;
         if (status.autoSaveMode) set({ autoSaveMode: status.autoSaveMode });
-        get().setDocs(status.documents);
+        // The host stores views by id. A refresh should not reorder the
+        // tabs under the pointer when a file was saved or renamed.
+        const remaining = new Map(status.documents.map((doc) => [doc.id, doc]));
+        const ordered: Document[] = [];
+        for (const { id } of get().docs) {
+          const doc = remaining.get(id);
+          if (doc) ordered.push(doc);
+          remaining.delete(id);
+        }
+        get().setDocs([...ordered, ...remaining.values()]);
         if (get().active !== nextActive) get().setActive(nextActive);
         if (includeFolder) files.getState().setFolder(status.folder);
         if (status.recoveryError)
@@ -309,6 +323,7 @@ export function createDocumentsStore({
       get().setActive(document.id);
     },
     setWorkspace: async ({ documents: summaries, active }) => {
+      const requested = ++epoch;
       const { docs } = get();
       const kept = docs.filter((doc) =>
         summaries.some((summary) => summary.id === doc.id),
@@ -321,6 +336,9 @@ export function createDocumentsStore({
           command<Document>({ op: "read", id: summary.id }),
         ),
       );
+      // The read may have crossed another event, a local edit, or a close.
+      // Reconcile the actual workspace instead of reinstalling earlier views.
+      if (epoch !== requested) return get().refreshWorkspace();
       // Documents the window already shows keep their content; a change that
       // moved one arrives as a `change` event, from the same host.
       const next = [...kept, ...addedViews];

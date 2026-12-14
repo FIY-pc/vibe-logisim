@@ -3,7 +3,7 @@ import { command } from "../shared/transport";
 import type { Document } from "../shared/types";
 import type { ProjectFolder } from "../workspace/Files";
 import type { PreviewFile } from "../workspace/FilePreview";
-import { usesFolderPreview } from "../workspace/materialPreview";
+import { readLinkedFile } from "../workspace/reader/sources";
 export interface ReferenceContext {
   projectId?: string;
   revisionId?: string;
@@ -130,6 +130,7 @@ export function useConversationReferences({
   onCircuit,
   onDocument,
   onPreview,
+  beginVisit,
   onNotice,
   onError,
 }: {
@@ -138,6 +139,7 @@ export function useConversationReferences({
   onCircuit: (name: string, id: string) => void;
   onDocument: (doc: Document) => void;
   onPreview: (file: PreviewFile) => void;
+  beginVisit?: () => () => boolean;
   onNotice: (message: string) => void;
   onError: (error: unknown) => void;
 }) {
@@ -147,8 +149,10 @@ export function useConversationReferences({
   return (href: string, context?: ReferenceContext) => {
     const ticket = ++epoch.current,
       captured = { doc, folder };
+    const visiting = beginVisit?.();
     const current = () =>
       ticket === epoch.current &&
+      (!visiting || visiting()) &&
       live.current.doc?.id === captured.doc?.id &&
       live.current.doc?.revision === captured.doc?.revision &&
       live.current.folder?.id === captured.folder?.id;
@@ -167,61 +171,27 @@ export function useConversationReferences({
       if (!folder) throw new Error("打开工程文件夹后可以查看这条文件引用");
       if (context?.folderId && context.folderId !== folder.id)
         throw new Error("引用属于另一个工程文件夹");
-      const resolved = await command<{
-        path: string;
-        folderId: string;
-        pathVersion: number;
-      }>({
-        op: "folderResolve",
-        folder_id: folder.id,
+      const result = await readLinkedFile({
+        folderId: folder.id,
         path: reference.path,
-        path_version: reference.pathVersion ?? context?.pathVersion,
+        pathVersion: reference.pathVersion ?? context?.pathVersion,
       });
       if (!current()) return;
-      if (resolved.folderId !== folder.id)
-        throw new Error("工程文件夹已改变，请重新打开引用");
-      const path = relativePath(resolved.path),
-        name = path.split("/").at(-1)!;
-      if (usesFolderPreview(name)) {
-        const result = await command<PreviewFile & { folderId: string }>({
-          op: "folderPreview",
-          folder_id: folder.id,
-          path,
-        });
-        if (!current()) return;
-        if (result.folderId !== folder.id)
-          throw new Error("工程文件夹已改变，请重新打开引用");
-        onPreview({ ...result, name, path, page: reference.page });
+      const path = relativePath(result.path);
+      if (/\.circ$/i.test(result.name)) {
+        const separator = folder.path.includes("\\") ? "\\" : "/";
+        const absolute =
+          folder.path.replace(/[\\/]$/, "") +
+          separator +
+          path.replaceAll("/", separator);
+        const opened = await command<Document>({ op: "open", path: absolute });
+        if (current()) onDocument(opened);
       } else {
-        const result = await command<{
-          text: string;
-          revision: string;
-          folderId: string;
-          pathVersion: number;
-        }>({ op: "folderRead", folder_id: folder.id, path });
-        if (!current()) return;
-        if (result.folderId !== folder.id)
-          throw new Error("工程文件夹已改变，请重新打开引用");
-        if (/\.circ$/i.test(name)) {
-          const separator = folder.path.includes("\\") ? "\\" : "/";
-          const absolute =
-            folder.path.replace(/[\\/]$/, "") +
-            separator +
-            path.replaceAll("/", separator);
-          const opened = await command<Document>({
-            op: "open",
-            path: absolute,
-          });
-          if (current()) onDocument(opened);
-        } else
-          onPreview({
-            name,
-            path,
-            text: result.text,
-            revision: result.revision,
-            folderId: result.folderId,
-            pathVersion: result.pathVersion,
-          });
+        onPreview({
+          ...result,
+          path,
+          ...(result.data !== undefined ? { page: reference.page } : {}),
+        });
       }
     })().catch((error) => {
       if (current()) onError(error);

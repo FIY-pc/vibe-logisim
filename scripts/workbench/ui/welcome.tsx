@@ -61,12 +61,16 @@ export async function verifyWelcome() {
       );
       await workspace.refreshRecentProjects();
     });
+    assert.match(node.textContent!, /无需登录/);
+    assert.match(node.textContent!, /编辑和撤销会自动保存/);
     assert.equal(node.querySelectorAll(".welcome-project").length, 2);
     assert.match(node.textContent!, /路径不可用/);
     // Missing paths remain visible and errors leave the current workspace intact.
     await click('.welcome-project[title="/two/同名项目"]');
     assert.equal(stores.files.getState().folder, null);
     assert.equal(stores.files.getState().recentProjects.length, 2);
+    assert.match(stores.notices.getState().error, /two.*项目路径不存在/);
+    assert(stores.notices.getState().retryOpen);
     assert(
       calls.some(
         (request) =>
@@ -79,6 +83,17 @@ export async function verifyWelcome() {
     await click('.welcome-project[title="/one/同名项目"]');
     assert.equal(stores.files.getState().folder?.path, "/one/同名项目");
     assert.match(node.textContent!, /当前项目/);
+    assert.match(node.textContent!, /写回文件/);
+    await act(async () => stores.documents.setState({ autoSaveMode: "off" }));
+    assert.match(node.textContent!, /自动保存已关闭/);
+    assert.doesNotMatch(node.textContent!, /会自动保存|写回文件/);
+    await act(async () => stores.documents.setState({ autoSaveMode: "all" }));
+    assert.match(node.textContent!, /写回文件/);
+    assert.doesNotMatch(node.textContent!, /需要手动保存/);
+    await act(async () =>
+      stores.documents.setState({ autoSaveMode: "project" }),
+    );
+    assert.equal(stores.notices.getState().retryOpen, null);
     await click('[data-action="new-circuit"]');
     assert.equal(stores.files.getState().newFilePrompt, true);
     await act(async () => stores.files.getState().setFolder(null));

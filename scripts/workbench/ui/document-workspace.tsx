@@ -15,6 +15,7 @@ export async function verifyDocumentWorkspace() {
   const node = document.createElement("div");
   document.body.append(node);
   const root = createRoot(node);
+  const previous = (globalThis as any).__command;
   const workbench = createWorkbench();
   const { stores, actions } = workbench;
   const doc: any = {
@@ -219,6 +220,84 @@ export async function verifyDocumentWorkspace() {
       null,
       "one circuit does not duplicate its file heading",
     );
+    // A tab follows its original material, including when it is hidden.
+    const movedPath = "renamed.txt";
+    let content = "first";
+    let replaced = false;
+    const opened = {
+      name: "notes.txt",
+      path: "notes.txt",
+      fileId: "notes",
+      folderId: "folder",
+      revision: content,
+      pathVersion: 2,
+      text: content,
+    };
+    const button = (text: string) =>
+      [...node.querySelectorAll<HTMLButtonElement>("button")].find(
+        (item) => item.textContent?.trim() === text,
+      )!;
+    (globalThis as any).__command = async (request: any) => {
+      assert.equal(request.op, "folderResolve");
+      if (replaced) throw Error("文件身份已改变");
+      return {
+        path: movedPath,
+        folderId: "folder",
+        fileId: "notes",
+        pathVersion: 3,
+        revision: content,
+        ...(request.read === "content" ? { text: content } : {}),
+      };
+    };
+    await act(async () => {
+      stores.files
+        .getState()
+        .setFolder({ id: "folder", path: "/docs", name: "docs" });
+      stores.files.getState().setPreview(opened);
+      stores.files.getState().showCircuit();
+      await actions.workspace.checkReaders();
+    });
+    assert.equal(stores.files.getState().editorFocus, "circuit");
+    assert.equal(stores.files.getState().readers[0].name, "renamed.txt");
+    await choose("renamed.txt");
+    await act(async () => button("引用文件").click());
+    const quotation = stores.conversation.getState().quotations.at(-1)!;
+    assert.equal((quotation.references?.[0] as any)?.path, "renamed.txt");
+    assert.equal((quotation.references?.[0] as any)?.pathVersion, 3);
+    await act(async () =>
+      stores.conversation.getState().takeQuotation(quotation.id),
+    );
+    content = "second";
+    await act(async () => button("引用文件").click());
+    assert.equal(stores.conversation.getState().quotations.length, 0);
+    assert.equal(button("引用文件").disabled, true);
+    assert.equal(node.querySelector(".material-text")?.textContent, "first");
+    await act(async () => button("载入新版").click());
+    assert.equal(node.querySelector(".material-text")?.textContent, "second");
+    replaced = true;
+    await act(async () => actions.workspace.checkReaders());
+    assert.match(
+      node.querySelector(".reader-source-warning")!.textContent!,
+      /身份已改变/,
+    );
+    assert.equal(button("引用文件").disabled, true);
+    assert.equal(node.querySelector(".material-text")?.textContent, "second");
+    replaced = false;
+    await act(async () => button("重新检查").click());
+    assert.equal(button("引用文件").disabled, false);
+    let finish!: (value: unknown) => void;
+    (globalThis as any).__command = () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      });
+    const checking = actions.workspace.checkReaders();
+    await click("关闭文档 renamed.txt");
+    await act(async () => {
+      finish({ ...opened, path: "late.txt" });
+      await checking;
+      stores.files.getState().setFolder(null);
+    });
+    assert.equal(stores.files.getState().readers.length, 0);
     await act(async () => {
       stores.shell.setState({
         visible: { rail: true, review: true },
@@ -238,6 +317,7 @@ export async function verifyDocumentWorkspace() {
       "PASS: peer document tabs retain the current subcircuit and reader; explicit split and close respect document state",
     );
   } finally {
+    (globalThis as any).__command = previous;
     stopReview();
     stop();
     await act(async () => root.unmount());

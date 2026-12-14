@@ -1,43 +1,71 @@
 import {
   CircuitBoard,
   FilePlus2,
+  FolderTree,
   FolderOpen,
   RefreshCw,
   X,
 } from "lucide-react";
 import { brandName, brandWordmark } from "../../brand";
-import { useFiles, useNotices, useShell } from "../app/hooks";
+import { useDocuments, useFiles, useShell, useSettings } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 import { bindingLabel } from "../shared/shortcuts";
-import "./Welcome.css";
+import { fullText } from "../shared/Tooltips";
+import { desktop } from "../shared/transport";
 
 /** Start a circuit immediately, or return to a project kept by the host. */
 export function Welcome() {
-  const { workspace } = useWorkbench().actions;
+  const {
+    actions: { workspace },
+    stores,
+  } = useWorkbench();
+  const mode = useDocuments((state) => state.autoSaveMode);
   const folder = useFiles((state) => state.folder);
   const projects = useFiles((state) => state.recentProjects);
   const loading = useFiles((state) => state.recentLoading);
   const error = useFiles((state) => state.recentError);
   const pending = useShell((state) => Boolean(state.pending));
-  const onError = useNotices((state) => state.onError);
+  const railHidden = useShell((state) => state.narrow || !state.visible.rail);
+  const keys = useSettings((state) => state.labels);
+  const chooseFiles = () => {
+    stores.shell.getState().setResourceTab("files");
+    stores.shell.getState().revealFiles();
+    requestAnimationFrame(() => {
+      const tree = document.querySelector<HTMLElement>(
+        "#workspace-projects .resource-pane:not([hidden]) .file-tree",
+      );
+      if (!tree || !tree.getClientRects().length) return;
+      const target =
+        tree.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]') ??
+        tree.querySelector<HTMLElement>('[role="treeitem"]') ??
+        tree;
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: "nearest" });
+    });
+  };
   return (
     <div className="welcome">
       <div className={`welcome-content${folder ? " welcome-in-project" : ""}`}>
         <header className="welcome-heading">
-          <p className="welcome-eyebrow">
-            {folder ? "当前项目" : "电路设计与仿真"}
-          </p>
-          <h1>
+          {folder && <p className="welcome-eyebrow">当前项目</p>}
+          <h1 {...fullText(folder?.name)}>
             {folder ? (
               folder.name
             ) : (
               <img src={brandWordmark} alt={brandName} draggable={false} />
             )}
           </h1>
+          {folder && (
+            <p className="welcome-location" {...fullText(folder.path)}>
+              {folder.path}
+            </p>
+          )}
           <p>
             {folder
-              ? "从左侧选择电路，或在项目中创建一个新电路。"
-              : "从一个电路开始，或继续上次的设计。"}
+              ? mode === "off"
+                ? "自动保存已关闭，请手动保存。"
+                : "编辑和撤销都会自动写回文件。"
+              : "无需登录即可搭建电路、运行仿真。"}
           </p>
         </header>
         <div className="welcome-columns">
@@ -45,7 +73,20 @@ export function Welcome() {
             className="welcome-start"
             aria-labelledby="welcome-start-title"
           >
-            <h2 id="welcome-start-title">开始</h2>
+            <h2 id="welcome-start-title">{folder ? "项目文件" : "开始"}</h2>
+            {folder && railHidden && (
+              <button
+                className="welcome-action"
+                onClick={chooseFiles}
+                aria-controls="workspace-projects"
+              >
+                <FolderTree size={21} aria-hidden />
+                <span>
+                  <strong>浏览项目文件</strong>
+                </span>
+                {keys.rail && <kbd>{keys.rail}</kbd>}
+              </button>
+            )}
             <button
               className="welcome-action"
               data-action="new-circuit"
@@ -57,8 +98,8 @@ export function Welcome() {
                 <strong>新建电路</strong>
                 <small>
                   {folder
-                    ? "在当前项目中创建 .circ 文件"
-                    : "直接进入画布，随时保存"}
+                    ? "在项目中创建 .circ 文件"
+                    : "从空白开始，首次保存时命名"}
                 </small>
               </span>
               <kbd>{bindingLabel("Mod+N")}</kbd>
@@ -71,7 +112,15 @@ export function Welcome() {
               <CircuitBoard size={21} aria-hidden="true" />
               <span>
                 <strong>打开电路…</strong>
-                <small>继续编辑已有的 .circ 文件</small>
+                <small>
+                  {!desktop()
+                    ? "导入 .circ 文件，保存时下载副本"
+                    : mode === "all"
+                      ? "已有电路会自动保存"
+                      : folder && mode === "project"
+                        ? "项目外的电路需要手动保存"
+                        : "打开单个 .circ 文件，手动保存"}
+                </small>
               </span>
               <kbd>{bindingLabel("Mod+O")}</kbd>
             </button>
@@ -82,8 +131,16 @@ export function Welcome() {
             >
               <FolderOpen size={21} aria-hidden="true" />
               <span>
-                <strong>{folder ? "打开其他项目…" : "打开项目文件夹…"}</strong>
-                <small>一起管理电路、资料与 AI 对话</small>
+                <strong>
+                  {folder ? "打开其他项目文件夹…" : "打开项目文件夹…"}
+                </strong>
+                {!folder && (
+                  <small>
+                    {mode === "off"
+                      ? "项目内的电路需要手动保存"
+                      : "项目内的编辑和撤销会自动保存"}
+                  </small>
+                )}
               </span>
             </button>
           </section>
@@ -125,9 +182,7 @@ export function Welcome() {
                         title={project.path}
                         disabled={pending}
                         onClick={() =>
-                          void workspace
-                            .openFolderAt(project.path)
-                            .catch(onError)
+                          void workspace.openRecentProject(project.path)
                         }
                       >
                         <span className="welcome-project-name">
@@ -159,23 +214,11 @@ export function Welcome() {
               ) : (
                 <div className="welcome-recent-empty" role="status">
                   <p>{loading ? "正在读取最近项目…" : "还没有打开过项目"}</p>
-                  {!loading && (
-                    <p>
-                      打开过的项目文件夹会显示在这里，
-                      <br />
-                      下次可以一键继续。
-                    </p>
-                  )}
                 </div>
               )}
             </section>
           )}
         </div>
-        <footer className="welcome-footer">
-          {folder
-            ? "项目中的文件保存在本机。"
-            : "只想画一个电路？选择「新建电路」即可，无需先创建文件夹。"}
-        </footer>
       </div>
     </div>
   );

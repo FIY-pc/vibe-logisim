@@ -89,7 +89,7 @@ function PdfReader({ file, onQuote, onError, onActivate, canQuote }: Props) {
   useEffect(() => {
     if (loaded && file.page)
       send("goto", { position: { page: file.page, region: file.region } });
-  }, [file, loaded]);
+  }, [file.page, file.region, loaded]);
   return (
     <>
       <div className="reader-actions">
@@ -305,7 +305,7 @@ function TextReader({ file, onQuote, onError, canQuote }: Props) {
   useEffect(() => {
     setShowSource(false);
     setSelection("");
-  }, [file]);
+  }, [file.fileId ?? file, file.text, file.revision, markdown]);
   useEffect(() => {
     if (body.current)
       body.current.scrollTop = readingPosition(file).scroll || 0;

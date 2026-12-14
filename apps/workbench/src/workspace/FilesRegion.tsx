@@ -46,6 +46,9 @@ export function FilesRegion() {
       onCloseFolder={() => void actions.workspace.closeFolder()}
       onRename={() => refreshWorkspace()}
       onOpen={actions.workspace.openDocument}
+      beginPreview={actions.workspace.beginVisit}
+      dismissDrawer={stores.shell.getState().closeDrawers}
+      onListRefresh={actions.workspace.checkReaders}
       onPreview={(file) => {
         stores.files.getState().setPreview(file);
         stores.shell.getState().closeDrawers();

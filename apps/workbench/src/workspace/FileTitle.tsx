@@ -32,7 +32,9 @@ export function FileTitle() {
         <span className="file-name" data-tip={reader.path || reader.name}>
           {reader.name}
         </span>
-        <span className="file-mode">只读资料</span>
+        <span className="file-mode">
+          {reader.snapshot ? "资料快照" : "只读资料"}
+        </span>
       </div>
     );
   if (!doc) return null;

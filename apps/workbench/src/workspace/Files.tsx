@@ -144,6 +144,9 @@ interface Props {
   onCloseFolder?: () => void;
   onOpen: (path: string) => void;
   onPreview: (file: PreviewFile) => void;
+  beginPreview?: () => () => boolean;
+  dismissDrawer?: () => void;
+  onListRefresh?: () => void;
   onError: (e: unknown) => void;
   onRename: () => Promise<void>;
   /** Files dropped on the conversation (`[data-reference-drop]`). */
@@ -194,6 +197,9 @@ function FolderFiles({
   onCloseFolder,
   onOpen,
   onPreview,
+  beginPreview,
+  dismissDrawer,
+  onListRefresh,
   onError,
   onRename,
   onReference,
@@ -311,7 +317,8 @@ function FolderFiles({
         } catch (error) {
           // Resolve failed loads so the library leaves its loading state. Keep
           // the last listing; F5 or reopening the folder can retry the request.
-          if (alive.current) onError(error);
+          if (alive.current && folder.id === currentFolder.current)
+            onError(error);
           return fileTree
             .retrieveChildrenIds(path, true)
             .map((id) => ({ id, data: fileTree.retrieveItemData(id) }));
@@ -387,7 +394,9 @@ function FolderFiles({
       customEscape: {
         hotkey: "Escape",
         isEnabled: (tree) => !tree.isSearchOpen(),
-        handler: () => {},
+        handler: () => {
+          if (!pointer.current?.started) dismissDrawer?.();
+        },
       },
     },
   });
@@ -430,6 +439,7 @@ function FolderFiles({
     : "";
   const expanded = fileTree.getState().expandedItems;
   const refresh = async () => {
+    onListRefresh?.();
     const before = document.activeElement;
     const hadTreeFocus =
       before?.getAttribute("role") === "treeitem" &&
@@ -544,11 +554,16 @@ function FolderFiles({
     const folderId = folder?.id;
     if (!folderId || currentFolder.current !== folderId) return;
     setSelected(entry.path);
+    const foreground =
+      !entry.directory && !entry.name.toLowerCase().endsWith(".circ")
+        ? beginPreview?.()
+        : undefined;
     const request = ++previewRequest.current;
     const current = () =>
       alive.current &&
       currentFolder.current === folderId &&
-      previewRequest.current === request;
+      previewRequest.current === request &&
+      (!foreground || foreground());
     try {
       if (entry.directory) return;
       if (entry.name.toLowerCase().endsWith(".circ")) {
@@ -963,6 +978,12 @@ function FolderFiles({
   }, [dropTarget, expanded]);
   const items = fileTree.getItems();
   const focusedId = fileTree.getState().focusedItem;
+  useEffect(() => {
+    if (!items.length || document.activeElement !== fileTree.getElement())
+      return;
+    const row = fileTree.getFocusedItem() ?? items[0];
+    row.getElement()?.focus({ preventScroll: true });
+  }, [items.length]);
   // Refresh can remove the focused path. Keep one reachable tab stop without
   // stealing focus from a dialog or menu that initiated the disk operation.
   useEffect(() => {
@@ -1197,6 +1218,8 @@ function FolderFiles({
         if (!ownsClipboardEvent(event.target)) return;
         const binding = eventBinding(event.nativeEvent);
         if (binding === "Escape" && clipboardRef.current?.cut) {
+          event.preventDefault();
+          event.stopPropagation();
           setClipboard(null);
           return;
         }

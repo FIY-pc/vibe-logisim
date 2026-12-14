@@ -10,8 +10,8 @@ mod state_paths_tests;
 use api::Effect;
 pub use api::{
     AgentRequest, AppRequest, DocumentRequest, EditResult, ErrorCode, Event, Events, FolderDiscard,
-    FolderRequest, HistoryTarget, HostError, MovePreview, Request, Selection, SimulationRequest,
-    TraceProgramInput, Warning,
+    FolderRequest, HistoryTarget, HostError, MovePreview, ReferenceRead, Request, Selection,
+    SimulationRequest, TraceProgramInput, Warning,
 };
 pub use app::auto_save::AutoSaveMode;
 use app::{diagnostics, feedback};

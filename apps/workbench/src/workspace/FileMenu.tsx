@@ -64,9 +64,7 @@ export function FileMenu() {
           <MenuItem
             key={project.path}
             disabled={busy}
-            onSelect={() =>
-              void workspace.openFolderAt(project.path).catch(onError)
-            }
+            onSelect={() => void workspace.openRecentProject(project.path)}
           >
             <span title={project.path}>
               {project.name}

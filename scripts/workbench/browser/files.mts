@@ -1,6 +1,6 @@
 import { writeMeter, verifyArtwork } from "./peripherals.mts";
 import assert from "node:assert/strict";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page, Request } from "playwright";
 
@@ -16,6 +16,7 @@ export async function verifyFiles(page: Page, folder: string) {
   await writeFile(file("board.circ"), source);
   await writeFile(file("notes.circ"), notes);
   await writeFile(file("broken.circ"), invalid);
+  await writeFile(file("guide.txt"), "original text");
   const key = (name: string) => page.keyboard.press(name);
   const entry = (name: string) =>
     page.locator(`[data-file-path="${name}"] .file-entry`);
@@ -92,8 +93,53 @@ export async function verifyFiles(page: Page, folder: string) {
   await verifyArtwork(page, file("meter.circ"));
   assert.equal(await readFile(file("board.circ"), "utf8"), source);
   assert.equal(await readFile(file("broken.circ"), "utf8"), invalid);
+  await entry("broken.circ").click();
+  await bar.waitFor();
+  await writeFile(file("broken.circ"), source);
+  await bar.getByRole("button", { name: "重试" }).click();
+  await entry("broken.circ")
+    .and(page.locator('[aria-current="page"]'))
+    .waitFor();
+  await bar.waitFor({ state: "hidden" });
   console.log(
-    "Retry a rejected filename in place and leave the failed file behind on recovery",
+    "A failed open can be dismissed by navigation or retried after repair",
+  );
+
+  await entry("guide.txt").click();
+  const contents = page.locator(".material-text pre");
+  await contents.waitFor();
+  assert.equal(await contents.innerText(), "original text");
+  await entry("guide.txt").focus();
+  await key("F2");
+  const renameDialog = page.getByRole("dialog", { name: "重命名" });
+  await renameDialog.getByRole("textbox").fill("moved.txt");
+  await key("Enter");
+  await renameDialog.waitFor({ state: "hidden" });
+  const tab = page.getByRole("tab", { name: /moved\.txt/ });
+  await tab.waitFor();
+  await writeFile(file("guide.txt"), "reused old path");
+  await writeFile(file("moved.txt"), "updated text");
+  await open("board.circ");
+  await tab.click();
+  const warning = page.locator(".reader-source-warning");
+  const quote = page.getByRole("button", { name: "引用文件", exact: true });
+  await warning.waitFor();
+  assert.equal(await contents.innerText(), "original text");
+  assert(await quote.isDisabled());
+  await warning.getByRole("button", { name: "载入新版" }).click();
+  await warning.waitFor({ state: "hidden" });
+  assert.equal(await contents.innerText(), "updated text");
+  assert(await quote.isEnabled());
+  await open("board.circ");
+  await rename(file("moved.txt"), file("backup.txt"));
+  await writeFile(file("moved.txt"), "different file");
+  await tab.click();
+  await warning.waitFor();
+  assert.match(await warning.innerText(), /文件身份已改变/);
+  assert.equal(await contents.innerText(), "updated text");
+  assert(await quote.isDisabled());
+  console.log(
+    "Reader follows project rename, reloads changed content explicitly and rejects an external replacement",
   );
 }
 

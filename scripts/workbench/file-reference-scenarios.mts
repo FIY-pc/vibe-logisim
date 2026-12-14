@@ -48,6 +48,41 @@ export async function verifyFileReferences(
     "ref-folder/renamed.txt",
     "A same-name replacement must not steal an earlier reference",
   );
+  const inspect = (read: "revision" | "content") =>
+    call({
+      op: "folderResolve",
+      path: "reference.txt",
+      path_version: ref.pathVersion,
+      read,
+    });
+  const bound = await inspect("revision");
+  assert.equal(bound.path, "ref-folder/renamed.txt");
+  assert.equal(bound.fileId, ref.fileId);
+  assert.equal(bound.revision, ref.revision);
+  assert.notEqual(bound.pathVersion, ref.pathVersion);
+  assert.equal(bound.text, undefined);
+  assert.deepEqual(
+    await inspect("revision"),
+    bound,
+    "checking a reader does not create more path entries",
+  );
+  const followed = await call({
+    op: "folderResolve",
+    path: bound.path,
+    path_version: bound.pathVersion,
+    read: "content",
+  });
+  assert.equal(followed.text, ref.text);
+  await writeFile(path.join(project, bound.path), "changed in place");
+  const updated = await inspect("content");
+  assert.equal(updated.text, "changed in place");
+  assert.equal(updated.fileId, ref.fileId);
+  assert.notEqual(updated.revision, ref.revision);
+  assert.equal(
+    await readFile(path.join(project, "reference.txt"), "utf8"),
+    "quoted text",
+  );
+  await writeFile(path.join(project, bound.path), ref.text);
   const move = (await call({ op: "folderHistory" })).find(
     (entry: any) => entry.title === "移动文件",
   );
@@ -74,6 +109,8 @@ export async function verifyFileReferences(
   );
   await writeFile(path.join(project, "reference.txt"), "quoted text");
   await assert.rejects(resolve(), /文件身份已改变/);
+  await assert.rejects(inspect("content"), /文件身份已改变/);
+  await assert.rejects(inspect("revision"), /文件身份已改变/);
   await rm(path.join(project, "reference.txt"));
   await rename(
     path.join(directory, "original-reference.txt"),
@@ -83,6 +120,7 @@ export async function verifyFileReferences(
   await call({ op: "folderTrash", path: "reference.txt" });
   await writeFile(path.join(project, "reference.txt"), "quoted text");
   await assert.rejects(resolve(), /已删除或被覆盖/);
+  await assert.rejects(inspect("content"), /已删除或被覆盖/);
   const png = path.join(project, "reference.png");
   await writeFile(png, Buffer.from([137, 80, 78, 71, 0, 1]));
   const preview = await call({ op: "folderPreview", path: "reference.png" });
