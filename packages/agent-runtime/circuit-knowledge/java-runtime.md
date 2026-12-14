@@ -10,7 +10,17 @@
 
 ## 核对时钟与写入顺序
 
-外部时钟引脚从低电平起步时，在 `trace_circuit` 中用 `inputs: {CLK: 0}` 和 `inputClocks: [{name: "CLK", firstRiseTick: 2, cycles: 2}]`。补齐其余输入和 `watches`，设 `ticks: 5`。默认高、低各一拍，tick 2、4 上升，3、5 下降。可用 `highTicks`、`lowTicks` 调脉宽，最后一次下降沿必须落在范围内。省略这对新参数会沿用旧窗口，`firstTick` 重复初值，低起始可能少一次上升沿。
+跨修订重跑检查时，用 `outputPins: ["Q"]` 按当前电路唯一的输出引脚标签取值，检查 `resolvedOutputPins` 的元件、端口与位宽。内部信号仍可用 `watches`。修改电路后重新查元件 id，原位置可能已换元件。`watches` 的 `name` 只给结果命名。两种方式可合用，名称要分开，合计最多 24 个观察点。
+
+可给出 `expected: [{tick: 0, values: {Q: 0}}, {tick: 4, values: {Q: 2}}]`，按要求独立推导预期值。每个要查的 tick 一行，只填 `outputPins` 中标签及其位宽容许的无符号数。改完后连同原来正确的行为一起重查。即使 `rowLimit: 1`，`checks` 也核对整个请求中的指定点，返回通过、失败和未到达点数，以及最早 8 个问题。未知值算失败，未跑完时状态为 `incomplete`。`completed` 只说明仿真跑完，`checks.status: "passed"` 只说明所查点符合预期。
+
+只按标签驱动输入时，完整检查会给出 `checks.id`。在本次会话里改完同一文档的同一电路，用 `{recheck: "<checks.id>"}` 原样复查。可另给 path、circuit 和分页参数，默认只显示一行。看 `checks.comparison` 中的 retained、fixed、regressed、stillFailing，优先查 `firstRegression`。通过总数增加也可能丢掉原有行为。原调用与结果必须还在，不能换引脚接口或运行时。复查不带内部观察点。有按钮或程序装入的轨迹需重新定位并单独运行。检查的数值用 JSON 整数。
+
+摘要里没留下编号时，用 `{listChecks: true}` 取本会话同一文档、同一电路的 `previousChecks`，每页最多八条，最近的在前。根据条目的原修订、通过点数和文件摘要确认要复查哪次。列表只提供历史信息，仍要用 `recheck` 实跑。有歧义时重新检查，说明无法确认和之前相比有何变化。
+
+工程文件夹里可让脚本按规格生成 UTF-8 JSON 检查文件（最多 1 MiB），再调用 `{traceFile: "checks.json"}`。文件内必须有 ticks、outputPins 和 expected，可另给 inputs、inputClocks、inputEvents。目标文档、电路和分页只在调用时提供。回执中的 `checks.fileSha256` 对应文件原始字节。复查会重读原文件，连换行改动也会拒绝比较。单电路模式请直接填检查参数。
+
+外部时钟引脚从低电平起步时，在 `trace_circuit` 中用 `inputs: {CLK: 0}` 和 `inputClocks: [{name: "CLK", firstRiseTick: 2, cycles: 2}]`。补齐其余输入和观察点，设 `ticks: 5`。默认高、低各一拍，tick 2、4 上升，3、5 下降。可用 `highTicks`、`lowTicks` 调脉宽，最后一次下降沿必须落在范围内。省略这对新参数会沿用旧窗口，`firstTick` 重复初值，低起始可能少一次上升沿。
 
 把写使能和数据提前一拍设好，观察时钟、输入和写后读回。每个 tick 依次处理自动时钟、手写输入和按钮，各组按声明顺序逐项传播，最后采样一次。要指定同拍先后，可将数据和时钟一起按顺序写入 `inputEvents`，此时不要再给同一引脚配置自动时钟。
 

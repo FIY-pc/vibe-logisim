@@ -163,7 +163,42 @@ The Circuit menu starts synthesis. The Simulation menu opens the truth table and
 
 ### Clocked checks
 
-To send two pulses to an initially low input, use `inputs: {CLK: 0}`, `ticks: 5` and `inputClocks: [{name: "CLK", firstRiseTick: 2, cycles: 2}]`. The rising edges occur at ticks 2 and 4 and the falling edges at 3 and 5. Set data at tick 1 to have it ready for the first rise. Include all other input values and the ports to watch in `watches`.
+For a check that follows an external output through edits, use `outputPins: ["Q"]`. Each call resolves the exact label to one output Pin in the current definition at the revision being traced. Check `resolvedOutputPins` for the selected component, port and width. Missing, blank and ambiguous labels fail before simulation.
+
+Add `expected: [{tick: 0, values: {Q: 0}}, {tick: 4, values: {Q: 2}}]` to check specific output values across the **full** run, even with `rowLimit: 1`. Give one row per checked tick, from 0 through `ticks`, and unsigned values that fit the named output pins. Choose expectations from the specification. Recheck earlier requirements along with the correction.
+
+`completed` reports whether simulation finished. With expectations, `checks` reports `status`, point counts (`total`, `passed`, `failed`, `unreached`) and the first eight issues in tick and label order. Unknown values fail. An interrupted or oscillating trace is `incomplete` even if the prefix matched. A `passed` result covers only the supplied points.
+
+For a repeatable check in the assistant, drive the circuit by pin labels alone. Use JSON integers for ticks and values. Requests containing `expected` or `recheck` are checked before argument coercion. On completion the tool returns `checks.id` even when some points failed. After editing, call `trace_circuit` with `{recheck: "<checks.id>"}`. It reuses the original stimulus and expectations, resolves the outputs again and shows one sample by default. Only `path`, `circuit`, `rowStart` and `rowLimit` may accompany `recheck`. Extra port watches are omitted. Calls using a program, reset button or button events do not issue a reusable ID.
+
+`checks.comparison` identifies the original revision and counts retained passes, fixed points, regressions and points still failing. Inspect `firstRegression` even if the total improved. No comparison is issued for an incomplete run. The original tool call and its local result must remain in the current conversation. The same open document, definition, pin labels, directions, widths and native runtime are required. A rejected cross-document check leaves the default edit target unchanged. Start a new check after replacing a document or changing its interface.
+
+If an ID is missing from a conversation summary, use `{listChecks: true}`. The tool lists `previousChecks` for this document and definition, newest first. Each entry gives its original ID and revision, available counts and, for a file, its relative path and digest. Only `path`, `circuit`, `rowStart` (default 0) and `rowLimit` (1–8, default 8) can accompany the request. When `more` is true, advance `rowStart` by the number of entries returned. The list describes earlier results without simulating or checking the current file. Identify the intended revision before calling `recheck`. If the entries are ambiguous, start a fresh check and leave the comparison open.
+
+In a project folder, a script can generate a longer check as a UTF-8 JSON file. Pass `{traceFile: "checks.json"}` to run it. The file must stay inside the project and fit within 1 MiB. Include `ticks`, `outputPins` and `expected`. Only `inputs`, `inputClocks` and `inputEvents` may also appear in the file. For example, this checks a two-bit register with an active-high enable and no reset input.
+
+```json
+{
+  "ticks": 4,
+  "inputs": { "CLK": 0, "EN": 1, "D": 3 },
+  "inputClocks": [{ "name": "CLK", "firstRiseTick": 1, "cycles": 2 }],
+  "inputEvents": [
+    { "tick": 2, "name": "EN", "value": 0 },
+    { "tick": 2, "name": "D", "value": 0 }
+  ],
+  "outputPins": ["Q"],
+  "expected": [
+    { "tick": 1, "values": { "Q": 3 } },
+    { "tick": 3, "values": { "Q": 3 } }
+  ]
+}
+```
+
+Supply the target and pagination outside the file. The first page defaults to one sample. The tool reports the SHA-256 of the bytes it read as `checks.fileSha256`. A `recheck` rereads the file and rejects changed bytes, including formatting changes. Keep the file alongside the project to check it again. A standalone document accepts inline checks.
+
+For internal signals, use `watches` with current component IDs and port numbers. Inspect again after edits because a different component may occupy the old location. A watch's `name` labels its sample only. Both lists may be combined for up to 24 observations. Keep output labels distinct from each other and from watch names.
+
+To send two pulses to an initially low input, use `inputs: {CLK: 0}`, `ticks: 5` and `inputClocks: [{name: "CLK", firstRiseTick: 2, cycles: 2}]`. The rising edges occur at ticks 2 and 4 and the falling edges at 3 and 5. Set data at tick 1 to have it ready for the first rise. Include all other input values and specify what to sample with `outputPins` or `watches`.
 
 - `firstRiseTick` and `cycles` go together. The first rise must be at tick 1 or later. Each pulse stays high for `highTicks`, then low for `lowTicks` before the next rise (one tick each by default). The final fall must fit within `ticks`. The pin stays low afterward. Each pulse uses two input events. The host accepts up to 6,000 input events, button events and program words combined.
 - For compatibility, omitting the pair keeps the old window behavior. At `firstTick` (default 1) the pin repeats its initial level. Subsequent ticks take the high or low phase relative to that tick through `lastTick` (default `ticks`). An initially low pin can skip the first high pulse. Use either the window or the explicit pair per pin.

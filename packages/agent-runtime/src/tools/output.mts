@@ -1,6 +1,9 @@
 /** Images a tool hands to the model travel beside its JSON text, never inside it. */
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 
+/** Pi retains these details locally. A symbol keeps them out of model JSON. */
+export const TOOL_DETAILS = Symbol("toolDetails");
+
 function splitModelContent(result: any) {
   if (!result || typeof result !== "object" || Array.isArray(result))
     throw new TypeError("电路工具结果必须为对象");

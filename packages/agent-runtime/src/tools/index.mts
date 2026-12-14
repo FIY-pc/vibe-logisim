@@ -6,7 +6,7 @@
  */
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import { ERROR_SCHEMA, toolErrorFromException } from "./errors.mts";
-import { splitModelContent } from "./output.mts";
+import { splitModelContent, TOOL_DETAILS } from "./output.mts";
 import { TOOL_SPECS, type ToolName } from "./schemas.mts";
 import {
   createCircuit,
@@ -29,6 +29,7 @@ import {
 } from "./inspect.mts";
 import { readObservation } from "./observations.mts";
 import { simulateCircuit, traceCircuit } from "./verify.mts";
+import { prepareTrace } from "./trace-history.mts";
 import type { ToolContext } from "./context.mts";
 
 export type ToolHandler = (
@@ -86,6 +87,9 @@ export function circuitTools({
       label: spec.label,
       description: spec.description,
       parameters: spec.parameters as any,
+      ...(spec.name === "trace_circuit"
+        ? { prepareArguments: prepareTrace }
+        : {}),
       execute: async (
         _callId: string,
         args: any,
@@ -114,7 +118,7 @@ export function circuitTools({
                     },
               ),
             ],
-            details: null,
+            details: TOOL_DETAILS in value ? value[TOOL_DETAILS] : null,
           };
         } catch (error) {
           const failure = toolErrorFromException(spec.name, error);

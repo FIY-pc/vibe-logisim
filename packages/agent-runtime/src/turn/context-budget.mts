@@ -1,7 +1,10 @@
 /** A durable context projection over the intact transcript, using Pi's compactor. */
 import type { AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
 import type { Model, Message, ThinkingLevel } from "@earendil-works/pi-ai";
-import { estimateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
+import {
+  estimateContextTokens,
+  estimateTextTokens,
+} from "@earendil-works/pi-ai/utils/estimate";
 import {
   findCutPoint,
   generateSummaryWithUsage,
@@ -19,6 +22,7 @@ export type CompactionCheckpoint = CheckpointBoundary &
   );
 export interface CompactionOptions {
   thinkingLevel?: ThinkingLevel | "off";
+  question?: string;
 }
 export interface ContextUsage {
   tokens: number;
@@ -56,10 +60,15 @@ function replayFilter(messages: AgentMessage[]) {
 export class ConversationContext {
   checkpoints: CompactionCheckpoint[];
   compacting = false;
+  private reminder?: { checkpoint: CompactionCheckpoint; text: string };
   constructor(checkpoints: CompactionCheckpoint[] = []) {
     this.checkpoints = checkpoints;
   }
+  finishTurn() {
+    this.reminder = undefined;
+  }
   rewind(length: number) {
+    this.finishTurn();
     this.checkpoints = this.checkpoints.filter((c) => c.through <= length);
   }
   checkpoint(messages: AgentMessage[], scope?: string) {
@@ -88,6 +97,8 @@ export class ConversationContext {
     const checkpoint = this.checkpoint(messages, scope);
     const include = replayFilter(messages);
     if (!checkpoint) return messages.filter(include);
+    const reminder =
+      this.reminder?.checkpoint === checkpoint ? this.reminder.text : "";
     return [
       ...messages.filter((m) => m.role === "system"),
       ...(checkpoint.kind === "openai"
@@ -95,7 +106,7 @@ export class ConversationContext {
         : [
             {
               role: "user" as const,
-              content: `<context-checkpoint>\nThe earlier conversation was summarized below. Continue the current task using this checkpoint and the recent messages.\n${checkpoint.summary}\n</context-checkpoint>`,
+              content: `<context-checkpoint>\nThe earlier conversation was summarized below. Continue the current task using this checkpoint and the recent messages.\n${checkpoint.summary}${reminder}\n</context-checkpoint>`,
               timestamp: checkpoint.timestamp,
             },
           ]),
@@ -146,10 +157,12 @@ export class ConversationContext {
     if (!force && before.tokens < before.compactAt) return false;
     const previous = this.checkpoint(messages);
     const start = previous?.through ?? (messages[0]?.role === "system" ? 1 : 0);
-    // A new user message must reach the working model verbatim. Completed tool
-    // batches can be summarized even within one long user turn.
-    const end =
-      messages.at(-1)?.role === "user" ? messages.length - 1 : messages.length;
+    // A provider rejection may append a failed response after an unanswered
+    // request. Keep that request verbatim on retry, using original indices
+    // for checkpoints. Completed tool batches can still be summarized.
+    const include = replayFilter(messages);
+    const last = messages.findLastIndex(include);
+    const end = messages[last]?.role === "user" ? last : last + 1;
     if (end <= start) return false;
     const entries = messages.map((message, i) => ({
       type: "message" as const,
@@ -167,7 +180,6 @@ export class ConversationContext {
     // If a single tool batch fills the window, summarize that completed batch.
     const through =
       cut.firstKeptEntryIndex > start ? cut.firstKeptEntryIndex : end;
-    const include = replayFilter(messages);
     const history = messages
       .slice(start, through)
       .filter((m) => m.role !== "system" && include(m));
@@ -203,10 +215,31 @@ export class ConversationContext {
         ...this.checkpoints,
         checkpoint,
       ]);
-      if (
-        candidate.usage(messages, model.contextWindow).tokens >= before.tokens
-      )
+      const after = candidate.usage(messages, model.contextWindow).tokens;
+      if (after >= before.tokens)
         throw new Error("上下文摘要没有缩短对话，原始记录已保留，请重试");
+      // A cut inside a tool turn can drop a short correction from every
+      // following request. Keep the question alone, without its attachments
+      // or stale workspace snapshot, and leave both history and summary intact.
+      const user = messages.findLastIndex((m) => m.role === "user");
+      const question = options.question;
+      let reminder;
+      if (
+        user >= 0 &&
+        user < through &&
+        question?.trim() &&
+        !result.text.includes(question)
+      ) {
+        const text = `\n\nOriginal request for this turn, already in progress. Continue from the recorded steps.\n${question}`;
+        const budget = Math.min(
+          1024,
+          model.contextWindow / 50,
+          before.tokens - after - 1,
+          before.compactAt - after - 1,
+        );
+        if (estimateTextTokens(text) <= budget) reminder = { checkpoint, text };
+      }
+      this.reminder = reminder;
       this.checkpoints.push(checkpoint);
       return true;
     } finally {
