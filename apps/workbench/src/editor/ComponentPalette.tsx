@@ -1,4 +1,4 @@
-import { Image as ImageIcon } from "lucide-react";
+import { Image as ImageIcon, Mouse } from "lucide-react";
 import { fieldHistory } from "../shared/fieldHistory";
 import { isComposing } from "../shared/shortcuts";
 import {
@@ -284,7 +284,9 @@ export function ComponentPalette({
                   className={active === paletteKey(t) ? "selected" : ""}
                   {...partButton(t, () => choose(t))}
                 >
-                  {t.picture ? (
+                  {t.mouse ? (
+                    <Mouse size={16} />
+                  ) : t.picture ? (
                     <ImageIcon size={16} />
                   ) : t.pinRole ? (
                     <PinIcon output={t.pinRole === "output"} />

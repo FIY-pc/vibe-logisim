@@ -27,9 +27,17 @@ export interface Layout {
 }
 
 export const itemWidth = (p: Component, layout?: Layout) =>
-  isPicture(p) ? (layout?.widths?.[p.id] ?? 100) : 48;
+  p.attributes.vibeMouse
+    ? 100
+    : isPicture(p)
+      ? (layout?.widths?.[p.id] ?? 100)
+      : 48;
 export const itemHeight = (p: Component, layout?: Layout) =>
-  isPicture(p) ? Math.round(itemWidth(p, layout) * 1.8 + 46) : 94;
+  p.attributes.vibeMouse
+    ? 218
+    : isPicture(p)
+      ? Math.round(itemWidth(p, layout) * 1.8 + 46)
+      : 94;
 export function arrange(parts: Component[], previous?: Layout): Layout {
   const positions: Layout["positions"] = {};
   const items = parts

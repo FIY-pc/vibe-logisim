@@ -1,3 +1,4 @@
+import { mousePorts } from "../peripherals/mouse";
 import { Button } from "../design/ui";
 import { useEffect, useRef, useState } from "react";
 import type { Document, XmlNode } from "../shared/types";
@@ -74,6 +75,24 @@ export function PlacementInspector({
       </div>
       <div className="inspector-content">
         <PartWarning doc={doc} part={placement.tool} />
+        {placement.tool?.mouse && (
+          <table className="pin-table">
+            <thead>
+              <tr>
+                <th>输出</th>
+                <th>位宽</th>
+              </tr>
+            </thead>
+            <tbody>
+              {mousePorts.map(({ role, label, width }) => (
+                <tr key={role}>
+                  <td>{label}</td>
+                  <td>{width}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
         {placement.loading && (
           <p className="muted" role="status">
             正在读取属性…

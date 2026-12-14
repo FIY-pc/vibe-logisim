@@ -7,6 +7,7 @@ use crate::{
     documents::{
         history::Action,
         logic::pin_names,
+        mouse,
         movement::Move,
         picture, project_info,
         verification::{ButtonEvent, CheckEngine, InputEvent, TestVector, TracePlan, TraceWatch},
@@ -1002,6 +1003,7 @@ impl Host {
                         &current
                     }
                 };
+                let mouse = mouse::take(source, library.as_deref(), &name, &mut attributes)?;
                 let extra = picture::take(source, library.as_deref(), &name, &mut attributes)?;
                 let _template = timing::span("edit.template");
                 let template = self
@@ -1018,6 +1020,9 @@ impl Host {
                     )
                     .await?;
                 let (name, mut attributes) = placed_values(&template)?;
+                if let Some(raw) = mouse {
+                    attributes.insert(mouse::KEY.into(), raw);
+                }
                 if let Some(raw) = extra {
                     attributes.insert(picture::KEY.into(), raw);
                 }
@@ -1074,6 +1079,23 @@ impl Host {
                 id: component_id,
                 mut values,
             } => {
+                if let Some(raw) = values.get(mouse::KEY) {
+                    let (revision, view) = self.revision_circuit(id, revision, circuit).await?;
+                    let part = view
+                        .and_then(|c| c.components.into_iter().find(|c| c.id == component_id))
+                        .ok_or("鼠标输入已不存在")?;
+                    if values.len() != 1 {
+                        return Err("鼠标输入的端口不能单独修改".into());
+                    }
+                    mouse::update(&revision, &part, raw)?;
+                    return Ok((
+                        Edit::Attributes {
+                            id: component_id,
+                            values,
+                        },
+                        None,
+                    ));
+                }
                 let (revision, extra) = if let Some(raw) = values.remove(picture::KEY) {
                     let (revision, view) = self.revision_circuit(id, revision, circuit).await?;
                     let mut part = view

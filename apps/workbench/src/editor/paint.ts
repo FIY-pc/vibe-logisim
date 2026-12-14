@@ -514,6 +514,7 @@ function compiled(ops: Op[]): Program {
 
 /** A component of the picture: its kind's program at its location. */
 export interface Part {
+  fixed?: boolean;
   id: string;
   x: number;
   y: number;
@@ -687,6 +688,7 @@ export function buildScene(
       x: c.location.x,
       y: c.location.y,
       program: compiled,
+      fixed: picture.fixed,
       when,
       ink: {
         x: c.location.x + ink.x,
@@ -1118,7 +1120,7 @@ export function paintFrame(
   // of a kind's picture do not apply to them.
   const drawPart = (part: Part, dx: number, dy: number, copy = false) => {
     // A copy is a preview of the definition. It has no running state.
-    const ops = copy ? undefined : live?.components.get(part.id);
+    const ops = copy || part.fixed ? undefined : live?.components.get(part.id);
     replay(
       ctx,
       pen,

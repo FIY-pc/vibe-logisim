@@ -1,3 +1,4 @@
+import { verifyMouseEditor } from "./mouse";
 import { verifySimulationOrder } from "./simulation-order";
 import { verifyExternal } from "./external";
 import { verifyOpenFiles } from "./open-files";
@@ -1119,7 +1120,8 @@ assert.ok(Math.abs(topAfter - topBefore + (120 * widthBefore) / 600) < 1e-7);
 assert.equal(edits.length, 0);
 await verifyPinPresets(cd as any);
 await verifyMemory(cd as any);
-verifyPeripheralRecovery(cd as any);
+verifyMouseEditor(cd as any);
+await verifyPeripheralRecovery(cd as any);
 await verifyInstanceNavigation(cd as any);
 
 // Native template requests and placement commits must carry the same facing.

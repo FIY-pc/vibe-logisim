@@ -181,11 +181,16 @@ function afterGesture(
   // in place. Check every bound component and never follow a replacement.
   if (edit.kind !== "move") {
     const ids = [b.display, ...b.pins].filter(Boolean);
+    const changes = edit.kind === "batch" ? edit.edits : [edit];
     if (
-      !["wire", "place", "placeBuiltin", "delete", "attributes"].includes(
-        edit.kind,
-      ) ||
-      (edit.kind === "delete" && ids.some((id) => edit.ids.includes(id)))
+      changes.some(
+        (change) =>
+          !["wire", "place", "placeBuiltin", "delete", "attributes"].includes(
+            change.kind,
+          ) ||
+          (change.kind === "delete" &&
+            ids.some((id) => change.ids.includes(id))),
+      )
     )
       return null;
     const part = (doc: Document, id: string) =>
@@ -199,31 +204,39 @@ function afterGesture(
       if (JSON.stringify(prev) === JSON.stringify(next)) return true;
       // A label or colour change made to an existing native instrument
       // cannot move its terminal. Pin labels may be keyboard targets.
+      const attrs = changes.filter(
+        (change) => change.kind === "attributes" && change.id === id,
+      );
       return (
-        edit.kind === "attributes" &&
-        edit.id === id &&
-        prev.name !== "Pin" &&
+        attrs.length > 0 &&
         isInstrument(before, prev) &&
         prev.library === next.library &&
         prev.name === next.name &&
         prev.location.x === next.location.x &&
         prev.location.y === next.location.y &&
-        Object.keys(edit.values).every(
-          (k) =>
-            [
-              "label",
-              "labelfont",
-              "labelloc",
-              "labelcolor",
-              "color",
-              "offcolor",
-              "active",
-              "radix",
-              "bg",
-            ].includes(k) ||
-            (isPicture(prev) &&
-              isPicture(next) &&
-              (k === "vibePicture" || k === "matrixcols")),
+        attrs.every(
+          (change) =>
+            change.kind === "attributes" &&
+            Object.keys(change.values).every((k) =>
+              prev.name === "Pin"
+                ? k === "vibeMouse" &&
+                  !!prev.attributes.vibeMouse &&
+                  !!next.attributes.vibeMouse
+                : [
+                    "label",
+                    "labelfont",
+                    "labelloc",
+                    "labelcolor",
+                    "color",
+                    "offcolor",
+                    "active",
+                    "radix",
+                    "bg",
+                  ].includes(k) ||
+                  (isPicture(prev) &&
+                    isPicture(next) &&
+                    (k === "vibePicture" || k === "matrixcols")),
+            ),
         )
       );
     })
@@ -360,10 +373,17 @@ export function portableArtwork(doc: Document, source?: Source) {
 // For ordinary circuits keep the current lazy loading path.
 export function preparePictureEdit(doc: Document, edit: Edit) {
   if (!doc.path || doc.dirty || edited.has(doc) || records.has(doc)) return;
-  const adding =
-    (edit.kind === "place" || edit.kind === "placeBuiltin") &&
-    edit.attributes.vibePicture;
-  if (adding || doc.circuits.some((c) => c.components.some(isPicture)))
+  const adding = (edit.kind === "batch" ? edit.edits : [edit]).some(
+    (e) =>
+      (e.kind === "place" || e.kind === "placeBuiltin") &&
+      (e.attributes.vibePicture || e.attributes.vibeMouse),
+  );
+  if (
+    adding ||
+    doc.circuits.some((c) =>
+      c.components.some((p) => isPicture(p) || p.attributes.vibeMouse),
+    )
+  )
     return prepareCopy(doc);
 }
 

@@ -10,6 +10,7 @@ export interface Motion {
 export interface PictureDevice {
   version: 1;
   label: string;
+  screenId?: string;
   image?: string;
   background?: string;
   x: Motion;
@@ -46,6 +47,9 @@ export function pictureData(c: Component) {
     const p = JSON.parse(c.attributes.vibePicture) as PictureDevice;
     if (
       p.version === 1 &&
+      (p.screenId === undefined ||
+        (typeof p.screenId === "string" &&
+          /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(p.screenId))) &&
       typeof p.label === "string" &&
       p.label.length <= 160 &&
       valid(p.size, 160) &&

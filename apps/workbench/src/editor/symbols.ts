@@ -33,6 +33,8 @@ export interface SymbolPort {
   direction: string;
 }
 export interface SymbolPicture {
+  /** Use the editor's drawing even when a running circuit supplies native ops. */
+  fixed?: boolean;
   bounds: Bounds;
   ink: Bounds;
   ports: SymbolPort[];
@@ -72,13 +74,19 @@ export function recordWidthErrors(
   }
 }
 
+const editorAttribute = (part: string) =>
+  part === "DotMatrix"
+    ? "vibePicture"
+    : part === "Pin"
+      ? "vibeMouse"
+      : undefined;
 const keys = new WeakMap<object, string>();
 /** The cache key of a component, or of a placement ghost's key. */
 export function symbolId(item: SymbolKey | Component): string {
   let id = keys.get(item);
   if (id === undefined) {
     const attributes = Object.keys(item.attributes)
-      .filter((name) => item.name !== "DotMatrix" || name !== "vibePicture")
+      .filter((name) => name !== editorAttribute(item.name))
       .sort()
       .map((name) => [name, item.attributes[name]]);
     id = JSON.stringify([item.library || "", item.name, attributes]);
@@ -86,18 +94,18 @@ export function symbolId(item: SymbolKey | Component): string {
   }
   return id;
 }
-export const componentKey = (component: Component): SymbolKey => ({
-  library: component.library || undefined,
-  name: component.name,
-  attributes:
-    component.name === "DotMatrix" && component.attributes.vibePicture
-      ? Object.fromEntries(
-          Object.entries(component.attributes).filter(
-            ([k]) => k !== "vibePicture",
-          ),
-        )
-      : component.attributes,
-});
+export function componentKey({
+  name,
+  library,
+  attributes,
+}: Component): SymbolKey {
+  const field = editorAttribute(name);
+  if (field && Object.hasOwn(attributes, field)) {
+    attributes = { ...attributes };
+    delete attributes[field];
+  }
+  return { name, library: library || undefined, attributes };
+}
 const templates = new WeakMap<XmlNode, SymbolKey | null>();
 /** The kind a placement template places: the attributes of its `comp`, which
  * are the ones the placed component will have. */

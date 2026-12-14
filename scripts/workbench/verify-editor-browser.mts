@@ -12,6 +12,7 @@ import { pathToFileURL } from "node:url";
 import { chromium, type Browser } from "playwright";
 import type { DocumentView } from "../../apps/workbench/src/generated/DocumentView.ts";
 import type { DocumentRequest } from "../../apps/workbench/src/generated/DocumentRequest.ts";
+import { verifyMouse } from "./browser/mouse.mts";
 import { verifyFiles } from "./browser/files.mts";
 import { verifyLogic } from "./browser/logic.mts";
 import { verifyEditor } from "./browser/editor.mts";
@@ -112,6 +113,9 @@ try {
   await page.reload();
   await verifyEditor(page, read);
   await verifyFiles(page, path.join(state, "project"));
+  const mouse = await command({ op: "new", name: "mouse.circ" });
+  await page.reload();
+  await verifyMouse(page, () => command({ op: "read", id: mouse.id }));
   assert.deepEqual(errors, []);
 } finally {
   await browser?.close();

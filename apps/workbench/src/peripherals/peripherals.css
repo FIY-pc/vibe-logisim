@@ -117,6 +117,10 @@
   color: #dadfea;
   border-radius: 8px;
 }
+.panel-screen[data-pointing] {
+  cursor: crosshair;
+  user-select: none;
+}
 .panel-screen img {
   position: absolute;
   image-rendering: pixelated;

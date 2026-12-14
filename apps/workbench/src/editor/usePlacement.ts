@@ -1,3 +1,4 @@
+import { mouseBounds } from "../peripherals/mouse";
 import { paletteKey } from "./palette";
 import { useEffect, useMemo, useState } from "react";
 import { command } from "../shared/transport";
@@ -8,6 +9,7 @@ import type { SymbolPicture } from "./symbols";
 /** A picture made on a private snapshot must never be requested against,
  * or cached as a symbol of, a real library in the open revision. */
 export type PlacementTemplate = XmlNode & {
+  mouse?: boolean;
   preview?: { library: "TTL" | "I/O"; picture: SymbolPicture };
 };
 export interface PlacementState {
@@ -101,6 +103,23 @@ export function usePlacement(
   // finish the same read, or read against its own next revision after an edit.
   const lookup = useMemo(() => {
     if (!doc || !circuit || !tool) return;
+    if (tool.mouse) {
+      const template: PlacementTemplate = {
+        mouse: true,
+        tag: "template",
+        attributes: {},
+        text: null,
+        children: [
+          {
+            tag: "bounds",
+            attributes: { x: String(mouseBounds.x), y: String(mouseBounds.y) },
+            text: null,
+            children: [],
+          },
+        ],
+      };
+      return async () => ({ template, declaredScope: undefined });
+    }
     let base: string;
     let reading: Promise<{
       template: PlacementTemplate;
@@ -219,7 +238,7 @@ export function usePlacement(
       status.attributes === attributeKey
         ? status.error
         : "",
-    repeat: repeat ?? !tool?.quick,
+    repeat: repeat ?? !(tool?.quick || tool?.mouse),
     setRepeat,
     change,
     rotate,

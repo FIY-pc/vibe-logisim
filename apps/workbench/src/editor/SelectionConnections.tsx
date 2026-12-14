@@ -50,6 +50,13 @@ export function SelectionConnections({
   const components = focus.components.filter(
     (c) => !c.partial && selection.includes(c.componentId),
   );
+  const bodies = new Map<string, typeof components>();
+  for (const component of components) {
+    const key = component.groupId ?? component.componentId;
+    const body = bodies.get(key) ?? [];
+    body.push(component);
+    bodies.set(key, body);
+  }
   const selectedWires = circuit.wires.filter((w) => selection.includes(w.id));
   const selectedRecords = focus.wires.filter((w) =>
     selection.includes(w.wireId),
@@ -108,19 +115,21 @@ export function SelectionConnections({
           返回上个位置
         </Button>
       )}
-      {components.map((component) => (
-        <section className="connection-component" key={component.componentId}>
-          <h2>{componentName(component)}</h2>
-          {!component.ends.length && (
+      {[...bodies].map(([id, body]) => (
+        <section className="connection-component" key={id}>
+          <h2>{componentName(body[0])}</h2>
+          {!body.some((c) => c.ends.length) && (
             <p className="connection-empty">此对象没有电气端口</p>
           )}
-          {component.ends.map((end) =>
-            group(
-              {
-                ...portSignal(component, end),
-                label: `${portName(component, end)} · ${end.width ?? "?"} 位`,
-              },
-              String(end.index),
+          {body.flatMap((component) =>
+            component.ends.map((end) =>
+              group(
+                {
+                  ...portSignal(component, end),
+                  label: `${portName(component, end)} · ${end.width ?? "?"} 位`,
+                },
+                component.componentId + ":" + end.index,
+              ),
             ),
           )}
         </section>

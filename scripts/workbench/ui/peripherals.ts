@@ -11,7 +11,17 @@ import {
   portableProfile,
 } from "../../../apps/workbench/src/peripherals/profile";
 
-export function verifyPeripheralRecovery(base: Document) {
+import {
+  pointerStream,
+  mouseButtons,
+  packMouse,
+  pointerValues,
+  pointerWord,
+} from "../../../apps/workbench/src/peripherals/pointer";
+import { rootStimuli } from "../../../apps/workbench/src/simulation/refresh";
+import type { RunInfo } from "../../../apps/workbench/src/generated/RunInfo";
+
+export async function verifyPeripheralRecovery(base: Document) {
   const root = "main";
   const parts = [
     {
@@ -222,24 +232,120 @@ export function verifyPeripheralRecovery(base: Document) {
   assert.throws(() =>
     parseProfile(JSON.stringify({ ...preset, inputs: { Count: 4 } })),
   );
-  assert.throws(() =>
-    parseProfile(
-      JSON.stringify({
-        ...preset,
-        screen: {
-          width: 100,
-          height: 100,
-          step: [1, 1],
-          origin: [0, 0],
-          size: 8,
-          xBits: 1,
-          yBits: 1,
-          scene: "Count",
-          sprites: ["Count"],
-          backgrounds: { 0: "https://example.invalid/test.png" },
-          tiles: {},
-        },
-      }),
-    ),
+  const screen = {
+    width: 100,
+    height: 100,
+    step: [1, 1],
+    origin: [0, 0],
+    size: 8,
+    xBits: 1,
+    yBits: 1,
+    scene: "Count",
+    sprites: ["Count"],
+    backgrounds: {},
+    tiles: {},
+  };
+  const pointer = { pin: "Position", local: "private" };
+  const description = { ...shared, screen, pointer };
+  assert.deepEqual(portableProfile(JSON.stringify(description)).pointer, {
+    pin: "Position",
+  });
+  for (const bad of [
+    { ...description, screen: undefined },
+    { ...description, pointer: { pin: "K" } },
+    { ...description, pointer: { pin: " " } },
+    { ...description, pointer: null },
+    {
+      ...description,
+      screen: {
+        ...screen,
+        backgrounds: { 0: "https://example.invalid/test.png" },
+      },
+    },
+  ])
+    assert.throws(() => parseProfile(JSON.stringify(bad)));
+
+  const rect = { left: 10.25, top: 12.5, width: 360, height: 180 };
+  const ports = {
+    y: "y",
+    buttons: "keys",
+    valid: "valid",
+    maxX: 127,
+    maxY: 63,
+  };
+  for (const [dom, bus] of [
+    [1, 1],
+    [4, 2],
+    [2, 4],
+    [8, 8],
+    [16, 16],
+    [3, 5],
+    [31, 31],
+    [0, 0],
+  ]) {
+    assert.equal(mouseButtons(dom), bus);
+    const word = packMouse(
+      pointerWord(rect, 190.25, 102.5, Boolean(dom & 1)),
+      dom,
+    );
+    assert.deepEqual(pointerValues("x", word, ports), {
+      x: "01000000",
+      y: "00100000",
+      keys: bus.toString(2).padStart(5, "0"),
+      valid: "1",
+    });
+    assert.equal(word & 0x3ffff, dom & 1 ? 0x38080 : 0x28080);
+    assert.equal(
+      pointerValues("in", word).in,
+      word.toString(2).padStart(32, "0"),
+    );
+  }
+  assert.deepEqual(pointerValues("x", packMouse(0, 31), ports), {
+    x: "00000000",
+    y: "00000000",
+    keys: "00000",
+    valid: "0",
+  });
+  assert.equal(pointerWord(rect, 10.25, 12.5, false), 0x20000);
+  assert.equal(pointerWord(rect, 190.25, 102.5, true), 0x38080);
+  assert.equal(pointerWord(rect, 520, -4, true), 0x300ff);
+  assert.equal(pointerWord(rect, -10, 200, false), 0x2ff00);
+  assert.equal(pointerWord({ ...rect, width: 0 }, 160, 100, true), 0);
+
+  // A slow host must never let an old drag overtake a release or cancel.
+  const pending: number[] = [];
+  const gate = Promise.withResolvers<number>();
+  const stream = pointerStream((word) => {
+    pending.push(word);
+    return gate.promise;
+  });
+  stream.move(0x20000);
+  stream.move(0x20001);
+  stream.edge(0x30002);
+  stream.move(0x30003);
+  stream.edge(0x20004);
+  stream.edge(0x30005);
+  stream.move(0x30006);
+  stream.edge(0);
+  stream.edge(0);
+  gate.resolve(1);
+  await gate.promise;
+  assert.deepEqual(pending, [0x20000, 0x30002, 0x20004, 0x30005, 0]);
+  stream.move(0x20010);
+  stream.move(0x20011);
+  stream.move(0x20012);
+  await gate.promise;
+  assert.deepEqual(pending.slice(5), [0x20010, 0x20012]);
+
+  const liveInput = rootStimuli(file("one"), { rootCircuit: root } as RunInfo);
+  const pressed = "00000000000000111000000010000000";
+  liveInput.recordRootPins({ p: { input: true, bits: pressed } });
+  assert.deepEqual(liveInput.snapshot(), { p: pressed });
+  liveInput.transient("p");
+  liveInput.record(
+    { p: { control: "input", input: pressed, ports: [] } },
+    true,
   );
+  liveInput.recordRootPins({ p: { input: true, bits: pressed } });
+  assert.deepEqual(liveInput.snapshot(), {});
 }

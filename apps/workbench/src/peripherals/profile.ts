@@ -16,6 +16,7 @@ export interface Profile {
   frequency?: number;
   summary?: Record<string, string>;
   watch?: string[];
+  pointer?: { pin: string };
   keyboard?: { pin: string; keys: Key[] };
   screen?: {
     width: number;
@@ -124,6 +125,14 @@ export function parseProfile(text: string): Profile {
     )
       throw Error();
     const s = p.screen;
+    if (
+      p.pointer !== undefined &&
+      (!dictionary(p.pointer) ||
+        !s ||
+        !label(p.pointer.pin) ||
+        p.pointer.pin === k?.pin)
+    )
+      throw Error();
     if (s) {
       const pair = (v: number[]) =>
         Array.isArray(v) && v.length === 2 && v.every((n) => uint(n, 2048));
@@ -215,6 +224,7 @@ export function portableProfile(raw: string) {
     summary,
     watch,
     keyboard,
+    pointer,
     screen,
   } = parseProfile(raw);
   const data: Profile = {
@@ -227,6 +237,7 @@ export function portableProfile(raw: string) {
     summary,
     watch,
   };
+  if (pointer) data.pointer = { pin: pointer.pin };
   if (keyboard)
     data.keyboard = {
       pin: keyboard.pin,
