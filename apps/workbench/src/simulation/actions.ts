@@ -150,14 +150,16 @@ export function createSimulationActions(stores: Stores) {
   /** Sends a request after the ones before it. A failure is shown and reads
    * as `null`. */
   const request = <T>(
-    body: Request,
+    body: Request | (() => Promise<Request | null>),
     silent: boolean | (() => boolean) = false,
     valid?: () => boolean,
   ): Promise<T | null> => {
     const next = queue.then(async () => {
       if (valid && !valid()) return null;
+      const payload = typeof body === "function" ? await body() : body;
+      if (!payload) return null;
       const run = state().run;
-      const reply = await command<T>(body);
+      const reply = await command<T>(payload);
       if (
         run &&
         sameRun(state().run, run) &&
@@ -227,6 +229,7 @@ export function createSimulationActions(stores: Stores) {
   let stimuli: ReturnType<typeof rootStimuli> | null = null;
   let refresh: {
     previous: RunInfo;
+    generation: number;
     automatic: boolean;
     frequency: number;
     reset: boolean;
@@ -235,20 +238,32 @@ export function createSimulationActions(stores: Stores) {
   let stopping: string | undefined;
   const sameRoot = (view: View, owner: RunInfo) =>
     view.doc?.id === owner.documentId && view.root === owner.rootCircuit;
+  // Until the reply supplies a run ID, only the cancelled request can
+  // announce a run for this scope. Its stop precedes any subsequent start.
+  let cancelled: { scope: string; runId?: string } | null = null;
+  const discarded = (run: RunInfo) =>
+    cancelled?.runId
+      ? cancelled.runId === run.runId
+      : cancelled?.scope === keyOf(run);
   const cancelRefresh = () => {
     if (!refresh) return;
     refresh = null;
     clearTimeout(refreshTimer);
     stimuli = null;
+    if (starting) {
+      const { scope, done } = starting;
+      starting = null;
+      cancelled = { scope };
+      // Reserve the stop now. Waiting for the reply before queuing it
+      // would let an immediate restart reuse the run being stopped.
+      void request(async () => {
+        const owner = await done;
+        cancelled = owner ? { scope, runId: owner.runId } : null;
+        return owner ? { op: "simulationStop", runId: owner.runId } : null;
+      }, true);
+    }
     const { ended } = state();
     if (ended?.refreshing) patch({ ended: { ...ended, refreshing: false } });
-    // A JVM may already be starting. A late stop must only address its
-    // own new run, never another one started by the user in the meantime.
-    if (starting)
-      void starting.done.then((owner) => {
-        if (owner)
-          void request({ op: "simulationStop", runId: owner.runId }, true);
-      });
   };
   const scheduleRefresh = () => {
     clearTimeout(refreshTimer);
@@ -282,7 +297,11 @@ export function createSimulationActions(stores: Stores) {
         resolve(result);
       };
       const inspect = () => {
-        if (!stillHere(view) || (seen && !sameRun(state().run, owner)))
+        if (
+          discarded(owner) ||
+          !stillHere(view) ||
+          (seen && !sameRun(state().run, owner))
+        )
           return finish(false);
         if (check()) return finish(true);
         if (sameRun(state().run, owner)) seen = true;
@@ -318,13 +337,16 @@ export function createSimulationActions(stores: Stores) {
     if (!canRun(view) || (state().run && state().run !== replace)) return null;
     const opened = documents.getState().opening(doc.id);
     const job = refresh;
+    const generation = job?.generation;
     const target = {
       documentId: doc.id,
       revision: doc.revision,
       circuit: root,
     };
     const current = () =>
-      opened === documents.getState().opening(doc.id) && stillHere(view);
+      opened === documents.getState().opening(doc.id) &&
+      generation === job?.generation &&
+      stillHere(view);
     const done = request<RunInfo>(
       job
         ? {
@@ -418,6 +440,7 @@ export function createSimulationActions(stores: Stores) {
         stop()
       );
     const had = ofView(state(), view);
+    const resuming = refresh && sameRoot(view, refresh.previous);
     if (!had && !canRun(view)) {
       toast("当前电路尚未就绪，请等待载入或处理文件变化后重试");
       return false;
@@ -432,7 +455,9 @@ export function createSimulationActions(stores: Stores) {
       const owner = await target;
       if (!owner || !(await ready(view, owner))) return false;
       if (action === "start") return true;
-      if (action === "toggle-propagation" && !had) return true;
+      // A fresh start already enables propagation. A refresh preserves
+      // its previous setting, so the user's toggle must still be sent.
+      if (action === "toggle-propagation" && !had && !resuming) return true;
       const accepted = (await sendHere(view, { kind: action }, owner)) !== null;
       if (
         accepted &&
@@ -902,14 +927,31 @@ export function createSimulationActions(stores: Stores) {
     value: number,
   ): Promise<boolean> => {
     if (!(value > 0) || !canRun(view)) return false;
-    const owner = state().run;
+    if (refresh && sameRoot(view, refresh.previous)) refresh.frequency = value;
+    // Once the request has left, changing the refresh parameters is no
+    // longer sufficient. Configure the exact run after its first frame.
     if (
-      owner &&
-      ofView(state(), view) &&
-      (await sendHere(view, { kind: "configure", frequency: value }, owner)) ===
-        null
-    )
-      return false;
+      ofView(state(), view) ||
+      (starting &&
+        view.doc &&
+        view.root &&
+        starting.scope === runKey(view.doc.id, view.doc.revision, view.root))
+    ) {
+      const target = ensureRun(view);
+      const configured = await ordered(async () => {
+        const owner = await target;
+        return (
+          !!owner &&
+          (await ready(view, owner)) &&
+          (await sendHere(
+            view,
+            { kind: "configure", frequency: value },
+            owner,
+          )) !== null
+        );
+      });
+      if (!configured) return false;
+    }
     patch({ frequency: value });
     return true;
   };
@@ -923,6 +965,7 @@ export function createSimulationActions(stores: Stores) {
   const onEvent = (event: SimulationEvent) => {
     const current = state();
     if (event.kind === "run") {
+      if (discarded(event.run)) return;
       const { run } = current;
       if (run && sameRun(run, event.run)) {
         // Save As may change relative references and thus the revision,
@@ -982,6 +1025,7 @@ export function createSimulationActions(stores: Stores) {
       ) {
         refresh = {
           previous: run,
+          generation: 0,
           automatic: clock.automatic,
           frequency: clock.frequency,
           reset: !!(
@@ -1124,13 +1168,16 @@ export function createSimulationActions(stores: Stores) {
         previous.docs.some((d) => d.id === id) &&
         !docs.some((d) => d.id === id);
       const { run, ended, lastCapture, observations, memory } = state();
-      if (stimuli) {
-        const source = docs.find(
-          (doc) => doc.id === (run ?? refresh?.previous)?.documentId,
-        );
+      if (stimuli || refresh) {
+        const id = (run ?? refresh?.previous)?.documentId;
+        const source = docs.find((doc) => doc.id === id);
+        const before = previous.docs.find((doc) => doc.id === id);
+        // An edit followed by undo can restore the same content hash,
+        // but the host rejects launches against the earlier snapshot.
+        if (refresh && source?.revision !== before?.revision)
+          refresh.generation++;
         if (!source) stimuli = null;
-        else if (source !== previous.docs.find((doc) => doc.id === source.id))
-          stimuli.retain(source);
+        else if (source !== before) stimuli?.retain(source);
       }
       if (refresh && closed(refresh.previous.documentId)) cancelRefresh();
       if (starting && closed(starting.documentId)) starting = null;

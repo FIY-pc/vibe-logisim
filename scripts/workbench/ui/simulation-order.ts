@@ -8,6 +8,13 @@ import type {
 import type { RunInfo } from "../../../apps/workbench/src/generated/RunInfo";
 import type { Request } from "../../../apps/workbench/src/generated/Request";
 
+const documentDefaults = {
+  paletteIdentity: "pins",
+  dirty: false,
+  canUndo: false,
+  canRedo: false,
+};
+
 export async function verifySimulationOrder() {
   const g = globalThis as any;
   const previous = g.__command;
@@ -17,6 +24,7 @@ export async function verifySimulationOrder() {
   const docs = ["first", "second"].map(
     (id) =>
       ({
+        ...documentDefaults,
         id,
         name: id + ".circ",
         main: "main",
@@ -283,6 +291,7 @@ async function verifyAutomaticRefresh() {
   const pins = [pin("a", "4"), pin("b"), pin("c"), pin("d"), pin("e")];
   const doc = (revision: string, components = pins) =>
     ({
+      ...documentDefaults,
       id: "root",
       revision,
       main: "main",
@@ -323,6 +332,8 @@ async function verifyAutomaticRefresh() {
       timing: { captureMs: 1, encodeMs: 1 },
     });
   let serial = 0;
+  let deferRun = false;
+  let delayedRun: (() => void) | undefined;
   const launch = () => {
     const run: RunInfo = {
       documentId: "root",
@@ -334,8 +345,12 @@ async function verifyAutomaticRefresh() {
       startedAt: serial,
       runtime: "current",
     };
-    sim.onEvent({ kind: "run", run });
-    frame();
+    const announce = () => {
+      sim.onEvent({ kind: "run", run });
+      frame();
+    };
+    if (deferRun) delayedRun = announce;
+    else announce();
     return run;
   };
   const end = (
@@ -361,8 +376,14 @@ async function verifyAutomaticRefresh() {
   g.__command = async (request: Request) => {
     calls.push(request);
     if (request.op === "simulationStop") {
+      delayedRun?.();
+      delayedRun = undefined;
       end("stopped");
       return { stopped: true };
+    }
+    if (request.op === "simulationCommand") {
+      assert.equal(request.runId, simulation.getState().run?.runId);
+      return { commandSequence: 2 };
     }
     if (gate) await gate.promise;
     if (refuse) throw new Error("refresh failed");
@@ -426,7 +447,7 @@ async function verifyAutomaticRefresh() {
     await flush();
     assert(await sim.run(shown(), "stop"));
     await debounce();
-    assert.deepEqual(calls, []);
+    assert.equal(calls.length, 0);
     launch();
     end();
     edit("eight");
@@ -442,8 +463,91 @@ async function verifyAutomaticRefresh() {
     });
     assert.equal(simulation.getState().run, null);
 
-    calls.length = 0;
+    // Stop while the host is starting, then immediately start the same
+    // root. Both orders of reply and first event must retire the old run.
     launch();
+    for (const order of ["event-first", "reply-first", "refused"]) {
+      calls.length = 0;
+      end();
+      edit(order);
+      const oldId = String(serial + 1);
+      deferRun = order === "reply-first";
+      if (!deferRun) gate = Promise.withResolvers<void>();
+      const original = sim.run(shown(), "start");
+      await flush();
+      deferRun = false;
+      assert(await sim.run(shown(), "stop"));
+      const restart = sim.run(shown(), "start");
+      if (order === "refused") gate!.reject(new Error("cancelled"));
+      else gate?.resolve();
+      gate = undefined;
+      assert(!(await original));
+      assert(await restart);
+      assert.deepEqual(
+        calls.map((r) => r.op),
+        [
+          "simulationRefresh",
+          ...(order === "refused" ? [] : ["simulationStop"]),
+          "simulationStart",
+        ],
+      );
+      if (order !== "refused")
+        assert.deepEqual(calls[1], { op: "simulationStop", runId: oldId });
+      assert.equal(simulation.getState().run?.runId, String(serial));
+      assert.equal(simulation.getState().error, "");
+    }
+
+    // Propagation was paused. The next key and a frequency change belong
+    // to the refreshed run, even if its first frame has not arrived yet.
+    calls.length = 0;
+    end();
+    edit("controls");
+    assert(await sim.changeFrequency(shown(), 32));
+    gate = Promise.withResolvers<void>();
+    const toggle = sim.run(shown(), "toggle-propagation");
+    await flush();
+    const configure = sim.changeFrequency(shown(), 16);
+    gate.resolve();
+    gate = undefined;
+    assert(await toggle);
+    assert(await configure);
+    assert(calls[0].op === "simulationRefresh");
+    assert.equal(calls[0].frequency, 32);
+    assert.deepEqual(calls.slice(1), [
+      {
+        op: "simulationCommand",
+        runId: String(serial),
+        command: { kind: "toggle-propagation" },
+      },
+      {
+        op: "simulationCommand",
+        runId: String(serial),
+        command: { kind: "configure", frequency: 16 },
+      },
+    ]);
+    assert.equal(simulation.getState().frequency, 16);
+
+    // Undo restores the content hash but not the host's source snapshot.
+    calls.length = 0;
+    end();
+    edit("undo");
+    gate = Promise.withResolvers<void>();
+    const obsolete = sim.run(shown(), "start");
+    await flush();
+    edit("temporary");
+    edit("undo");
+    gate.reject(new Error("stale snapshot"));
+    gate = undefined;
+    assert(!(await obsolete));
+    assert.equal(simulation.getState().error, "");
+    await debounce();
+    assert.deepEqual(
+      calls.map((r) => r.op),
+      ["simulationRefresh", "simulationRefresh"],
+    );
+    assert.equal(simulation.getState().run?.revision, "undo");
+
+    calls.length = 0;
     end();
     edit("nine");
     refuse = true;
