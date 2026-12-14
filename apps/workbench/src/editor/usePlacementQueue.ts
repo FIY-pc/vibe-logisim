@@ -1,3 +1,4 @@
+import { initialPicture } from "../peripherals/picture";
 import { useEffect, useLayoutEffect, useRef, useState, useMemo } from "react";
 import type {
   CatalogTool,
@@ -225,7 +226,12 @@ export function usePlacementQueue({
         : { kind: "place" as const, library: place.library || null }),
       name: place.name,
       location: point,
-      attributes: { ...placement.attributes },
+      attributes: {
+        ...placement.attributes,
+        ...(place.picture
+          ? { vibePicture: JSON.stringify(initialPicture) }
+          : {}),
+      },
     });
     queue.current.push({
       key,

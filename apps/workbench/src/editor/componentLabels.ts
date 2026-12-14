@@ -19,6 +19,13 @@ export const propertyLabels: Record<string, string> = {
   appearance: "外观",
   font: "字体",
   color: "颜色",
+  offcolor: "熄灭颜色",
+  bg: "背景颜色",
+  active: "高电平点亮",
+  radix: "显示进制",
+  max: "最大计数值",
+  ongoal: "溢出时",
+  behavior: "计数模式",
   inputs: "输入数量",
   size: "尺寸",
   out: "输出方式",
@@ -34,6 +41,14 @@ export const propertyLabels: Record<string, string> = {
   contents: "存储内容",
 };
 export const optionLabels: Record<string, string> = {
+  "Unsigned Decimal": "十进制（无符号）",
+  "Signed Decimal": "十进制（有符号）",
+  Binary: "二进制",
+  Octal: "八进制",
+  Hexadecimal: "十六进制",
+  "Wrap around": "回绕",
+  "Old behavior": "旧版",
+  "New behavior": "新版",
   East: "向东",
   West: "向西",
   North: "向北",
@@ -178,6 +193,12 @@ export function externalSuffix(id: string | null, descriptor?: string) {
 export function componentLabel(doc: Document, component: Component) {
   const { library, name } = component;
   const descriptor = libraryDescriptor(doc, library);
+  if (
+    descriptor === "#I/O" &&
+    name === "DotMatrix" &&
+    component.attributes?.vibePicture
+  )
+    return "图片显示器";
   if (builtinName(descriptor) && Object.hasOwn(componentLabels, name))
     return componentLabels[name];
   return name + externalSuffix(library, descriptor);

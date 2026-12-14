@@ -470,6 +470,56 @@ export function createSimulationActions(stores: Stores) {
     });
   };
 
+  // Panel actions belong to a root, never to the child the camera happens to show.
+  const panelCommand = (
+    owner: RunInfo,
+    change: Extract<
+      Command,
+      { kind: "drive" | "pin-pulse" | "next-frame" | "peripheral" }
+    >,
+  ) => {
+    const opening = documents.getState().opening(owner.documentId);
+    const valid = () => {
+      const view = currentView(stores);
+      return (
+        !!opening &&
+        documents.getState().opening(owner.documentId) === opening &&
+        canRun(view) &&
+        ofView(state(), view) &&
+        sameRun(state().run, owner) &&
+        state().peripheral?.generation === change.generation
+      );
+    };
+    return ordered(async () => {
+      const sequence = await send(change, owner, false, valid);
+      if (sequence === null || change.kind !== "peripheral") return sequence;
+      // A command acknowledgement can arrive before or after its frame.
+      // Persist input permissions only once the live panel has caught up.
+      return new Promise<number | null>((resolve) => {
+        const finish = (result: number | null) => {
+          clearTimeout(timer);
+          unsubscribe();
+          resolve(result);
+        };
+        const inspect = () => {
+          const { frame, run, peripheral } = state();
+          if (
+            !sameRun(run, owner) ||
+            documents.getState().opening(owner.documentId) !== opening
+          )
+            return finish(null);
+          if (!frame || frame.commandSequence < sequence) return;
+          finish(
+            peripheral?.generation === change.generation + 1 ? sequence : null,
+          );
+        };
+        const unsubscribe = simulation.subscribe(inspect);
+        const timer = setTimeout(() => finish(null), PAGE_TIMEOUT);
+        inspect();
+      });
+    });
+  };
+
   /** Marks an input as not yet shown by a frame. */
   const beginInput = (componentId: string): PendingInput => {
     const marker = { key: ++inputKey, componentId };
@@ -1006,6 +1056,7 @@ export function createSimulationActions(stores: Stores) {
       const { ended } = event;
       if (
         !run ||
+        run.runId !== ended.runId ||
         run.documentId !== ended.documentId ||
         run.rootCircuit !== ended.rootCircuit ||
         ended.at < run.startedAt
@@ -1049,11 +1100,21 @@ export function createSimulationActions(stores: Stores) {
       });
       return;
     }
-    if (!current.run) return;
+    if (
+      !current.run ||
+      current.run.runId !== event.runId ||
+      (current.frame &&
+        (event.commandSequence < current.frame.commandSequence ||
+          (event.commandSequence === current.frame.commandSequence &&
+            event.clock.ticks < current.frame.clock.ticks)))
+    )
+      return;
     const { full } = event;
     if (!event.instancePath.length && event.circuit === current.run.rootCircuit)
       stimuli?.record(event.components, full);
+    else if (stimuli) stimuli.recordRootPins(event.peripheral.pins);
     patch({
+      peripheral: event.peripheral,
       frame: {
         circuit: event.circuit,
         instancePath: event.instancePath,
@@ -1291,7 +1352,26 @@ export function createSimulationActions(stores: Stores) {
     release,
     setInput,
     setInputs,
+    panelCommand,
+    openPanel(view: View, display?: string, add?: string[]) {
+      if (!view.doc || !view.root || !stillHere(view)) return;
+      shell.setState({
+        right: "peripherals",
+        panelRequest: {
+          documentId: view.doc.id,
+          revision: view.doc.revision,
+          root: view.root,
+          display,
+          add,
+        },
+      });
+      shell.getState().setSide("review", true);
+    },
     watched,
+    watchPanel: (view: View, keys: string[]) => {
+      if (watched().length || view.instance.length || !stillHere(view)) return;
+      return sendTrace(view, [...new Set(keys)].slice(0, WATCH_LIMIT));
+    },
     toggleWatch,
     clearWatches,
     stopTrace,

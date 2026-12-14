@@ -86,7 +86,7 @@ struct Current {
     source: Option<(RevisionIdentity, Option<Dependencies>)>,
     run: Option<Arc<Run>>,
     last_ended: Option<EndedInfo>,
-    refreshable: Option<String>,
+    refreshable: Option<(String, Dependencies)>,
     /// A reload can keep the same document id and component anchors.
     opening: Option<uuid::Uuid>,
 }
@@ -132,10 +132,13 @@ impl Shared {
                 .run
                 .take_if(|current| std::ptr::eq(Arc::as_ptr(current), run));
             if removed.is_some() {
-                current.source = None;
+                let loaded = current.source.take().and_then(|(_, deps)| deps);
                 current.last_ended = Some(ended.info.clone());
-                current.refreshable = (ended.info.reason_code == EndReason::RevisionChanged)
-                    .then(|| run.info().run_id);
+                current.refreshable = loaded
+                    .filter(|deps| {
+                        ended.info.reason_code == EndReason::RevisionChanged && deps.complete()
+                    })
+                    .map(|deps| (run.info().run_id, deps));
                 let _ = self.events.send(Arc::new(SimulationEvent::Ended {
                     ended: ended.info.clone(),
                 }));
@@ -448,7 +451,7 @@ impl SimulationRegistry {
             let active = self.0.lock();
             if let Start::Refresh { previous, .. } = mode
                 && (active.run.is_some()
-                    || active.refreshable.as_deref() != Some(previous)
+                    || active.refreshable.as_ref().map(|(id, _)| id.as_str()) != Some(previous)
                     || !active.last_ended.as_ref().is_some_and(|ended| {
                         ended.document_id == view.id && ended.root_circuit == circuit
                     }))
@@ -506,6 +509,21 @@ impl SimulationRegistry {
             current.end(EndReason::Replaced, None, None);
         }
         let before = fingerprint(&revision).await;
+        // The edit may have stopped the old run before its dependency
+        // watcher noticed a replacement. Check again before sending inputs.
+        if matches!(mode, Start::Refresh { .. }) {
+            let mut active = self.0.lock();
+            if !active
+                .refreshable
+                .as_ref()
+                .is_some_and(|(_, old)| before.as_ref().is_some_and(|new| old.same_targets(new)))
+            {
+                active.refreshable = None;
+                return Err(
+                    SimError::new(Code::SessionEnded).with_message("元件库已变化，未恢复旧输入。")
+                );
+            }
+        }
         let io = self.spawn(&runtime, &init, revision.bytes()).await?;
         let info = RunInfo {
             run_id: uuid::Uuid::new_v4().to_string(),
@@ -539,6 +557,11 @@ impl SimulationRegistry {
         }
         let after = fingerprint(&revision).await;
         let loaded = before.filter(|deps| Some(deps) == after.as_ref());
+        if loaded.is_none() && matches!(mode, Start::Refresh { .. }) {
+            self.0.lock().refreshable = None;
+            run.end(EndReason::DependenciesChanged, None, None);
+            return Err(Code::SessionEnded.into());
+        }
         {
             let source = self.source_guard(&revision, &view.path).await?;
             let mut current = self.0.lock();
@@ -618,7 +641,64 @@ impl SimulationRegistry {
         }
         let line = protocol::command_line(&command)?;
         let run = self.target(id).ok_or(Code::SessionEnded)?;
+        if matches!(
+            command,
+            Command::Peripheral { .. }
+                | Command::Drive { .. }
+                | Command::PinPulse { .. }
+                | Command::NextFrame { .. }
+        ) {
+            if id.is_none() {
+                return Err(Code::SessionEnded.into());
+            }
+            self.check_peripheral(&run).await?;
+        }
         run.send(line).await
+    }
+
+    // An unchanged document may reference a replaced or removed library.
+    async fn check_peripheral(&self, run: &Arc<Run>) -> Result<(), SimError> {
+        let Some(workspace) = &self.0.workspace else {
+            return Ok(());
+        };
+        let info = run.info();
+        let revision = workspace
+            .lock()
+            .await
+            .get(&info.document_id)
+            .map_err(|_| SimError::from(Code::SessionEnded))?
+            .snapshot();
+        let checked = fingerprint(&revision).await;
+        let _guard = self.source_guard(&revision, &info.document_path).await?;
+        let invalid = {
+            let current = self.0.lock();
+            if !current
+                .run
+                .as_ref()
+                .is_some_and(|active| Arc::ptr_eq(active, run))
+            {
+                return Err(Code::SessionEnded.into());
+            }
+            // Only an edit may arm a refresh. A replaced library must
+            // never receive the old run's stimuli via an automatic restart.
+            match &current.source {
+                Some((identity, _)) if !revision.has_identity(identity) => {
+                    Some(EndReason::RevisionChanged)
+                }
+                Some((_, loaded))
+                    if checked.as_ref().is_some_and(Dependencies::complete)
+                        && *loaded == checked =>
+                {
+                    None
+                }
+                _ => Some(EndReason::DependenciesChanged),
+            }
+        };
+        if let Some(reason) = invalid {
+            run.end(reason, None, None);
+            return Err(Code::PeripheralChanged.into());
+        }
+        Ok(())
     }
 
     /// Shows a subcircuit instance of the run: `instance_path` holds component

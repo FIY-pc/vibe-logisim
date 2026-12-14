@@ -1,3 +1,4 @@
+import { writeMeter, verifyArtwork } from "./peripherals.mts";
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -11,6 +12,7 @@ export async function verifyFiles(page: Page, folder: string) {
     '<project source="2.16.2.2" version="1.0"><lib desc="#Base" name="6"/><main name="main"/><circuit name="main"><comp lib="6" name="Text" loc="(300,140)"><a name="text" val="line one&#10;line two"/></comp></circuit></project>';
   const invalid = "<project><unfinished>";
   const file = (name: string) => path.join(folder, name);
+  await writeMeter(file("meter.circ"));
   await writeFile(file("board.circ"), source);
   await writeFile(file("notes.circ"), notes);
   await writeFile(file("broken.circ"), invalid);
@@ -86,6 +88,8 @@ export async function verifyFiles(page: Page, folder: string) {
   await page.locator(".canvas:focus").waitFor();
   await open("notes.circ");
   await editNotes(page, file("notes.circ"), notes);
+  await open("meter.circ");
+  await verifyArtwork(page, file("meter.circ"));
   assert.equal(await readFile(file("board.circ"), "utf8"), source);
   assert.equal(await readFile(file("broken.circ"), "utf8"), invalid);
   console.log(

@@ -1,0 +1,346 @@
+.peripherals {
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  min-height: 0;
+  padding: 12px 16px 22px;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.peripherals > * {
+  flex: none;
+}
+.peripherals p {
+  color: var(--muted);
+  margin: 0;
+}
+.peripherals p[role="alert"] {
+  color: var(--danger);
+}
+.peripherals small {
+  font-size: var(--font-size-1);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.panel-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.panel-row > span,
+.panel-row > strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+.panel-root {
+  color: var(--muted);
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+.panel-clock small {
+  margin-left: auto;
+}
+.panel-setup,
+.panel-inputs,
+.panel-keys {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.panel-inputs {
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.panel-inputs .rt-TextFieldRoot {
+  width: 55%;
+  font-family: var(--code-font-family, monospace);
+}
+.panel-inputs .ui-button[aria-pressed] {
+  min-width: 54px;
+}
+.panel-setup fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.panel-setup legend {
+  font-weight: 600;
+  padding: 4px 0;
+}
+.panel-setup fieldset > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  max-height: 180px;
+  overflow: auto;
+}
+.panel-setup label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.panel-setup label:hover {
+  background: var(--hover);
+}
+.panel-setup label small {
+  margin-left: auto;
+  flex: none;
+}
+.panel-keys {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  padding: 10px 12px;
+  border-radius: 8px;
+  gap: 6px;
+}
+.panel-keys:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.panel-keys button {
+  flex: 1;
+  min-width: 36px;
+}
+.panel-screen {
+  position: relative;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: #111827;
+  color: #dadfea;
+  border-radius: 8px;
+}
+.panel-screen img {
+  position: absolute;
+  image-rendering: pixelated;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.panel-screen .panel-background {
+  width: 100%;
+  height: 100%;
+  inset: 0;
+  transform: none;
+}
+.peripherals summary {
+  cursor: pointer;
+  color: var(--muted);
+  padding-block: 4px;
+}
+.panel-readouts {
+  margin: 0;
+  display: grid;
+  gap: 2px;
+  grid-template-columns: repeat(auto-fit, minmax(min(152px, 100%), 1fr));
+}
+.panel-readouts div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  background: var(--surface-subtle);
+  font-size: var(--font-size-1);
+}
+.panel-readouts dd {
+  margin: 0;
+  font-family: var(--code-font-family, monospace);
+  text-align: right;
+}
+.panel-readouts i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--warning);
+}
+.panel-readouts i[data-bit="0"] {
+  background: var(--gray-6);
+}
+.panel-readouts i[data-bit="1"] {
+  background: var(--success);
+}
+
+.panel-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: var(--font-size-2);
+}
+.panel-summary b {
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  margin-inline-start: 4px;
+}
+.studio-tools {
+  gap: 6px;
+}
+.studio-tools .ui-button:last-child {
+  margin-left: auto;
+}
+.studio-surface {
+  position: relative;
+  margin: 0 2px;
+  isolation: isolate;
+  background: radial-gradient(var(--border) 0.85px, transparent 1px) 0 0 / 12px
+    12px;
+}
+.studio-item {
+  position: absolute;
+  width: 48%;
+  height: 94px;
+  padding: 6px 9px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  box-sizing: border-box;
+}
+.studio-item:is(:hover, :focus-within) {
+  z-index: 1;
+  border-color: var(--accent);
+}
+.studio-item[data-selected] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.studio-item.dragging {
+  z-index: 2;
+  box-shadow: 0 6px 20px #0002;
+}
+.studio-head,
+.studio-action {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.studio-head button {
+  display: flex;
+  min-height: 0;
+  height: 24px;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 0;
+  background: none;
+  color: var(--muted);
+  border: 0;
+  border-radius: 4px;
+}
+.studio-head button:hover {
+  color: var(--accent);
+}
+.studio-grip {
+  min-width: 0;
+  flex: 1;
+  cursor: grab;
+  touch-action: none;
+}
+.studio-grip:active {
+  cursor: grabbing;
+}
+.studio-grip svg {
+  flex: none;
+}
+.studio-grip span,
+.studio-action .ui-button {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.studio-locate {
+  cursor: pointer;
+}
+.studio-value,
+.studio-action {
+  flex: 1;
+  min-height: 0;
+  justify-content: center;
+}
+.studio-action .ui-button {
+  flex: auto;
+  padding-inline: 6px;
+  min-width: 0;
+  height: 36px;
+}
+.studio-value {
+  display: block;
+  text-align: center;
+  overflow-x: auto;
+  overflow-y: hidden;
+  font-size: 26px;
+  line-height: 36px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.studio-lamp {
+  display: inline-block;
+  vertical-align: middle;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  box-shadow:
+    inset 0 1px 3px #0003,
+    0 0 0 4px var(--surface-subtle);
+}
+.studio-content {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.image-projection {
+  flex: 1;
+  min-height: 0;
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.image-projection svg {
+  display: block;
+}
+.image-projection:hover {
+  outline: 1px solid var(--accent);
+  border-radius: 5px;
+}
+.studio-hidden {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.studio-surface.arranging .studio-action {
+  pointer-events: none;
+}
+.studio-surface.arranging .studio-item {
+  cursor: pointer;
+}
+.studio-surface.arranging .studio-action .ui-button {
+  opacity: 1;
+}
+.legacy-picture {
+  font-size: var(--font-size-1);
+  color: var(--muted);
+  line-height: 1.6;
+}
+.legacy-picture img {
+  max-width: 96px;
+  max-height: 64px;
+}
+.legacy-picture summary,
+.legacy-picture button {
+  cursor: pointer;
+}

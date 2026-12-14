@@ -1,3 +1,6 @@
+import { useExtensionNotice } from "./ExtensionNotice";
+import { CanvasDisplay } from "../peripherals/Display";
+import { displayBounds, isPictureDevice } from "../peripherals/picture";
 import {
   useEffect,
   useLayoutEffect,
@@ -239,16 +242,38 @@ export function Canvas({
           symbols.get(component) ??
           (kept?.kind === kind ? kept.entry : undefined) ??
           symbols.latest(component);
+        if (entry?.picture && isPictureDevice(doc, component)) {
+          const picture = {
+            ...entry.picture,
+            bounds: displayBounds,
+            ink: displayBounds,
+            ops: [],
+          };
+          return { ...entry, picture };
+        }
         if (entry) next.set(component.id, { kind, entry });
         return entry;
       },
       symbols.widthErrors,
       pendingLines,
     );
+    // The image renderer covers the native matrix body. Keep its actual
+    // terminals and hit geometry, but never paint the native dots behind it.
+    const replaced = new Set(
+      circuit.components
+        .filter((c) => isPictureDevice(doc, c))
+        .map((c) => c.id),
+    );
+    if (replaced.size)
+      built.parts = built.parts.filter((c) => !replaced.has(c.id));
     lastDrawn.current = next;
     return built;
     // `symbols.version` changes with every answer.
   }, [doc, circuit, symbols.version, symbols.widthErrors, pendingLines]);
+  const displays = useMemo(
+    () => circuit.components.filter((p) => isPictureDevice(doc, p)),
+    [doc, circuit],
+  );
   const wireGroups = useMemo(() => straightWireGroups(scene), [scene]);
   const selectionBoxes = useMemo(
     () => selectionBounds(scene, selection, wireGroups),
@@ -546,7 +571,7 @@ export function Canvas({
           alpha: 0.65,
         });
     }
-    if (ghostAt && ghostProgram)
+    if (ghostAt && ghostProgram && !place?.picture)
       list.push({
         program: ghostProgram,
         x: ghostAt.x,
@@ -554,7 +579,7 @@ export function Canvas({
         alpha: 0.75,
       });
     return list.length ? list : none;
-  }, [previews, ghostAt, ghostProgram, symbols.version]);
+  }, [previews, ghostAt, ghostProgram, symbols.version, place?.picture]);
   const paintable = shown.current;
   useLayoutEffect(() => {
     const parent = container.current;
@@ -837,7 +862,12 @@ export function Canvas({
       y: quantize((event.clientY - b.top) / view.scale + view.y),
     };
   };
+  const { notice, pending: deferDrop } = useExtensionNotice(
+    place,
+    onCancelPlace,
+  );
   const parts = usePartDrop({
+    deferDrop,
     source: partDrag,
     canvas: container,
     revision: doc.revision,
@@ -1303,6 +1333,20 @@ export function Canvas({
     >
       <CanvasPicture frame={pictureFrame} />
       <svg width="100%" height="100%" viewBox={viewBox}>
+        {paintable &&
+          displays.map((p) => {
+            const moving = overlay?.move.includes(p.id);
+            if (!moving && pictureFrame.hidden.has(p.id)) return null;
+            const at =
+              moving && overlay
+                ? {
+                    x: p.location.x + overlay.delta.x,
+                    y: p.location.y + overlay.delta.y,
+                  }
+                : p.location;
+            return <CanvasDisplay key={p.id} part={p} at={at} />;
+          })}
+        {place?.picture && ghostAt && <CanvasDisplay at={ghostAt} />}
         {overlay && overlay.lines.length > 0 && (
           <g
             className="move-wire-preview"
@@ -1534,24 +1578,31 @@ export function Canvas({
       )}
     </div>
   );
-  return commands ? (
+  return (
     <>
-      <ContextMenu content={commands(() => setPicker(anchor.current))}>
-        {surface}
-      </ContextMenu>
-      {picker && picker.revision === doc.revision && (
-        <PartPicker
-          anchor={picker.client}
-          close={() => setPicker(null)}
-          restoreFocus={() => container.current?.focus({ preventScroll: true })}
-          onSelect={(part) => {
-            setPicker(null);
-            parts.insert(part, picker.location);
-          }}
-        />
+      {(!place?.quick || parts.pendingDrop) && notice}
+      {commands ? (
+        <>
+          <ContextMenu content={commands(() => setPicker(anchor.current))}>
+            {surface}
+          </ContextMenu>
+          {picker && picker.revision === doc.revision && (
+            <PartPicker
+              anchor={picker.client}
+              close={() => setPicker(null)}
+              restoreFocus={() =>
+                container.current?.focus({ preventScroll: true })
+              }
+              onSelect={(part) => {
+                setPicker(null);
+                parts.insert(part, picker.location);
+              }}
+            />
+          )}
+        </>
+      ) : (
+        surface
       )}
     </>
-  ) : (
-    surface
   );
 }

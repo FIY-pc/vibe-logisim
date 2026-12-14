@@ -1,3 +1,4 @@
+import { preparePictureEdit } from "../peripherals/binding";
 import { flushSync } from "react-dom";
 import type { EditResult } from "../generated/EditResult";
 import { pastedWires } from "./geometry";
@@ -25,22 +26,36 @@ export function createEditorActions(stores: Stores) {
   const busy = <T>(action: () => Promise<T>) => shell.getState().busy(action);
   const onError = (error: unknown) => notices.getState().onError(error);
 
+  const commitDrawing = (
+    doc: Document,
+    revision: string,
+    circuit: string,
+    change: Edit,
+  ) =>
+    busy(async () => {
+      if (doc.revision === revision) {
+        const prepared = preparePictureEdit(doc, change);
+        if (prepared) await prepared;
+      }
+      return command<EditResult>({
+        op: "edit",
+        id: doc.id,
+        revision,
+        circuit,
+        edit: change,
+      });
+    });
+
   const edit = async ({ doc, circuit, scope }: View, change: Edit) => {
     if (!doc || !circuit) return;
     const { navigation } = editor.getState();
     const originSelection = editor.getState().selected;
     const originNavigation = navigation.current;
-    const result = await busy(() =>
-      command<EditResult>({
-        op: "edit",
-        id: doc.id,
-        revision: doc.revision,
-        circuit: circuit.name,
-        edit: change,
-      }),
-    );
+    const result = await commitDrawing(doc, doc.revision, circuit.name, change);
     const beforeNotice = notices.getState().notice;
-    documents.getState().applyChange(result.change);
+    documents
+      .getState()
+      .applyChange(result.change, { circuit: circuit.name, edit: change });
     const next = documents.getState().docs.find((item) => item.id === doc.id);
     const destination = `${doc.id}:${result.revision}:${circuit.name}`;
     // On a quick drag the preview dots can disappear before they are
@@ -153,17 +168,9 @@ export function createEditorActions(stores: Stores) {
   ) => {
     const { selected, navigation } = editor.getState();
     const origin = navigation.current;
-    const result = await busy(() =>
-      command<EditResult>({
-        op: "edit",
-        id: doc.id,
-        revision,
-        circuit,
-        edit: change,
-      }),
-    );
+    const result = await commitDrawing(doc, revision, circuit, change);
     beforeApply(result.revision);
-    documents.getState().applyChange(result.change);
+    documents.getState().applyChange(result.change, { circuit, edit: change });
     const view = currentView(stores);
     const current = editor.getState();
     if (

@@ -58,7 +58,7 @@ export function FileTitle() {
         variant="ghost"
         color="gray"
         className="file-name"
-        data-tip={`文件信息与导出
+        data-tip={`文件信息
 ${doc.path || doc.name}`}
         onClick={() => setInfoTarget(doc.id)}
       >

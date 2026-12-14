@@ -25,6 +25,14 @@ use vibe_logisim_runtime::simulation::{Command, MemoryPage, MemoryStorage, RunDo
 #[derive(Debug, Deserialize, Serialize, ts_rs::TS)]
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum SimulationRequest {
+    /// Opaque file and transitive library stamps for local panel recovery.
+    PeripheralSource {
+        id: String,
+        revision: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        summary_only: Option<bool>,
+    },
     /// Ends the current run and starts one of `circuit` at `revision`, its
     /// clock at `frequency` (2 Hz otherwise). Returns the `RunInfo` once the
     /// run showed its first frame.
@@ -179,6 +187,7 @@ fn page_frame(
 
 impl SimulationRequest {
     pub(crate) const OPS: &[&str] = &[
+        "peripheralSource",
         "simulationStart",
         "simulationRefresh",
         "simulationInputs",
@@ -197,7 +206,8 @@ impl SimulationRequest {
     ];
     pub(crate) fn meta(&self) -> Meta {
         match self {
-            Self::SimulationStart { .. }
+            Self::PeripheralSource { .. }
+            | Self::SimulationStart { .. }
             | Self::SimulationRefresh { .. }
             | Self::SimulationInputs { .. }
             | Self::SimulationCommand { .. }
@@ -221,6 +231,18 @@ impl SimulationRequest {
 impl Host {
     pub(crate) async fn simulation_request(&self, request: SimulationRequest) -> Result<Value> {
         match request {
+            SimulationRequest::PeripheralSource {
+                id,
+                revision,
+                summary_only,
+            } => {
+                let doc = self.checked_document(&id, &revision).await?;
+                tokio::task::spawn_blocking(move || {
+                    peripheral_source(doc, summary_only.unwrap_or(false))
+                })
+                .await
+                .map_err(|e| e.to_string())?
+            }
             SimulationRequest::SimulationStart {
                 document_id,
                 revision,
@@ -479,4 +501,49 @@ fn design_page(reply: &Value) -> MemoryPage {
         storage: MemoryStorage::Design,
         words,
     }
+}
+
+// A descriptor may suggest controls but cannot grant permission or run scripts.
+// Only read a regular, bounded sidecar beside the actual open circuit.
+fn peripheral_source(doc: vibe_circuit_document::Document, summary_only: bool) -> Result<Value> {
+    use vibe_circuit_document::{FileStamp, digest};
+    crate::documents::interfaces::source_ready(&doc)?;
+    let libraries = vibe_logisim_runtime::LibrarySnapshot::read(&doc.snapshot())?;
+    if !libraries.complete() {
+        return Err("外设依赖不完整，请检查元件库".into());
+    }
+    let mut stamp = None;
+    let mut profile = None;
+    let mut artwork = None;
+    let mut artwork_error = None;
+    if let Some(path) = &doc.path {
+        let current = FileStamp::at(path)?;
+        if !doc.dirty() {
+            stamp = Some(digest(format!("{current:?}").as_bytes()));
+        }
+        if !summary_only {
+            match crate::documents::artwork::read(path) {
+                Ok(data) => artwork = data,
+                Err(e) => artwork_error = Some(e.to_string()),
+            }
+        }
+        let mut name = path.as_os_str().to_owned();
+        name.push(".panel.json");
+        let sidecar = std::path::Path::new(&name);
+        if let Ok(meta) = sidecar.symlink_metadata() {
+            if !meta.is_file() || meta.len() > 1024 * 1024 {
+                return Err("外设描述须为不超过 1 MB 的普通 JSON 文件".into());
+            }
+            profile = Some(std::fs::read_to_string(sidecar)?);
+        }
+    }
+    Ok(json!({
+        "stamp": stamp,
+        "libraries": digest(format!("{libraries:?}").as_bytes()),
+        "artworkKey":artwork.as_ref().map(|s|digest(s.as_bytes())),
+        "artwork":artwork,
+        "artworkError":artwork_error,
+        "profileKey": profile.as_ref().map(|s| digest(s.as_bytes())),
+        "profile": if summary_only {None} else {profile},
+    }))
 }

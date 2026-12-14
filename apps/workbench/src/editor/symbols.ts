@@ -78,6 +78,7 @@ export function symbolId(item: SymbolKey | Component): string {
   let id = keys.get(item);
   if (id === undefined) {
     const attributes = Object.keys(item.attributes)
+      .filter((name) => item.name !== "DotMatrix" || name !== "vibePicture")
       .sort()
       .map((name) => [name, item.attributes[name]]);
     id = JSON.stringify([item.library || "", item.name, attributes]);
@@ -88,7 +89,14 @@ export function symbolId(item: SymbolKey | Component): string {
 export const componentKey = (component: Component): SymbolKey => ({
   library: component.library || undefined,
   name: component.name,
-  attributes: component.attributes,
+  attributes:
+    component.name === "DotMatrix" && component.attributes.vibePicture
+      ? Object.fromEntries(
+          Object.entries(component.attributes).filter(
+            ([k]) => k !== "vibePicture",
+          ),
+        )
+      : component.attributes,
 });
 const templates = new WeakMap<XmlNode, SymbolKey | null>();
 /** The kind a placement template places: the attributes of its `comp`, which

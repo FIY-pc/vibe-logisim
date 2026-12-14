@@ -1,0 +1,245 @@
+import assert from "node:assert/strict";
+import type { Document } from "../../../apps/workbench/src/shared/types";
+import {
+  portableArtwork,
+  recover,
+  remember,
+  transferBindings,
+} from "../../../apps/workbench/src/peripherals/binding";
+import {
+  parseProfile,
+  portableProfile,
+} from "../../../apps/workbench/src/peripherals/profile";
+
+export function verifyPeripheralRecovery(base: Document) {
+  const root = "main";
+  const parts = [
+    {
+      name: "Pin",
+      library: "0",
+      id: "p",
+      location: { x: 10, y: 10 },
+      attributes: {},
+    },
+    ...[20, 30].map((x) => ({
+      name: "Display",
+      library: "1",
+      id: "d" + x,
+      location: { x, y: 10 },
+      attributes: {},
+    })),
+  ];
+  const file = (revision: string, components = parts): Document => ({
+    ...base,
+    main: root,
+    path: "panel-recovery.circ",
+    dirty: false,
+    revision,
+    libraries: [
+      { id: "0", descriptor: "#Wiring" },
+      { id: "1", descriptor: "file#displays.circ" },
+    ],
+    circuits: [{ name: root, wires: [], attributes: {}, components }],
+  });
+  const source = {
+    stamp: "v1",
+    libraries: "lib",
+    profile: null,
+    profileKey: null,
+  };
+  const initial = file("one");
+  const panel = { pins: ["p"], display: "d20", commit: "", profile: null };
+  assert(remember(initial, root, source, panel));
+  const reopened = file("one");
+  assert.deepEqual(recover(reopened, root, source), panel);
+  const shifted = file(
+    "two",
+    parts.map((p) =>
+      p.id === "d20" ? { ...p, id: "d40", location: { x: 40, y: 10 } } : p,
+    ),
+  );
+  shifted.dirty = true;
+  transferBindings(reopened, shifted, {
+    circuit: root,
+    edit: { kind: "move", ids: ["d20"], delta: { x: 20, y: 0 } },
+  });
+  const moved = { ...panel, display: "d40" };
+  const unsaved = { ...source, stamp: null };
+  assert.deepEqual(recover(shifted, root, unsaved), moved);
+  const wired = { ...shifted, revision: "three" };
+  transferBindings(shifted, wired, {
+    circuit: root,
+    edit: {
+      kind: "wire",
+      points: [
+        { x: 40, y: 10 },
+        { x: 50, y: 10 },
+      ],
+    },
+  });
+  assert.deepEqual(recover(wired, root, unsaved), moved);
+  const gone = { ...wired, revision: "four" };
+  transferBindings(wired, gone, {
+    circuit: root,
+    edit: { kind: "delete", ids: ["d40"] },
+  });
+  const replaced = { ...wired };
+  transferBindings(gone, replaced, {
+    circuit: root,
+    edit: {
+      kind: "place",
+      location: { x: 40, y: 10 },
+      name: "Display",
+      library: "1",
+      attributes: {},
+    },
+  });
+  assert.equal(
+    recover(replaced, root, unsaved),
+    null,
+    "an identical replacement has no inherited permissions",
+  );
+  for (const change of [
+    { libraries: "changed" },
+    { stamp: "v2" },
+    { profileKey: "other" },
+  ]) {
+    remember(initial, root, source, panel);
+    assert.equal(recover(file("one"), root, { ...source, ...change }), null);
+    assert.equal(recover(file("one"), root, source), null);
+  }
+  remember(initial, root, source, panel);
+  const replacement = file("one");
+  const removed = file("deleted", parts.slice(1));
+  removed.dirty = true;
+  transferBindings(file("one"), removed, {
+    circuit: root,
+    edit: { kind: "delete", ids: ["p"] },
+  });
+  transferBindings(removed, replacement);
+  assert.equal(
+    recover(replacement, root, source),
+    null,
+    "a closed panel must not revive a replaced input",
+  );
+  const twins = file("one", [...parts, { ...parts[0], id: "other" }]);
+  remember(initial, root, source, panel);
+  assert.equal(recover(twins, root, source), null);
+  const fresh = { ...file("one"), path: "portable-view.circ" };
+  const position = { x: 18, y: 120 };
+  const axis = { signal: "p", offset: 12, step: 3 };
+  const picture = {
+    image:
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    size: 12,
+    x: axis,
+    y: { ...axis, signal: "" },
+    below: false,
+  };
+  const view = {
+    items: ["p"],
+    layout: { positions: { p: position }, picture },
+  };
+  const portable = { version: 1, revision: "one", views: { main: view } };
+  const fromDisk = {
+    ...source,
+    artworkKey: "digest",
+    artwork: JSON.stringify(portable),
+  };
+  assert.deepEqual(recover(fresh, root, fromDisk)?.layout, view.layout);
+  assert.deepEqual(JSON.parse(portableArtwork(fresh)!), portable);
+  const movedPin = {
+    ...fresh,
+    revision: "two",
+    dirty: true,
+    circuits: [
+      {
+        ...fresh.circuits[0],
+        components: [
+          { ...parts[0], id: "q", location: { x: 20, y: 10 } },
+          ...parts.slice(1),
+        ],
+      },
+    ],
+  };
+  transferBindings(fresh, movedPin, {
+    circuit: root,
+    edit: { kind: "move", ids: ["p"], delta: { x: 10, y: 0 } },
+  });
+  const updated = JSON.parse(portableArtwork(movedPin)!).views.main;
+  assert.deepEqual(updated.items, ["q"]);
+  assert.deepEqual(updated.layout.positions, { q: position });
+  assert.deepEqual(updated.layout.picture.x, { ...axis, signal: "q" });
+  assert.equal(updated.layout.picture.y.signal, "");
+  assert.equal(
+    recover({ ...fresh }, root, { ...fromDisk, artworkKey: "changed" }),
+    null,
+  );
+  for (const [i, bad] of [
+    { positions: { p: { ...position, x: 101 } } },
+    {
+      positions: {},
+      picture: { ...picture, x: { ...axis, signal: "absent" } },
+    },
+    {
+      positions: {},
+      picture: { ...picture, image: "https://example.invalid/remote.png" },
+    },
+  ].entries()) {
+    const other = { ...fresh, path: "invalid-" + i + ".circ" };
+    assert.equal(
+      recover(other, root, {
+        ...fromDisk,
+        artwork: JSON.stringify({
+          ...portable,
+          views: { main: { ...view, layout: bad } },
+        }),
+      }),
+      null,
+    );
+    assert.equal(portableArtwork(other), undefined);
+  }
+  const preset = {
+    version: 1,
+    device: "Display",
+    inputs: {},
+    outputs: { Count: 4 },
+    commit: "Count",
+  };
+  assert.equal(parseProfile(JSON.stringify(preset)).device, "Display");
+  const shared = portableProfile(
+    JSON.stringify({
+      ...preset,
+      local: "private",
+      keyboard: {
+        pin: "K",
+        keys: [{ bits: "1", label: "Up", code: "KeyU", local: "private" }],
+      },
+    }),
+  );
+  assert(!JSON.stringify(shared).includes("private"));
+  assert.equal(shared.keyboard?.keys[0].code, "KeyU");
+  assert.throws(() =>
+    parseProfile(JSON.stringify({ ...preset, inputs: { Count: 4 } })),
+  );
+  assert.throws(() =>
+    parseProfile(
+      JSON.stringify({
+        ...preset,
+        screen: {
+          width: 100,
+          height: 100,
+          step: [1, 1],
+          origin: [0, 0],
+          size: 8,
+          xBits: 1,
+          yBits: 1,
+          scene: "Count",
+          sprites: ["Count"],
+          backgrounds: { 0: "https://example.invalid/test.png" },
+          tiles: {},
+        },
+      }),
+    ),
+  );
+}

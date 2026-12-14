@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize, ts_rs::TS)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Code {
+    PeripheralInterface,
+    PeripheralChanged,
+    PeripheralNotReady,
     InputNotOperable,
     InputOutside,
     InputFormat,
@@ -39,6 +42,11 @@ pub enum Code {
 impl Code {
     pub fn message(self) -> &'static str {
         match self {
+            Self::PeripheralInterface => {
+                "无法绑定，请检查实例输出、端口名称是否唯一、位宽与提交信号"
+            }
+            Self::PeripheralChanged => "外设绑定或依赖已变化，请重新选择",
+            Self::PeripheralNotReady => "请先绑定输入，开启自动传播并等待电路稳定",
             Self::InputNotOperable => "请选择这次运行中的可操作输入",
             Self::InputOutside => "请点在输入元件上",
             Self::InputFormat => {

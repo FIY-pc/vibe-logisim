@@ -1,3 +1,5 @@
+import { isPictureDevice } from "../peripherals/picture";
+import { PictureInspector } from "../peripherals/PictureInspector";
 import { Button, IconButton } from "../design/ui";
 import { Eye } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -60,7 +62,13 @@ export function Inspector(props: Props) {
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   return (
     <div className="inspector">
-      {selected ? (
+      {selected && isPictureDevice(doc, selected) ? (
+        <PictureInspector
+          key={JSON.stringify([doc.id, circuit.name, selected.id])}
+          part={selected}
+          edit={props.edit}
+        />
+      ) : selected ? (
         <SelectedInspector
           {...props}
           selected={selected}

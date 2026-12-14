@@ -45,6 +45,7 @@ export function SimulationMenuRegion() {
   return (
     <>
       <SimulationMenu
+        onPanel={() => simulation.openPanel(view)}
         onCheck={() => setCheck(scope)}
         contextKey={scope}
         circuitName={circuit.name}

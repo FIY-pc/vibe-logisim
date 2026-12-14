@@ -106,6 +106,12 @@ export function FileMenu() {
             </MenuItem>
           )}
           <MenuItem
+            disabled={busy}
+            onSelect={() => void workspace.exportProject(doc)}
+          >
+            导出工程…
+          </MenuItem>
+          <MenuItem
             disabled={
               !doc.path ||
               busy ||
@@ -138,7 +144,7 @@ export function FileMenu() {
           <>
             <MenuSeparator />
             <MenuItem onSelect={() => setInfoTarget(doc.id)}>
-              文件信息与导出…
+              文件信息…
             </MenuItem>
             <MenuItem onSelect={() => void editing.readSource(view)}>
               编辑源文件…

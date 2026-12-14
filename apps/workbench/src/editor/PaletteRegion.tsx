@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { command } from "../shared/transport";
-import { catalogGroup } from "./palette";
+import { command, desktop, openPath } from "../shared/transport";
+import { catalogGroup, instrumentGroups } from "./palette";
 import type {
   CatalogGroup,
   CatalogTool,
@@ -102,10 +102,7 @@ export function PaletteRegion({
         },
       ]
     : catalog.filter((group) => group.builtin === "TTL");
-  const gates = groups.findIndex(
-    (group) => group.label === libraryLabels.Gates,
-  );
-  groups.splice(gates < 0 ? 0 : gates + 1, 0, ...chips);
+  groups.push(...chips);
   const missing = doc
     ? available.filter(
         (library) =>
@@ -115,6 +112,25 @@ export function PaletteRegion({
             .includes(query),
       )
     : [];
+  async function addFile() {
+    if (!doc) return;
+    const opening = stores.documents.getState().opening(doc.id);
+    if (!doc.path) {
+      stores.notices.getState().setNotice("先保存当前电路，再添加外部库。");
+      return;
+    }
+    const path = desktop()
+      ? await openPath()
+      : window.prompt("输入电路库的 .circ 路径");
+    if (
+      !path ||
+      !opening ||
+      stores.documents.getState().opening(doc.id) !== opening ||
+      stores.documents.getState().active !== doc.id
+    )
+      return;
+    await actions.editor.edit(view, { kind: "addCircuitLibrary", path });
+  }
   const addLibrary = (library: BuiltinLibrary) => {
     if (!doc) return;
     stores.notices.getState().setDecision({
@@ -137,21 +153,37 @@ export function PaletteRegion({
     <ComponentPalette
       key={doc?.id}
       scope={JSON.stringify([doc?.id, doc?.revision, circuit?.name])}
-      catalog={groups}
+      catalog={doc ? instrumentGroups(doc, groups) : groups}
       ttl={ttl}
       additions={
         insert
           ? null
-          : missing.map((library) => (
-              <Button
-                key={library}
-                variant="ghost"
-                onClick={() => addLibrary(library)}
-              >
-                <Plus size={15} aria-hidden />
-                添加 {libraryLabels[library]} 元件库…
-              </Button>
-            ))
+          : [
+              ...(!query
+                ? [
+                    <Button
+                      key="external"
+                      variant="ghost"
+                      onClick={() =>
+                        void addFile().catch(stores.notices.getState().onError)
+                      }
+                    >
+                      <Plus size={15} aria-hidden />
+                      添加电路库…
+                    </Button>,
+                  ]
+                : []),
+              ...missing.map((library) => (
+                <Button
+                  key={library}
+                  variant="ghost"
+                  onClick={() => addLibrary(library)}
+                >
+                  <Plus size={15} aria-hidden />
+                  添加 {libraryLabels[library]} 元件库…
+                </Button>
+              )),
+            ]
       }
       search={search}
       onBeginSearch={

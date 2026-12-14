@@ -90,6 +90,7 @@ interface Drop {
 /** Dragging from the library and choosing at a context-menu point are both
  * one-shot placements, including when the native template arrives late. */
 export function usePartDrop({
+  deferDrop,
   source,
   canvas,
   revision,
@@ -101,6 +102,7 @@ export function usePartDrop({
   point,
   enqueue,
 }: {
+  deferDrop: boolean;
   source?: PartDrag;
   canvas: RefObject<HTMLDivElement | null>;
   revision: string;
@@ -158,6 +160,8 @@ export function usePartDrop({
       setDrop(null);
       return;
     }
+    // Keep the spot and revision while the first-use notice is open.
+    if (deferDrop) return;
     setDrop(null);
     enqueue(drop.point, true);
     cancel();
@@ -165,6 +169,7 @@ export function usePartDrop({
   });
   return {
     abort,
+    pendingDrop: !!drop,
     insert(tool: CatalogTool, location: Point) {
       cursor(location);
       setDrop({ tool: begin(tool), point: location, revision });

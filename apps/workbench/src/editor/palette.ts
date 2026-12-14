@@ -14,7 +14,15 @@ import {
 
 /** A palette choice may specialize a native tool without renaming its factory. */
 export const paletteKey = (tool: CatalogTool | null) =>
-  tool && JSON.stringify([tool.library, tool.name, tool.pinRole, tool.builtin]);
+  tool &&
+  JSON.stringify([
+    tool.library,
+    tool.name,
+    tool.pinRole,
+    tool.builtin,
+    tool.defaults,
+    tool.picture,
+  ]);
 
 export function catalogGroup(
   doc: Pick<Document, "libraries">,
@@ -72,4 +80,84 @@ export function quickParts(
       gates.find((tool) => tool.name === name),
     ),
   ].filter((tool): tool is CatalogTool => !!tool);
+}
+
+/** Present native controls together. In compact imported files the I/O
+ * library is projected privately and declared only by an actual drop. */
+export function instrumentGroups(doc: Document, catalog: CatalogGroup[]) {
+  const instrumentNames = ["Button", "LED", "Hex Digit Display"];
+  const io = doc.libraries.find((l) => l.descriptor === "#I/O");
+  const wiring = doc.libraries.find((l) => l.descriptor === "#Wiring");
+  const source = io && catalog.find((g) => g.id === io.id);
+  const probe =
+    wiring &&
+    catalog
+      .find((g) => g.id === wiring.id)
+      ?.tools.find((t) => t.name === "Probe");
+  const tools: CatalogTool[] = [];
+  for (const name of instrumentNames) {
+    const part =
+      source?.tools.find((t) => t.name === name) ??
+      (!io
+        ? {
+            name,
+            library: "",
+            builtin: "I/O" as const,
+            label: componentLabels[name],
+          }
+        : null);
+    if (part)
+      tools.push({
+        ...part,
+        label: name === "LED" ? "指示灯 LED" : part.label,
+        keywords: "输入/输出 " + (name === "Button" ? "按键" : "显示"),
+      });
+  }
+  if (probe)
+    tools.splice(2, 0, {
+      ...probe,
+      label: "数字读数",
+      keywords: "十进制 数值 显示 探针",
+      defaults: { radix: "10unsigned", facing: "west" },
+    });
+  const matrix = source?.tools.find((part) => part.name === "DotMatrix");
+  if (matrix || !io)
+    tools.push({
+      ...(matrix ?? {
+        library: "",
+        name: "DotMatrix",
+        builtin: "I/O" as const,
+      }),
+      label: "图片显示器",
+      picture: true,
+      keywords: "图像 画面 照片 PNG X Y 坐标",
+      defaults: { matrixcols: "4", matrixrows: "2", inputtype: "row" },
+    });
+  // Keep the actual library groups intact. The instrument shortcuts share
+  // the same native factory. Only Picture adds workbench-only properties.
+  const native: CatalogGroup[] = [],
+    extension: CatalogGroup[] = [],
+    project: CatalogGroup[] = [];
+  for (const group of catalog) {
+    if (group.builtin === "TTL")
+      extension.push({ ...group, section: "extension" });
+    else if (libraryDescriptor(doc, group.id)?.startsWith("#"))
+      native.push(group);
+    else project.push({ ...group, section: "project" });
+  }
+  if (tools.length)
+    extension.push({
+      id: "@instruments",
+      section: "extension",
+      label: "外设",
+      tools,
+    });
+  return [
+    ...native,
+    ...extension.map((group) => ({
+      ...group,
+      tools: group.tools.map((tool) => ({ ...tool, extension: true })),
+    })),
+    ...project,
+  ];
 }

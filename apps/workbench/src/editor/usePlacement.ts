@@ -8,7 +8,7 @@ import type { SymbolPicture } from "./symbols";
 /** A picture made on a private snapshot must never be requested against,
  * or cached as a symbol of, a real library in the open revision. */
 export type PlacementTemplate = XmlNode & {
-  preview?: { library: "TTL"; picture: SymbolPicture };
+  preview?: { library: "TTL" | "I/O"; picture: SymbolPicture };
 };
 export interface PlacementState {
   tool: CatalogTool | null;
@@ -55,6 +55,7 @@ export function usePlacement(
   }>();
   const editing = draft?.scope === scope && draft.definition === definition;
   const attributes: Record<string, string> = {
+    ...tool?.defaults,
     ...(tool?.pinRole && {
       facing: tool.pinRole === "output" ? "west" : "east",
       output: String(tool.pinRole === "output"),
@@ -129,7 +130,7 @@ export function usePlacement(
             }).then(({ template, picture, paletteIdentity }) => ({
               template: {
                 ...template,
-                preview: { library: "TTL" as const, picture },
+                preview: { library: tool.builtin!, picture },
               },
               declaredScope: scopeOf(paletteIdentity),
             }))

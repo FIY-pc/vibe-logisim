@@ -16,6 +16,7 @@ export async function verifyEditor(
   await button("放置输入引脚").waitFor();
   const original = await read();
   await searchAfterMenu(controls);
+  await extensionNotice(controls);
   await key("a");
   const search = page.getByLabel("搜索元件", { exact: true });
   const ime = await page.context().newCDPSession(page);
@@ -93,6 +94,46 @@ export async function verifyEditor(
   await drawers(controls);
   await verifyProperties(controls);
   await compareAndReturn(controls);
+}
+
+async function extensionNotice({ page, read, key, button }: EditorControls) {
+  const before = (await read()).revision;
+  const dialog = page.getByRole("dialog", {
+    name: "注意",
+    exact: true,
+  });
+  const search = page.getByLabel("搜索元件", { exact: true });
+  await search.fill("按钮");
+  const nativeButton = button("按钮");
+  await nativeButton.waitFor();
+  assert.equal(await nativeButton.count(), 1);
+  await nativeButton.click();
+  await page.locator(".canvas:focus").waitFor();
+  assert.equal(await dialog.count(), 0);
+  await key("Escape");
+  await search.fill("7400");
+  await button("7400 四路二输入与非门").waitFor();
+  assert.equal(await dialog.count(), 0);
+  await search.press("Enter");
+  await dialog.waitFor();
+  const [risk, action] = await dialog.locator("p").allTextContents();
+  assert.match(risk, /^用原版 Logisim 直接打开 \.circ.*扩展元件/);
+  assert.match(action, /如需用原版 Logisim 打开.*文件 → 导出工程/);
+  assert.doesNotMatch(await dialog.innerText(), /原生|内置|工作台|JAR/);
+  assert.equal((await read()).revision, before);
+  await dialog.locator("[data-autofocus]:focus").waitFor();
+  await key("Enter");
+  await dialog.waitFor({ state: "hidden" });
+  await key("Escape");
+  await search.fill("图片显示器");
+  await button("图片显示器").click();
+  await page.locator(".canvas:focus").waitFor();
+  assert.equal(await dialog.count(), 0);
+  await key("Escape");
+  await search.fill("");
+  await button("选择").click();
+  assert.equal((await read()).revision, before);
+  console.log("One introduction on first selection across extension groups");
 }
 
 async function searchAfterMenu({ page, key, button }: EditorControls) {

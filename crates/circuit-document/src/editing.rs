@@ -455,6 +455,15 @@ pub(crate) fn apply(tree: &Tree, circuit: &str, edit: Edit) -> Result<Option<Str
     let node = find(tree, circuit)?;
     let mut out = Splices::new(tree);
     match edit {
+        Edit::AddCircuitLibrary { path } => {
+            let descriptor = format!("file#{path}");
+            if path.is_empty() || path.contains('#') || builtin_id(tree, &descriptor)?.is_some() {
+                return Err(Error::InvalidCommand(
+                    "请选择未添加的电路库，路径不能含 #".into(),
+                ));
+            }
+            insert_library(tree, &descriptor, &mut out);
+        }
         Edit::AddLibrary { library } => {
             let desc = library.descriptor();
             if tree.named(root, "lib").any(|l| tree.get(l, "desc") == desc) {

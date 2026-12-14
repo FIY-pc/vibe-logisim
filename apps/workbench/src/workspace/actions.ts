@@ -1,3 +1,8 @@
+import {
+  transferBindings,
+  saveArtwork,
+  prepareCopy,
+} from "../peripherals/binding";
 import { absolutePath, type ProjectFolder } from "./Files";
 import type { SourceStatus } from "../generated/SourceStatus";
 import type { RecentProject } from "../generated/RecentProject";
@@ -7,6 +12,7 @@ import { chooseFolder, openFolderPath } from "./useFolderPicker";
 import type { Stores } from "../app/createWorkbench";
 import type { View } from "../app/view";
 
+import { exportProject } from "./projectExport";
 import { requiresCopy } from "./documents";
 import { within, samePath } from "./paths";
 
@@ -207,6 +213,7 @@ export function createWorkspaceActions(stores: Stores) {
       });
       target_revision = destination.revision || undefined;
     }
+    if (path !== target.path && target.path) await prepareCopy(target);
     const saved = await command<Document>({
       op: "save",
       id: target.id,
@@ -214,6 +221,17 @@ export function createWorkspaceActions(stores: Stores) {
       path,
       target_revision,
     });
+    transferBindings(target, saved, undefined, true);
+    // The mounted view reads both files when it receives the new path.
+    // Publish that path only after the sidecar has its final digest.
+    try {
+      await saveArtwork(saved);
+    } catch (e) {
+      onError(
+        "电路已保存，作品未保存。" +
+          (e instanceof Error ? e.message : String(e)),
+      );
+    }
     documents.getState().mergeDocument(saved, target.revision);
     if (notices.getState().errorRevision?.id === target.id)
       notices.getState().clearFileError("save");
@@ -441,6 +459,8 @@ export function createWorkspaceActions(stores: Stores) {
 
   return {
     showDocument,
+    exportProject: (doc: Document) =>
+      busy(() => exportProject(doc, notices.getState())).catch(onError),
     newFile,
     createFile,
     openFile,

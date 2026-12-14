@@ -5,6 +5,7 @@
       "enum": [
         "Wiring",
         "Gates",
+        "I/O",
         "TTL"
       ],
       "type": "string"

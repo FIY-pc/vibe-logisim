@@ -179,3 +179,13 @@ npm run setup            # downloads the pinned runtimes into .workbench-cache
 npm run test:native      # builds the host, runs scripts/workbench/verify.mts and simulation-controls-check.mts against real JVMs
 npm run test:compatibility
 ```
+
+### Root peripheral panel
+
+A live run can publish a single complete `peripheral` snapshot alongside each frame, including the full state on reconnect. Send `peripheral` with the run ID and current generation to replace the binding. Choose up to 32 root Pin IDs and optionally one root subcircuit with up to 64 uniquely named ports. The runtime resolves each end to its native definition Pin. A named output in `commit` latches the entire display upon stable changes of that word. Otherwise the display is sampled live. `captured` is the tick of the sample, possibly earlier than the clock in the same event. Undefined commits and unsettled propagation suppress display values. Pins show the current state independently.
+
+Use `drive` with the current generation for a partial map of authorized input IDs to full-width bits. A `!` toggles that bit against its actual drive (unknown becomes one). Validation precedes mutation. All assignments propagate together. The workbench retains control of the clock. Navigation and trace selection do not change the binding. Reset clears the latched display and advances the generation, as does rebinding. Both operations reject old input. Switching runs also changes the run ID on frames and endings.
+
+The first defined commit word initializes the display. Only a subsequent stable change sets `committed`. Replacing just the pin selection keeps the display sample. The `pin-pulse` command drives a selected low single-bit input high and then low under the session lock, settling and recording each edge without ticking. Like `drive` it requires automatic propagation and the current run and generation.
+
+With a commit output selected, `next-frame` advances a paused, stable run to the next stable commit change. It uses the same clock worker, without pacing, and preserves the configured frequency. The worker stops before another tick and yields between batches for manual interruption. If no change occurs within 1024 ticks the run pauses and reports `limitReached`. Reset, manual clock actions and rebinding cancel the step. Sending an input never starts a frame step.

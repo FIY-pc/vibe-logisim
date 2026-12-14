@@ -292,6 +292,311 @@ try {
   await run.navigate([instances[1].id]);
   assert.equal(buttonValue(), "0", "A new run must not inherit held stimuli");
 
+  // Identical ids in a child and its parent must never alias. The panel
+  // survives navigation without requiring an active trace or extra clock.
+  const panel = () => run.mirror().frame!.peripheral;
+  const bind = (pins: string[]) =>
+    run.act({
+      kind: "peripheral",
+      generation: panel().generation,
+      display: "",
+      commit: "",
+      pins,
+    });
+  await bind([input]);
+  await assert.rejects(bind([input, input]), { code: "PERIPHERAL_INTERFACE" });
+  const generation = panel().generation;
+  const drive = (values: Record<string, string>) =>
+    run.act({ kind: "drive", generation, values });
+  const pulse = () =>
+    run.act({ kind: "pin-pulse", generation, componentId: input });
+  await drive({ [input]: "0" });
+  await pulse();
+  assert.equal(panel().pins[input].bits, "0");
+  await drive({ [input]: "1" });
+  await assert.rejects(pulse(), { code: "INPUT_NOT_OPERABLE" });
+  assert.equal(panel().pins[input].bits, "1");
+  assert.equal(clock().ticks, 0);
+  assert.equal(run.mirror().frame!.circuit, "bank");
+  await run.navigate([]);
+  assert.equal(run.bits(input), "1");
+  await run.act({ kind: "reset" });
+  await assert.rejects(drive({ [input]: "0" }), { code: "PERIPHERAL_CHANGED" });
+  await run.act({ kind: "toggle-propagation" });
+  await assert.rejects(
+    run.act({
+      kind: "drive",
+      generation: panel().generation,
+      values: { [input]: "0" },
+    }),
+    { code: "PERIPHERAL_NOT_READY" },
+  );
+  await run.act({ kind: "toggle-propagation" });
+  await bind([]);
+  await assert.rejects(
+    run.act({
+      kind: "drive",
+      generation: panel().generation,
+      values: { [input]: "1" },
+    }),
+  );
+  await run.stop();
+  await run.ended();
+  // Panel pulses operate native buttons, never a child with the same
+  // anchor. A tap, a numeral and a counter must agree on the whole bus.
+  for (const version of ["2.15.0.2.exe", "2.16.2.2"]) {
+    const file = path.join(directory, "signals-" + version + ".circ");
+    await writeFile(
+      file,
+      `<project source="${version}" version="1.0">
+<lib desc="#Wiring" name="0"/><lib desc="#Memory" name="4"/><lib desc="#I/O" name="5"/><main name="main"/>
+<circuit name="main">
+<comp lib="4" name="Counter" loc="(300,200)"><a name="width" val="4"/><a name="max" val="0xf"/></comp>
+<comp lib="5" name="Button" loc="(100,240)"/><comp lib="5" name="Button" loc="(100,300)"/>
+<wire from="(100,240)" to="(280,240)"/><wire from="(280,240)" to="(280,220)"/>
+<wire from="(100,300)" to="(290,300)"/><wire from="(290,300)" to="(290,220)"/>
+<comp lib="0" name="Probe" loc="(400,200)"/><comp lib="5" name="Hex Digit Display" loc="(350,120)"/>
+<wire from="(300,200)" to="(350,200)"/><wire from="(350,200)" to="(400,200)"/><wire from="(350,120)" to="(350,200)"/>
+<comp lib="5" name="LED" loc="(400,260)"/>
+<wire from="(300,210)" to="(350,210)"/><wire from="(350,210)" to="(350,260)"/><wire from="(350,260)" to="(400,260)"/>
+<comp lib="0" name="Pin" loc="(120,400)"><a name="tristate" val="false"/></comp><comp name="nested" loc="(500,400)"/>
+</circuit><circuit name="nested"><comp lib="5" name="Button" loc="(100,240)"/></circuit></project>`,
+    );
+    const document = await command<Document>({ op: "open", path: file });
+    const part = (name: string, y?: number) =>
+      document.circuits[0].components.find(
+        (p) => p.name === name && (y === undefined || p.location.y === y),
+      )!.id;
+    const plus = part("Button", 240),
+      clear = part("Button", 300),
+      led = part("LED"),
+      pin = part("Pin");
+    const outputs = ["Probe", "Hex Digit Display", "Counter"].map((n) =>
+      part(n),
+    );
+    await run.start(document, "main");
+    await bind([plus, clear, led, pin, ...outputs]);
+    const pulsePart = (componentId: string) =>
+      run.act({
+        kind: "pin-pulse",
+        componentId,
+        generation: panel().generation,
+      });
+    const bits = (id: string) => panel().pins[id].bits;
+    for (const id of [plus, led, ...outputs]) {
+      await assert.rejects(
+        run.act({
+          kind: "drive",
+          generation: panel().generation,
+          values: { [pin]: "1", [id]: "1" },
+        }),
+        { code: "INPUT_NOT_OPERABLE" },
+      );
+      assert.equal(bits(pin), "0");
+    }
+    await run.act({ kind: "button", componentId: plus, value: "1" });
+    await assert.rejects(pulsePart(plus), { code: "INPUT_NOT_OPERABLE" });
+    await run.act({ kind: "button", componentId: plus, value: "0" });
+    await run.navigate([part("nested")]);
+    await pulsePart(clear);
+    for (let i = 0; i <= 17; i++) {
+      if (i) await pulsePart(plus);
+      assert.equal(bits(plus), "0");
+      assert.equal(bits(led), i === 15 ? "1" : "0");
+      for (const id of outputs)
+        assert.equal(
+          bits(id),
+          (i % 16).toString(2).padStart(4, "0"),
+          version + " " + id,
+        );
+    }
+    await pulsePart(clear);
+    assert.equal(bits(outputs[0]), "0000");
+    assert.equal(clock().ticks, 0);
+    await run.stop();
+    await run.ended();
+    console.log(version, "native controls, child view and bus samples agree");
+  }
+  // Both differently oriented instances use the same library. Connecting
+  // the wrong one (or using a fixed end index) produces another value.
+  const library = path.join(directory, "mirror.circ");
+  const pair = path.join(directory, "pair.circ");
+  const head =
+    '<project source="2.7.1" version="1.0"><lib desc="#Wiring" name="0"/>';
+  const leaf =
+    head +
+    `<main name="Mirror"/><circuit name="Mirror">
+<appear><rect x="100" y="80" width="100" height="40"/>
+<circ-port x="196" y="96" width="8" height="8" pin="200,100"/>
+<circ-port x="96" y="96" width="8" height="8" pin="100,100"/>
+<circ-anchor x="197" y="97" width="6" height="6" facing="east"/></appear>
+<comp lib="0" name="Pin" loc="(100,100)"><a name="width" val="4"/><a name="label" val="Code"/></comp>
+<comp lib="0" name="Pin" loc="(200,100)"><a name="width" val="4"/><a name="label" val="Count"/><a name="output" val="true"/><a name="facing" val="west"/></comp>
+<wire from="(100,100)" to="(200,100)"/></circuit>
+<circuit name="Blink"><comp lib="0" name="Clock" loc="(100,200)"/>
+<comp lib="0" name="Pin" loc="(200,200)"><a name="label" val="On"/><a name="output" val="true"/><a name="facing" val="west"/></comp>
+<wire from="(100,200)" to="(200,200)"/></circuit></project>`;
+  await writeFile(library, leaf);
+  await writeFile(
+    pair,
+    head +
+      `<main name="pair"/><circuit name="pair">
+<comp lib="0" name="Pin" loc="(300,100)"><a name="width" val="4"/><a name="facing" val="west"/></comp>
+<comp lib="0" name="Pin" loc="(500,100)"><a name="width" val="4"/></comp>
+</circuit></project>`,
+  );
+  let board = await command<Document>({ op: "open", path: pair });
+  const scope = () => ({ id: board.id, revision: board.revision });
+  const change = async (edit: unknown) => {
+    await command({ op: "edit", ...scope(), circuit: "pair", edit });
+    board = await command<Document>({ op: "read", id: board.id });
+  };
+  const add = (path: string) => change({ kind: "addCircuitLibrary", path });
+  await assert.rejects(add(pair));
+  await add(library);
+  await assert.rejects(add(library));
+  const lib = board.libraries.find((l) => l.descriptor === "file#mirror.circ");
+  assert(lib);
+  for (const x of [200, 600])
+    await change({
+      kind: "place",
+      library: lib.id,
+      name: "Mirror",
+      attributes: { facing: x === 200 ? "west" : "east" },
+      location: { x, y: 100 },
+    });
+  await change({
+    kind: "place",
+    library: lib.id,
+    name: "Blink",
+    attributes: {},
+    location: { x: 750, y: 200 },
+  });
+  board = await command<Document>({ op: "save", ...scope() });
+  const at = (x: number) =>
+    board.circuits[0].components.find((c) => c.location.x === x)!.id;
+  const owner = await run.start(board, "pair");
+  const select = (x: number) =>
+    run.act({
+      kind: "peripheral",
+      generation: panel().generation,
+      display: at(x),
+      commit: "Count",
+      pins: [at(300), at(500)],
+    });
+  const stepFrame = async () => {
+    await run.act({ kind: "next-frame", generation: panel().generation });
+    await run.until(
+      (m) => m.frame?.clock.running === false,
+      "frame boundary or step limit",
+    );
+  };
+  await run.act({
+    kind: "peripheral",
+    generation: panel().generation,
+    display: at(750),
+    commit: "On",
+    pins: [],
+  });
+  await stepFrame();
+  assert.equal(clock().ticks, 1);
+  assert.equal(panel().captured, 1);
+  assert(panel().committed);
+  assert(!panel().limitReached);
+  assert.equal(clock().frequency, 2);
+  await stepFrame();
+  assert.equal(clock().ticks, 2);
+  await select(200);
+  await run.act({
+    kind: "drive",
+    generation: panel().generation,
+    values: { [at(300)]: "0000" },
+  });
+  const assign = () =>
+    run.act({
+      kind: "drive",
+      generation: panel().generation,
+      values: { [at(300)]: "0101", [at(500)]: "1100" },
+    });
+  await assign();
+  const word = () =>
+    panel().ports.find((p) => p.name === "Count" && !p.input)?.bits;
+  assert.equal(word(), "0101");
+  assert(panel().committed);
+  await select(600);
+  assert.equal(word(), "1100");
+  assert(!panel().committed);
+  await assert.rejects(
+    run.act({
+      kind: "pin-pulse",
+      generation: panel().generation,
+      componentId: at(300),
+    }),
+  );
+  await stepFrame();
+  assert.equal(clock().ticks, 1026);
+  assert(panel().limitReached);
+  assert.equal(word(), "1100");
+  await run.act({ kind: "reset" });
+  assert(!panel().limitReached);
+  assert.equal(clock().ticks, 0);
+  const joined = await eventStream(url);
+  try {
+    const observer = simulationClient((q) => command(q), joined);
+    const restored = await observer.until(
+      (m) => m.frame?.full === true && m.run?.runId === owner.runId,
+      "panel on reconnect",
+    );
+    assert.deepEqual(restored.frame!.peripheral, panel());
+  } finally {
+    await joined.close();
+  }
+  await writeFile(library, leaf + "\n");
+  await assert.rejects(assign(), { code: "PERIPHERAL_CHANGED" });
+  assert.equal((await run.ended())?.reasonCode, "dependencies-changed");
+  await assert.rejects(
+    command({
+      op: "simulationRefresh",
+      documentId: board.id,
+      revision: board.revision,
+      previousRunId: owner.runId,
+      circuit: "pair",
+      frequency: 8,
+      automatic: true,
+      pins: { [at(300)]: "0101" },
+    }),
+  );
+  // Even if editing stopped the old process first, do not replay its
+  // stimuli into a different implementation behind the same ports.
+  const pending = await run.start(board, "pair");
+  await change({
+    kind: "wire",
+    points: [
+      { x: 100, y: 500 },
+      { x: 180, y: 500 },
+    ],
+  });
+  assert.equal((await run.ended())?.reasonCode, "revision-changed");
+  await writeFile(
+    library,
+    leaf.replace(
+      '<wire from="(100,100)" to="(200,100)"/>',
+      '<comp lib="0" name="Constant" loc="(200,100)"><a name="width" val="4"/><a name="value" val="0x3"/></comp>',
+    ),
+  );
+  await assert.rejects(
+    command({
+      op: "simulationRefresh",
+      documentId: board.id,
+      revision: board.revision,
+      previousRunId: pending.runId,
+      circuit: "pair",
+      frequency: 8,
+      automatic: true,
+      pins: { [at(300)]: "0101" },
+    }),
+    { code: "SESSION_ENDED" },
+  );
   for (const document of [first, second]) {
     const current = await command<Document>({ op: "read", id: document.id });
     assert.equal(current.revision, document.revision);

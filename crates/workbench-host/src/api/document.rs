@@ -8,7 +8,7 @@ use crate::{
         history::Action,
         logic::pin_names,
         movement::Move,
-        project_info,
+        picture, project_info,
         verification::{ButtonEvent, CheckEngine, InputEvent, TestVector, TracePlan, TraceWatch},
     },
     value,
@@ -450,6 +450,13 @@ pub enum DocumentRequest {
         id: String,
         revision: String,
     },
+    WriteArtwork {
+        id: String,
+        revision: String,
+        stamp: String,
+        expected: Option<String>,
+        artwork: String,
+    },
     ProjectExport {
         id: String,
         revision: String,
@@ -459,6 +466,16 @@ pub enum DocumentRequest {
         #[serde(default)]
         #[ts(optional)]
         expected_revision: Option<String>,
+        // Explicitly selected data. No local permissions are exported.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        panel: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        artwork: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        native_display: Option<bool>,
     },
     ProjectExportTarget {
         path: PathBuf,
@@ -530,6 +547,7 @@ impl DocumentRequest {
         "interfaceApply",
         "interfaceRender",
         "projectInfo",
+        "writeArtwork",
         "projectExport",
         "projectExportTarget",
         "historyList",
@@ -564,7 +582,10 @@ impl DocumentRequest {
                 let meta = Meta::new(AutoSave)
                     .stage(Stage::Edit)
                     .history(Action::edit(id, edit));
-                if matches!(edit, Edit::PlaceBuiltin { .. }) {
+                if matches!(
+                    edit,
+                    Edit::PlaceBuiltin { .. } | Edit::AddCircuitLibrary { .. }
+                ) {
                     meta
                 } else {
                     meta.agent()
@@ -608,7 +629,9 @@ impl DocumentRequest {
                 .history(Action::document("interface", "修改封装与接口", id))
                 .agent(),
             Self::InterfaceRender { .. } => Meta::new(Read).stage(Stage::Render),
-            Self::ProjectExport { .. } => Meta::new(Read).stage(Stage::Export),
+            Self::WriteArtwork { .. } | Self::ProjectExport { .. } => {
+                Meta::new(Read).stage(Stage::Export)
+            }
             Self::ProjectInfo { .. } | Self::ProjectExportTarget { .. } => Meta::new(Read),
             Self::HistoryList { .. } => Meta::new(Read).agent(),
             Self::HistoryReview { .. } => Meta::new(Read),
@@ -877,6 +900,88 @@ impl Host {
         placement_source: Option<&vibe_circuit_document::Revision>,
     ) -> Result<(Edit, Option<Value>)> {
         match edit {
+            Edit::AddCircuitLibrary { path } => {
+                let doc = self.checked_document(id, revision).await?;
+                crate::documents::interfaces::source_ready(&doc)?;
+                let source = doc
+                    .path
+                    .as_deref()
+                    .ok_or("请先保存当前电路，再添加外部库")?;
+                let base = source.parent().ok_or("无法确定电路目录")?;
+                let file = PathBuf::from(path);
+                let file = if file.is_absolute() {
+                    file
+                } else {
+                    base.join(file)
+                }
+                .canonicalize()?;
+                let meta = file.metadata()?;
+                if !meta.is_file()
+                    || meta.len() > 32 * 1024 * 1024
+                    || !file
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("circ"))
+                {
+                    return Err("请选择不超过 32 MB 的 .circ 电路库".into());
+                }
+                if file == source
+                    || doc.library_descriptors().iter().any(|desc| {
+                        desc.strip_prefix("file#").is_some_and(|path| {
+                            vibe_circuit_document::library_file_path(base, path)
+                                .canonicalize()
+                                .ok()
+                                .as_ref()
+                                == Some(&file)
+                        })
+                    })
+                {
+                    return Err("不能添加当前电路或已经存在的元件库".into());
+                }
+                let nested = vibe_logisim_runtime::library_dependencies(&file)?;
+                if nested
+                    .keys()
+                    .any(|path| path.canonicalize().is_ok_and(|p| p == source || p == file))
+                {
+                    return Err("电路库不能循环引用".into());
+                }
+                let path = file
+                    .strip_prefix(base)
+                    .unwrap_or(&file)
+                    .to_str()
+                    .ok_or("无法读取库路径")?
+                    .to_owned();
+                let edit = Edit::AddCircuitLibrary { path: path.clone() };
+                let mut preview = doc.preview(revision, circuit, edit.clone())?;
+                preview.id = format!("{id}:palette:file");
+                let added = preview
+                    .view()?
+                    .libraries
+                    .into_iter()
+                    .find(|lib| lib.descriptor == format!("file#{path}"))
+                    .ok_or("无法确认元件库")?;
+                let palette = self
+                    .native
+                    .lock()
+                    .await
+                    .catalog(&preview.snapshot(), circuit)
+                    .await?;
+                if !palette["children"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|group| {
+                        group["attributes"]["id"] == added.id
+                            && group["children"].as_array().is_some_and(|tools| {
+                                tools
+                                    .iter()
+                                    .any(|tool| tool["attributes"]["disabled"].is_null())
+                            })
+                    })
+                {
+                    return Err("没有可放置的子电路，请检查电路库和依赖".into());
+                }
+                Ok((edit, None))
+            }
             Edit::AddLibrary { library } => {
                 let doc = self.checked_document(id, revision).await?;
                 crate::documents::interfaces::source_ready(&doc)?;
@@ -887,7 +992,7 @@ impl Host {
                 name,
                 library,
                 location,
-                attributes,
+                mut attributes,
             } => {
                 let current;
                 let source = match placement_source {
@@ -897,6 +1002,7 @@ impl Host {
                         &current
                     }
                 };
+                let extra = picture::take(source, library.as_deref(), &name, &mut attributes)?;
                 let _template = timing::span("edit.template");
                 let template = self
                     .native
@@ -911,7 +1017,10 @@ impl Host {
                         attributes,
                     )
                     .await?;
-                let (name, attributes) = placed_values(&template)?;
+                let (name, mut attributes) = placed_values(&template)?;
+                if let Some(raw) = extra {
+                    attributes.insert(picture::KEY.into(), raw);
+                }
                 Ok((
                     Edit::Place {
                         name,
@@ -926,12 +1035,13 @@ impl Host {
                 name,
                 library,
                 location,
-                attributes,
+                mut attributes,
             } => {
                 let doc = self.checked_document(id, revision).await?;
                 crate::documents::interfaces::source_ready(&doc)?;
                 let (palette, lib) = builtin_palette(doc, circuit, library)?;
                 let snapshot = palette.snapshot();
+                let extra = picture::take(&snapshot, Some(&lib), &name, &mut attributes)?;
                 let _template = timing::span("edit.template");
                 let template = self
                     .native
@@ -946,7 +1056,10 @@ impl Host {
                         attributes,
                     )
                     .await?;
-                let (name, attributes) = placed_values(&template)?;
+                let (name, mut attributes) = placed_values(&template)?;
+                if let Some(raw) = extra {
+                    attributes.insert(picture::KEY.into(), raw);
+                }
                 Ok((
                     Edit::PlaceBuiltin {
                         name,
@@ -959,9 +1072,39 @@ impl Host {
             }
             Edit::Attributes {
                 id: component_id,
-                values,
+                mut values,
             } => {
-                let revision = self.revision_at(id, revision).await?;
+                let (revision, extra) = if let Some(raw) = values.remove(picture::KEY) {
+                    let (revision, view) = self.revision_circuit(id, revision, circuit).await?;
+                    let mut part = view
+                        .and_then(|c| c.components.into_iter().find(|c| c.id == component_id))
+                        .ok_or("图片显示器已不存在")?;
+                    if !part.attributes.contains_key(picture::KEY)
+                        || values.keys().any(|k| k != "matrixcols")
+                    {
+                        return Err("图片显示器的元件类型或端口已变化".into());
+                    }
+                    part.attributes.insert(picture::KEY.into(), raw);
+                    let extra = picture::take(
+                        &revision,
+                        part.library.as_deref(),
+                        &part.name,
+                        &mut part.attributes,
+                    )?
+                    .ok_or("图片显示器缺少属性")?;
+                    if values.is_empty() {
+                        return Ok((
+                            Edit::Attributes {
+                                id: component_id,
+                                values: BTreeMap::from([(picture::KEY.into(), extra)]),
+                            },
+                            None,
+                        ));
+                    }
+                    (revision, Some(extra))
+                } else {
+                    (self.revision_at(id, revision).await?, None)
+                };
                 let _properties = timing::span("edit.properties");
                 let checked = self
                     .native
@@ -969,8 +1112,11 @@ impl Host {
                     .await
                     .properties(&revision, circuit, &component_id, values, false)
                     .await?;
-                let values =
+                let mut values =
                     component_attributes(serialized_component(&checked)?).ok_or("元件属性缺失")?;
+                if let Some(raw) = extra {
+                    values.insert(picture::KEY.into(), raw);
+                }
                 Ok((
                     Edit::Attributes {
                         id: component_id,
@@ -1679,17 +1825,35 @@ impl Host {
             DocumentRequest::ProjectInfo { id, revision } => {
                 self.project_info(&id, &revision).await
             }
+            DocumentRequest::WriteArtwork {
+                id,
+                revision,
+                stamp,
+                expected,
+                artwork,
+            } => {
+                self.write_artwork(&id, &revision, &stamp, expected.as_deref(), &artwork)
+                    .await
+            }
             DocumentRequest::ProjectExport {
                 id,
                 revision,
                 path,
                 expected_revision,
+                panel,
+                artwork,
+                native_display,
             } => {
                 self.project_export(
                     &id,
                     &revision,
                     path.as_deref(),
                     expected_revision.as_deref(),
+                    project_info::Extras {
+                        panel: panel.as_deref(),
+                        artwork: artwork.as_deref(),
+                        native_display: native_display.unwrap_or(false),
+                    },
                 )
                 .await
             }
