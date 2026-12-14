@@ -11,7 +11,7 @@ mod run;
 pub use error::{Code, SimError};
 pub use model::{
     ButtonValue, ClockState, Command, ComponentState, Control, EndReason, EndedInfo, Frame,
-    FrameEvent, LiveComponent, MemoryPage, MemoryStorage, PortState, RunInfo, Signal,
+    FrameEvent, LiveComponent, MemoryPage, MemoryStorage, MirrorFrame, PortState, RunInfo, Signal,
     SimulationEvent, Timing, TraceDelta, TraceKey, TraceSample, TraceSignal,
 };
 pub use paint::{Op, PaintEvent};

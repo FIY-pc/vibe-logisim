@@ -9,7 +9,7 @@ use vibe_logisim_runtime::simulation::{Command, MemoryPage, MemoryStorage, RunDo
 /// The interactive run and the frames kept from it.
 ///
 /// There is at most one run. The window drives it with `simulationStart`, `simulationRefresh`,
-/// `simulationCommand`, `simulationNavigate` and `simulationStop`, all
+/// `simulationCommand`, `simulationNavigate`, `simulationMirror` and `simulationStop`, all
 /// addressed to a specific `runId` (or the current run when omitted).
 /// Follow the run through `simulation` events:
 /// every subscription starts with the run's whole state (`run`, then a full
@@ -84,6 +84,12 @@ pub enum SimulationRequest {
         #[ts(optional)]
         run_id: Option<String>,
         instance_path: Vec<String>,
+    },
+    /// Read a second instance in the same frame as the interactive view.
+    /// [] selects the root. null stops mirroring. Returns {commandSequence}.
+    SimulationMirror {
+        run_id: String,
+        instance_path: Option<Vec<String>>,
     },
     /// Ends the run. Returns `{"stopped": false}` when no run matched.
     SimulationStop {
@@ -193,6 +199,7 @@ impl SimulationRequest {
         "simulationInputs",
         "simulationCommand",
         "simulationNavigate",
+        "simulationMirror",
         "simulationStop",
         "memory",
         "memoryWrite",
@@ -211,7 +218,8 @@ impl SimulationRequest {
             | Self::SimulationRefresh { .. }
             | Self::SimulationInputs { .. }
             | Self::SimulationCommand { .. }
-            | Self::SimulationNavigate { .. } => Meta::new(Read).stage(Stage::Simulation),
+            | Self::SimulationNavigate { .. }
+            | Self::SimulationMirror { .. } => Meta::new(Read).stage(Stage::Simulation),
             Self::SimulationStop { .. } => Meta::new(Read),
             Self::ObservationList { .. }
             | Self::ObservationGet { .. }
@@ -311,6 +319,13 @@ impl Host {
                     .simulation
                     .navigate_for(run_id.as_deref(), instance_path)
                     .await?;
+                value(json!({"commandSequence": sequence}))
+            }
+            SimulationRequest::SimulationMirror {
+                run_id,
+                instance_path,
+            } => {
+                let sequence = self.simulation.mirror_for(&run_id, instance_path).await?;
                 value(json!({"commandSequence": sequence}))
             }
             SimulationRequest::SimulationStop { run_id } => {

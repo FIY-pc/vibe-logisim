@@ -74,9 +74,10 @@ try {
   const clock = () => run.mirror().frame!.clock;
   /** A command that changes nothing, for a frame of the run as it is. */
   const probe = () => run.act({ kind: "configure" });
-  const source = `<project source="2.7.1" version="1.0"><lib desc="#Wiring" name="0"/><lib desc="#I/O" name="5"/><main name="main"/><options/><mappings/><toolbar/>
+  const source = `<project source="2.7.1" version="1.0"><lib desc="#Wiring" name="0"/><lib desc="#I/O" name="5"/><lib desc="#Memory" name="4"/><main name="main"/><options/><mappings/><toolbar/>
 <circuit name="main"><comp lib="0" name="Clock" loc="(100,100)"/><comp lib="0" name="Pin" loc="(100,160)"><a name="label" val="input"/></comp><comp name="bank" loc="(300,100)"/><comp name="bank" loc="(500,100)"/></circuit>
-<circuit name="bank"><comp lib="0" name="Clock" loc="(100,100)"/><comp lib="0" name="Pin" loc="(100,160)"><a name="label" val="input"/></comp><comp lib="5" name="Button" loc="(100,240)"/><comp lib="5" name="Button" loc="(160,240)"/></circuit></project>`;
+<circuit name="bank"><comp lib="0" name="Clock" loc="(100,100)"/><comp lib="0" name="Pin" loc="(100,160)"><a name="label" val="input"/></comp><comp lib="5" name="Button" loc="(100,240)"/><comp lib="5" name="Button" loc="(160,240)"/>
+<comp lib="4" name="RAM" loc="(350,350)"><a name="addrWidth" val="4"/><a name="dataWidth" val="8"/></comp></circuit></project>`;
   const firstPath = path.join(directory, "first.circ");
   const secondPath = path.join(directory, "second.circ");
   await writeFile(firstPath, source);
@@ -143,7 +144,19 @@ try {
   // A three-state input may start unknown. Establish the value to protect.
   await run.act({ kind: "input", componentId: input, bits: "0" });
   assert.equal(run.bits(input), "0");
+  const mirror = async (
+    instancePath: string[] | null,
+    runId = run.mirror().run!.runId,
+  ) => {
+    const { commandSequence } = await command<{ commandSequence: number }>({
+      op: "simulationMirror",
+      runId,
+      instancePath,
+    });
+    return (await run.settled(commandSequence)).frame!;
+  };
   const beforeLateOperations = run.mirror().frame!.commandSequence;
+  await assert.rejects(mirror([], active.runId));
   await assert.rejects(
     command({
       op: "simulationCommand",
@@ -245,6 +258,55 @@ try {
   assert.equal(buttonValue(), "0");
   await press();
   assert.equal(buttonValue(), "1");
+  // The same button id in two instances has two independent values. Merely
+  // showing its sibling must not release this button or change the trace.
+  const ram = first.circuits
+    .find((c) => c.name === "bank")!
+    .components.find((c) => c.name === "RAM")!;
+  await run.act({ kind: "memory", componentId: ram.id, offset: 0, count: 4 });
+  const memory = run.mirror().memory;
+  assert(memory);
+  await run.act({
+    kind: "trace",
+    signals: [{ componentId: button.id, port: 0 }],
+  });
+  const trace = run.mirror().trace;
+  assert(trace?.recording);
+  const sibling = await mirror([instances[1].id]);
+  assert.deepEqual(sibling.instancePath, [instances[0].id]);
+  assert.deepEqual(sibling.mirror?.instancePath, [instances[1].id]);
+  assert.equal(sibling.mirror!.components[button.id].ports[0], "0");
+  assert.equal(buttonValue(), "1");
+  assert(sibling.mirror!.full && !sibling.full);
+  assert(sibling.mirror!.paint.lists.length);
+  await assert.rejects(mirror(["missing-instance"]));
+  const unchanged = (await probe()).frame!;
+  assert.deepEqual(unchanged.mirror?.instancePath, [instances[1].id]);
+  assert(!unchanged.mirror!.full);
+  assert.deepEqual(unchanged.mirror!.components, {});
+  assert.equal((await mirror(null)).mirror, undefined);
+  assert.equal(buttonValue(), "1");
+  assert.deepEqual(run.mirror().memory, memory);
+  assert.deepEqual(run.mirror().trace, trace);
+  await run.act({ kind: "trace-stop" });
+
+  const clockId = (circuit: string) =>
+    first.circuits
+      .find((c) => c.name === circuit)!
+      .components.find((c) => c.name === "Clock")!.id;
+  const mainClock = clockId("main");
+  const bankClock = clockId("bank");
+  await mirror([]);
+  for (let tick = 1; tick <= 4; tick++) {
+    const frame = (await run.act({ kind: "tick" })).frame!;
+    assert.equal(frame.clock.ticks, tick);
+    assert.equal(frame.components[bankClock].ports[0], String(tick % 2));
+    assert.equal(
+      frame.mirror!.components[mainClock].ports[0],
+      String(tick % 2),
+    );
+  }
+  await mirror(null);
   await press(button.id, "0");
   assert.equal(buttonValue(), "0");
   await press();
@@ -398,9 +460,22 @@ try {
     await assert.rejects(pulsePart(plus), { code: "INPUT_NOT_OPERABLE" });
     await run.act({ kind: "button", componentId: plus, value: "0" });
     await run.navigate([part("nested")]);
+    const secondary = (await mirror([])).mirror!;
+    assert.equal(secondary.circuit, "main");
+    assert.deepEqual(secondary.instancePath, []);
+    assert(secondary.full && secondary.paint.lists.length);
     await pulsePart(clear);
     for (let i = 0; i <= 17; i++) {
-      if (i) await pulsePart(plus);
+      if (i) {
+        const delta = (await pulsePart(plus)).frame!;
+        assert.equal(delta.circuit, "nested");
+        assert.equal(
+          delta.mirror?.components[outputs[0]]?.ports[0],
+          (i % 16).toString(2).padStart(4, "0"),
+        );
+        assert.equal(delta.mirror!.full, false);
+        assert(Object.keys(delta.mirror!.paint.components).length);
+      }
       assert.equal(bits(plus), "0");
       assert.equal(bits(led), i === 15 ? "1" : "0");
       for (const id of outputs)
@@ -410,8 +485,35 @@ try {
           version + " " + id,
         );
     }
+    const secondStream = await eventStream(url);
+    try {
+      const client = simulationClient(
+        (request) => command(request),
+        secondStream,
+      );
+      const restored = (
+        await client.until(
+          (m) => m.frame?.full === true,
+          "second view reconnect",
+        )
+      ).frame!;
+      assert(restored.mirror?.full);
+      assert.equal(restored.mirror.components[outputs[0]].ports[0], "0001");
+      assert(restored.mirror.paint.lists.length);
+    } finally {
+      await secondStream.close();
+    }
     await pulsePart(clear);
     assert.equal(bits(outputs[0]), "0000");
+    assert.equal(
+      run.mirror().frame!.mirror?.components[outputs[0]].ports[0],
+      "0000",
+    );
+    assert.equal((await mirror(null)).mirror, undefined);
+    console.log(
+      "PASS: same-run second view, panel updates and full state on reconnect",
+      version,
+    );
     assert.equal(clock().ticks, 0);
     await run.stop();
     await run.ended();

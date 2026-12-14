@@ -48,7 +48,7 @@ pub struct SimulationRegistry;  // new(launcher); start(RunDocument, circuit, fr
                                 // command(Command) -> commandSequence; navigate(instance_path) -> commandSequence; stop(); end(reason); reconcile(revision_of)
                                 // run() -> Option<RunInfo>; frame() -> Option<(RunInfo, Frame, Option<TraceDelta>)> (the newest whole state, for keeping); subscribe() -> Subscription
                                 // verify(revision, operation): a check in the separate verification process; shutdown
-pub mod simulation::{Command, RunInfo, FrameEvent, LiveComponent, PaintEvent, Frame, ComponentState, SimulationEvent, EndReason, EndedInfo, SimError, Code};
+pub mod simulation::{Command, RunInfo, FrameEvent, MirrorFrame, LiveComponent, PaintEvent, Frame, ComponentState, SimulationEvent, EndReason, EndedInfo, SimError, Code};
 pub enum SymbolSource { Placed { id: String }, Made { library: Option<String>, name: String, attributes: BTreeMap<String, String> } }
 pub struct ConnectionSeeds { components: Vec<String>, wires: Vec<String>, point: Option<(Point, f64)> }  // component ids; wire ids; ends within the radius
 pub struct MoveResult { wires: WireEdit, unconnected: Vec<Point> }   // the wires a move takes out and adds; where it leaves an end unconnected (before the move)
@@ -127,6 +127,8 @@ Java error texts are user-facing and the host passes them through unchanged, for
 
 A run is one `CircuitSession` process. Its first input line is the start element (`<session name directory circuit frequency?>` holding `<component id factory x y/>` for each component of the root circuit) and, after a tab, the revision's bytes, both base64; the verification process takes each check's revision the same way. Nothing is written to disk for either. The process holds the circuit state; nothing above it keeps another copy. Commands are one element per line: `toggle-clock`, `play`, `pause`, `tick`, `reset`, `toggle-propagation`, `step`, `configure {frequency?, automatic?}`, `poke`, `input`, `button`, `pulse`, `trace`, `trace-stop`, `memory`, `memory-write`, and `view` to show an instance (`<instance id factory x y/>` for each step of the path, `<component id factory x y/>` for each component of the shown circuit). The process reads them on one thread and answers each with an `<ack>` in the same order, carrying `commandSequence` (how many commands it has taken) or `error`/`code`/`message`; `run.rs` pairs acks with the waiting commands by order. Toggles read the process's own state, so a burst of them never acts on an old frame.
 
+`mirror` takes the same instance path and component list as `view`. It observes one more existing instance under the same lock without changing the interactive view, held inputs, trace, memory page, peripherals or clock. An invalid request keeps the previous view. `mirror-stop` detaches the extra view.
+
 Frames come from another thread whenever the state changed, at most every 16 ms, recorded under the session lock and encoded outside it:
 
 ```text
@@ -136,10 +138,13 @@ Frames come from another thread whenever the state changed, at most every 16 ms,
   [<memory componentId offset count …><word value/>…</memory>]  the RAM page asked for with `memory`
   [<trace id recording total dropped full>…</trace>]        only when the waveform changed: new samples, all kept ones when full
   <paint>{"wires": [[x1, y1, x2, y2, color], …], "dots": [[x, y, color], …], "components": {id: [op, …], …}}</paint>   what changed in the picture; all of it when full
+  [<mirror circuit full><instance …/>…<component …>…</component>…<paint>…</paint></mirror>]
 </frame>
 ```
 
 A frame is full after the start and after every `view`; otherwise each part carries only what changed. Values are Logisim's binary text without spaces: `0`, `1`, `x` unknown, `E` error, `-` for a port without width.
+
+While attached, `mirror` appears on every frame, even when its delta is empty. It shares the frame's ticks and command sequence. Its component ids and picture numbers are scoped to that view, with an independent `full` flag. Attaching, changing the target or resubscribing gives a full picture. Absence clears any previously shown mirror, including if its state becomes unavailable or the combined frame would exceed the transport size limit.
 
 The picture draws nothing itself: it says how the circuit looks now, in the ops of the table above, and the window paints it. `CircuitPaint` records, under the session lock, `CircuitWires.draw` (wires 3 wide in the colors Logisim gives them: the value's, `Value.WIDTH_ERROR_COLOR` for a bundle whose widths disagree, `Value.NIL_COLOR` when the whole bundle map is invalid; junctions as 8-wide ovals) and every component of the view with Logisim's canvas context, not the print view: `ComponentDrawContext(null, circuit, state, g, g, false)` with `showState` and `showColor`, each component on its own `g.create()`, relative to its location. A live circuit answers connection questions itself, so there is no `U`. It keeps what it last sent for each wire, junction and component and puts only what changed into the frame. `captureMs` is the recording under the lock, `encodeMs` comparing and writing JSON and XML.
 

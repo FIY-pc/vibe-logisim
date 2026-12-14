@@ -7,7 +7,8 @@ use super::{
     error::{Code, SimError},
     model::{
         ClockState, ComponentState, EndReason, EndedInfo, Frame, FrameEvent, LiveComponent,
-        MemoryPage, RunInfo, SimulationEvent, Timing, TraceDelta, TraceSample, TraceSignal,
+        MemoryPage, MirrorFrame, RunInfo, SimulationEvent, Timing, TraceDelta, TraceSample,
+        TraceSignal,
     },
     paint::{PaintEvent, Picture},
     protocol::{self, Line, RawFrame},
@@ -148,11 +149,56 @@ impl TraceRing {
     }
 }
 
+/// Distinct instances can have identical component ids and distinct values.
+/// Each picture therefore owns its own op numbers and subscription baseline.
+#[derive(Default)]
+struct LatestMirror {
+    circuit: String,
+    instance_path: Vec<String>,
+    components: BTreeMap<String, LiveComponent>,
+    picture: Picture,
+}
+
+impl LatestMirror {
+    fn apply(&mut self, raw: protocol::RawMirror) -> MirrorFrame {
+        if raw.full {
+            self.components.clear();
+            self.circuit.clone_from(&raw.circuit);
+            self.instance_path.clone_from(&raw.instance_path);
+        }
+        let components: BTreeMap<_, _> = raw.components.into_iter().collect();
+        self.components.extend(components.clone());
+        let paint = self.picture.apply(raw.full, raw.paint);
+        if !raw.full && self.picture.worn() {
+            self.picture.renumber();
+            return self.whole();
+        }
+        MirrorFrame {
+            full: raw.full,
+            circuit: raw.circuit,
+            instance_path: raw.instance_path,
+            components,
+            paint,
+        }
+    }
+
+    fn whole(&self) -> MirrorFrame {
+        MirrorFrame {
+            full: true,
+            circuit: self.circuit.clone(),
+            instance_path: self.instance_path.clone(),
+            components: self.components.clone(),
+            paint: self.picture.event(),
+        }
+    }
+}
+
 /// The run's newest whole state: every frame laid over the previous ones.
 #[derive(Default)]
 struct Latest {
     run_id: String,
     peripheral: super::model::Peripheral,
+    mirror: Option<LatestMirror>,
     circuit: String,
     instance_path: Vec<String>,
     command_sequence: u64,
@@ -205,6 +251,13 @@ impl Latest {
         self.circuit.clone_from(&raw.circuit);
         self.instance_path.clone_from(&raw.instance_path);
         self.peripheral.clone_from(&raw.peripheral);
+        let mirror = match raw.mirror {
+            Some(part) => Some(self.mirror.get_or_insert_with(Default::default).apply(part)),
+            None => {
+                self.mirror = None;
+                None
+            }
+        };
         self.command_sequence = raw.command_sequence;
         self.clock = Some(raw.clock.clone());
         self.timing = raw.timing;
@@ -217,6 +270,7 @@ impl Latest {
         FrameEvent {
             run_id: self.run_id.clone(),
             peripheral: raw.peripheral,
+            mirror,
             full: raw.full,
             circuit: raw.circuit,
             instance_path: raw.instance_path,
@@ -234,6 +288,7 @@ impl Latest {
         FrameEvent {
             run_id: self.run_id.clone(),
             peripheral: self.peripheral.clone(),
+            mirror: self.mirror.as_ref().map(LatestMirror::whole),
             full: true,
             circuit: self.circuit.clone(),
             instance_path: self.instance_path.clone(),

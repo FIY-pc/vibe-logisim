@@ -17,9 +17,20 @@ final class CircuitSessionView {
     List<String> ids = new ArrayList<>();
     private List<Component> path = new ArrayList<>();
 
-    CircuitSessionView(Circuit root, Element init) {
+    private CircuitSessionView(Circuit root) {
         this.root = root; circuit = root;
+    }
+
+    CircuitSessionView(Circuit root, Element init) {
+        this(root);
         components = bind(circuit, init);
+    }
+
+    /** Bind a separate view only if the requested instance already exists. */
+    CircuitSessionView mirror(Element request, CircuitState rootState) {
+        CircuitSessionView next = new CircuitSessionView(root);
+        next.navigate(request, rootState, () -> {});
+        return next;
     }
 
     private static Location location(Element item) {

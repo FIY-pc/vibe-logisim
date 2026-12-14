@@ -48,17 +48,15 @@ public final class CircuitSession {
     // Buttons pressed through this session, in the state that holds them. They are
     // released before the view changes, while their component IDs still resolve.
     private final Map<Component, CircuitState> held = new LinkedHashMap<>();
-    // What the frames sent last: the instance shown and each component's values.
-    // Only the frame thread reads and writes these, under the session lock.
-    private long sentGeneration = -1;
-    private final Map<String, String> sent = new HashMap<>();
-    private SymbolCache symbols;
+    private final Camera primary;
+    private Camera mirror;
 
     private CircuitSession(LogisimFile file, Element init) {
         circuit = file.getCircuit(init.getAttribute("circuit"));
         if (circuit == null) throw new SessionError("UNKNOWN_CIRCUIT", "Unknown circuit");
         project = new Project(file);
         view = new CircuitSessionView(circuit, init);
+        primary = new Camera(view);
         rootComponents = view.components;
         reset(init);
         // The clock the run starts with, so no command has to set it before the first frame.
@@ -86,7 +84,8 @@ public final class CircuitSession {
         // state nor a previous run should keep receiving invalidations.
         CircuitWorkbench.releaseState(state == null ? project.getCircuitState() : state);
         state = new CircuitState(project, circuit);
-        symbols = null;
+        primary.symbols = null;
+        if (mirror != null) mirror.symbols = null;
         ticks = 0;
         // Restore only explicit root stimuli, before the first propagation.
         // Sending a sequence of pokes later can create spurious clock edges.
@@ -208,6 +207,13 @@ public final class CircuitSession {
 
     private void command(Element request) {
         String op = request.getTagName();
+        if (op.equals("mirror") || op.equals("mirror-stop")) {
+            // The second pane never takes control of the clock or the shown
+            // instance. In particular it must not release a button or clear a trace.
+            mirror = op.equals("mirror") ? new Camera(view.mirror(request, state)) : null;
+            version++;
+            return;
+        }
         if (op.equals("view")) { view.navigate(request, state, this::release); trace.clear(); memoryRequest = null; version++; return; }
         Map<String, Component> components = view.components;
         CircuitState local = view.resolve(state);
@@ -329,63 +335,82 @@ public final class CircuitSession {
         return value.getWidth() == 0 ? "-" : value.toDisplayString(2).replace(" ", "");
     }
 
-    /**
-     * Fills a frame: the shown instance, the components whose values changed
-     * since the last frame and the waveform's new samples, or everything when the
-     * frame is full (the first one of an instance).
-     */
+    /** Each pane tracks its own instance, component values, and paint deltas.
+     * Only the frame worker encodes paint, outside the circuit lock. */
+    private final class Camera {
+        final CircuitSessionView view;
+        final CircuitPaint paint = new CircuitPaint();
+        final Map<String, String> sent = new HashMap<>();
+        long sentGeneration = -1;
+        SymbolCache symbols;
+
+        Camera(CircuitSessionView view) { this.view = view; }
+
+        CircuitPaint.Recorded capture(Element root, CircuitState state) {
+            Document result = root.getOwnerDocument();
+            boolean full = view.generation != sentGeneration;
+            if (full) { sentGeneration = view.generation; sent.clear(); symbols = null; }
+            root.setAttribute("full", String.valueOf(full));
+            for (String id : view.ids) {
+                Element instance = result.createElement("instance");
+                instance.setAttribute("id", id);
+                root.appendChild(instance);
+            }
+            Map<String, Component> components = view.components;
+            StringBuilder ports = new StringBuilder();
+            for (Map.Entry<String, Component> entry : components.entrySet()) {
+                Component c = entry.getValue();
+                String control = null, input = null;
+                if (c.getFactory() instanceof Pin && Pin.FACTORY.isInputPin(Instance.getInstanceFor(c))) {
+                    control = view.nested() ? "parent-input" : "input";
+                    input = bits(Pin.FACTORY.getValue(state.getInstanceState(c)));
+                }
+                if (c.getFactory().getName().equals("Button")) control = "pulse";
+                if (c.getFactory() instanceof Clock) control = "clock";
+                ports.setLength(0);
+                for (int i = 0; i < c.getEnds().size(); i++) {
+                    if (i > 0) ports.append('|');
+                    ports.append(bits(state.getValue(c.getEnd(i).getLocation())));
+                }
+                String text = ports.toString(), key = control == null ? text : control + "\n" + input + "\n" + text;
+                if (key.equals(sent.put(entry.getKey(), key))) continue;
+                Element item = result.createElement("component");
+                item.setAttribute("id", entry.getKey());
+                if (control != null) item.setAttribute("control", control);
+                if (input != null) item.setAttribute("input", input);
+                Peripheral.coordinates(item, c, state);
+                item.setTextContent(text);
+                root.appendChild(item);
+            }
+            if (!automatic || pending || state.getPropagator().isOscillating()) {
+                symbols = null;
+                return CircuitPaint.record(view, state);
+            }
+            if (symbols == null) symbols = new SymbolCache();
+            return CircuitPaint.record(view, state, symbols, sent);
+        }
+
+        void encode(Element root, CircuitPaint.Recorded recording) {
+            Element picture = root.getOwnerDocument().createElement("paint");
+            picture.setTextContent(paint.delta(recording, root.getAttribute("full").equals("true")));
+            root.appendChild(picture);
+        }
+    }
+
     private CircuitPaint.Recorded sample(Document result) throws Exception {
         Element root = result.getDocumentElement();
         metadata(root);
-        boolean full = view.generation != sentGeneration;
-        if (full) { sentGeneration = view.generation; sent.clear(); symbols = null; }
-        root.setAttribute("full", String.valueOf(full));
-        for (String id : view.ids) {
-            Element instance = result.createElement("instance");
-            instance.setAttribute("id", id);
-            root.appendChild(instance);
-        }
         if (peripheral != null) {
             Element panel = peripheral.sample(result, this.state, ticks, stable(), peripheralGeneration);
             panel.setAttribute("limitReached", Boolean.toString(limitReached));
             root.appendChild(panel);
         } else root.setAttribute("peripheralGeneration", Long.toString(peripheralGeneration));
-        CircuitState state = view.resolve(this.state);
-        Map<String, Component> components = view.components;
-        StringBuilder ports = new StringBuilder();
-        for (Map.Entry<String, Component> entry : components.entrySet()) {
-            Component c = entry.getValue();
-            String control = null, input = null;
-            if (c.getFactory() instanceof Pin && Pin.FACTORY.isInputPin(Instance.getInstanceFor(c))) {
-                control = view.nested() ? "parent-input" : "input";
-                input = bits(Pin.FACTORY.getValue(state.getInstanceState(c)));
-            }
-            if (c.getFactory().getName().equals("Button")) control = "pulse";
-            if (c.getFactory() instanceof Clock) control = "clock";
-            ports.setLength(0);
-            for (int i = 0; i < c.getEnds().size(); i++) {
-                if (i > 0) ports.append('|');
-                ports.append(bits(state.getValue(c.getEnd(i).getLocation())));
-            }
-            String text = ports.toString(), key = control == null ? text : control + "\n" + input + "\n" + text;
-            if (key.equals(sent.put(entry.getKey(), key))) continue;
-            Element item = result.createElement("component");
-            item.setAttribute("id", entry.getKey());
-            if (control != null) item.setAttribute("control", control);
-            if (input != null) item.setAttribute("input", input);
-            Peripheral.coordinates(item, c, state);
-            item.setTextContent(text);
-            root.appendChild(item);
-        }
-        if (memoryRequest != null) root.appendChild(StudioMemory.page(components.get(memoryRequest.getAttribute("componentId")), state, memoryRequest, result));
-        Element waveform = trace.element(result, full);
+        CircuitState local = view.resolve(state);
+        CircuitPaint.Recorded recorded = primary.capture(root, local);
+        if (memoryRequest != null) root.appendChild(StudioMemory.page(view.components.get(memoryRequest.getAttribute("componentId")), local, memoryRequest, result));
+        Element waveform = trace.element(result, root.getAttribute("full").equals("true"));
         if (waveform != null) root.appendChild(waveform);
-        if (!automatic || pending || state.getPropagator().isOscillating()) {
-            symbols = null;
-            return CircuitPaint.record(view, state);
-        }
-        if (symbols == null) symbols = new SymbolCache();
-        return CircuitPaint.record(view, state, symbols, sent);
+        return recorded;
     }
 
     private static final ThreadLocal<Transformer> XML = ThreadLocal.withInitial(() -> {
@@ -451,12 +476,13 @@ public final class CircuitSession {
         clock.setDaemon(true); clock.start();
         Thread frames = new Thread(() -> {
             long lastCommand = -1, nextAutomaticFrame = 0;
-            CircuitPaint paint = new CircuitPaint();
             try {
                 DocumentBuilder builder = DocumentBuilderFactory.newInstance().newDocumentBuilder();
                 while (true) {
                     Document result;
-                    CircuitPaint.Recorded recorded;
+                    CircuitPaint.Recorded recorded, extra = null;
+                    Camera second;
+                    Element pane = null;
                     long started, captured;
                     synchronized (this) {
                         while (version == rendered) wait();
@@ -470,13 +496,38 @@ public final class CircuitSession {
                         started = System.nanoTime();
                         result = builder.newDocument(); result.appendChild(result.createElement("frame"));
                         recorded = sample(result); rendered = version; lastCommand = commandSequence;
+                        second = mirror;
+                        if (second != null) {
+                            try {
+                                pane = result.createElement("mirror");
+                                pane.setAttribute("circuit", second.view.circuit.getName());
+                                extra = second.capture(pane, second.view.resolve(state));
+                            } catch (RuntimeException | LinkageError error) {
+                                // A disappearing substate must not end the interactive run.
+                                mirror = null;
+                            }
+                        }
                         captured = System.nanoTime();
                     }
                     // What changed, its JSON and the XML do not hold the live circuit lock.
-                    Element picture = result.createElement("paint");
-                    picture.setTextContent(paint.delta(recorded, result.getDocumentElement().getAttribute("full").equals("true")));
-                    result.getDocumentElement().appendChild(picture);
+                    primary.encode(result.getDocumentElement(), recorded);
+                    if (extra != null) {
+                        try {
+                            second.encode(pane, extra);
+                            result.getDocumentElement().appendChild(pane);
+                        } catch (RuntimeException | LinkageError error) {
+                            synchronized (this) { if (mirror == second) mirror = null; }
+                        }
+                    }
                     String xml = xml(result), root = "<frame";
+                    // Keep the original 16 MB protocol bound even on two large circuits.
+                    // Leave room for timing attributes and the trailing newline.
+                    if (pane != null && pane.getParentNode() != null && xml.length() > 5_000_000
+                            && xml.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 15_999_800) {
+                        result.getDocumentElement().removeChild(pane);
+                        synchronized (this) { if (mirror == second) mirror = null; }
+                        xml = xml(result);
+                    }
                     // The timing covers the serialization, so it joins the root tag afterwards.
                     print(protocol, root + " captureMs=\"" + (captured - started) / 1e6 + "\" encodeMs=\""
                         + (System.nanoTime() - captured) / 1e6 + "\"" + xml.substring(root.length()));

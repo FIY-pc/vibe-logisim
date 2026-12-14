@@ -263,6 +263,18 @@ pub struct PeripheralPin {
     pub bits: Option<String>,
 }
 
+/// A read-only second instance sampled at the enclosing frame's clock.
+/// Its picture and component deltas have independent baselines.
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MirrorFrame {
+    pub full: bool,
+    pub circuit: String,
+    pub instance_path: Vec<String>,
+    pub components: BTreeMap<String, LiveComponent>,
+    pub paint: PaintEvent,
+}
+
 /// One frame of the run. A `full` frame carries the whole state of the shown
 /// instance (the first frame of the run and of every instance shown, and the
 /// first frame a subscription gets); otherwise each part carries only what
@@ -290,6 +302,10 @@ pub struct FrameEvent {
     pub trace: Option<TraceDelta>,
     pub paint: PaintEvent,
     pub timing: Timing,
+    // Absent when no second view is available. Drop any previous mirror.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mirror: Option<MirrorFrame>,
 }
 
 /// The run's newest state in Logisim's long form, as a kept observation stores it.

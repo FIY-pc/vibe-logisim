@@ -213,7 +213,7 @@ fn frequency_in_range(frequency: f64) -> Result<(), SimError> {
 
 /// The line that shows the instance at `instance_path`, component ids from
 /// the run's root circuit; an empty path is the root.
-fn view_line(run: &Run, instance_path: &[String]) -> Result<String, SimError> {
+fn view_line(run: &Run, instance_path: &[String], mirror: bool) -> Result<String, SimError> {
     if instance_path.len() > MAX_DEPTH {
         return Err(Code::PathTooDeep.into());
     }
@@ -234,7 +234,7 @@ fn view_line(run: &Run, instance_path: &[String]) -> Result<String, SimError> {
             .ok_or(Code::NotSubcircuit)?;
         instances.push(instance);
     }
-    protocol::view_line(&circuit.name, &instances, &circuit.components)
+    protocol::view_line(&circuit.name, &instances, &circuit.components, mirror)
 }
 
 /// Owns the run. Clones share it.
@@ -716,7 +716,22 @@ impl SimulationRegistry {
         instance_path: Vec<String>,
     ) -> Result<u64, SimError> {
         let run = self.target(id).ok_or(Code::SessionEnded)?;
-        let line = view_line(&run, &instance_path)?;
+        let line = view_line(&run, &instance_path, false)?;
+        run.send(line).await
+    }
+
+    /// A second view reads the existing instance without moving the interactive
+    /// one. Only the run that owns the requested path may answer.
+    pub async fn mirror_for(
+        &self,
+        id: &str,
+        instance_path: Option<Vec<String>>,
+    ) -> Result<u64, SimError> {
+        let run = self.target(Some(id)).ok_or(Code::SessionEnded)?;
+        let line = match instance_path {
+            Some(path) => view_line(&run, &path, true)?,
+            None => "<mirror-stop/>\n".to_owned(),
+        };
         run.send(line).await
     }
 

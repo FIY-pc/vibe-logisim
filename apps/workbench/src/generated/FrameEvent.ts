@@ -2,6 +2,7 @@
 import type { ClockState } from "./ClockState.ts";
 import type { LiveComponent } from "./LiveComponent.ts";
 import type { MemoryPage } from "./MemoryPage.ts";
+import type { MirrorFrame } from "./MirrorFrame.ts";
 import type { PaintEvent } from "./PaintEvent.ts";
 import type { Peripheral } from "./Peripheral.ts";
 import type { Timing } from "./Timing.ts";
@@ -22,4 +23,4 @@ instancePath: Array<string>,
 /**
  * The number of commands the runtime had taken.
  */
-commandSequence: number, clock: ClockState, components: { [key in string]: LiveComponent }, memory?: MemoryPage, trace?: TraceDelta, paint: PaintEvent, timing: Timing, };
+commandSequence: number, clock: ClockState, components: { [key in string]: LiveComponent }, memory?: MemoryPage, trace?: TraceDelta, paint: PaintEvent, timing: Timing, mirror?: MirrorFrame, };
