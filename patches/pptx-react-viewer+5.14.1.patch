@@ -1,0 +1,104 @@
+diff --git a/node_modules/pptx-react-viewer/dist/chunk-5S74427X.js b/node_modules/pptx-react-viewer/dist/chunk-5S74427X.js
+index 23dec41..791edee 100644
+--- a/node_modules/pptx-react-viewer/dist/chunk-5S74427X.js
++++ b/node_modules/pptx-react-viewer/dist/chunk-5S74427X.js
+@@ -653,6 +653,7 @@ function usePointerReleaseWakeup(hasActivePointerInteraction) {
+ // src/viewer/hooks/useEditorHistory.ts
+ function useEditorHistory(input) {
+   const {
++    enabled = true,
+     slides,
+     sections,
+     setSections,
+@@ -857,8 +858,14 @@ function useEditorHistory(input) {
+       }
+     };
+   }, []);
++  // Skip whole-deck undo snapshots for read-only slide navigation.
+   React19.useEffect(() => {
+-    if (loading || error) {
++    if (enabled) return;
++    resetHistory();
++    lastCheapHashRef.current = "";
++  }, [enabled, resetHistory]);
++  React19.useEffect(() => {
++    if (!enabled || loading || error) {
+       return;
+     }
+     if (isApplyingHistoryRef.current || trackingHeldRef.current) {
+@@ -918,6 +925,7 @@ function useEditorHistory(input) {
+     lastHistorySerializedRef.current = serialized;
+     settle();
+   }, [
++    enabled,
+     activeSlideIndex,
+     buildHistorySnapshot,
+     canvasSize.height,
+@@ -12502,6 +12510,7 @@ function useViewerBuildingBlocksCore(input) {
+     setIsDirty(true);
+   }, [setIsDirty]);
+   const history = useEditorHistory({
++    enabled: input.canEdit !== false,
+     slides,
+     sections: state.sections,
+     setSections: state.setSections,
+@@ -13072,6 +13081,7 @@ function useViewerBuildingBlocks(input) {
+   }, []);
+   const core = useViewerBuildingBlocksCore({
+     content,
++    canEdit: requestedCanEdit,
+     fitPadding: input.fitPadding,
+     maxFitScale: input.maxFitScale,
+     presenterSession: input.presenterSession
+diff --git a/node_modules/pptx-react-viewer/dist/chunk-CZG432XW.mjs b/node_modules/pptx-react-viewer/dist/chunk-CZG432XW.mjs
+index 21f4cce..e50a548 100644
+--- a/node_modules/pptx-react-viewer/dist/chunk-CZG432XW.mjs
++++ b/node_modules/pptx-react-viewer/dist/chunk-CZG432XW.mjs
+@@ -648,6 +648,7 @@ function usePointerReleaseWakeup(hasActivePointerInteraction) {
+ // src/viewer/hooks/useEditorHistory.ts
+ function useEditorHistory(input) {
+   const {
++    enabled = true,
+     slides,
+     sections,
+     setSections,
+@@ -852,8 +853,14 @@ function useEditorHistory(input) {
+       }
+     };
+   }, []);
++  // Skip whole-deck undo snapshots for read-only slide navigation.
+   useEffect(() => {
+-    if (loading || error) {
++    if (enabled) return;
++    resetHistory();
++    lastCheapHashRef.current = "";
++  }, [enabled, resetHistory]);
++  useEffect(() => {
++    if (!enabled || loading || error) {
+       return;
+     }
+     if (isApplyingHistoryRef.current || trackingHeldRef.current) {
+@@ -913,6 +920,7 @@ function useEditorHistory(input) {
+     lastHistorySerializedRef.current = serialized;
+     settle();
+   }, [
++    enabled,
+     activeSlideIndex,
+     buildHistorySnapshot,
+     canvasSize.height,
+@@ -12497,6 +12505,7 @@ function useViewerBuildingBlocksCore(input) {
+     setIsDirty(true);
+   }, [setIsDirty]);
+   const history = useEditorHistory({
++    enabled: input.canEdit !== false,
+     slides,
+     sections: state.sections,
+     setSections: state.setSections,
+@@ -13067,6 +13076,7 @@ function useViewerBuildingBlocks(input) {
+   }, []);
+   const core = useViewerBuildingBlocksCore({
+     content,
++    canEdit: requestedCanEdit,
+     fitPadding: input.fitPadding,
+     maxFitScale: input.maxFitScale,
+     presenterSession: input.presenterSession
