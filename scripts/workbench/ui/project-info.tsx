@@ -15,6 +15,20 @@ export async function verifyProjectInfoUI() {
   g.__saveTarget = "/fixture/project.zip";
   g.__command = async (request: any) => {
     calls.push(request);
+    if (request.op === "peripheralSource")
+      return {
+        stamp: null,
+        libraries: "one",
+        profileKey: "local",
+        profile: JSON.stringify({
+          version: 1,
+          device: "Meter",
+          inputs: {},
+          outputs: { Value: 4 },
+          commit: "",
+          extra: "unrelated",
+        }),
+      };
     if (request.op === "projectInfo")
       return {
         documentId: request.id,
@@ -24,6 +38,10 @@ export async function verifyProjectInfoUI() {
         dirty: true,
         circuits: 2,
         builtInLibraries: 1,
+        hasPictureDisplays: ["with-meter", "no-compiler"].includes(
+          request.revision,
+        ),
+        pictureExportAvailable: request.revision === "with-meter",
         libraries: [
           {
             name: "library.circ",
@@ -49,6 +67,8 @@ export async function verifyProjectInfoUI() {
     revision: "r1",
     name: "fixture.circ",
     dirty: true,
+    main: "main",
+    circuits: [{ name: "main", components: [] }],
   };
   const button = (text: string) =>
     Array.from(document.querySelectorAll(".project-info button")).find(
@@ -82,6 +102,73 @@ export async function verifyProjectInfoUI() {
     assert.equal(exported.id, "doc-a");
     assert.equal(exported.revision, "r1");
     assert.equal(exported.expected_revision, "target-version");
+    assert(!("panel" in exported));
+    assert(!("native_display" in exported));
+    assert(!document.querySelector('[aria-label="图片显示器"]'));
+    const meter = {
+      ...doc,
+      revision: "with-meter",
+      circuits: [
+        { name: "main", components: [{ name: "Meter", id: "d" }] },
+        { name: "Meter", components: [] },
+      ],
+    };
+    await act(async () =>
+      root.render(<ProjectInfo doc={meter} onClose={() => {}} />),
+    );
+    const check = document.querySelector<HTMLElement>(
+      ".project-panel [role=checkbox], .project-panel input",
+    )!;
+    assert(check);
+    assert.notEqual(check.getAttribute("aria-checked"), "true");
+    await act(async () => check.click());
+    const native = document.querySelector<HTMLElement>(
+      '[aria-label="图片显示器"] [role=checkbox]',
+    )!;
+    assert.equal(native.getAttribute("aria-checked"), "true");
+    await act(async () => button("导出工程 ZIP…").click());
+    await act(async () => button("替换文件").click());
+    const included = calls.find(
+      (c) => c.op === "projectExport" && c.revision === "with-meter",
+    );
+    assert.equal(JSON.parse(included.panel).device, "Meter");
+    assert(!included.panel.includes("unrelated"));
+    assert.equal(included.native_display, true);
+    await act(async () => native.click());
+    assert.equal(native.getAttribute("aria-checked"), "false");
+    assert.match(
+      document.querySelector(".project-info")!.textContent!,
+      /丢失图片/,
+    );
+    assert.doesNotMatch(
+      document.querySelector(".project-info")!.textContent!,
+      /工程包已导出/,
+    );
+    await act(async () => button("导出工程 ZIP…").click());
+    await act(async () => button("替换文件").click());
+    const optOut = calls.filter((c) => c.op === "projectExport").at(-1);
+    assert(!("native_display" in optOut));
+    assert.equal(included.panel, optOut.panel);
+    await act(async () =>
+      root.render(
+        <ProjectInfo
+          doc={{ ...doc, revision: "no-compiler" }}
+          onClose={() => {}}
+        />,
+      ),
+    );
+    const disabled = document.querySelector<HTMLButtonElement>(
+      '[aria-label="图片显示器"] [role=checkbox]',
+    )!;
+    assert(disabled.disabled);
+    assert.equal(disabled.getAttribute("aria-checked"), "false");
+    assert(!button("导出工程 ZIP…").disabled);
+    await act(async () => button("导出工程 ZIP…").click());
+    await act(async () => button("替换文件").click());
+    const ordinary = calls.filter((c) => c.op === "projectExport").at(-1);
+    assert.equal(ordinary.revision, "no-compiler");
+    assert(!("native_display" in ordinary));
+    assert(!("panel" in ordinary));
     missing = true;
     await act(async () =>
       root.render(

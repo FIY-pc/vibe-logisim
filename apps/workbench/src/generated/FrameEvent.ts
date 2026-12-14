@@ -3,6 +3,7 @@ import type { ClockState } from "./ClockState.ts";
 import type { LiveComponent } from "./LiveComponent.ts";
 import type { MemoryPage } from "./MemoryPage.ts";
 import type { PaintEvent } from "./PaintEvent.ts";
+import type { Peripheral } from "./Peripheral.ts";
 import type { Timing } from "./Timing.ts";
 import type { TraceDelta } from "./TraceDelta.ts";
 
@@ -13,7 +14,7 @@ import type { TraceDelta } from "./TraceDelta.ts";
  * changed since the previous frame: components, the memory page and the
  * waveform when they changed, and the picture's changes.
  */
-export type FrameEvent = { full: boolean, circuit: string, 
+export type FrameEvent = { runId: string, peripheral: Peripheral, full: boolean, circuit: string, 
 /**
  * Subcircuit instance ids from the root circuit to the shown instance.
  */

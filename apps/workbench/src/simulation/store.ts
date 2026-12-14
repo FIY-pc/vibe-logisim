@@ -1,4 +1,5 @@
 import { createStore } from "zustand/vanilla";
+import type { Peripheral } from "../generated/Peripheral";
 import type { ClockState } from "../generated/ClockState";
 import type { EndedInfo } from "../generated/EndedInfo";
 import type { LiveComponent } from "../generated/LiveComponent";
@@ -73,6 +74,7 @@ export interface SimulationState {
   /** Navigation accepted by the host may still be waiting on its frame. */
   navigating: boolean;
   frame: FrameHeader | null;
+  peripheral: Peripheral | null;
   /** The shown instance's components as of the newest frame, by id. */
   components: Record<string, LiveComponent>;
   paint: LivePaint | null;
@@ -104,6 +106,7 @@ export const initialRun = () => ({
   run: null,
   navigating: false,
   frame: null,
+  peripheral: null,
   components: {},
   paint: null,
   trace: null,

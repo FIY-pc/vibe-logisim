@@ -193,6 +193,8 @@ pub enum SourceStatus {
 pub enum BuiltinLibrary {
     Wiring,
     Gates,
+    #[serde(rename = "I/O")]
+    Io,
     #[serde(rename = "TTL")]
     Ttl,
 }
@@ -201,6 +203,7 @@ impl BuiltinLibrary {
         match self {
             Self::Wiring => "#Wiring",
             Self::Gates => "#Gates",
+            Self::Io => "#I/O",
             Self::Ttl => "#TTL",
         }
     }
@@ -247,6 +250,11 @@ pub enum Edit {
     Attributes {
         id: String,
         values: BTreeMap<String, String>,
+    },
+    /// A file library selected and checked by the desktop host.
+    #[schemars(skip)]
+    AddCircuitLibrary {
+        path: String,
     },
     AddLibrary {
         library: BuiltinLibrary,
@@ -1509,6 +1517,7 @@ fn edit_title(edit: &Edit, circuit: &str, doc: &Document) -> String {
             }
             all => format!("{} 处修改", all.len()),
         },
+        Edit::AddCircuitLibrary { .. } => "添加电路元件库".into(),
         Edit::AddLibrary { library } => format!("添加元件库 {}", library.descriptor()),
         Edit::AddCircuit { .. } => "添加电路".into(),
         Edit::RenameCircuit { .. } => "重命名电路".into(),

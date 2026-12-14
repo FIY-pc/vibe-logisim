@@ -20,7 +20,13 @@ export async function verifySimulationOrder() {
   const previous = g.__command;
   const { actions, stores } = createWorkbench();
   const sim = actions.simulation;
-  const pin = { id: "c100_100", name: "Pin", attributes: {} } as Component;
+  const pin: Component = {
+    id: "c100_100",
+    name: "Pin",
+    attributes: {},
+    location: { x: 100, y: 100 },
+    library: "0",
+  };
   const docs = ["first", "second"].map(
     (id) =>
       ({
@@ -53,6 +59,7 @@ export async function verifySimulationOrder() {
     sim.onEvent({
       kind: "ended",
       ended: {
+        runId: active!.runId,
         documentId: active.documentId,
         rootCircuit: active.rootCircuit,
         reasonCode: "revision-changed",
@@ -64,6 +71,17 @@ export async function verifySimulationOrder() {
   const frame = () =>
     sim.onEvent({
       kind: "frame",
+      runId: active!.runId,
+      peripheral: {
+        generation: 0,
+        display: "",
+        commit: "",
+        committed: false,
+        limitReached: false,
+        captured: null,
+        ports: [],
+        pins: {},
+      },
       full: true,
       circuit: "main",
       instancePath: [],
@@ -286,7 +304,7 @@ async function verifyAutomaticRefresh() {
     name: "Pin",
     library: "0",
     attributes: { width },
-    location: { x: 10, y: 10 },
+    location: { x: (id.charCodeAt(0)-96)*10, y: 10 },
   });
   const pins = [pin("a", "4"), pin("b"), pin("c"), pin("d"), pin("e")];
   const doc = (revision: string, components = pins) =>
@@ -305,13 +323,24 @@ async function verifyAutomaticRefresh() {
   documents.getState().setDocs([doc("one")]);
   documents.getState().setActive("root");
   const cleanup = sim.start();
-  const frame = () =>
+  const frame = (runId = String(serial), root?: string) =>
     sim.onEvent({
       kind: "frame",
+      runId,
+      peripheral: {
+        generation: 0,
+        display: "",
+        commit: "",
+        committed: false,
+        limitReached: false,
+        captured: null,
+        ports: [],
+        pins: root === undefined ? {} : { b: { input: true, bits: root } },
+      },
       full: true,
-      circuit: "main",
-      instancePath: [],
-      commandSequence: 1,
+      circuit: root === undefined ? "main" : "child",
+      instancePath: root === undefined ? [] : ["sub"],
+      commandSequence: root === undefined ? 1 : 2,
       clock: {
         ticks: 9,
         running: false,
@@ -321,13 +350,22 @@ async function verifyAutomaticRefresh() {
         actualFrequency: 0,
         oscillating: false,
       },
-      components: {
-        a: { control: "input", input: "10x1", ports: [] },
-        b: { control: "input", input: "1", ports: [] },
-        c: { control: "input", input: "0", ports: [] },
-        d: { control: "input", input: "1", ports: [] },
-        e: { control: "input", input: "1", ports: [] },
-      },
+      components:
+        root === undefined
+          ? {
+              a: { control: "input", input: "10x1", ports: [] },
+              b: { control: "input", input: "1", ports: [] },
+              c: { control: "input", input: "0", ports: [] },
+              d: { control: "input", input: "1", ports: [] },
+              e: { control: "input", input: "1", ports: [] },
+            }
+          : {
+              b: {
+                control: "input",
+                input: root === "0" ? "1" : "0",
+                ports: [],
+              },
+            },
       paint: { wires: {}, dots: {}, components: {}, ops: [], lists: [] },
       timing: { captureMs: 1, encodeMs: 1 },
     });
@@ -347,7 +385,7 @@ async function verifyAutomaticRefresh() {
     };
     const announce = () => {
       sim.onEvent({ kind: "run", run });
-      frame();
+      frame(run.runId);
     };
     if (deferRun) delayedRun = announce;
     else announce();
@@ -359,6 +397,7 @@ async function verifyAutomaticRefresh() {
     sim.onEvent({
       kind: "ended",
       ended: {
+        runId: String(serial),
         documentId: "root",
         rootCircuit: "main",
         at: serial,
@@ -546,6 +585,26 @@ async function verifyAutomaticRefresh() {
       ["simulationRefresh", "simulationRefresh"],
     );
     assert.equal(simulation.getState().run?.revision, "undo");
+
+    // While viewing a child, the panel can still change a root pin.
+    // A child with the same pin id and a stale run must not overwrite it.
+    for (const bit of ["0", "1"]) {
+      calls.length = 0;
+      frame(String(serial), bit);
+      frame(String(serial - 1), bit === "0" ? "1" : "0");
+      end();
+      edit("child-" + bit);
+      await debounce();
+      assert.equal(calls.length, 1);
+      assert(calls[0].op === "simulationRefresh");
+      assert.deepEqual(calls[0].pins, {
+        a: "10x1",
+        b: bit,
+        c: "0",
+        d: "1",
+        e: "1",
+      });
+    }
 
     calls.length = 0;
     end();

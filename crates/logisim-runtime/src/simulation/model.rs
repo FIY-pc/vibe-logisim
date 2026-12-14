@@ -67,6 +67,10 @@ pub struct LiveComponent {
     pub input: Option<String>,
     /// One value per port, in port order.
     pub ports: Vec<String>,
+    // Two native display inputs. None within the pair denotes an unwired axis.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub axes: Option<[Option<String>; 2]>,
 }
 
 /// A value as Logisim displays it: binary digits grouped by four, `x` for
@@ -226,6 +230,39 @@ pub struct TraceDelta {
     pub samples: Vec<TraceSample>,
 }
 
+/// A complete snapshot from the root instance. Never merged with the viewport or trace.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Peripheral {
+    pub generation: u32,
+    pub display: String,
+    pub commit: String,
+    pub committed: bool,
+    pub limit_reached: bool,
+    /// Tick of the stable display sample. Absent during propagation or an undefined commit.
+    pub captured: Option<u32>,
+    pub ports: Vec<PeripheralPort>,
+    pub pins: BTreeMap<String, PeripheralPin>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+pub struct PeripheralPort {
+    pub name: String,
+    pub width: u32,
+    pub input: bool,
+    pub bits: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, TS)]
+pub struct PeripheralPin {
+    // Two native display inputs. None within the pair denotes an unwired axis.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub axes: Option<[Option<String>; 2]>,
+    pub input: bool,
+    pub bits: Option<String>,
+}
+
 /// One frame of the run. A `full` frame carries the whole state of the shown
 /// instance (the first frame of the run and of every instance shown, and the
 /// first frame a subscription gets); otherwise each part carries only what
@@ -234,6 +271,8 @@ pub struct TraceDelta {
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct FrameEvent {
+    pub run_id: String,
+    pub peripheral: Peripheral,
     pub full: bool,
     pub circuit: String,
     /// Subcircuit instance ids from the root circuit to the shown instance.
@@ -292,6 +331,7 @@ impl Frame {
 #[serde(rename_all = "kebab-case")]
 pub enum EndReason {
     RevisionChanged,
+    DependenciesChanged,
     DocumentClosed,
     Stopped,
     Replaced,
@@ -306,6 +346,7 @@ impl EndReason {
     pub fn message(self) -> Option<&'static str> {
         match self {
             Self::RevisionChanged => Some("电路已修改，运行状态已结束。重新启动将建立全新状态。"),
+            Self::DependenciesChanged => Some("引用的电路库已变化或无法读取，请检查后重新仿真。"),
             Self::Exited => Some("原生运行进程已退出，请重新启动仿真"),
             Self::Failed => Some("仿真运行出错，已停止本次仿真"),
             Self::FrameError => Some("运行画面生成失败，已停止本次仿真"),
@@ -318,6 +359,7 @@ impl EndReason {
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct EndedInfo {
+    pub run_id: String,
     pub document_id: String,
     pub root_circuit: String,
     pub reason_code: EndReason,
@@ -359,8 +401,7 @@ pub struct TraceKey {
     pub port: u32,
 }
 
-/// What the user asks the run to do. Component ids are those of the shown
-/// instance.
+/// Commands address the shown instance except explicit root panel operations.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, TS)]
 #[serde(
     tag = "kind",
@@ -394,6 +435,27 @@ pub enum Command {
     Input {
         component_id: String,
         bits: String,
+    },
+    /// Replace the root panel. Empty display and commit select live pin values only.
+    Peripheral {
+        generation: u32,
+        display: String,
+        commit: String,
+        pins: Vec<String>,
+    },
+    /// Run until the next stable change of the display commit word, at most 1024 ticks.
+    NextFrame {
+        generation: u32,
+    },
+    /// One low-high-low pulse on an idle, selected root input. No clock tick.
+    PinPulse {
+        generation: u32,
+        component_id: String,
+    },
+    /// One simultaneous partial assignment of bound root inputs. ! flips a bit.
+    Drive {
+        generation: u32,
+        values: BTreeMap<String, String>,
     },
     /// Releasing a button that is not held does nothing.
     Button {

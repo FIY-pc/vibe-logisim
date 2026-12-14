@@ -1,3 +1,5 @@
+import { useWorkbench } from "../app/provider";
+import { PanelsTopLeft } from "lucide-react";
 import type { PlacementState } from "./usePlacement";
 import { useView, useSelection, useShell } from "../app/hooks";
 import { InstanceStatus, InstancePath } from "../simulation/InstanceBar";
@@ -11,7 +13,9 @@ import { PlacementControls } from "./PlacementControls";
 /** The bar above the canvas: where the shown circuit is, its commands, the
  * component being placed and the simulation instance shown. */
 export function Breadcrumbs({ placement }: { placement: PlacementState }) {
-  const { doc, circuit } = useView();
+  const view = useView();
+  const { doc, circuit } = view;
+  const { actions } = useWorkbench();
   const reveal = useShell((state) => state.revealInspector);
   const needsInspector = useShell(
     (state) => !showExplorer(state) || state.layout.inspectorCollapsed,
@@ -35,7 +39,19 @@ export function Breadcrumbs({ placement }: { placement: PlacementState }) {
         {placement.tool ? (
           <PlacementControls placement={placement} />
         ) : (
-          <SimulationTransportRegion />
+          <>
+            <Button
+              variant="ghost"
+              color="gray"
+              data-tip="在作品视图中排列和操作外设"
+              aria-label="作品视图"
+              onClick={() => actions.simulation.openPanel(view)}
+            >
+              <PanelsTopLeft size={15} />
+              作品
+            </Button>
+            <SimulationTransportRegion />
+          </>
         )}
         {needsInspector && (placement.tool || selection.length > 0) && (
           <Button

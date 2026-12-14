@@ -2,6 +2,8 @@ import { useSelection, useView, useSettings, useShell } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 import { MenuItem, MenuSeparator } from "../shared/Menu";
 import { selectedOutputs } from "./logicEntry";
+import { isInstrument, uniqueParts } from "../peripherals/parts";
+import { isDevice } from "../peripherals/binding";
 import { libraryDescriptor } from "./componentLabels";
 
 export function CanvasCommands({ insert }: { insert: () => void }) {
@@ -35,6 +37,10 @@ export function CanvasCommands({ insert }: { insert: () => void }) {
     ids.length === 1
       ? circuit.components.find((c) => c.id === ids[0])
       : undefined;
+  const eligible = uniqueParts(circuit.components);
+  const instruments = view.instance.length
+    ? []
+    : eligible.filter((p) => ids.includes(p.id) && isInstrument(doc, p));
   const labels = selectedOutputs(doc, circuit, ids);
   const names =
     labels.length > 2 ? `${labels.length} 个输出` : labels.join("、");
@@ -49,6 +55,31 @@ export function CanvasCommands({ insert }: { insert: () => void }) {
             }
           >
             进入 {part.name}
+          </MenuItem>
+        )}
+      {instruments.length > 0 && (
+        <MenuItem
+          disabled={busy}
+          onSelect={() =>
+            actions.simulation.openPanel(
+              view,
+              undefined,
+              instruments.map((p) => p.id),
+            )
+          }
+        >
+          加入作品视图{instruments.length > 1 ? " · " + instruments.length : ""}
+        </MenuItem>
+      )}
+      {part &&
+        !view.instance.length &&
+        eligible.includes(part) &&
+        isDevice(doc, part) && (
+          <MenuItem
+            disabled={busy}
+            onSelect={() => actions.simulation.openPanel(view, part.id)}
+          >
+            打开显示器
           </MenuItem>
         )}
       {part &&

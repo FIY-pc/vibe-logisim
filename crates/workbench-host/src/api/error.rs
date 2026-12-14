@@ -16,6 +16,9 @@ pub enum ErrorCode {
     Io,
     DocumentNotFound,
     // Simulation
+    PeripheralInterface,
+    PeripheralChanged,
+    PeripheralNotReady,
     InputNotOperable,
     InputOutside,
     InputFormat,
@@ -104,6 +107,9 @@ impl From<vibe_logisim_runtime::simulation::Code> for ErrorCode {
     fn from(code: vibe_logisim_runtime::simulation::Code) -> Self {
         use vibe_logisim_runtime::simulation::Code as C;
         match code {
+            C::PeripheralInterface => Self::PeripheralInterface,
+            C::PeripheralChanged => Self::PeripheralChanged,
+            C::PeripheralNotReady => Self::PeripheralNotReady,
             C::InputNotOperable => Self::InputNotOperable,
             C::InputOutside => Self::InputOutside,
             C::InputFormat => Self::InputFormat,

@@ -59,7 +59,7 @@ function savedLayout(): Layout {
   }
 }
 
-export type ReviewTab = "chat" | "connections" | "changes";
+export type ReviewTab = "chat" | "connections" | "changes" | "peripherals";
 export type ResourceTab = "circuits" | "components" | "files";
 
 export interface ShellState {
@@ -72,6 +72,13 @@ export interface ShellState {
   drawer: Side | null;
   /** The review panel's tab. */
   right: ReviewTab;
+  panelRequest?: {
+    documentId: string;
+    revision: string;
+    root: string;
+    display?: string;
+    add?: string[];
+  };
   /** The rail's resource tab. */
   resourceTab: ResourceTab | null;
   /** Host operations awaiting acknowledgement; see `busy`. */

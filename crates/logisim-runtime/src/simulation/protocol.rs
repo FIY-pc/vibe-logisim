@@ -4,7 +4,7 @@ use super::{
     error::{Code, SimError},
     model::{
         ButtonValue, ClockState, Command, Control, LiveComponent, MemoryPage, MemoryStorage,
-        Timing, TraceDelta, TraceSample, TraceSignal,
+        Peripheral, PeripheralPin, PeripheralPort, Timing, TraceDelta, TraceSample, TraceSignal,
     },
     paint::RawPaint,
 };
@@ -18,6 +18,7 @@ use vibe_circuit_document::Component;
 
 /// One frame as the runtime sent it.
 pub(crate) struct RawFrame {
+    pub peripheral: Peripheral,
     pub full: bool,
     pub circuit: String,
     pub instance_path: Vec<String>,
@@ -71,6 +72,11 @@ impl<'a> Attrs<'a> {
             .parse()
             .map_err(|_| format!("invalid {name}"))
     }
+    fn axes(&self) -> Option<[Option<String>; 2]> {
+        let pair = [self.get("axisX")?, self.get("axisY")?];
+        Some(pair.map(|bits| (!bits.is_empty()).then(|| bits.to_owned())))
+    }
+
     fn flag(&self, name: &str) -> Result<bool, String> {
         match self.text(name)? {
             "true" => Ok(true),
@@ -128,6 +134,14 @@ pub(crate) fn parse(line: &str) -> Result<Line, String> {
         ))),
         "frame" if !empty => {
             let frame = RawFrame {
+                peripheral: Peripheral {
+                    generation: attrs
+                        .get("peripheralGeneration")
+                        .unwrap_or("0")
+                        .parse()
+                        .map_err(|_| "invalid generation")?,
+                    ..Default::default()
+                },
                 full: attrs.flag("full")?,
                 circuit: attrs.text("circuit")?.into(),
                 instance_path: Vec::new(),
@@ -156,6 +170,7 @@ enum Open {
         live: LiveComponent,
         text: String,
     },
+    Peripheral,
     Memory(MemoryPage),
     Trace,
     Sample {
@@ -196,7 +211,7 @@ fn close(frame: &mut RawFrame, open: Open) -> Result<(), String> {
             trace.samples.push(sample);
         }
         Open::Paint(text) => frame.paint = RawPaint::parse(&text)?,
-        Open::Frame | Open::Trace | Open::Other => {}
+        Open::Frame | Open::Trace | Open::Peripheral | Open::Other => {}
     }
     Ok(())
 }
@@ -251,9 +266,43 @@ fn parts(reader: &mut Reader<&[u8]>, mut frame: RawFrame) -> Result<RawFrame, St
                 frame.instance_path.push(attrs.text("id")?.into());
                 Open::Other
             }
+            (Some(Open::Frame), "peripheral") => {
+                frame.peripheral.generation = attrs.number("generation")?;
+                frame.peripheral.display = attrs.text("display")?.to_owned();
+                frame.peripheral.commit = attrs.text("commit")?.to_owned();
+                frame.peripheral.committed = attrs.flag("committed")?;
+                frame.peripheral.limit_reached = attrs.flag("limitReached")?;
+                if attrs.get("captured").is_some() {
+                    frame.peripheral.captured = Some(attrs.number("captured")?);
+                }
+                Open::Peripheral
+            }
+            (Some(Open::Peripheral), "port") => {
+                frame.peripheral.ports.push(PeripheralPort {
+                    name: attrs.text("name")?.to_owned(),
+                    input: attrs.flag("input")?,
+                    width: attrs.number("width")?,
+                    bits: attrs.get("bits").map(str::to_owned),
+                });
+                Open::Other
+            }
+            (Some(Open::Peripheral), "pin") => {
+                frame.peripheral.pins.insert(
+                    attrs.text("id")?.to_owned(),
+                    PeripheralPin {
+                        axes: attrs.axes(),
+                        input: attrs.flag("input")?,
+                        bits: attrs.get("bits").map(str::to_owned),
+                    },
+                );
+                Open::Other
+            }
             (Some(Open::Frame), "component") => Open::Component {
                 id: attrs.text("id")?.into(),
                 live: LiveComponent {
+                    axes: attrs.get("axisX").zip(attrs.get("axisY")).map(|(x, y)| {
+                        [x, y].map(|bits| (!bits.is_empty()).then(|| bits.to_owned()))
+                    }),
                     control: attrs
                         .get("control")
                         .map(|control| match control {
@@ -482,6 +531,10 @@ pub(crate) fn command_line(command: &Command) -> Result<String, SimError> {
         Command::Configure { .. } => "configure",
         Command::Poke { .. } => "poke",
         Command::Input { .. } => "input",
+        Command::Peripheral { .. } => "peripheral",
+        Command::Drive { .. } => "drive",
+        Command::PinPulse { .. } => "pin-pulse",
+        Command::NextFrame { .. } => "next-frame",
         Command::Button { .. } => "button",
         Command::Pulse { .. } => "pulse",
         Command::Trace { .. } => "trace",
@@ -507,6 +560,65 @@ pub(crate) fn command_line(command: &Command) -> Result<String, SimError> {
                 .attr("componentId", component_id)?
                 .attr("x", &x.to_string())?
                 .attr("y", &y.to_string())?;
+        }
+        Command::Peripheral {
+            generation,
+            display,
+            commit,
+            pins,
+        } => {
+            if display.len() > 128
+                || commit.len() > 512
+                || pins.len() > 32
+                || pins.iter().any(|p| p.len() > 128)
+            {
+                return Err(Code::PeripheralInterface.into());
+            }
+            let children = pins
+                .iter()
+                .map(|id| Ok(Element::new("pin").attr("componentId", id)?.empty()))
+                .collect::<Result<Vec<_>, SimError>>()?;
+            return Ok(line
+                .attr("generation", &generation.to_string())?
+                .attr("display", display)?
+                .attr("commit", commit)?
+                .children(&children, op)
+                + "\n");
+        }
+        Command::PinPulse {
+            generation,
+            component_id,
+        } => {
+            line = line
+                .attr("generation", &generation.to_string())?
+                .attr("componentId", component_id)?;
+        }
+        Command::NextFrame { generation } => {
+            line = line.attr("generation", &generation.to_string())?
+        }
+        Command::Drive { generation, values } => {
+            if !(1..=32).contains(&values.len()) {
+                return Err(Code::InputFormat.into());
+            }
+            let mut children = vec![];
+            for (id, bits) in values {
+                if id.len() > 128
+                    || !(1..=64).contains(&bits.len())
+                    || !bits.bytes().all(|b| b"01x!".contains(&b))
+                {
+                    return Err(Code::InputFormat.into());
+                }
+                children.push(
+                    Element::new("pin")
+                        .attr("componentId", id)?
+                        .attr("bits", bits)?
+                        .empty(),
+                );
+            }
+            return Ok(line
+                .attr("generation", &generation.to_string())?
+                .children(&children, op)
+                + "\n");
         }
         Command::Input { component_id, bits } => {
             if bits.is_empty() || !bits.chars().all(|c| matches!(c, '0' | '1' | 'x')) {
@@ -593,6 +705,22 @@ pub(crate) mod tests {
         format!(
             r##"<frame captureMs="1.5" encodeMs="2.5" circuit="main" commandSequence="{sequence}" {CLOCK} full="{full}">{components}{trace}<paint>{{"wires":{wires},"dots":[],"components":{{"a":[["C","#006400"],["T","1 &lt; 2",0,0]]}}}}</paint></frame>"##
         )
+    }
+
+    #[test]
+    fn picture_inputs_distinguish_unknown_bits_from_an_unwired_axis() {
+        let line = frame_line(true, 1).replace(
+            r#"<component id="b">"#,
+            r#"<component id="b" axisX="xxxx" axisY="">"#,
+        );
+        let Line::Frame(frame) = parse(&line).unwrap() else {
+            panic!("not a frame");
+        };
+        assert_eq!(frame.components[0].1.axes, None);
+        assert_eq!(
+            frame.components[1].1.axes,
+            Some([Some("xxxx".to_owned()), None])
+        );
     }
 
     #[test]

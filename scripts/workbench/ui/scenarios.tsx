@@ -5,6 +5,7 @@ import { verifyUpdates } from "./updates";
 import { verifyDocumentWorkspace } from "./document-workspace";
 import { verifyFilePreview } from "./file-preview";
 import { verifyInstanceNavigation } from "./instance-navigation";
+import { verifyPeripheralRecovery } from "./peripherals";
 import { verifyMemory } from "./memory";
 import { verifyPinPresets } from "./pin-presets";
 import { verifySearchControls } from "./search-controls";
@@ -1103,6 +1104,7 @@ assert.ok(Math.abs(topAfter - topBefore + (120 * widthBefore) / 600) < 1e-7);
 assert.equal(edits.length, 0);
 await verifyPinPresets(cd as any);
 await verifyMemory(cd as any);
+verifyPeripheralRecovery(cd as any);
 await verifyInstanceNavigation(cd as any);
 
 // Native template requests and placement commits must carry the same facing.

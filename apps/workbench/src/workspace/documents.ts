@@ -1,3 +1,5 @@
+import { transferBindings } from "../peripherals/binding";
+import type { Edit } from "../shared/types";
 import type { AutoSaveMode } from "../generated/AutoSaveMode";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { ProjectFolder } from "./Files";
@@ -54,7 +56,10 @@ export interface DocumentsState {
    * the host broadcast), with the width conflicts of the circuits it changed.
    * When the document is not at the change's base revision, that one document
    * is read again instead and replaced where it is. */
-  applyChange(change: DocumentChange): void;
+  applyChange(
+    change: DocumentChange,
+    gesture?: { circuit: string; edit: Edit },
+  ): void;
   /** Reads one document again and replaces it where it is, for a view the
    * host said is behind; an older read's answer is dropped. */
   reread(id: string): void;
@@ -140,6 +145,7 @@ export function createDocumentsStore({
       const byId = new Map(next.map((doc) => [doc.id, doc]));
       for (const previous of get().docs) {
         const doc = byId.get(previous.id);
+        if (doc) transferBindings(previous, doc);
         if (!doc) {
           locations.delete(previous.id);
           openings.delete(previous.id);
@@ -261,7 +267,7 @@ export function createDocumentsStore({
         previous.map((item) => (item.id === document.id ? document : item)),
       );
     },
-    applyChange: (change) => {
+    applyChange: (change, gesture) => {
       const current = get().docs.find((item) => item.id === change.id);
       if (!current) return;
       const next = applyDocumentChange(current, change);
@@ -270,6 +276,7 @@ export function createDocumentsStore({
         get().reread(change.id);
         return;
       }
+      if (gesture) transferBindings(current, next, gesture);
       // The new view holds the change's circuit objects.
       recordWidthErrors(change.circuits, change.widthErrors);
       get().setDocs((previous) =>

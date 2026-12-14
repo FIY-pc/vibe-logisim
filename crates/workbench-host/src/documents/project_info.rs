@@ -1,4 +1,5 @@
 //! Portable source packages are frozen from the requested draft, never from a stale disk copy.
+mod display;
 use crate::{Host, Result, simulation::observations::ObservationRecord};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use serde_json::{Value, json};
@@ -12,7 +13,15 @@ use xmltree::Element;
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 const FILE_LIMIT: u64 = 32 * 1024 * 1024;
 const PACKAGE_LIMIT: usize = 256 * 1024 * 1024;
+#[derive(Default)]
+pub(crate) struct Extras<'a> {
+    pub panel: Option<&'a str>,
+    pub artwork: Option<&'a str>,
+    pub native_display: bool,
+}
+
 struct Package {
+    displays: std::collections::BTreeSet<String>,
     entries: BTreeMap<String, Vec<u8>>,
     known: BTreeMap<PathBuf, String>,
     libraries: Vec<Value>,
@@ -85,6 +94,7 @@ impl Package {
         }
         let main = format!("project/{name}");
         let mut package = Self {
+            displays: Default::default(),
             entries: BTreeMap::new(),
             known: BTreeMap::new(),
             libraries: vec![],
@@ -107,6 +117,9 @@ impl Package {
     }
     fn add_json(&mut self, name: String, value: &impl serde::Serialize) -> Result<()> {
         let bytes = serde_json::to_vec_pretty(value).map_err(|_| "无法保存工程记录")?;
+        self.add_entry(name, bytes)
+    }
+    fn add_entry(&mut self, name: String, bytes: Vec<u8>) -> Result<()> {
         if bytes.len() as u64 > FILE_LIMIT {
             return Err("单份工程记录超过 32 MB".into());
         }
@@ -167,6 +180,9 @@ impl Package {
             let mut tree = Element::parse(bytes).map_err(|_| "组件库电路格式无效")?;
             if tree.name != "project" {
                 return Err("组件库不是 Logisim 电路".into());
+            }
+            if display::has_display(&tree) {
+                self.displays.insert(entry.to_owned());
             }
             for node in &mut tree.children {
                 let Some(lib) = node.as_mut_element().filter(|n| n.name == "lib") else {
@@ -313,9 +329,25 @@ impl Host {
         let package = Package::new(&doc)?;
         let native = self.native.lock().await;
         let runtime_available = native.runtime().is_ok();
-        Ok(
-            json!({"documentId":id,"revision":revision,"name":view.name,"path":view.path,"dirty":view.dirty,"circuits":view.circuits.len(),"builtInLibraries":view.libraries.iter().filter(|l|l.descriptor.starts_with('#')).count(),"libraries":package.libraries,"issues":package.issues,"exportable":package.issues.is_empty(),"runtimeAvailable":runtime_available,"runtimeVersion":native.observed_version(),"sourceStatus":doc.source_status(),"entry":package.main}),
-        )
+        let pictures = !package.displays.is_empty();
+        Ok(json!({
+            "documentId": id,
+            "revision": revision,
+            "name": view.name,
+            "path": view.path,
+            "dirty": view.dirty,
+            "circuits": view.circuits.len(),
+            "hasPictureDisplays": pictures,
+            "pictureExportAvailable": pictures && runtime_available && native.launcher().has_display_compiler(),
+            "builtInLibraries": view.libraries.iter().filter(|l| l.descriptor.starts_with('#')).count(),
+            "libraries": package.libraries,
+            "issues": package.issues,
+            "exportable": package.issues.is_empty(),
+            "runtimeAvailable": runtime_available,
+            "runtimeVersion": native.observed_version(),
+            "sourceStatus": doc.source_status(),
+            "entry": package.main,
+        }))
     }
     pub(crate) async fn project_export(
         &self,
@@ -323,6 +355,7 @@ impl Host {
         revision: &str,
         path: Option<&Path>,
         expected_revision: Option<&str>,
+        extras: Extras<'_>,
     ) -> Result<Value> {
         let doc = self
             .workspace
@@ -333,6 +366,34 @@ impl Host {
             .clone();
         doc.check(revision).map_err(|e| e.to_string())?;
         let mut package = Package::new(&doc)?;
+        if extras.native_display {
+            let launcher = self.native.lock().await.launcher().clone();
+            package.include_displays(&launcher).await?;
+        }
+        if let Some(raw) = extras.artwork {
+            let bytes =
+                super::artwork::encode(&doc, raw, &digest(&package.entries[&package.main]))?;
+            package.add_entry(format!("{}.view.json", package.main), bytes)?;
+        }
+        if let Some(raw) = extras.panel {
+            if raw.len() > 1024 * 1024 {
+                return Err("外设描述超过 1 MiB".into());
+            }
+            let profile: Value = serde_json::from_str(raw).map_err(|_| "无法读取外设描述")?;
+            if profile["version"] != 1
+                || !profile["device"].is_string()
+                || !profile["inputs"].is_object()
+                || !profile["outputs"].is_object()
+                || !profile["commit"].is_string()
+            {
+                return Err("外设描述格式无效".into());
+            }
+            // Always place the frozen descriptor beside the actual archive entry,
+            // even after sanitizing the source name and rewriting library paths.
+            let name = format!("{}.panel.json", package.main);
+            // Keep the order of the user's summary fields.
+            package.add_entry(name, raw.as_bytes().to_vec())?;
+        }
         let observations = self.observation_records(id).await?;
         package.evidence(id, revision, observations)?;
         let bytes = package.archive()?;
@@ -448,18 +509,52 @@ mod tests {
             .unwrap();
         let id = doc["id"].as_str().unwrap();
         let rev = doc["revision"].as_str().unwrap();
+        let profile =
+            json!({"version":1,"device":"Meter","inputs":{},"outputs":{"Count":4},"commit":""});
+        let result = host
+            .project_export(
+                id,
+                rev,
+                None,
+                None,
+                Extras {
+                    panel: Some(&profile.to_string()),
+                    ..Extras::default()
+                },
+            )
+            .await
+            .unwrap();
+        let bytes = B64.decode(result["data"].as_str().unwrap()).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let name = format!("{}.panel.json", result["entry"].as_str().unwrap());
+        let contents: Value = serde_json::from_reader(zip.by_name(&name).unwrap()).unwrap();
+        assert_eq!(contents, profile);
+        assert!(
+            host.project_export(
+                id,
+                rev,
+                None,
+                None,
+                Extras {
+                    panel: Some("{}"),
+                    ..Extras::default()
+                }
+            )
+            .await
+            .is_err()
+        );
         let target = temp.path().join("out.zip");
         assert!(
-            host.project_export(id, "stale", Some(&target), None)
+            host.project_export(id, "stale", Some(&target), None, Extras::default())
                 .await
                 .is_err()
         );
         assert!(!target.exists());
-        host.project_export(id, rev, Some(&target), None)
+        host.project_export(id, rev, Some(&target), None, Extras::default())
             .await
             .unwrap();
         assert!(
-            host.project_export(id, rev, Some(&target), None)
+            host.project_export(id, rev, Some(&target), None, Extras::default())
                 .await
                 .is_err()
         );
@@ -469,7 +564,7 @@ mod tests {
             .to_owned();
         std::fs::write(&target, b"new user content").unwrap();
         assert!(
-            host.project_export(id, rev, Some(&target), Some(&previous))
+            host.project_export(id, rev, Some(&target), Some(&previous), Extras::default())
                 .await
                 .is_err()
         );
@@ -534,7 +629,10 @@ mod tests {
             )
             .unwrap();
         }
-        let result = host.project_export(id, revision, None, None).await.unwrap();
+        let result = host
+            .project_export(id, revision, None, None, Extras::default())
+            .await
+            .unwrap();
         let bytes = B64.decode(result["data"].as_str().unwrap()).unwrap();
         let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
         assert_eq!(zip.len(), 4); // Main, library, current observation, manifest.

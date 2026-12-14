@@ -1,6 +1,16 @@
+import { isInstrument } from "../peripherals/parts";
 import { Button, IconButton, Heading, Text } from "../design/ui";
 
 import { useEffect, useState } from "react";
+import { Checkbox } from "../shared/Checkbox";
+import { tip } from "../shared/Tooltips";
+import {
+  portableArtwork,
+  recover,
+  sourceFor,
+  isDevice,
+} from "../peripherals/binding";
+import { portableProfile, type Profile } from "../peripherals/profile";
 import { Copy, Download } from "lucide-react";
 import { command, desktop } from "../shared/transport";
 import type { Document } from "../shared/types";
@@ -13,6 +23,7 @@ interface Info {
   dirty: boolean;
   circuits: number;
   builtInLibraries: number;
+  hasPictureDisplays: boolean;
   libraries: {
     name: string;
     kind: string;
@@ -22,6 +33,7 @@ interface Info {
   issues: string[];
   exportable: boolean;
   runtimeAvailable: boolean;
+  pictureExportAvailable: boolean;
   runtimeVersion: string | null;
   sourceStatus: { state: string };
   entry: string;
@@ -37,6 +49,10 @@ export function ProjectInfo({
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
     [saved, setSaved] = useState(false);
+  const [profile, setProfile] = useState<Profile>();
+  const [artwork, setArtwork] = useState<string>();
+  const [includeNative, setIncludeNative] = useState(false);
+  const [includePanel, setIncludePanel] = useState(false);
   const [replacement, setReplacement] = useState<{
     path: string;
     revision: string;
@@ -44,6 +60,28 @@ export function ProjectInfo({
   useEffect(() => {
     let live = true;
     setInfo(null);
+    setProfile(undefined);
+    setArtwork(undefined);
+    setIncludePanel(false);
+    setIncludeNative(false);
+    // An optional profile must never prevent exporting the circuit itself.
+    const devices = doc.circuits
+      .find((c) => c.name === doc.main)
+      ?.components.filter((c) => isDevice(doc, c));
+    if (
+      devices?.length ||
+      doc.circuits.some((c) => c.components.some((p) => isInstrument(doc, p)))
+    )
+      void sourceFor(doc)
+        .then((source) => {
+          if (!live) return;
+          setArtwork(portableArtwork(doc, source));
+          const raw = recover(doc, doc.main, source)?.profile ?? source.profile;
+          if (!raw) return;
+          const data = portableProfile(raw);
+          if (devices?.some((c) => c.name === data.device)) setProfile(data);
+        })
+        .catch(() => {});
     setSaved(false);
     setReplacement(null);
     setError("");
@@ -53,7 +91,11 @@ export function ProjectInfo({
       revision: doc.revision,
     })
       .then((value) => {
-        if (live) setInfo(value);
+        if (!live) return;
+        setInfo(value);
+        setIncludeNative(
+          value.hasPictureDisplays && value.pictureExportAvailable,
+        );
       })
       .catch((error) => {
         if (live) setError(String(error));
@@ -70,6 +112,11 @@ export function ProjectInfo({
       revision: info.revision,
       path,
       expected_revision,
+      ...(includeNative && info.hasPictureDisplays
+        ? { native_display: true }
+        : {}),
+      ...(includePanel && artwork ? { artwork } : {}),
+      ...(includePanel && profile ? { panel: JSON.stringify(profile) } : {}),
     });
     if (result.data) {
       const bytes = Uint8Array.from(atob(result.data), (c) => c.charCodeAt(0));
@@ -200,6 +247,54 @@ export function ProjectInfo({
               <p role="alert" className="project-warning">
                 源文件无法读取，导出使用当前打开的版本。
               </p>
+            )}
+            {(profile || artwork) && (
+              <label className="project-panel">
+                <Checkbox
+                  checked={includePanel}
+                  disabled={busy || !!replacement}
+                  onCheckedChange={(value) => {
+                    setSaved(false);
+                    setIncludePanel(value);
+                  }}
+                />
+                <span>
+                  包含{artwork ? "作品排版" : ""}
+                  {artwork && profile ? "、" : ""}
+                  {profile
+                    ? profile.device +
+                      " 的外设描述" +
+                      (profile.screen ? "和图像" : "")
+                    : ""}
+                </span>
+              </label>
+            )}
+            {info.hasPictureDisplays && (
+              <section aria-label="图片显示器">
+                <label
+                  className="project-panel"
+                  {...tip(
+                    info.pictureExportAvailable && "附带电路副本和图片扩展库。",
+                  )}
+                >
+                  <Checkbox
+                    checked={includeNative}
+                    disabled={
+                      busy || !!replacement || !info.pictureExportAvailable
+                    }
+                    onCheckedChange={(value) => {
+                      setSaved(false);
+                      setIncludeNative(value);
+                    }}
+                  />
+                  <span>让原版 Logisim 也能显示图片</span>
+                </label>
+                {!info.pictureExportAvailable ? (
+                  <p>当前只能导出 Vibe Logisim 版本。</p>
+                ) : (
+                  !includeNative && <p>用原版 Logisim 重新保存会丢失图片。</p>
+                )}
+              </section>
             )}
             {info.dirty && <p className="muted">导出包含当前未保存的改动。</p>}
           </>

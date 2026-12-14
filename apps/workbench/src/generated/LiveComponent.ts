@@ -14,4 +14,4 @@ input?: string,
 /**
  * One value per port, in port order.
  */
-ports: Array<string>, };
+ports: Array<string>, axes?: [string | null, string | null], };

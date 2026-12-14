@@ -151,6 +151,8 @@ impl TraceRing {
 /// The run's newest whole state: every frame laid over the previous ones.
 #[derive(Default)]
 struct Latest {
+    run_id: String,
+    peripheral: super::model::Peripheral,
     circuit: String,
     instance_path: Vec<String>,
     command_sequence: u64,
@@ -202,6 +204,7 @@ impl Latest {
         }
         self.circuit.clone_from(&raw.circuit);
         self.instance_path.clone_from(&raw.instance_path);
+        self.peripheral.clone_from(&raw.peripheral);
         self.command_sequence = raw.command_sequence;
         self.clock = Some(raw.clock.clone());
         self.timing = raw.timing;
@@ -212,6 +215,8 @@ impl Latest {
             return self.whole(&raw.clock);
         }
         FrameEvent {
+            run_id: self.run_id.clone(),
+            peripheral: raw.peripheral,
             full: raw.full,
             circuit: raw.circuit,
             instance_path: raw.instance_path,
@@ -227,6 +232,8 @@ impl Latest {
     /// The whole state as one full frame.
     fn whole(&self, clock: &ClockState) -> FrameEvent {
         FrameEvent {
+            run_id: self.run_id.clone(),
+            peripheral: self.peripheral.clone(),
             full: true,
             circuit: self.circuit.clone(),
             instance_path: self.instance_path.clone(),
@@ -298,13 +305,16 @@ impl Run {
             circuits,
             deadlines,
             state: Mutex::new(State {
-                info,
+                info: info.clone(),
                 waiting: VecDeque::new(),
                 last_ack_at: now,
                 last_frame_at: now,
                 announced: false,
                 prepared: None,
-                latest: Latest::default(),
+                latest: Latest {
+                    run_id: info.run_id.clone(),
+                    ..Default::default()
+                },
             }),
             commands,
             ended: OnceLock::new(),
@@ -376,6 +386,7 @@ impl Run {
         let info = self.info();
         let ended = Ended {
             info: EndedInfo {
+                run_id: info.run_id,
                 document_id: info.document_id,
                 root_circuit: info.root_circuit,
                 reason_code: reason,

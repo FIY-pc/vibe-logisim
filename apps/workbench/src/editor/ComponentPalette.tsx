@@ -1,7 +1,9 @@
+import { Image as ImageIcon } from "lucide-react";
 import { fieldHistory } from "../shared/fieldHistory";
 import { isComposing } from "../shared/shortcuts";
 import {
   Children,
+  Fragment,
   useRef,
   useEffect,
   useState,
@@ -74,7 +76,7 @@ export function ComponentPalette({
   const partButton = usePartButton(dragTarget);
   const [expanded, setExpanded] = useState(() => new Set<string>());
   const groupKey = (g: CatalogGroup) =>
-    JSON.stringify([g.builtin, g.builtin ? g.label : g.id]);
+    JSON.stringify([g.section, g.builtin, g.builtin ? g.label : g.id]);
   const deferred = useRef<{ query: string; scope?: string } | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const query = search.trim().toLowerCase();
@@ -90,6 +92,7 @@ export function ComponentPalette({
               t.name,
               t.label,
               t.nativeLabel,
+              t.keywords,
               t.pinRole && `${t.pinRole} pin`,
             ].some((value) => value?.toLowerCase().includes(query)),
           ),
@@ -102,6 +105,20 @@ export function ComponentPalette({
           !ttl.group &&
           (!query || ttl.error || /^(74|ttl)/.test(query))),
     );
+  // A native alias should not double every hit in a component search.
+  if (query) {
+    const names = new Set(
+      groups.filter((g) => !g.section).flatMap((g) => g.tools.map(paletteKey)),
+    );
+    const shortcuts = groups.findIndex(
+      (g) => g.section === "extension" && !g.builtin,
+    );
+    if (shortcuts >= 0) {
+      const group = groups[shortcuts];
+      group.tools = group.tools.filter((t) => !names.has(paletteKey(t)));
+      if (!group.tools.length) groups.splice(shortcuts, 1);
+    }
+  }
   const available = groups.flatMap((g) => g.tools).filter((t) => !t.disabled);
   // A failed lookup must not silently fall back to an external factory
   // with the same number. Explicit clicks on it are still allowed.
@@ -208,65 +225,77 @@ export function ComponentPalette({
           }
         }}
       >
-        {groups.map((group) => (
-          <details
-            key={JSON.stringify([groupKey(group), query])}
-            open={!!query || expanded.has(groupKey(group))}
-            onToggle={(e) => {
-              if (query) return;
-              const id = groupKey(group);
-              const open = e.currentTarget.open;
-              setExpanded((previous) => {
-                if (previous.has(id) === open) return previous;
-                const updated = new Set(previous);
-                if (open) updated.add(id);
-                else updated.delete(id);
-                return updated;
-              });
-              if (
-                e.currentTarget.open &&
-                group.builtin === "TTL" &&
-                !ttl?.error
-              )
-                ttl?.load();
-            }}
-          >
-            <summary>
-              {group.label}
-              {!!group.tools.length && (
-                <span className="group-count">{group.tools.length}</span>
+        {groups.map((group, i) => (
+          <Fragment key={JSON.stringify([groupKey(group), query])}>
+            {group.section === "extension" &&
+              groups[i - 1]?.section !== "extension" && (
+                <div className="palette-section">扩展元件</div>
               )}
-            </summary>
-            {group.builtin === "TTL" && ttl?.loading && (
-              <p role="status" className="quiet-empty">
-                正在读取型号…
-              </p>
-            )}
-            {group.builtin === "TTL" && ttl?.error && (
-              <div className="palette-error" role="alert">
-                {ttl.error}
-                <button onClick={ttl.load}>重新读取</button>
-              </div>
-            )}
-            {group.tools.map((t) => (
-              <button
-                key={paletteKey(t)}
-                disabled={Boolean(t.disabled)}
-                {...(t.disabled ? tip(t.disabled) : fullText(t.label))}
-                aria-label={t.label}
-                aria-pressed={active === paletteKey(t)}
-                className={active === paletteKey(t) ? "selected" : ""}
-                {...partButton(t, () => choose(t))}
-              >
-                {t.pinRole ? (
-                  <PinIcon output={t.pinRole === "output"} />
-                ) : (
-                  t.icon && <img src={t.icon} draggable={false} alt="" />
+            {group.section === "project" &&
+              i > 0 &&
+              groups[i - 1]?.section !== "project" && (
+                <div className="palette-section" role="separator" />
+              )}
+            <details
+              open={!!query || expanded.has(groupKey(group))}
+              onToggle={(e) => {
+                if (query) return;
+                const id = groupKey(group);
+                const open = e.currentTarget.open;
+                setExpanded((previous) => {
+                  if (previous.has(id) === open) return previous;
+                  const updated = new Set(previous);
+                  if (open) updated.add(id);
+                  else updated.delete(id);
+                  return updated;
+                });
+                if (
+                  e.currentTarget.open &&
+                  group.builtin === "TTL" &&
+                  !ttl?.error
+                )
+                  ttl?.load();
+              }}
+            >
+              <summary>
+                {group.label}
+                {!!group.tools.length && (
+                  <span className="group-count">{group.tools.length}</span>
                 )}
-                <span>{t.label}</span>
-              </button>
-            ))}
-          </details>
+              </summary>
+              {group.builtin === "TTL" && ttl?.loading && (
+                <p role="status" className="quiet-empty">
+                  正在读取型号…
+                </p>
+              )}
+              {group.builtin === "TTL" && ttl?.error && (
+                <div className="palette-error" role="alert">
+                  {ttl.error}
+                  <button onClick={ttl.load}>重新读取</button>
+                </div>
+              )}
+              {group.tools.map((t) => (
+                <button
+                  key={paletteKey(t)}
+                  disabled={Boolean(t.disabled)}
+                  {...(t.disabled ? tip(t.disabled) : fullText(t.label))}
+                  aria-label={t.label}
+                  aria-pressed={active === paletteKey(t)}
+                  className={active === paletteKey(t) ? "selected" : ""}
+                  {...partButton(t, () => choose(t))}
+                >
+                  {t.picture ? (
+                    <ImageIcon size={16} />
+                  ) : t.pinRole ? (
+                    <PinIcon output={t.pinRole === "output"} />
+                  ) : (
+                    t.icon && <img src={t.icon} draggable={false} alt="" />
+                  )}
+                  <span>{t.label}</span>
+                </button>
+              ))}
+            </details>
+          </Fragment>
         ))}
         {query &&
           catalog.length > 0 &&

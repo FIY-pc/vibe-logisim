@@ -26,6 +26,12 @@ public final class CircuitSession {
     private final Project project;
     private CircuitState state;
     private final CircuitSessionView view;
+    private final Map<String, Component> rootComponents;
+    private Peripheral peripheral;
+    private long peripheralGeneration;
+    // Explicit frame stepping uses the same clock thread, lock and trace.
+    private int ticksLeft;
+    private boolean limitReached;
     private int ticks;
     private Element memoryRequest;
     private final CircuitTrace trace = new CircuitTrace();
@@ -53,6 +59,7 @@ public final class CircuitSession {
         if (circuit == null) throw new SessionError("UNKNOWN_CIRCUIT", "Unknown circuit");
         project = new Project(file);
         view = new CircuitSessionView(circuit, init);
+        rootComponents = view.components;
         reset(init);
         // The clock the run starts with, so no command has to set it before the first frame.
         if (init.hasAttribute("frequency")) setFrequency(init.getAttribute("frequency"));
@@ -67,7 +74,14 @@ public final class CircuitSession {
         rateStart = System.nanoTime(); rateTicks = 0; actualFrequency = 0;
     }
 
+    private void cancelFrameStep() {
+        if (ticksLeft > 0) running = false;
+        ticksLeft = 0;
+        limitReached = false;
+    }
+
     private void reset(Element init) {
+        cancelFrameStep();
         // This session drives its own root. Neither the project's initial
         // state nor a previous run should keep receiving invalidations.
         CircuitWorkbench.releaseState(state == null ? project.getCircuitState() : state);
@@ -87,9 +101,22 @@ public final class CircuitSession {
         state.getPropagator().propagate();
         pending = false; held.clear(); failure = null; failureCode = null;
         rateStart = System.nanoTime(); rateTicks = 0; actualFrequency = 0;
+        if (peripheral != null) {
+            peripheral.reset();
+            capturePeripheral();
+        }
+    }
+
+    private boolean stable() {
+        return !pending && failure == null && !state.getPropagator().isOscillating();
+    }
+
+    private void capturePeripheral() {
+        if (peripheral != null && stable() && peripheral.capture(state, ticks)) cancelFrameStep();
     }
 
     private void play() {
+        cancelFrameStep();
         if (state.getPropagator().isOscillating()) throw new SessionError("OSCILLATING", "Circuit is oscillating; reset or edit it first");
         automatic = true; settle();
         running = !state.getPropagator().isOscillating();
@@ -120,12 +147,17 @@ public final class CircuitSession {
         if (automatic) {
             state.getPropagator().propagate(); pending = StudioPropagation.pending(state);
             if (state.getPropagator().isOscillating()) running = false;
+            capturePeripheral();
         }
     }
 
     private void tick() {
         state.getPropagator().tick(); ticks++; rateTicks++; settle();
         trace.capture(view.resolve(state), ticks, "tick"); version++;
+        if (ticksLeft > 0 && --ticksLeft == 0) {
+            limitReached = true;
+            running = false;
+        }
     }
 
     private void drivePin(CircuitState local, Component c, String bits) {
@@ -183,9 +215,9 @@ public final class CircuitSession {
             trace.configure(request.getAttribute("signals"), components);
             trace.capture(local, ticks, "start");
         } else if (op.equals("trace-stop")) trace.stop();
-        else if (op.equals("reset")) { reset(null); trace.reset(); trace.capture(view.resolve(state), ticks, "reset"); }
+        else if (op.equals("reset")) { peripheralGeneration++; reset(null); trace.reset(); trace.capture(view.resolve(state), ticks, "reset"); }
         else if (op.equals("tick")) {
-            running = false; tick();
+            cancelFrameStep(); running = false; tick();
         } else if (op.equals("play")) play();
         else if (op.equals("pause")) running = false;
         // Toggles read this session's own state, so rapid requests cannot act on a stale frame.
@@ -197,6 +229,36 @@ public final class CircuitSession {
         } else if (op.equals("step")) {
             running = false; automatic = false;
             StudioPropagation.step(state); pending = StudioPropagation.pending(state);
+            capturePeripheral();
+        } else if (op.equals("peripheral") || op.equals("drive") || op.equals("pin-pulse") || op.equals("next-frame")) {
+            if (peripheralGeneration != Long.parseLong(request.getAttribute("generation")))
+                throw new SessionError("PERIPHERAL_CHANGED", "Stale panel generation");
+            if (op.equals("peripheral")) {
+                Peripheral next = new Peripheral(request, rootComponents);
+                cancelFrameStep();
+                next.inherit(peripheral);
+                peripheral = next;
+                peripheralGeneration++;
+                capturePeripheral();
+            } else {
+                if (peripheral == null || !automatic || !stable())
+                    throw new SessionError("PERIPHERAL_NOT_READY", "No stable root state");
+                if (op.equals("next-frame")) {
+                    if (running || !peripheral.hasCommit())
+                        throw new SessionError("PERIPHERAL_NOT_READY", "Select a commit word and pause first");
+                    play();
+                    if (running) ticksLeft = 1024;
+                } else if (op.equals("pin-pulse")) {
+                    peripheral.pulse(request.getAttribute("componentId"), state, () -> {
+                        settle();
+                        trace.capture(local, ticks, "pulse");
+                    });
+                } else {
+                    peripheral.drive(request, state);
+                    settle();
+                    trace.capture(local, ticks, "input");
+                }
+            }
         } else if (op.equals("inputs")) {
             inputVector(request, local);
         } else if (op.equals("poke")) {
@@ -240,6 +302,7 @@ public final class CircuitSession {
                 settle();
             }
         } else if (!op.equals("sample")) throw new IllegalArgumentException("Unknown command");
+        if (!running && ticksLeft > 0) cancelFrameStep();
         if (Arrays.asList("poke", "input", "inputs", "step", "memory-write").contains(op))
             trace.capture(view.resolve(state), ticks, op);
         version++;
@@ -282,6 +345,11 @@ public final class CircuitSession {
             instance.setAttribute("id", id);
             root.appendChild(instance);
         }
+        if (peripheral != null) {
+            Element panel = peripheral.sample(result, this.state, ticks, stable(), peripheralGeneration);
+            panel.setAttribute("limitReached", Boolean.toString(limitReached));
+            root.appendChild(panel);
+        } else root.setAttribute("peripheralGeneration", Long.toString(peripheralGeneration));
         CircuitState state = view.resolve(this.state);
         Map<String, Component> components = view.components;
         StringBuilder ports = new StringBuilder();
@@ -305,6 +373,7 @@ public final class CircuitSession {
             item.setAttribute("id", entry.getKey());
             if (control != null) item.setAttribute("control", control);
             if (input != null) item.setAttribute("input", input);
+            Peripheral.coordinates(item, c, state);
             item.setTextContent(text);
             root.appendChild(item);
         }
@@ -346,7 +415,10 @@ public final class CircuitSession {
     private void driveClock() throws InterruptedException {
         while (!running || !automatic) wait();
         long now = System.nanoTime();
-        long interval = (long)(1e9 / frequency);
+        // A manual step has no pacing delay. Retain the normal bounded
+        // batches so a pause, reset or another command can interrupt it.
+        if (ticksLeft > 0) nextTick = now;
+        long interval = ticksLeft > 0 ? 0 : (long)(1e9 / frequency);
         // A pause or input should only have to wait for the current tick.
         boolean idle = version == rendered;
         for (int count = 0; running && now >= nextTick && count < 32 && !commandWaiting; count++) {

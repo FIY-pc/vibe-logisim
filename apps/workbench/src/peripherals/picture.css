@@ -1,0 +1,50 @@
+.picture-properties {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.picture-properties > label {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr);
+  align-items: center;
+  gap: 4px;
+}
+.picture-properties small,
+.picture-properties details {
+  color: var(--muted);
+  font-size: var(--font-size-1);
+  line-height: 1.55;
+}
+.picture-properties summary {
+  cursor: pointer;
+}
+.picture-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.picture-choice img {
+  max-width: 32px;
+  max-height: 32px;
+  object-fit: contain;
+}
+.device-axes {
+  display: grid;
+  grid-template-columns: 24px repeat(2, minmax(0, 1fr)) 40px;
+  gap: 5px;
+  align-items: center;
+}
+.device-axes > div {
+  display: contents;
+}
+.device-axes output {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.device-axes input,
+.picture-properties .rt-TextFieldRoot {
+  min-width: 0;
+}

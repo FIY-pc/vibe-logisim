@@ -77,6 +77,17 @@ export async function verifyInstanceNavigation(doc: Document) {
   ) =>
     sim.onEvent({
       kind: "frame",
+      runId: simulation.getState().run!.runId,
+      peripheral: {
+        generation: 0,
+        display: "",
+        commit: "",
+        committed: false,
+        limitReached: false,
+        captured: null,
+        ports: [],
+        pins: {},
+      },
       full: true,
       circuit,
       instancePath: path,
@@ -210,6 +221,7 @@ export async function verifyInstanceNavigation(doc: Document) {
     sim.onEvent({
       kind: "ended",
       ended: {
+        runId: simulation.getState().run!.runId,
         documentId: a.id,
         rootCircuit: "root",
         reasonCode: "revision-changed",
@@ -281,6 +293,7 @@ export async function verifyInstanceNavigation(doc: Document) {
     const ended = {
       kind: "ended" as const,
       ended: {
+        runId: simulation.getState().run!.runId,
         documentId: b.id,
         rootCircuit: "root",
         reasonCode: "revision-changed" as const,
