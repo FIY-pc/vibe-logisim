@@ -379,6 +379,12 @@ export async function verifyLogicDialog() {
       };
     };
     await generate();
+    const hint = () => area()?.querySelector(".cm-placeholder")?.textContent;
+    assert.match(hint()!, /S = A/);
+    await click(".logic-settings", "接到现有引脚");
+    assert.match(hint()!, /输出名/);
+    await click(".logic-settings", "新建子电路");
+    assert.match(hint()!, /S = A/);
     const equation = "C = A | D & R & !U";
     await change(equation);
     await click(".logic-settings", "接到现有引脚");
@@ -398,6 +404,42 @@ export async function verifyLogicDialog() {
     await previewAgain();
     assert.equal(previews.at(-1).new_circuit, "组合逻辑");
     await back();
+    await click(".logic-dialog", "取消");
+    // A matching draft supplies the expression, not a different destination.
+    free = true;
+    await generate();
+    await change("Y = A");
+    await click(".logic-dialog", "取消");
+    const selectY = () =>
+      act(async () => {
+        stores.editor.getState().setLogicTarget({
+          ...target,
+          revision: "r2",
+          opening: opened,
+          outputs: ["Y"],
+        });
+      });
+    await selectY();
+    assert.equal(editor().state.sliceDoc(), "Y = A");
+    await previewAgain();
+    assert.equal(previews.at(-1).new_circuit, undefined);
+    assert.deepEqual(previews.at(-1).draft.outputs, [
+      { name: "Y", expression: "A" },
+    ]);
+    await back();
+    await click(".logic-dialog", "取消");
+    globals.__command = async () => {
+      throw new Error("当前页含有寄存器");
+    };
+    await selectY();
+    assert.match(
+      document.querySelector(".logic-read-error")?.textContent ?? "",
+      /当前页含有寄存器/,
+    );
+    assert(!area());
+    await click(".logic-dialog", "返回电路");
+    await generate();
+    assert(document.querySelector('[aria-label="子电路名称"]'));
     await click(".logic-dialog", "取消");
     // S mirrors A. Both external assignments match, while rows 01 and 10
     // of the selected signals have been left free.

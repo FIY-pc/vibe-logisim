@@ -15,7 +15,6 @@ import {
   initialRequirement,
   availablePageName,
   blankPage,
-  canConnect,
   independentPage,
   type SavedRequirement,
 } from "./logicEntry";
@@ -209,14 +208,19 @@ function LogicDialog({
   }, [checked]);
   useEffect(() => {
     let disposed = false;
+    const selected = !target.intent ? target.outputs : undefined;
     function begin(info: LogicRead) {
       if (disposed) return;
+      const unavailable = selected?.find(
+        (name) => !info.comparable.includes(name),
+      );
+      if (unavailable) {
+        setError(`请检查输出「${unavailable}」的名称和位宽。`);
+        return;
+      }
       const initial = initialRequirement(target, info, gates, recent);
       const newPage =
-        !initial.compare &&
-        !info.blank &&
-        (!canConnect(info) ||
-          (initial.newPage ?? independentPage(target, info)));
+        !initial.compare && independentPage(target, info, initial.newPage);
       setShowOriginal(!newPage && !!pinNames);
       setFields({
         ...initial,
@@ -229,10 +233,11 @@ function LogicDialog({
       .then(begin)
       .catch((e) => {
         if (disposed) return;
-        // A sequential or oversized source need not itself be suitable for
-        // exhaustive testing. The host checks a new page independently.
-        if (target.intent !== "compare") begin({ ...blankPage, blank: false });
-        else setError(message(e));
+        // A new page can be checked independently, but it cannot satisfy
+        // a request to work on specific pins of the current circuit.
+        if (target.intent === "compare" || selected?.length)
+          setError(message(e));
+        else begin({ ...blankPage, blank: false });
       });
     return () => {
       disposed = true;
@@ -559,7 +564,7 @@ function LogicDialog({
     return (
       <DialogFrame
         className="logic-dialog"
-        title="无法核对当前电路"
+        title={comparing ? "无法核对当前电路" : "无法使用所选输出"}
         maxWidth="480px"
         dismissOnOutside
         onClose={() => onClose(fields)}

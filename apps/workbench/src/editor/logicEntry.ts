@@ -62,17 +62,21 @@ export function availablePageName(doc: Document) {
   return name;
 }
 
-// An empty page is ready to draw on. A selected free output is a request
-// to complete existing wiring. Otherwise keep the original untouched.
-export function independentPage(target: LogicTarget, sheet: LogicRead) {
-  return (
-    !sheet.blank &&
-    !(
-      canConnect(sheet) &&
-      target.outputs?.length &&
-      target.outputs.every((name) => sheet.outputs.includes(name))
-    )
-  );
+// A selected free output takes precedence over the destination of an older
+// draft, even when that draft names exactly the same outputs.
+export function independentPage(
+  target: LogicTarget,
+  sheet: LogicRead,
+  previous = true,
+) {
+  if (sheet.blank) return false;
+  if (!canConnect(sheet)) return true;
+  if (
+    target.outputs?.length &&
+    target.outputs.every((name) => sheet.outputs.includes(name))
+  )
+    return false;
+  return previous;
 }
 
 const requestedNames = (f: LogicFields) =>
