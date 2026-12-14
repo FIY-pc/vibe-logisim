@@ -16,6 +16,8 @@ export interface ConnectionEnd {
 }
 export interface ConnectionComponent {
   componentId: string;
+  /** Presentation only: native pins displayed as a single component. */
+  groupId?: string;
   factoryName: string;
   displayName?: string;
   selector?: { label?: string | null };

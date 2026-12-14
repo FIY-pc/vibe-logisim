@@ -343,7 +343,7 @@ async function verifyAutomaticRefresh() {
     name: "Pin",
     library: "0",
     attributes: { width },
-    location: { x: (id.charCodeAt(0)-96)*10, y: 10 },
+    location: { x: (id.charCodeAt(0) - 96) * 10, y: 10 },
   });
   const pins = [pin("a", "4"), pin("b"), pin("c"), pin("d"), pin("e")];
   const doc = (revision: string, components = pins) =>

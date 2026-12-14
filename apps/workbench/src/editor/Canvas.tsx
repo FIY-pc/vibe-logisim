@@ -1,4 +1,6 @@
 import { useExtensionNotice } from "./ExtensionNotice";
+import { mouseIndex } from "../peripherals/mouse";
+import { mouseGhost, mouseSymbol, mouseConnections } from "./mouseSymbol";
 import { CanvasDisplay } from "../peripherals/Display";
 import { displayBounds, isPictureDevice } from "../peripherals/picture";
 import {
@@ -230,12 +232,22 @@ export function Canvas({
   const lastDrawn = useRef(
     new Map<string, { kind: string; entry: SymbolEntry }>(),
   );
+  const mice = useMemo(
+    () => mouseIndex(doc, circuit.components),
+    [doc, circuit],
+  );
+  const selectedParts = useMemo(
+    () => mice.expand(selection),
+    [mice, selection],
+  );
   const scene = useMemo(() => {
     const previous = lastDrawn.current;
     const next = new Map<string, { kind: string; entry: SymbolEntry }>();
     const built = buildScene(
       circuit,
       (component) => {
+        const mouse = mice.byId.get(component.id);
+        if (mouse) return mouseSymbol(mouse, component);
         const kind = `${component.library ?? ""}\n${component.name}`;
         const kept = previous.get(component.id);
         const entry =
@@ -245,6 +257,7 @@ export function Canvas({
         if (entry?.picture && isPictureDevice(doc, component)) {
           const picture = {
             ...entry.picture,
+            fixed: true,
             bounds: displayBounds,
             ink: displayBounds,
             ops: [],
@@ -257,19 +270,10 @@ export function Canvas({
       symbols.widthErrors,
       pendingLines,
     );
-    // The image renderer covers the native matrix body. Keep its actual
-    // terminals and hit geometry, but never paint the native dots behind it.
-    const replaced = new Set(
-      circuit.components
-        .filter((c) => isPictureDevice(doc, c))
-        .map((c) => c.id),
-    );
-    if (replaced.size)
-      built.parts = built.parts.filter((c) => !replaced.has(c.id));
     lastDrawn.current = next;
     return built;
     // `symbols.version` changes with every answer.
-  }, [doc, circuit, symbols.version, symbols.widthErrors, pendingLines]);
+  }, [doc, circuit, mice, symbols.version, symbols.widthErrors, pendingLines]);
   const displays = useMemo(
     () => circuit.components.filter((p) => isPictureDevice(doc, p)),
     [doc, circuit],
@@ -296,7 +300,7 @@ export function Canvas({
   const seeds = useMemo((): ConnectionSeeds => {
     const wires = new Set(circuit.wires.map((w) => w.id));
     const components = new Set(circuit.components.map((c) => c.id));
-    const ids = [...new Set([...selection, traceRequest?.id ?? ""])];
+    const ids = [...new Set([...selectedParts, traceRequest?.id ?? ""])];
     const { point, radius } = traceRequest ?? {};
     return {
       components: ids.filter((id) => components.has(id)),
@@ -311,12 +315,16 @@ export function Canvas({
             }
           : null,
     };
-  }, [circuit, selection.join(","), traceRequest]);
+  }, [circuit, selectedParts.join(","), traceRequest]);
   const observation = useConnections(doc, circuit, seeds, onError, stale);
-  const { scope: observationScope, focus } = observation;
+  const { scope: observationScope } = observation;
+  const focus = useMemo(
+    () => mouseConnections(observation.focus, mice),
+    [observation.focus, mice],
+  );
   useEffect(() => {
-    onObservation?.({ scope: observationScope, focus });
-  }, [onObservation, observationScope, focus]);
+    onObservation?.({ scope: observationScope, focus: observation.focus });
+  }, [onObservation, observationScope, observation.focus]);
   const connections = useMemo(
     () => (focus ? connectionIndex(focus) : null),
     [focus],
@@ -402,7 +410,8 @@ export function Canvas({
       onError(e);
     });
   };
-  const commitDelete = (ids: string[]) =>
+  const commitDelete = (targets: string[]) => {
+    const ids = mice.expand(targets);
     commit(
       { kind: "delete", ids },
       {
@@ -413,6 +422,7 @@ export function Canvas({
         unconnected: [],
       },
     );
+  };
   const held = useRef<{ pointerId: number; release: () => void } | null>(null);
   // A chosen part or a clipboard copy is still a preview while pressed.
   // Only an in-bounds release may enqueue the edit. A tool switch or a
@@ -523,7 +533,7 @@ export function Canvas({
     scene,
     preview,
     setPreview,
-    selection,
+    selection: selectedParts,
     cursor,
     enabled:
       !place &&
@@ -536,10 +546,20 @@ export function Canvas({
     onError,
   });
   // Reuse recorded symbols; renamed pins get their own labels in the ghost.
-  const copyParts = useMemo(
-    () => (preview ? buildScene(preview, symbols.get, new Set()).parts : []),
-    [preview, symbols.version],
-  );
+  const copyParts = useMemo(() => {
+    if (!preview) return [];
+    const copied = mouseIndex(doc, preview.components);
+    return buildScene(
+      preview,
+      (part) => {
+        const mouse = copied.byId.get(part.id);
+        if (mouse) return mouseSymbol(mouse, part);
+        if (isPictureDevice(doc, part)) return null;
+        return symbols.get(part);
+      },
+      new Set(),
+    ).parts;
+  }, [doc, preview, symbols.version]);
   const floating =
     preview && clipboard.delta
       ? {
@@ -552,6 +572,7 @@ export function Canvas({
 
   // The frame the canvas paints: the scene, what gestures show changed, ghosts.
   const ghostOf = (node: PlacementTemplate | null) => {
+    if (node?.mouse) return program(mouseGhost);
     if (node?.preview) return program(node.preview.picture);
     const key = templateKey(node);
     const entry = key ? symbols.get(key) : undefined;
@@ -641,9 +662,10 @@ export function Canvas({
       ...previous.slice(-39),
       { view, selection: [...selection], signal: previousSignal },
     ]);
-    internalSelection.current = component.id;
-    setSelection([component.id]);
-    const b = peer.component.bounds;
+    const id = mice.byId.get(component.id)?.x.id ?? component.id;
+    internalSelection.current = id;
+    setSelection([id]);
+    const b = scene.bounds.get(id) ?? peer.component.bounds;
     const scale = Math.min(
       1.3,
       view.scale,
@@ -680,7 +702,7 @@ export function Canvas({
         <SelectionConnections
           focus={reading ? null : focus}
           circuit={circuit}
-          selection={selection}
+          selection={selectedParts}
           error={observation.error}
           onVisit={visitSignal}
           onTrace={(target) => startSignal(target, false)}
@@ -761,7 +783,7 @@ export function Canvas({
       return;
     }
     const component = focus.components.find((c) => c.componentId === id);
-    if (component?.ends.length === 1) {
+    if (component?.ends.length === 1 && !mice.byId.has(component.componentId)) {
       startSignal(portSignal(component, component.ends[0]));
       return;
     }
@@ -922,7 +944,7 @@ export function Canvas({
     if (Math.hypot(raw.x - p.x, raw.y - p.y) > Math.min(5, 7 / view.scale))
       return false;
     if (selection.length > 1) {
-      const id = hitTest(scene, circuit, p);
+      const id = hit(p);
       if (
         id &&
         selection.includes(id) &&
@@ -940,7 +962,10 @@ export function Canvas({
     if (points.length > 1) commitWire(points);
     setWire([]);
   };
-  const hit = (p: Point) => hitTest(scene, circuit, p);
+  const hit = (p: Point) => {
+    const id = hitTest(scene, circuit, p);
+    return id ? (mice.byId.get(id)?.x.id ?? id) : null;
+  };
   const pendingWire =
     wire.length && cursor
       ? [...wire, ...route(wire[wire.length - 1], cursor).slice(1)]
@@ -1153,6 +1178,10 @@ export function Canvas({
           return;
         }
         if (tool === "poke" && target) {
+          if (mice.byId.has(target)) {
+            selectObjects([target]);
+            return;
+          }
           const component = circuit.components.find((c) => c.id === target);
           if (!component) return;
           if (component.name === "Button") {
@@ -1187,7 +1216,7 @@ export function Canvas({
           mode: target ? "move" : "box",
           start: p,
           client: { x: e.clientX, y: e.clientY },
-          ids,
+          ids: mice.expand(ids),
           origin: view,
         });
       }}
@@ -1347,6 +1376,18 @@ export function Canvas({
             return <CanvasDisplay key={p.id} part={p} at={at} />;
           })}
         {place?.picture && ghostAt && <CanvasDisplay at={ghostAt} />}
+        {floating && preview && (
+          <g
+            opacity={0.7}
+            transform={`translate(${floating.delta.x},${floating.delta.y})`}
+          >
+            {preview.components
+              .filter((p) => isPictureDevice(doc, p))
+              .map((p) => (
+                <CanvasDisplay key={p.id} part={p} at={p.location} />
+              ))}
+          </g>
+        )}
         {overlay && overlay.lines.length > 0 && (
           <g
             className="move-wire-preview"

@@ -18,6 +18,7 @@ import type {
 import type { SourceDraft, LogicTarget } from "./store";
 import type { Stores } from "../app/createWorkbench";
 import { reaction } from "../app/reaction";
+import { mouseIndex } from "../peripherals/mouse";
 import { currentView, type View } from "../app/view";
 
 /** Editing the shown circuit: edits, history, selection, placement and the XML source. */
@@ -90,7 +91,11 @@ export function createEditorActions(stores: Stores) {
     if (!sheet) return;
     // Attribute changes preserve object ids. Carry the selection the user
     // has now, including one made while the previous field was committing.
-    if (change.kind === "attributes") {
+    if (
+      change.kind === "attributes" ||
+      (change.kind === "batch" &&
+        change.edits.every((edit) => edit.kind === "attributes"))
+    ) {
       if (selected.scope !== scope || !selected.ids.length) return;
       const available = new Set(
         [...sheet.components, ...sheet.wires].map((item) => item.id),
@@ -118,10 +123,7 @@ export function createEditorActions(stores: Stores) {
       );
     }
     if (kept.length) {
-      editor.getState().setSelected({
-        scope: destination,
-        ids: kept,
-      });
+      select(currentView(stores), kept);
     }
   };
 
@@ -198,8 +200,14 @@ export function createEditorActions(stores: Stores) {
   };
 
   /** Selects objects of the view's circuit. */
-  const select = ({ scope }: View, ids: string[]) =>
-    editor.getState().setSelected({ scope, ids });
+  const select = ({ scope, doc, circuit }: View, ids: string[]) =>
+    editor.getState().setSelected({
+      scope,
+      ids:
+        doc && circuit && ids.length
+          ? mouseIndex(doc, circuit.components).compact(ids)
+          : ids,
+    });
 
   /** The parts browser takes focus only on an explicit request. */
   const browse = (parts: boolean) => {

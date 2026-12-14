@@ -15,6 +15,8 @@ type Attributes = BTreeMap<String, String>;
 struct Picture {
     version: u8,
     label: String,
+    #[serde(rename = "screenId")]
+    screen_id: Option<String>,
     image: Option<String>,
     background: Option<String>,
     x: Axis,
@@ -50,6 +52,10 @@ fn check(raw: &str) -> Result<Picture> {
     }
     let data: Picture = serde_json::from_str(raw).map_err(|_| "图片显示器属性无效")?;
     if data.version != 1
+        || data
+            .screen_id
+            .as_ref()
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_err())
         || data.label.chars().count() > 80
         || data.label.chars().any(char::is_control)
         || !(4..=160).contains(&data.size)

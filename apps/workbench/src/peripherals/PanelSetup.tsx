@@ -1,3 +1,4 @@
+import type { MouseGroup } from "./mouse";
 import { isPicture } from "./picture";
 import { useRef, useState } from "react";
 import { Button, TextField } from "../design/ui";
@@ -13,6 +14,7 @@ export function Setup({
   binding,
   devices,
   pins,
+  mice,
   connect,
   busy,
   current,
@@ -20,6 +22,7 @@ export function Setup({
   binding: Binding;
   devices: Component[];
   pins: Component[];
+  mice: Map<string, MouseGroup>;
   connect: (next: Binding) => void;
   busy: boolean;
   current: boolean;
@@ -34,6 +37,14 @@ export function Setup({
     attributes: { label },
   } of pins)
     if (label) labels.set(label, (labels.get(label) ?? 0) + 1);
+  const mouseName = (id: string) => mice.get(id)?.data.label || "鼠标输入";
+  const mouseCaption = (id: string) => {
+    const group = mice.get(id)!;
+    const { x, y } = group.x.location;
+    return mouseName(id) + " · (" + x + ", " + y + ")";
+  };
+  const cost = (id: string) => (mice.has(id) ? 4 : 1);
+  const count = checked.reduce((total, id) => total + cost(id), 0);
   const picture = binding.layout?.picture;
   const missingSignal =
     picture &&
@@ -95,7 +106,12 @@ export function Setup({
             const list = pins.filter(
               (p) =>
                 canPress(p) !== output &&
-                (caption(p) + (componentLabels[p.name] ?? ""))
+                (
+                  caption(p) +
+                  (mice.has(p.id)
+                    ? "鼠标输入" + (mice.get(p.id)?.data.label ?? "")
+                    : (componentLabels[p.name] ?? ""))
+                )
                   .toLowerCase()
                   .includes(filter.trim().toLowerCase()),
             );
@@ -108,7 +124,7 @@ export function Setup({
                       <Checkbox
                         checked={checked.includes(p.id)}
                         disabled={
-                          checked.length >= 32 && !checked.includes(p.id)
+                          count + cost(p.id) > 32 && !checked.includes(p.id)
                         }
                         onCheckedChange={(on) =>
                           check(
@@ -118,31 +134,46 @@ export function Setup({
                           )
                         }
                       />
-                      <span data-tip={caption(p)}>
-                        {isPicture(p)
-                          ? caption(p)
-                          : p.attributes.label &&
-                              labels.get(p.attributes.label) === 1
-                            ? p.attributes.label
-                            : (componentLabels[p.name] ?? p.name) +
-                              " · (" +
-                              p.location.x +
-                              ", " +
-                              p.location.y +
-                              ")"}
+                      <span
+                        data-tip={
+                          mice.has(p.id) ? mouseCaption(p.id) : caption(p)
+                        }
+                      >
+                        {mice.has(p.id)
+                          ? pins.some(
+                              (q) =>
+                                q.id !== p.id &&
+                                mice.has(q.id) &&
+                                mouseName(q.id) === mouseName(p.id),
+                            )
+                            ? mouseCaption(p.id)
+                            : mouseName(p.id)
+                          : isPicture(p)
+                            ? caption(p)
+                            : p.attributes.label &&
+                                labels.get(p.attributes.label) === 1
+                              ? p.attributes.label
+                              : (componentLabels[p.name] ?? p.name) +
+                                " · (" +
+                                p.location.x +
+                                ", " +
+                                p.location.y +
+                                ")"}
                       </span>
                       <small>
-                        {isPicture(p)
-                          ? "X / Y"
-                          : p.name === "Probe"
-                            ? "自动"
-                            : p.name === "Counter"
-                              ? "Q"
-                              : p.name === "Button"
-                                ? "点按"
-                                : (p.name === "Hex Digit Display"
-                                    ? 4
-                                    : p.attributes.width || 1) + " 位"}
+                        {mice.has(p.id)
+                          ? "五键"
+                          : isPicture(p)
+                            ? "X / Y"
+                            : p.name === "Probe"
+                              ? "自动"
+                              : p.name === "Counter"
+                                ? "Q"
+                                : p.name === "Button"
+                                  ? "点按"
+                                  : (p.name === "Hex Digit Display"
+                                      ? 4
+                                      : p.attributes.width || 1) + " 位"}
                       </small>
                     </label>
                   ))}

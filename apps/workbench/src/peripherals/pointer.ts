@@ -16,6 +16,37 @@ export function pointerWord(
   );
 }
 
+/** DOM reports secondary before auxiliary. Our bus follows physical order:
+ * left, middle, right, back, forward. The packed input keeps valid at bit 17. */
+export function mouseButtons(buttons: number) {
+  return (buttons & 25) | ((buttons & 2) << 1) | ((buttons & 4) >> 1);
+}
+
+export function packMouse(word: number, buttons: number) {
+  return word ? word | ((mouseButtons(buttons) & 30) << 17) : 0;
+}
+
+export type MousePorts = {
+  y: string;
+  buttons: string;
+  valid: string;
+  maxX: number;
+  maxY: number;
+};
+
+export function pointerValues(id: string, word: number, ports?: MousePorts) {
+  const bits = (n: number, width: number) => n.toString(2).padStart(width, "0");
+  if (!ports) return { [id]: bits(word, 32) };
+  const axis = (v: number, max: number) =>
+    bits(Math.floor((v * (max + 1)) / 256), 8);
+  return {
+    [id]: axis(word & 255, ports.maxX),
+    [ports.y]: axis((word >>> 8) & 255, ports.maxY),
+    [ports.buttons]: bits(((word >>> 16) & 1) | ((word >>> 17) & 30), 5),
+    [ports.valid]: bits((word >>> 17) & 1, 1),
+  };
+}
+
 export type WritePointer = (word: number) => Promise<number | null>;
 
 // The simulation orders commands at call time. Reserve every edge immediately.
@@ -56,17 +87,22 @@ export function trackPointer(
   focusKeys: () => void,
 ) {
   let held: number | null = null;
+  let pressed = 0;
   const stream = pointerStream(write);
   const sample = (event: PointerEvent) =>
-    pointerWord(
-      screen.getBoundingClientRect(),
-      event.clientX,
-      event.clientY,
-      held !== null,
+    packMouse(
+      pointerWord(
+        screen.getBoundingClientRect(),
+        event.clientX,
+        event.clientY,
+        !!(pressed & 1),
+      ),
+      pressed,
     );
   function release() {
     const id = held;
     held = null;
+    pressed = 0;
     if (id !== null && screen.hasPointerCapture(id))
       screen.releasePointerCapture(id);
   }
@@ -75,10 +111,11 @@ export function trackPointer(
     stream.edge(0);
   }
   function down(e: PointerEvent) {
-    if (e.pointerType !== "mouse" || e.button !== 0 || held !== null) return;
-    e.preventDefault();
+    if (e.pointerType !== "mouse" || !(e.buttons & 31) || held !== null) return;
+    // Prevent compatibility mouse events below so browser mouse shortcuts can be cancelled.
     screen.setPointerCapture(e.pointerId);
     held = e.pointerId;
+    pressed = e.buttons & 31;
     focusKeys();
     stream.edge(sample(e));
   }
@@ -88,12 +125,20 @@ export function trackPointer(
       if (e.buttons || !document.hasFocus()) return;
     } else {
       if (held !== e.pointerId) return;
-      if (!(e.buttons & 1)) return cancel();
+      // With a chord, intermediate presses/releases are pointermove
+      // events. They must reserve an edge just like the first and last.
+      const next = e.buttons & 31;
+      if (!next) return cancel();
+      if (next !== pressed) {
+        pressed = next;
+        return stream.edge(sample(e));
+      }
     }
     stream.move(sample(e));
   }
   function up(e: PointerEvent) {
-    if (e.pointerId !== held || e.button !== 0) return;
+    if (e.pointerId !== held) return;
+    e.preventDefault();
     release();
     stream.edge(sample(e));
   }
@@ -110,6 +155,9 @@ export function trackPointer(
   screen.addEventListener("pointerup", up, options);
   screen.addEventListener("pointercancel", lost, options);
   screen.addEventListener("lostpointercapture", lost, options);
+  const prevent = (e: Event) => e.preventDefault();
+  for (const name of ["contextmenu", "auxclick", "mousedown", "mouseup"])
+    screen.addEventListener(name, prevent, options);
   window.addEventListener("blur", cancel, options);
   document.addEventListener("visibilitychange", visibility, options);
   return () => {

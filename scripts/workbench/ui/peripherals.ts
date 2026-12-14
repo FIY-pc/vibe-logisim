@@ -13,6 +13,9 @@ import {
 
 import {
   pointerStream,
+  mouseButtons,
+  packMouse,
+  pointerValues,
   pointerWord,
 } from "../../../apps/workbench/src/peripherals/pointer";
 import { rootStimuli } from "../../../apps/workbench/src/simulation/refresh";
@@ -263,6 +266,46 @@ export async function verifyPeripheralRecovery(base: Document) {
     assert.throws(() => parseProfile(JSON.stringify(bad)));
 
   const rect = { left: 10.25, top: 12.5, width: 360, height: 180 };
+  const ports = {
+    y: "y",
+    buttons: "keys",
+    valid: "valid",
+    maxX: 127,
+    maxY: 63,
+  };
+  for (const [dom, bus] of [
+    [1, 1],
+    [4, 2],
+    [2, 4],
+    [8, 8],
+    [16, 16],
+    [3, 5],
+    [31, 31],
+    [0, 0],
+  ]) {
+    assert.equal(mouseButtons(dom), bus);
+    const word = packMouse(
+      pointerWord(rect, 190.25, 102.5, Boolean(dom & 1)),
+      dom,
+    );
+    assert.deepEqual(pointerValues("x", word, ports), {
+      x: "01000000",
+      y: "00100000",
+      keys: bus.toString(2).padStart(5, "0"),
+      valid: "1",
+    });
+    assert.equal(word & 0x3ffff, dom & 1 ? 0x38080 : 0x28080);
+    assert.equal(
+      pointerValues("in", word).in,
+      word.toString(2).padStart(32, "0"),
+    );
+  }
+  assert.deepEqual(pointerValues("x", packMouse(0, 31), ports), {
+    x: "00000000",
+    y: "00000000",
+    keys: "00000",
+    valid: "0",
+  });
   assert.equal(pointerWord(rect, 10.25, 12.5, false), 0x20000);
   assert.equal(pointerWord(rect, 190.25, 102.5, true), 0x38080);
   assert.equal(pointerWord(rect, 520, -4, true), 0x300ff);

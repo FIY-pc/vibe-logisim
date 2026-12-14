@@ -22,6 +22,7 @@ export const paletteKey = (tool: CatalogTool | null) =>
     tool.builtin,
     tool.defaults,
     tool.picture,
+    tool.mouse,
   ]);
 
 export function catalogGroup(
@@ -133,8 +134,18 @@ export function instrumentGroups(doc: Document, catalog: CatalogGroup[]) {
       keywords: "图像 画面 照片 PNG X Y 坐标",
       defaults: { matrixcols: "4", matrixrows: "2", inputtype: "row" },
     });
-  // Keep the actual library groups intact. The instrument shortcuts share
-  // the same native factory. Only Picture adds workbench-only properties.
+  if (
+    wiring &&
+    catalog.find((g) => g.id === wiring.id)?.tools.some((t) => t.name === "Pin")
+  )
+    tools.push({
+      name: "Pin",
+      library: wiring.id,
+      label: "鼠标输入",
+      keywords: "鼠标 按键 坐标 Mouse Pointer X Y",
+      mouse: true,
+    });
+  // Keep the original library groups intact.
   const native: CatalogGroup[] = [],
     extension: CatalogGroup[] = [],
     project: CatalogGroup[] = [];

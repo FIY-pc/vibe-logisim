@@ -3,6 +3,7 @@ import type { MemoryPage } from "../generated/MemoryPage";
 import type { ObservationRecord } from "../generated/ObservationRecord";
 import type { PaintEvent } from "../generated/PaintEvent";
 import type { Request } from "../generated/Request";
+import { pointerValues, type MousePorts } from "../peripherals/pointer";
 import type { RunInfo } from "../generated/RunInfo";
 import type { SimulationEvent } from "../generated/SimulationEvent";
 import { observeAssignment, type AssignmentReceipt } from "./assignment";
@@ -481,6 +482,7 @@ export function createSimulationActions(stores: Stores) {
         generation: number;
         id: string;
         opening: symbol;
+        ports?: MousePorts;
       }
     | undefined;
   const cancelPointer = async (owner: RunInfo) => {
@@ -488,7 +490,7 @@ export function createSimulationActions(stores: Stores) {
     if (!last || !sameRun(last.owner, owner)) return null;
     const { generation, id, opening } = last;
     const result = await send(
-      { kind: "drive", generation, values: { [id]: "0".repeat(32) } },
+      { kind: "drive", generation, values: pointerValues(id, 0, last.ports) },
       owner,
       false,
       () =>
@@ -509,7 +511,13 @@ export function createSimulationActions(stores: Stores) {
           Command,
           { kind: "drive" | "pin-pulse" | "next-frame" | "peripheral" }
         >
-      | { kind: "pointer"; generation: number; id: string; word: number },
+      | {
+          kind: "pointer";
+          generation: number;
+          id: string;
+          word: number;
+          ports?: MousePorts;
+        },
   ) => {
     const opening = documents.getState().opening(owner.documentId);
     const valid = () => {
@@ -525,7 +533,7 @@ export function createSimulationActions(stores: Stores) {
     };
     return ordered(async () => {
       if (change.kind === "pointer") {
-        const { generation, id, word } = change;
+        const { generation, id, word, ports } = change;
         if (!word) {
           if (lastPointer?.generation !== generation || lastPointer.id !== id)
             return null;
@@ -538,18 +546,26 @@ export function createSimulationActions(stores: Stores) {
           !state().frame?.clock.automatic
         )
           return null;
-        stimuli?.transient(id);
+        const values = pointerValues(id, word, ports);
+        const keys = Object.keys(values);
+        if (
+          keys.length !== (ports ? 4 : 1) ||
+          keys.some((key) => !state().peripheral?.pins[key]?.input)
+        )
+          return null;
+        for (const key of keys) stimuli?.transient(key);
         const sequence = await send(
           {
             kind: "drive",
             generation,
-            values: { [id]: word.toString(2).padStart(32, "0") },
+            values,
           },
           owner,
           false,
           valid,
         );
-        if (sequence !== null) lastPointer = { owner, generation, id, opening };
+        if (sequence !== null)
+          lastPointer = { owner, generation, id, opening, ports };
         return sequence;
       }
       const sequence = await send(change, owner, false, valid);

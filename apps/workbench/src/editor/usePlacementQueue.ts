@@ -1,3 +1,4 @@
+import { mousePlacement, mousePitch, mousePorts } from "../peripherals/mouse";
 import { initialPicture } from "../peripherals/picture";
 import { useEffect, useLayoutEffect, useRef, useState, useMemo } from "react";
 import type {
@@ -75,6 +76,7 @@ export function usePlacementQueue({
       revision: string;
       edit: Edit | WaitingPart;
       single?: boolean;
+      occupied?: { name: string; points: Point[] };
     }[]
   >([]);
   const placing = useRef(false);
@@ -191,21 +193,18 @@ export function usePlacementQueue({
   const enqueue = (point: Point, drop = false) => {
     const { template, readTemplate } = placement;
     if (!place || (!template && !readTemplate)) return;
+    const points = place.mouse
+      ? mousePorts.map((_, i) => ({ x: point.x, y: point.y + i * mousePitch }))
+      : [point];
+    const taken = (p: Point) =>
+      points.some((at) => at.x === p.x && at.y === p.y);
     if (
       circuit.components.some(
-        (c) =>
-          c.name === place.name &&
-          c.location.x === point.x &&
-          c.location.y === point.y,
+        (c) => c.name === place.name && taken(c.location),
       ) ||
       queue.current.some(
-        (item) =>
-          (item.edit.kind === "place" ||
-            item.edit.kind === "placeBuiltin" ||
-            item.edit.kind === "waiting") &&
-          item.edit.name === place.name &&
-          item.edit.location.x === point.x &&
-          item.edit.location.y === point.y,
+        ({ occupied }) =>
+          occupied?.name === place.name && occupied.points.some(taken),
       )
     ) {
       onError("此位置已有相同元件");
@@ -220,23 +219,30 @@ export function usePlacementQueue({
     // yet. Only our own acknowledged edit can advance the base in that gap.
     if (!placing.current && !queue.current.length)
       queueRevision.current = ownRevision.current ?? doc.revision;
-    const change = (shape: PlacementTemplate): Edit => ({
-      ...(shape.preview
-        ? { kind: "placeBuiltin" as const, library: shape.preview.library }
-        : { kind: "place" as const, library: place.library || null }),
-      name: place.name,
-      location: point,
-      attributes: {
-        ...placement.attributes,
-        ...(place.picture
-          ? { vibePicture: JSON.stringify(initialPicture) }
-          : {}),
-      },
-    });
+    const change = (shape: PlacementTemplate): Edit =>
+      place.mouse
+        ? mousePlacement(place.library, point)
+        : {
+            ...(shape.preview
+              ? {
+                  kind: "placeBuiltin" as const,
+                  library: shape.preview.library,
+                }
+              : { kind: "place" as const, library: place.library || null }),
+            name: place.name,
+            location: point,
+            attributes: {
+              ...placement.attributes,
+              ...(place.picture
+                ? { vibePicture: JSON.stringify(initialPicture) }
+                : {}),
+            },
+          };
     queue.current.push({
       key,
       revision: doc.revision,
       single: drop || !placement.repeat,
+      occupied: { name: place.name, points },
       edit: template
         ? change(template)
         : {

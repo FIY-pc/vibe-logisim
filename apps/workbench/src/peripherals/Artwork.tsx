@@ -1,3 +1,4 @@
+import { MouseSurface, type MouseControl } from "./MouseSurface";
 import { useState, useRef } from "react";
 import {
   GripHorizontal,
@@ -32,6 +33,7 @@ const color = (value: string, fallback: string) =>
 
 export function Artwork({
   doc,
+  mouseViews,
   parts,
   selected,
   panel,
@@ -43,6 +45,7 @@ export function Artwork({
   disabled,
 }: {
   doc: Document;
+  mouseViews: Map<string, MouseControl>;
   parts: Component[];
   selected: string[];
   panel: Peripheral;
@@ -163,7 +166,7 @@ export function Artwork({
                     hidden: layout.hidden?.filter((id) => id !== p.id),
                   })
                 }
-                data-tip={caption(p)}
+                data-tip={mouseViews.has(p.id) ? undefined : caption(p)}
               >
                 显示 {nameOf(doc, p)}
               </Button>
@@ -179,7 +182,11 @@ export function Artwork({
         >
           {visible.map((p) => {
             const id = p.id,
-              title = nameOf(doc, p);
+              mouse = mouseViews.get(id),
+              title =
+                mouse?.group.x === p
+                  ? mouse.group.data.label || "鼠标输入"
+                  : nameOf(doc, p);
             const name = parts.some(
               (other) => other !== p && nameOf(doc, other) === title,
             )
@@ -216,7 +223,7 @@ export function Artwork({
                   if (editing && !(e.target as Element).closest("button"))
                     locate(id);
                 }}
-                data-tip={caption(p)}
+                data-tip={mouse ? undefined : caption(p)}
               >
                 <div className="studio-head">
                   <button
@@ -295,6 +302,16 @@ export function Artwork({
                     <GripHorizontal size={15} />
                     <span>{p.name === "Button" ? "" : name}</span>
                   </button>
+                  {mouse && !editing && (
+                    <button
+                      className="mouse-toggle"
+                      type="button"
+                      disabled={mouse.disabled}
+                      onClick={mouse.toggle}
+                    >
+                      {mouse.active ? "停用鼠标" : "启用鼠标"}
+                    </button>
+                  )}
                   {editing && image && (
                     <button
                       type="button"
@@ -328,13 +345,20 @@ export function Artwork({
                     className="studio-locate"
                     type="button"
                     aria-label={"定位 " + name}
-                    data-tip={"在电路中定位 " + caption(p)}
+                    data-tip={"在电路中定位 " + (mouse ? name : caption(p))}
                     onClick={() => locate(id)}
                   >
                     <LocateFixed size={15} />
                   </button>
                 </div>
-                {image ? (
+                {mouse ? (
+                  <MouseSurface
+                    control={mouse}
+                    panel={panel}
+                    image={image ? p : undefined}
+                    editing={editing}
+                  />
+                ) : image ? (
                   <button
                     type="button"
                     className="image-projection"
