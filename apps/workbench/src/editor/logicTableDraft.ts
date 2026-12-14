@@ -33,14 +33,15 @@ function badCell(rows: number, row: number, name: string, address = row) {
     rows > 1
       ? "，输入 " + address.toString(2).padStart(Math.log2(rows), "0")
       : "";
-  return new Error(
+  return new TableIssue(
+    row + 1,
     "第 " + (row + 1) + " 行「" + name + "」" + bits + "，请填 0、1 或 x。",
   );
 }
 
 // Signal names and bit values cannot contain delimiters or line breaks.
 // Accept quoted spreadsheet cells but never join malformed rows or formulas.
-function readCell(value: string) {
+export function readCell(value: string) {
   const cell = value.trim();
   if (!cell.includes('"')) return cell;
   if (!/^"[^"]*"$/.test(cell)) throw new Error("请检查单元格的双引号。");
@@ -88,34 +89,71 @@ export function pastedColumns(
     if (!expected.every((name, i) => name === header[i]))
       throw new Error(`表头应依次为 ${expected.join("、")}。`);
   }
+  return tableColumns(
+    grid,
+    complete ? inputs : [],
+    complete ? outputs : expected,
+    rows,
+  );
+}
+
+export class TableIssue extends Error {
+  constructor(
+    readonly line: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export function tableColumns(
+  grid: string[][],
+  inputs: string[],
+  outputs: string[],
+  rows: number,
+  firstLine = 1,
+): ColumnEdit[] {
+  const width = inputs.length + outputs.length;
   if (grid.length !== rows)
     throw new Error(`需要 ${rows} 行数据，收到 ${grid.length} 行。`);
 
   // An explicit input vector identifies its own row, even after sorting in
   // a spreadsheet. Validate the entire table before returning any edits.
   const values: string[][] = [];
-  const offset = complete ? inputs.length : 0;
+  const offset = inputs.length;
+  const seen = new Map<number, number>();
   for (const [index, row] of grid.entries()) {
+    const line = index + firstLine;
     if (row.length !== width)
-      throw new Error(
-        `第 ${index + 1} 行应有 ${width} 个值，收到 ${row.length} 个。`,
+      throw new TableIssue(
+        line,
+        `第 ${line} 行应有 ${width} 个值，收到 ${row.length} 个。`,
       );
     let address = index;
-    if (complete) {
+    if (offset) {
       const bits = row.slice(0, offset);
-      if (bits.some((bit) => !/^[01]$/.test(bit)))
-        throw new Error(`第 ${index + 1} 行的输入只能填 0 或 1。`);
-      address = Number.parseInt(bits.join(""), 2);
-      if (values[address])
-        throw new Error(`第 ${index + 1} 行的输入 ${bits.join("")} 重复。`);
+      const invalid = bits.findIndex((bit) => !/^[01]$/.test(bit));
+      if (invalid !== -1)
+        throw new TableIssue(
+          line,
+          `第 ${line} 行「${inputs[invalid]}」的输入只能填 0 或 1。`,
+        );
+      const key = bits.join("");
+      address = Number.parseInt(key, 2);
+      if (seen.has(address))
+        throw new TableIssue(
+          line,
+          `第 ${line} 行的输入 ${key} 与第 ${seen.get(address)} 行重复。`,
+        );
+      seen.set(address, line);
     }
     const data = row.slice(offset).map((value) => value.toLowerCase());
     const bad = data.findIndex((cell) => !/^[01x]$/.test(cell));
-    if (bad !== -1) throw badCell(rows, index, outputs[column + bad], address);
+    if (bad !== -1) throw badCell(rows, line - 1, outputs[bad], address);
     values[address] = data;
   }
   return values[0].map((_, i) => [
-    outputs[column + i],
+    outputs[i],
     values.map((row) => row[i]).join(""),
   ]);
 }

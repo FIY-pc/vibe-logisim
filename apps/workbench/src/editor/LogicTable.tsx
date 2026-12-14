@@ -13,6 +13,7 @@ export function LogicTable({
   draft,
   undo,
   redo,
+  onImport,
   onChange,
   onError,
   cursor,
@@ -21,6 +22,7 @@ export function LogicTable({
   draft: LogicDraft;
   undo?: () => void;
   redo?: () => void;
+  onImport?: () => void;
   onChange?: (edits: ColumnEdit[]) => void;
   onError?: (message: string) => void;
   cursor: ReturnType<typeof useTableCursor>;
@@ -35,8 +37,6 @@ export function LogicTable({
   const { total, free, specified } = coverage(draft);
   if (inputs.length > 10 || outputs.length > 8)
     return <p role="alert">支持至多 10 个输入和 8 个输出。</p>;
-  if (!outputs.length)
-    return <p className="muted">先填写输入和输出名称，再逐行指定真值。</p>;
   function put(out: Column, i: number, value: string) {
     const text = out.column!;
     if (text[i] === value) return;
@@ -47,6 +47,11 @@ export function LogicTable({
       <div className="logic-row logic-table-toolbar">
         {onChange ? (
           <div className="logic-row">
+            {onImport && (
+              <Button variant="soft" onClick={onImport}>
+                粘贴整表
+              </Button>
+            )}
             <span>
               已指定 {specified} / {total} 项
             </span>
@@ -257,7 +262,7 @@ export function LogicTable({
       {onChange && (
         <span className="logic-note">
           方向键移格，按 0、1 或 x 修改。x 可取 0 或 1，首个输入为高位。
-          点输出列名可粘贴整列。选首个输出可粘贴 CSV 或 Excel 整表。
+          点输出列名可粘贴整列。
         </span>
       )}
     </>

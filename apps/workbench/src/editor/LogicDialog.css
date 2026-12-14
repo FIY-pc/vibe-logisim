@@ -579,3 +579,15 @@
     height: calc(100dvh - 148px);
   }
 }
+.logic-panel .logic-paste {
+  flex: 0 0 clamp(132px, 28dvh, 260px);
+  font-family: var(--code-font-family, monospace);
+  font-size: var(--font-size-3);
+  line-height: 1.6;
+  tab-size: 6;
+}
+.logic-paste textarea {
+  white-space: pre;
+  overflow: auto;
+  resize: none;
+}

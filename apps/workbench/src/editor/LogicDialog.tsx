@@ -30,6 +30,8 @@ import { LogicPicture } from "./LogicPicture";
 import { LogicPreviewPanel } from "./LogicPreviewPanel";
 import { LogicComparePanel } from "./LogicComparePanel";
 import { LogicTable } from "./LogicTable";
+import { LogicTableImport } from "./LogicTableImport";
+import { useTableImport } from "./useTableImport";
 import { tableDiffers, tableHeaderIssue, tableValues } from "./logicTableDraft";
 import { useTableCursor } from "./useTableCursor";
 import { useTableHistory } from "./useTableHistory";
@@ -176,7 +178,9 @@ function LogicDialog({
   const table = fields.mode === "table";
   const hasTable = hasTableDraft(fields);
   const tableEdits = useTableHistory(fields, change);
-  const blocked = table ? !!pasteError : oversize;
+  const paste = useTableImport(fields, sheet, change);
+  const importing = paste.active;
+  const blocked = table ? !importing && !!pasteError : oversize;
   const comparing = !!fields.compare;
   const open = comparing ? !!sheet?.comparable.length : !!sheet;
   const independent = !!fields.newPage;
@@ -184,14 +188,36 @@ function LogicDialog({
   const originalVisible = !independent && showOriginal;
   const inputNames = useRef<HTMLInputElement>(null);
   const outputNames = useRef<HTMLInputElement>(null);
-  const headerIssue = table && tableHeaderIssue(fields);
+  const headerIssue = table && !importing && tableHeaderIssue(fields);
   // Review unmounts the editable table. Keep its cursor with the draft,
   // independent of any paging in the read-only results.
   const grid = tableDraft(fields);
   const cursor = useTableCursor(grid);
+  const pastePanel =
+    table && !checked && (importing || (!grid.outputs.length && !headerIssue));
+  const redoButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!pastePanel || document.activeElement === outputNames.current) return;
+    // Undo can remove the entire grid. Keep redo on the table's history
+    // until the user actually moves into the text editor.
+    const control =
+      redoButton.current ?? panel.current?.querySelector("textarea");
+    control?.focus();
+  }, [pastePanel, sheet, independent]);
+  function redoTable() {
+    tableEdits.redo?.();
+    if (pastePanel) cursor.go(0, 0);
+  }
+  function fillTable() {
+    const replacement = paste.replacement();
+    if (!replacement || !active) return;
+    paste.clear();
+    tableEdits.commit(replacement);
+    cursor.go(0, 0);
+  }
   const editButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (sheet) inputNames.current?.focus();
+    if (sheet && !pastePanel) inputNames.current?.focus();
   }, [sheet]);
   useEffect(() => {
     if (!selection || !active) return;
@@ -281,7 +307,7 @@ function LogicDialog({
     setFields((old) => ({ ...old, ...patch }));
   }
   async function preview(click?: MouseEvent) {
-    if (pending || !active || !open || blocked) return;
+    if (pending || !active || !open || blocked || importing) return;
     if (
       independent &&
       (!newCircuit || doc?.circuits.some((c) => c.name === newCircuit))
@@ -531,6 +557,7 @@ function LogicDialog({
   }
   function tableFromReview() {
     if (!review || applying) return;
+    paste.clear();
     if (table) return editAgain();
     const { inputs } = review.draft;
     const values = review.result.functions.map((item): [string, string] => [
@@ -610,14 +637,16 @@ function LogicDialog({
         if (
           table &&
           !checked &&
+          !importing &&
           !applying &&
           (e.metaKey || e.ctrlKey) &&
           !e.altKey &&
           !(e.target instanceof HTMLInputElement) &&
+          !(e.target instanceof HTMLTextAreaElement) &&
           ["z", "y"].includes(e.key.toLowerCase())
         ) {
           e.preventDefault();
-          if (e.shiftKey || e.key.toLowerCase() === "y") tableEdits.redo?.();
+          if (e.shiftKey || e.key.toLowerCase() === "y") redoTable();
           else tableEdits.undo?.();
           return;
         }
@@ -631,6 +660,8 @@ function LogicDialog({
           <div className="logic-footer-note">
             {feedback ? (
               <span role="alert">{feedback}</span>
+            ) : importing ? (
+              <span>只修改真值表草稿 · 可一次撤销</span>
             ) : comparing ? (
               <span>仅核对当前页。重现只改变仿真输入。</span>
             ) : review && previewTab === "before" ? (
@@ -651,7 +682,7 @@ function LogicDialog({
               <span>预览不改动电路或文件 · {bindingLabel("Mod+Enter")}</span>
             )}
           </div>
-          {!review && (
+          {!review && !importing && (
             <Button
               color="gray"
               variant="soft"
@@ -661,7 +692,26 @@ function LogicDialog({
               {comparing ? "关闭" : "取消"}
             </Button>
           )}
-          {blocked ? (
+          {importing ? (
+            <>
+              <Button
+                color="gray"
+                variant="soft"
+                onClick={() => {
+                  paste.clear();
+                  cursor.restore();
+                }}
+              >
+                取消导入
+              </Button>
+              <Button
+                disabled={!active || !paste.result?.edits}
+                onClick={fillTable}
+              >
+                {grid.outputs.length ? "替换真值表" : "填入真值表"}
+              </Button>
+            </>
+          ) : blocked ? (
             <Button onClick={keepDraft}>
               {table ? "沿用原表" : "沿用原式"}
             </Button>
@@ -745,7 +795,7 @@ function LogicDialog({
             {!checked && (
               <LogicSpecification
                 sheet={sheet}
-                fields={fields}
+                fields={paste.display}
                 input={input}
                 session={expressionSession}
                 showOriginal={originalVisible}
@@ -764,7 +814,7 @@ function LogicDialog({
                 }
                 applying={applying}
                 comparing={comparing}
-                change={change}
+                change={paste.edit}
                 nameField={nameField}
                 onError={(message) => {
                   setSelection(undefined);
@@ -776,7 +826,9 @@ function LogicDialog({
               <section
                 ref={panel}
                 className="logic-panel"
-                aria-label={comparison ? "核对结果" : "电路预览"}
+                aria-label={
+                  comparison ? "核对结果" : pastePanel ? "表格导入" : "电路预览"
+                }
               >
                 {comparison ? (
                   <LogicComparePanel
@@ -800,6 +852,32 @@ function LogicDialog({
                     applying={applying}
                     table={table}
                   />
+                ) : pastePanel ? (
+                  <>
+                    <LogicTableImport
+                      source={paste.source ?? { text: "" }}
+                      result={paste.result}
+                      update={paste.update}
+                    />
+                    {!importing && (tableEdits.undo || tableEdits.redo) && (
+                      <div className="logic-chips">
+                        {tableEdits.undo && (
+                          <Button variant="soft" onClick={tableEdits.undo}>
+                            撤销表格修改
+                          </Button>
+                        )}
+                        {tableEdits.redo && (
+                          <Button
+                            variant="soft"
+                            ref={redoButton}
+                            onClick={redoTable}
+                          >
+                            重做表格修改
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </>
                 ) : headerIssue ? (
                   <div className="logic-wait">
                     <strong role="alert">{headerIssue.message}</strong>
@@ -808,6 +886,7 @@ function LogicDialog({
                 ) : table ? (
                   <LogicTable
                     draft={grid}
+                    onImport={() => paste.update({ text: "" })}
                     cursor={cursor}
                     onError={(message) => {
                       change({});

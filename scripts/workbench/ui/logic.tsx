@@ -1,3 +1,4 @@
+import { verifyTableImport } from "./logic-import";
 import assert from "node:assert/strict";
 import { verifyDiagnosticOffsets } from "./logic-diagnostics";
 import { verifyEditableTable } from "./logic-table";
@@ -34,6 +35,7 @@ import type { Document } from "../../../apps/workbench/src/shared/types";
 /** Draft changes invalidate previous previews, including a pending response. */
 export async function verifyLogicDialog() {
   verifyDiagnosticOffsets();
+  verifyTableImport();
   const paste = (text: string, col = 0) =>
     pastedColumns(text, ["A", "B"], ["Sum", "Carry"], col);
   assert.deepEqual(paste("0 1 1 0"), [["Sum", "0110"]]);
