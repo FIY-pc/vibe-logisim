@@ -45,6 +45,16 @@ export async function verifyLogic(
   await key("ArrowLeft");
   await key("0");
   assert.equal(await bits(), "xxxx01xx");
+  // Spreadsheet row order must not move an output to a different input.
+  const csv = "A,B,S,C\r\n1,1,0,1\r\n0,0,0,0\r\n1,0,1,0\r\n0,1,1,0\r\n";
+  await paste(csv.replace("1,0,1,0", "1,1,1,0"));
+  await button("沿用原表").click();
+  assert.equal(await bits(), "xxxx01xx");
+  assert.equal(await focus(), "S 在 10 时为 0");
+  await paste(csv);
+  assert.equal(await bits(), "00101001");
+  await key("Control+z");
+  assert.equal(await bits(), "xxxx01xx");
   const values = "0\t0\n1\t0\n1\t0\n0\t1";
   await paste(values);
   assert.equal(await bits(), "00101001");

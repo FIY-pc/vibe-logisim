@@ -208,7 +208,7 @@ export function LogicTable({
                                 onChange(
                                   pastedColumns(
                                     event.clipboardData.getData("text"),
-                                    rows,
+                                    inputs,
                                     outputs.map((o) => o.name),
                                     i,
                                   ),
@@ -256,8 +256,8 @@ export function LogicTable({
       </div>
       {onChange && (
         <span className="logic-note">
-          方向键移格，按 0、1、x 或点击修改。x 可取 0 或 1，首个输入为高位。
-          点输出列名可定位，再粘贴整列。首列可粘贴全部输出，用制表符分隔，不含标题。
+          方向键移格，按 0、1 或 x 修改。x 可取 0 或 1，首个输入为高位。
+          点输出列名可粘贴整列。选首个输出可粘贴 CSV 或 Excel 整表。
         </span>
       )}
     </>

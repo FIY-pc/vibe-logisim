@@ -35,7 +35,7 @@ import type { Document } from "../../../apps/workbench/src/shared/types";
 export async function verifyLogicDialog() {
   verifyDiagnosticOffsets();
   const paste = (text: string, col = 0) =>
-    pastedColumns(text, 4, ["Sum", "Carry"], col);
+    pastedColumns(text, ["A", "B"], ["Sum", "Carry"], col);
   assert.deepEqual(paste("0 1 1 0"), [["Sum", "0110"]]);
   assert.deepEqual(paste("0\n0\n0\n1\n", 1), [["Carry", "0001"]]);
   const both = paste("0\t0\r\n1\t0\r\n1\t0\r\n0\t1\r\n");
@@ -43,6 +43,34 @@ export async function verifyLogicDialog() {
     ["Sum", "0110"],
     ["Carry", "0001"],
   ]);
+  const csv = "Sum,Carry\r\n0,0\r\n1,0\r\n1,0\r\n0,1\r\n";
+  assert.deepEqual(paste(csv), both);
+  assert.deepEqual(paste("0,0\n1,0\n1,0\n0,1"), both);
+  const sorted =
+    '\uFEFF"A","B","Sum","Carry"\r\n1,1,0,1\r\n0,1,1,0\r\n1,0,1,0\r\n0,0,"0","0"';
+  assert.deepEqual(paste(sorted), both);
+  assert.deepEqual(paste(sorted.replaceAll(",", "\t")), both);
+  assert.deepEqual(paste('Carry\n0\n"X"\n1\n1', 1), [["Carry", "0x11"]]);
+  assert.deepEqual(pastedColumns("0,1", [], ["S", "C"], 0), [
+    ["S", "0"],
+    ["C", "1"],
+  ]);
+  assert.throws(() => paste(sorted.replace("0,1,1,0", "1,1,1,0")), /重复/);
+  assert.throws(() => paste(sorted.replace("1,1,0,1", "1,x,0,1")), /输入/);
+  assert.throws(
+    () => paste(sorted.replace("1,1,0,1", "1,1,?,1")),
+    /第 1 行「Sum」，输入 11/,
+  );
+  assert.throws(() => paste(csv.replace("Sum,Carry", "Carry,Sum")), /表头/);
+  assert.throws(() => paste(csv, 1));
+  for (const invalid of [
+    "0,0\n1,0\n1,\n0,1",
+    "0,0\n1,0\n1\n0,1",
+    "0,0\n1,0\n1,0\n0,=1",
+    '0,0\n1,0\n1,0\n0,"1',
+    "0,1,1,0",
+  ])
+    assert.throws(() => paste(invalid));
   for (const invalid of [
     "0\t0\n1\t0",
     "0\t0\n1\t0\n1\t0\n0\t",
