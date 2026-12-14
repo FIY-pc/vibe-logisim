@@ -5,6 +5,7 @@ import { useWorkspaceLayout, WorkspacePanels } from "./shell/WorkspaceLayout";
 import { usePlacement } from "./editor/usePlacement";
 import { WorkbenchTools } from "./editor/WorkbenchTools";
 import { readingOnly } from "./workspace/filesStore";
+import { CircuitDragLayer } from "./editor/useCircuitDrag";
 import { CircuitWorkspace } from "./editor/CircuitWorkspace";
 import { CircuitPrompts } from "./editor/CircuitPrompts";
 import { FindRegion } from "./editor/FindRegion";
@@ -47,7 +48,9 @@ export function App() {
   return (
     <WorkbenchTheme>
       <WorkbenchProvider value={workbench}>
-        <Shell />
+        <CircuitDragLayer>
+          <Shell />
+        </CircuitDragLayer>
         <Tooltips />
       </WorkbenchProvider>
     </WorkbenchTheme>

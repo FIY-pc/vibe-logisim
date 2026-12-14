@@ -1,5 +1,9 @@
 import { instanceLevels } from "../editor/circuitPath";
-import { openPage, type CircuitPage, type Side } from "../editor/circuitPages";
+import {
+  navigatePage,
+  type CircuitPage,
+  type Side,
+} from "../editor/circuitPages";
 import { ArrowUp, ChevronDown, CornerUpLeft } from "lucide-react";
 import { Button } from "../design/ui";
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from "../shared/Menu";
@@ -9,7 +13,7 @@ import { useEditor, useSimulationState, useView } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 
 /** An ancestor belongs to the tab whose menu opened, even on the background
- * side of a split. Reuse its tab if open, otherwise open it on that side. */
+ * side of a split. Reuse its tab if open, otherwise replace the view on that side. */
 export function InstancePath({
   page,
   side,
@@ -32,7 +36,7 @@ export function InstancePath({
     };
     actions.navigation.showPages(
       view,
-      openPage({ ...pages, focus: side }, path),
+      navigatePage({ ...pages, focus: side }, path),
     );
   };
   return (

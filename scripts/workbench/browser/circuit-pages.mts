@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import type { Page } from "playwright";
+import type { Locator, Page } from "playwright";
 import type { DocumentView } from "../../../apps/workbench/src/generated/DocumentView.ts";
 import { editorControls } from "./controls.mts";
 
 export const exampleSheets =
-  '<project source="2.7.1" version="1.0"><lib desc="#Wiring" name="0"/><main name="main"/><circuit name="main"/><circuit name="Counter"/></project>';
+  '<project source="2.7.1" version="1.0"><lib desc="#Wiring" name="0"/><main name="main"/><circuit name="main"/><circuit name="Counter"/><circuit name="Wrapper"><comp name="Counter" loc="(300,100)"/></circuit></project>';
 
 /** Exercise real mouse focus, camera scopes and the single host history. */
 export async function verifyCircuitPages(
@@ -29,8 +29,75 @@ export async function verifyCircuitPages(
     }, name);
     return canvas(name).locator(":scope > svg").getAttribute("viewBox");
   };
+  const row = (name: string) => page.locator(`[data-circuit-name="${name}"]`);
+  const tabs = page.locator('.circuit-tab [role="tab"]');
+  const counter = tabs.filter({ hasText: "Counter" });
+  const main = tabs.filter({ hasText: "main" });
+  const preview = page.locator(".circuit-drop-region");
+  const hint = page.locator(".circuit-drag-label strong");
+  const dragOver = async (source: Locator, target: Locator, x = 0.5) => {
+    await source.hover();
+    const area = (await target.boundingBox())!;
+    await page.mouse.down();
+    await page.mouse.move(area.x + area.width * x, area.y + area.height / 2, {
+      steps: 10,
+    });
+  };
+  const single = async (name: string) => {
+    await active(name);
+    assert.deepEqual(await tabs.allTextContents(), [name]);
+  };
+
   const original = await read();
-  await page.locator('[data-circuit-name="Counter"]').click();
+  await single("main");
+  await row("Counter").click();
+  await single("Counter");
+  await row("main").click();
+  await single("main");
+
+  // Neither crossing the drag threshold nor cancelling over a valid target
+  // should trigger a click on the source row.
+  await dragOver(row("Counter"), canvas("main"));
+  await single("main");
+  await preview.waitFor();
+  assert.equal(await hint.textContent(), "新建标签页");
+  assert.deepEqual(
+    await preview.boundingBox(),
+    await canvas("main").boundingBox(),
+  );
+  await key("Escape");
+  await page.locator(".circuit-drag").waitFor({ state: "hidden" });
+  await page.mouse.up();
+  await single("main");
+  await dragOver(row("Counter"), page.locator(".editor-toolbar"));
+  await page.locator(".circuit-drag").waitFor();
+  assert.equal(await preview.count(), 0);
+  await page.mouse.up();
+  await single("main");
+
+  const search = page.getByRole("textbox", { name: "查找电路" });
+  await search.fill("Coun");
+  await dragOver(row("Counter"), canvas("main"));
+  await preview.waitFor();
+  await key("x");
+  await row("Counter").waitFor({ state: "hidden" });
+  await page.mouse.up();
+  await page.locator(".circuit-drag").waitFor({ state: "hidden" });
+  await single("main");
+  await search.fill("");
+  await dragOver(row("Counter"), canvas("main"));
+  await page.mouse.up();
+  await active("Counter");
+  assert.deepEqual(await tabs.allTextContents(), ["main", "Counter"]);
+  assert.equal(await page.locator(".canvas").count(), 1);
+  await dragOver(main, page.locator(".circuit-tabs"), 0.95);
+  await active("Counter");
+  await preview.waitFor();
+  await page.mouse.up();
+  await active("main");
+  assert.deepEqual(await tabs.allTextContents(), ["Counter", "main"]);
+  await main.click();
+  await key("ArrowLeft");
   await active("Counter");
   await button("并排显示").click();
   await canvas("main").waitFor();
@@ -68,12 +135,25 @@ export async function verifyCircuitPages(
     .locator('.circuit-pane[data-side="left"] .canvas[data-circuit="Counter"]')
     .waitFor();
   await button("合并标签页").click();
-  await page
-    .locator('.circuit-tab [role="tab"]')
-    .filter({ hasText: "Counter" })
-    .click();
+  await counter.click();
   await active("Counter");
-  await button("并排显示").click();
+  await main.click();
+  await active("main");
+  await dragOver(counter, canvas("main"), 0.9);
+  await active("main");
+  await preview.waitFor();
+  assert.equal(await hint.textContent(), "在右侧打开");
+  const bounds = (await canvas("main").boundingBox())!;
+  assert.deepEqual(await preview.boundingBox(), {
+    ...bounds,
+    x: bounds.x + bounds.width / 2,
+    width: bounds.width / 2,
+  });
+  await page.mouse.up();
+  await active("Counter");
+  await page
+    .locator('.circuit-pane[data-side="right"] .canvas[data-circuit="Counter"]')
+    .waitFor();
   await canvas("main").waitFor();
   assert.equal(await box("Counter"), zoomed);
   assert.equal((await read()).revision, original.revision);
@@ -90,24 +170,51 @@ export async function verifyCircuitPages(
   await commit(() => key("Control+y"), "redo");
   assert.equal((await read()).revision, edited.revision);
   await button("关闭标签页 Counter").click();
-  await active("main");
+  await single("main");
   assert.equal(await page.locator(".canvas").count(), 1);
   assert.equal((await read()).revision, edited.revision);
-  await page.locator('[data-circuit-name="Counter"]').hover();
+
+  // The left edge creates a pane. Moving its only tab onto the other canvas
+  // must bring the tabs back together without losing either circuit.
+  await dragOver(row("Counter"), canvas("main"), 0.1);
+  await page.mouse.up();
+  await active("Counter");
+  await canvas("main").waitFor();
+  assert(
+    (await canvas("Counter").boundingBox())!.x <
+      (await canvas("main").boundingBox())!.x,
+  );
+  await dragOver(counter, canvas("main"));
+  await page.mouse.up();
+  await active("Counter");
+  assert.equal(await page.locator(".canvas").count(), 1);
+  assert.equal(await tabs.count(), 2);
+  await button("关闭标签页 Counter").click();
+  await single("main");
+  assert.equal((await read()).revision, edited.revision);
+
+  const wide = page.viewportSize()!;
+  await page.setViewportSize({ width: 900, height: 640 });
+  await page.locator("#workspace-projects").waitFor({ state: "hidden" });
+  await key("Control+b");
+  await row("Counter").hover();
+  await page.mouse.down();
+  await page.mouse.move(800, 330);
+  await page.locator(".workspace-shade").waitFor({ state: "hidden" });
+  await preview.waitFor();
+  await page.mouse.up();
+  await active("Counter");
+  await canvas("main").waitFor();
+  await button("关闭标签页 Counter").click();
+  await single("main");
+  await page.setViewportSize(wide);
+  await row("Counter").hover();
   await button("在右侧打开 Counter").click();
   await active("Counter");
   await canvas("main").waitFor();
   // A palette drag starting while another sheet is focused belongs to
   // the canvas under the release, even after crossing the separator.
-  const start = (await button("放置输出引脚").boundingBox())!;
-  const target = (await canvas("main").boundingBox())!;
-  await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(
-    target.x + target.width / 2,
-    target.y + target.height / 2,
-    { steps: 8 },
-  );
+  await dragOver(button("放置输出引脚"), canvas("main"));
   await commit(() => page.mouse.up());
   await active("main");
   const changed = await read();
@@ -138,7 +245,43 @@ export async function verifyCircuitPages(
   await key("Control+w");
   await active("main");
   assert.equal((await read()).revision, edited.revision);
+  // Returning to an open parent can leave DOM focus on the child tab.
+  // A click on that already focused tab still needs to activate the child.
+  await row("Wrapper").click();
+  await single("Wrapper");
+  await dragOver(row("Counter"), canvas("Wrapper"), 0.9);
+  await page.mouse.up();
+  await active("Counter");
+  await button("合并标签页").click();
+  await counter.click();
+  await key("Alt+ArrowUp");
+  await active("Wrapper");
+  await counter.click();
+  await active("Counter");
+  await button("关闭标签页 Counter").click();
+  await single("Wrapper");
+
+  // Deleting a tab restores the open main sheet, even when a different
+  // definition is listed first in the document.
+  await row("Counter").click();
+  await single("Counter");
+  await button("电路").click();
+  await commit(() =>
+    page.getByRole("menuitem", { name: "设为主电路" }).click(),
+  );
+  await dragOver(row("Wrapper"), canvas("Counter"));
+  await page.mouse.up();
+  await active("Wrapper");
+  await button("电路").click();
+  await page.getByRole("menuitem", { name: "删除电路…" }).click();
+  await commit(() =>
+    page.getByRole("alertdialog").getByRole("button", { name: "删除" }).click(),
+  );
+  await single("Counter");
+  await commit(() => key("Control+z"), "undo");
+  await commit(() => key("Control+z"), "undo");
+  assert.equal((await read()).revision, edited.revision);
   console.log(
-    "Circuit pages retain their own zoom and share one undo history without closing the document",
+    "Circuit clicks navigate, drags arrange tabs and panes, and views retain zoom and share undo",
   );
 }

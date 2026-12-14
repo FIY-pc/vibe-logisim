@@ -6,14 +6,31 @@ import { CircuitActions } from "./CircuitActions";
 import type { Document } from "../shared/types";
 import { useEditor, useView } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
-import { fullText } from "../shared/Tooltips";
+import { fullText, tip } from "../shared/Tooltips";
+import { useCircuitDrag } from "./useCircuitDrag";
 
 /** The circuits of the active document, with the shown circuit's commands. */
 export function CircuitList({ doc: d }: { doc: Document }) {
   const { stores, actions } = useWorkbench();
   const view = useView();
   const { circuit } = view;
-  const { focus, left, right } = useEditor((state) => state.pages);
+  const pages = useEditor((state) => state.pages);
+  const { focus, left, right } = pages;
+  const drag = useCircuitDrag(view, pages);
+  const open = new Set(
+    [...left.tabs, ...(right?.tabs ?? [])].map((t) => t.circuitName),
+  );
+  const hint = (name: string) => {
+    if (open.has(name)) {
+      if (!right && left.tabs.length === 1) return fullText(name);
+      return tip(
+        `${name}\n${right ? "拖到另一栏移动标签" : "拖到画布左右边缘并排显示"}`,
+      );
+    }
+    return tip(
+      `${name}\n${right ? "拖到目标画布另开标签" : "拖到画布中央另开标签，拖到左右边缘并排显示"}`,
+    );
+  };
   const direction = focus === "left" ? "右" : "左";
   const visit = (name: string, beside = false) => {
     navigation.browseCircuit(view, name, beside);
@@ -87,8 +104,8 @@ export function CircuitList({ doc: d }: { doc: Document }) {
             className={c.name === circuit?.name ? "active" : ""}
             data-circuit-name={c.name}
             aria-current={c.name === circuit?.name ? "page" : undefined}
-            onClick={() => visit(c.name)}
-            {...fullText(c.name)}
+            {...hint(c.name)}
+            {...drag(c.name, () => visit(c.name))}
           >
             <span>{c.name}</span>
             {d.main === c.name && (

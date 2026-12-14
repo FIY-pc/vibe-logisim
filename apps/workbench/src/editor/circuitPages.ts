@@ -16,6 +16,8 @@ export interface CircuitPages {
   left: PageGroup;
   right?: PageGroup;
   focus: Side;
+  /** Only manually adjusted views displaced by browsing, per open file. */
+  recent?: CircuitPage[];
 }
 
 export function pageKey(path: CircuitPath) {
@@ -46,7 +48,7 @@ export const onePage = (path: CircuitPath | string): CircuitPages => ({
   focus: "left",
 });
 
-function locate(pages: CircuitPages, path: CircuitPath) {
+export function locatePage(pages: CircuitPages, path: CircuitPath) {
   const key = pageKey(path);
   for (const side of ["left", "right"] as const) {
     const group = pages[side];
@@ -55,16 +57,50 @@ function locate(pages: CircuitPages, path: CircuitPath) {
   }
 }
 
-export function openPage(pages: CircuitPages, path: CircuitPath): CircuitPages {
-  const found = locate(pages, path);
+/** A page can be either open or remembered. Resolving a definition to a
+ * concrete instance also consumes its saved camera, even if a more recent
+ * manual adjustment on the definition takes precedence. */
+function recall(pages: CircuitPages, path: CircuitPath) {
+  const key = pageKey(path);
+  const saved = pages.recent?.find((p) => pageKey(p) === key);
+  return {
+    shown: saved ?? pageFor(path),
+    recent: pages.recent?.filter((p) => p !== saved) ?? [],
+  };
+}
+
+function replaceShown(
+  pages: CircuitPages,
+  side: Side,
+  path: CircuitPath,
+  reason: "browse" | "instance" | "recover",
+): CircuitPages {
+  const group = pages[side]!;
+  const previous = group.shown;
+  const { shown: saved, recent } = recall(pages, path);
+  const shown =
+    reason === "instance" && previous.viewport.current
+      ? { ...saved, viewport: previous.viewport }
+      : saved;
+  if (reason === "browse" && previous.viewport.current)
+    recent.unshift(previous);
+  const tabs = group.tabs.map((tab) => (tab === previous ? shown : tab));
+  return { ...pages, recent: recent.slice(0, 32), [side]: { tabs, shown } };
+}
+
+/** Follow a link in place. If its exact instance is already open, reveal it
+ * there instead of displacing either view or creating a duplicate. */
+export function navigatePage(
+  pages: CircuitPages,
+  path: CircuitPath,
+): CircuitPages {
+  const found = locatePage(pages, path);
   if (found) {
     const { side, group, page } = found;
     if (pages.focus === side && page === group.shown) return pages;
     return { ...pages, focus: side, [side]: { ...group, shown: page } };
   }
-  const shown = pageFor(path);
-  const group = pages[pages.focus] ?? pages.left;
-  return { ...pages, [pages.focus]: { tabs: [...group.tabs, shown], shown } };
+  return replaceShown(pages, pages.focus, path, "browse");
 }
 
 function without(group: PageGroup, page: CircuitPage): PageGroup | undefined {
@@ -81,42 +117,62 @@ export function closePage(
   pages: CircuitPages,
   page: CircuitPage,
 ): CircuitPages {
-  const found = locate(pages, page);
+  const found = locatePage(pages, page);
   if (!found) return pages;
   const group = without(found.group, found.page);
   if (group) return { ...pages, [found.side]: group };
   if (!pages.right) return pages;
   return {
+    recent: pages.recent,
     left: found.side === "left" ? pages.right : pages.left,
     focus: "left",
   };
 }
 
-export function movePage(
+/** A strip index is the gap before removal. Canvas drops append to a
+ * group. Only an explicit placement can create a tab or a second pane. */
+export type PagePlacement = { side: Side; index?: number } | { split: Side };
+
+export function placePage(
   pages: CircuitPages,
   path: CircuitPath,
-  to: Side,
+  placement: PagePlacement,
 ): CircuitPages {
-  const found = locate(pages, path);
-  if (found?.side === to) return openPage(pages, path);
-  const shown = found?.page ?? pageFor(path);
-  const target = pages[to];
-  const next = target
-    ? { tabs: [...target.tabs, shown], shown }
-    : groupFor(shown);
-  if (!found) return { ...pages, focus: to, [to]: next };
+  if ("split" in placement) {
+    if (pages.right) return pages;
+    const split = placePage(pages, path, { side: "right" });
+    return placement.split === "left" && split.right
+      ? { ...split, left: split.right, right: split.left, focus: "left" }
+      : split;
+  }
+  const { side, index } = placement;
+  const found = locatePage(pages, path);
+  if (found?.side === side && index === undefined)
+    return navigatePage(pages, path);
+  const { shown, recent } = found
+    ? { shown: found.page, recent: pages.recent }
+    : recall(pages, path);
+  const tabs = [...(pages[side]?.tabs ?? [])];
+  const old = tabs.indexOf(shown);
+  let at = index ?? tabs.length;
+  if (old !== -1) {
+    tabs.splice(old, 1);
+    if (old < at) at--;
+  }
+  tabs.splice(at, 0, shown);
+  const target = { tabs, shown };
+  if (!found || found.side === side)
+    return { ...pages, recent, focus: side, [side]: target };
   const source = without(found.group, found.page);
-  if (!source) return target ? { left: next, focus: "left" } : pages;
-  return {
-    left: to === "left" ? next : source,
-    right: to === "right" ? next : source,
-    focus: to,
-  };
+  if (!source)
+    return pages[side] ? { left: target, focus: "left", recent } : pages;
+  return { ...pages, [found.side]: source, [side]: target, focus: side };
 }
 
 export function mergePages(pages: CircuitPages): CircuitPages {
   if (!pages.right) return pages;
   return {
+    recent: pages.recent,
     left: {
       tabs: [...pages.left.tabs, ...pages.right.tabs],
       shown: activePage(pages),
@@ -177,17 +233,12 @@ export function chooseInstance(
   tab: CircuitPage,
   path: CircuitPath,
 ): CircuitPages {
-  const previouslyOpen = locate(pages, path);
-  if (previouslyOpen) return openPage(pages, path);
-  const current = locate(pages, tab);
-  if (!current) return pages;
-  const { side, group } = current;
-  const shown = { ...path, viewport: tab.viewport };
-  return {
-    ...pages,
-    focus: side,
-    [side]: { tabs: group.tabs.map((t) => (t === tab ? shown : t)), shown },
-  };
+  const previouslyOpen = locatePage(pages, path);
+  if (previouslyOpen) return navigatePage(pages, path);
+  const current = locatePage(pages, tab);
+  if (!current || current.page !== current.group.shown) return pages;
+  const { side } = current;
+  return { ...replaceShown(pages, side, path, "instance"), focus: side };
 }
 
 /** When opening two related sheets side by side, show the actual instance
@@ -213,15 +264,12 @@ export function pairPages(
     const a = resolve(left.shown),
       b = resolve(right.shown);
     if (!a || !b || pageKey(a) === pageKey(b)) continue;
-    const linked = (group: PageGroup, path: CircuitPath): PageGroup => {
-      if (path === group.shown || locate(pages, path)) return group;
-      const shown = { ...path, viewport: group.shown.viewport };
-      return {
-        tabs: group.tabs.map((t) => (t === group.shown ? shown : t)),
-        shown,
-      };
-    };
-    return { ...pages, left: linked(left, a), right: linked(right, b) };
+    let linked = pages;
+    if (!locatePage(pages, a))
+      linked = replaceShown(linked, "left", a, "instance");
+    if (!locatePage(pages, b))
+      linked = replaceShown(linked, "right", b, "instance");
+    return linked;
   }
   return pages;
 }
@@ -232,13 +280,17 @@ export function restorePages(doc: Document, pages: CircuitPages): CircuitPages {
   const active = activePage(pages);
   const resolved = restorePath(doc, active);
   let result = pages;
+  const recent = pages.recent?.filter((p) => restorePath(doc, p) === p);
+  if (recent?.length !== pages.recent?.length) result = { ...pages, recent };
   for (const page of [...pages.left.tabs, ...(pages.right?.tabs ?? [])]) {
-    if (restorePath(doc, page) === page) continue;
-    if (!result.right && result.left.tabs.length === 1)
-      return onePage(resolved);
-    result = closePage(result, page);
+    if (page !== active && restorePath(doc, page) !== page)
+      result = closePage(result, page);
   }
-  return resolved === active ? result : openPage(result, resolved);
+  if (resolved === active) return result;
+  // Keep the affected slot, unless its valid parent already has a tab.
+  return locatePage(result, resolved)
+    ? navigatePage(closePage(result, active), resolved)
+    : replaceShown(result, result.focus, resolved, "recover");
 }
 
 export function pageFields(pages: CircuitPages) {
@@ -254,18 +306,20 @@ export function renamedPages(
   name: string,
 ): CircuitPages {
   const replace = (value: string) => (value === previous ? name : value);
+  const rename = (tab: CircuitPage) => ({
+    ...tab,
+    circuitName: replace(tab.circuitName),
+    ancestors: tab.ancestors.map((link) => ({
+      ...link,
+      circuit: replace(link.circuit),
+    })),
+  });
   const update = (group: PageGroup): PageGroup => {
-    const tabs = group.tabs.map((tab) => ({
-      ...tab,
-      circuitName: replace(tab.circuitName),
-      ancestors: tab.ancestors.map((link) => ({
-        ...link,
-        circuit: replace(link.circuit),
-      })),
-    }));
+    const tabs = group.tabs.map(rename);
     return { tabs, shown: tabs[group.tabs.indexOf(group.shown)] };
   };
   return {
+    recent: pages.recent?.map(rename),
     left: update(pages.left),
     right: pages.right && update(pages.right),
     focus: pages.focus,

@@ -5,11 +5,16 @@ import {
   chooseInstance,
   instancesIn,
   mergePages,
-  openPage,
+  navigatePage,
+  onePage,
   otherPage,
+  pairPages,
+  placePage,
+  restorePages,
   pageKey,
   uniqueInstance,
 } from "../../../apps/workbench/src/editor/circuitPages";
+import { standalone } from "../../../apps/workbench/src/editor/circuitPath";
 import { mirrorFrame } from "../../../apps/workbench/src/simulation/actions";
 import type { MirrorFrame } from "../../../apps/workbench/src/generated/MirrorFrame";
 import { currentView } from "../../../apps/workbench/src/app/view";
@@ -66,6 +71,40 @@ export async function verifyInstanceNavigation(doc: Document) {
   });
   const a = file("Alpha"),
     b = file("Beta");
+  // Drill into the only leaf, return, then place it beside the parent.
+  // A parent change must also recover the valid view without reviving
+  // a camera discarded by Fit or borrowing one from a different path.
+  const parent = onePage("cell");
+  const parentCamera = activePage(parent).viewport;
+  parentCamera.current = { x: 20, y: 30, scale: 1.3 };
+  const inner = uniqueInstance(a, "cell", "leaf")!;
+  const drilled = navigatePage(parent, inner);
+  const leafCamera = activePage(drilled).viewport;
+  leafCamera.current = { x: 1, y: 2, scale: 2 };
+  const removed = restorePages(
+    {
+      ...a,
+      circuits: [sheet("cell"), sheet("leaf", pin)],
+    },
+    drilled,
+  );
+  assert.equal(activePage(removed).viewport, parentCamera);
+  const back = navigatePage(drilled, standalone("cell"));
+  const side = placePage(back, standalone("leaf"), { split: "right" });
+  const paired = pairPages(a, side);
+  assert.equal(activePage(paired).viewport, leafCamera);
+  assert.equal(
+    activePage(chooseInstance(side, activePage(side), inner)).viewport,
+    leafCamera,
+  );
+  const merged = mergePages(paired);
+  leafCamera.current = undefined;
+  const other = navigatePage(merged, standalone("root"));
+  assert.equal(
+    activePage(navigatePage(other, inner)).viewport.current,
+    undefined,
+  );
+
   const { stores, actions } = createWorkbench();
   const { navigation: nav, simulation: sim } = actions;
   const { documents, editor, simulation, notices } = stores;
@@ -166,8 +205,15 @@ export async function verifyInstanceNavigation(doc: Document) {
           return null;
       }
     };
+    const rootView = activePage(editor.getState().pages).viewport;
+    rootView.current = { x: 36, y: 4, scale: 2 };
     nav.enterCircuit(shown(), "cell", "left");
     nav.enterCircuit(shown(), "leaf", "inner");
+    assert.equal(editor.getState().pages.left.tabs.length, 1);
+    assert.equal(
+      activePage(editor.getState().pages).viewport.current,
+      undefined,
+    );
     assert.deepEqual(shown().instance, ["left", "inner"]);
     assert.equal(shown().root, "root");
     nav.focusObject(shown(), "leaf", pin.id);
@@ -179,6 +225,8 @@ export async function verifyInstanceNavigation(doc: Document) {
     assert.deepEqual(shown().instance, ["left", "inner"]);
     nav.leaveInstance(shown(), 0);
     assert.equal(shown().circuit?.name, "root");
+    assert.equal(editor.getState().pages.left.tabs.length, 1);
+    assert.equal(activePage(editor.getState().pages).viewport, rootView);
 
     // A queued start and a second document use identical component ids.
     const pending = sim.poke(shown(), pin, { x: 10, y: 10 });
@@ -392,7 +440,7 @@ export async function verifyInstanceNavigation(doc: Document) {
     assert.deepEqual(mirrors, [[]]);
     frame("cell", ["right"], ++sequence);
     await flush();
-    nav.showPages(shown(), openPage(pages(), pages().left.shown));
+    nav.showPages(shown(), navigatePage(pages(), pages().left.shown));
     await flush();
     assert.deepEqual(mirrors, [[], ["right"]]);
     const camera = child().viewport;
@@ -415,10 +463,9 @@ export async function verifyInstanceNavigation(doc: Document) {
     nav.showPages(shown(), mergePages(pages()));
     await flush();
     assert.equal(mirrors.at(-1), null);
-    assert.equal(pages().left.tabs.length, 3);
+    assert.equal(pages().left.tabs.length, 2);
     assert(nav.closeCurrentPage(shown()));
     assert.equal(activePage(pages()).viewport, camera);
-    assert(nav.closeCurrentPage(shown()));
     assert(
       !nav.closeCurrentPage(shown()),
       "the last sheet cannot close its file",

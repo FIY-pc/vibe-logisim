@@ -155,3 +155,49 @@
   width: 1px;
   background: var(--border);
 }
+
+.circuit-row [data-circuit-drag],
+.circuit-tab [data-circuit-drag] {
+  cursor: grab;
+  touch-action: pan-y;
+}
+.circuit-tab [data-circuit-drag]:active,
+.circuit-row [data-circuit-drag]:active {
+  cursor: grabbing;
+}
+.circuit-drag {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 50;
+}
+.circuit-drop-region {
+  position: absolute;
+  border: 2px solid var(--accent);
+  background: var(--selection-fill);
+  border-radius: var(--radius-2);
+}
+.circuit-drag-label {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--layer-shadow);
+  white-space: nowrap;
+  max-width: min(320px, 45vw);
+}
+.circuit-drag-label svg,
+.circuit-drag-label strong {
+  flex: none;
+  color: var(--accent);
+  font-weight: 500;
+}
+.circuit-drag-label span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

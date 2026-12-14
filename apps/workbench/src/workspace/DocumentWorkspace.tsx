@@ -324,7 +324,11 @@ export function DocumentPanes({ children }: { children: ReactNode }) {
           forceMount
           hidden={!showCircuit}
           className="document-content"
-          onPointerDownCapture={() => files.showCircuit()}
+          onPointerDownCapture={(event) => {
+            // A tab drag can be cancelled while the reader remains active.
+            if (!(event.target as Element).closest("[data-circuit-drag]"))
+              files.showCircuit();
+          }}
           onFocusCapture={() => files.showCircuit()}
         >
           {children}

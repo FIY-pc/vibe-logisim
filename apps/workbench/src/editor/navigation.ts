@@ -1,8 +1,10 @@
 import {
   activePage,
   closePage,
-  movePage,
-  openPage,
+  placePage,
+  type PagePlacement,
+  navigatePage,
+  otherPage,
   pairPages,
   rootOf,
   restorePages,
@@ -43,7 +45,7 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
   };
 
   const showPath = (view: View, path: CircuitPath) =>
-    showPages(view, openPage(editor.getState().pages, path));
+    showPages(view, navigatePage(editor.getState().pages, path));
 
   const pair = (view: View, pages: CircuitPages) => {
     const { run } = simulation.getState();
@@ -65,13 +67,18 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
     }
     showPages(view, paired);
   };
-  const browseCircuit = (view: View, name: string, beside = false) => {
+  const circuitPath = (view: View, name: string) => {
     const { pages } = editor.getState();
     const { run } = simulation.getState();
-    const tabs = [...pages.left.tabs, ...(pages.right?.tabs ?? [])];
-    const existing = [activePage(pages), ...tabs].find(
-      (t) => t.circuitName === name,
-    );
+    // The list names a definition. Prefer a visible occurrence over a
+    // hidden tab when several instances share that name.
+    const existing = [
+      activePage(pages),
+      otherPage(pages),
+      ...pages.left.tabs,
+      ...(pages.right?.tabs ?? []),
+    ].find((t) => t?.circuitName === name);
+    if (existing) return existing;
     const linked =
       run &&
       view.doc &&
@@ -79,16 +86,25 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
       run.revision === view.doc.revision
         ? uniqueInstance(view.doc, run.rootCircuit, name)
         : undefined;
-    const path = existing ?? linked ?? standalone(name);
+    return linked ?? standalone(name);
+  };
+  const browseCircuit = (view: View, name: string, beside = false) => {
+    const path = circuitPath(view, name);
     if (beside) openBeside(view, path);
-    else showPages(view, openPage(pages, path));
+    else showPath(view, path);
+  };
+  const placeCircuit = (
+    view: View,
+    path: CircuitPath,
+    placement: PagePlacement,
+  ) => {
+    pair(view, placePage(editor.getState().pages, path, placement));
   };
   const openBeside = (view: View, path: CircuitPath) => {
     const { pages } = editor.getState();
-    pair(
-      view,
-      movePage(pages, path, pages.focus === "left" ? "right" : "left"),
-    );
+    placeCircuit(view, path, {
+      side: pages.focus === "left" ? "right" : "left",
+    });
   };
   const closeCurrentPage = (view: View) => {
     const { pages } = editor.getState();
@@ -221,16 +237,9 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
       actions: [
         {
           label: "删除",
-          run: async () => {
-            const { navigation } = editor.getState();
-            const origin = navigation.current;
-            await editing.edit(view, { kind: "deleteCircuit" });
-            if (origin !== navigation.current) return;
-            switchCircuit(
-              view,
-              doc.circuits.find((x) => x.name !== circuit.name)!.name,
-            );
-          },
+          // Applying the revision already restores the other tabs. A second
+          // navigation here could replace a surviving page with the first sheet.
+          run: () => editing.edit(view, { kind: "deleteCircuit" }),
         },
       ],
     });
@@ -239,6 +248,8 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
   return {
     showPages,
     browseCircuit,
+    circuitPath,
+    placeCircuit,
     openBeside,
     closeCurrentPage,
     switchCircuit,

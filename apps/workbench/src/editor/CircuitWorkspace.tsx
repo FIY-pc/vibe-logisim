@@ -27,13 +27,14 @@ import {
   closePage,
   instancesIn,
   mergePages,
-  openPage,
+  navigatePage,
   pageKey,
   rootOf,
   type CircuitPage,
   type PageGroup,
   type Side,
 } from "./circuitPages";
+import { useCircuitDrag } from "./useCircuitDrag";
 import type { PlacementState } from "./usePlacement";
 
 // Radix also uses each value in aria-controls. Circuit names can contain spaces.
@@ -166,6 +167,7 @@ function CircuitPane({
   const view = useView();
   const pages = useEditor((state) => state.pages);
   const active = side === pages.focus;
+  const drag = useCircuitDrag(view, pages);
   const { tabs, shown } = group;
   const single = !pages.right && tabs.length === 1;
   const [zoom, setZoom] = useState(1);
@@ -203,8 +205,10 @@ function CircuitPane({
     );
   }, [pages, view.doc]);
   const choose = (page: CircuitPage) => {
-    if (activePage(pages) !== page)
-      navigation.showPages(view, openPage(pages, page));
+    // Focus may already have selected it through Radix before the click.
+    const current = stores.editor.getState().pages;
+    if (activePage(current) !== page)
+      navigation.showPages(view, navigatePage(current, page));
   };
   const close = (page: CircuitPage) =>
     navigation.showPages(view, closePage(pages, page));
@@ -294,9 +298,7 @@ function CircuitPane({
                       ? `${title}\n修改「${page.circuitName}」会影响它的所有实例`
                       : title
                   }
-                  onClick={() => {
-                    if (page === shown) choose(page);
-                  }}
+                  {...drag(page, () => choose(page), label)}
                   onKeyDown={(e) => {
                     if (!single && e.key === "Delete") {
                       e.preventDefault();
@@ -344,6 +346,7 @@ function CircuitPane({
             onClick={() => {
               if (pages.right)
                 navigation.showPages(view, {
+                  ...pages,
                   left: pages.right,
                   right: pages.left,
                   focus: active ? "right" : "left",

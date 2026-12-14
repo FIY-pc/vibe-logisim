@@ -181,6 +181,21 @@ async function verifyReadingLayout(
   await canvas.waitFor();
   await resource("文件").click();
   const top = (await canvas.boundingBox())!.y;
+  const documents = page.locator(".titlebar .document-tabs");
+  const sheets = page.locator('.circuit-tab [role="tab"]');
+  assert.deepEqual(await sheets.allTextContents(), ["Part"]);
+  await entry("notes.circ").click();
+  await page.locator('.canvas[data-circuit="main"]').waitFor();
+  assert.deepEqual(await sheets.allTextContents(), ["main"]);
+  assert.equal(
+    await documents
+      .getByRole("tab", { name: /notes\.circ|board\.circ/ })
+      .count(),
+    2,
+  );
+  await documents.getByRole("tab", { name: /board\.circ/ }).click();
+  await canvas.waitFor();
+  assert.deepEqual(await sheets.allTextContents(), ["Part"]);
 
   await entry("notes.pdf").click();
   await page
@@ -191,7 +206,6 @@ async function verifyReadingLayout(
   await slide.waitFor();
   assert(await toolbar.isHidden(), "Reading alone hides circuit tools");
   assert(await canvas.isHidden());
-  const documents = page.locator(".titlebar .document-tabs");
   await documents.getByRole("tab", { name: /board\.circ/ }).click();
   await canvas.waitFor();
   assert(await slide.isHidden());

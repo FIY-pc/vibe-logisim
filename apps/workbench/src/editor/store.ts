@@ -1,6 +1,6 @@
 import {
   type CircuitPages,
-  openPage,
+  navigatePage,
   onePage,
   pageFields,
 } from "./circuitPages";
@@ -174,7 +174,7 @@ export function createEditorStore() {
     setCircuitName: (name) =>
       set((state) => ({
         ...pageFields(
-          openPage(
+          navigatePage(
             state.pages,
             standalone(
               typeof name === "function" ? name(state.circuitName) : name,
@@ -186,7 +186,7 @@ export function createEditorStore() {
       })),
     showPath: (path) =>
       set((state) => ({
-        ...pageFields(openPage(state.pages, path)),
+        ...pageFields(navigatePage(state.pages, path)),
         place: null,
         focusTarget: null,
       })),
