@@ -15,6 +15,17 @@ export function createWorkspaceActions(stores: Stores) {
   const { documents, editor, files, notices, shell } = stores;
   const busy = <T>(action: () => Promise<T>) => shell.getState().busy(action);
   const onError = (error: unknown) => notices.getState().onError(error);
+  const openError = (path: string | null, error: unknown) => {
+    const name = path?.split(/[\\/]/).at(-1);
+    const detail = error instanceof Error ? error.message : String(error);
+    notices
+      .getState()
+      .onError(
+        name ? `未打开「${name}」 · ${detail}` : detail,
+        undefined,
+        "open",
+      );
+  };
   let recentRequest = 0;
   const refreshRecentProjects = async () => {
     const request = ++recentRequest;
@@ -53,6 +64,7 @@ export function createWorkspaceActions(stores: Stores) {
     }
     shell.getState().closeDrawers();
     files.getState().showCircuit();
+    notices.getState().clearFileError("open");
     documents.getState().update(d);
   };
 
@@ -81,7 +93,7 @@ export function createWorkspaceActions(stores: Stores) {
       directory: false,
     });
     files.getState().refreshTree();
-    openDocument(absolutePath(folder.path, path));
+    return openDocument(absolutePath(folder.path, path));
   };
 
   // Never delay the system picker (or its required user gesture) for a hint.
@@ -105,13 +117,14 @@ export function createWorkspaceActions(stores: Stores) {
       return;
     }
     prepareOpen(true);
+    let path: string | null = null;
     void busy(async () => {
-      const path = await openPath();
+      path = await openPath();
       if (path) showDocument(await command<Document>({ op: "open", path }));
       else cancelOpen();
     }).catch((error) => {
       cancelOpen();
-      onError(error);
+      openError(path, error);
     });
   };
 
@@ -120,15 +133,21 @@ export function createWorkspaceActions(stores: Stores) {
     const { docs, active } = documents.getState();
     const open = docs.find((d) => d.path && samePath(d.path, path));
     if (!open)
-      return void busy(() => command<Document>({ op: "open", path }))
-        .then(showDocument)
-        .catch(onError);
+      return busy(() => command<Document>({ op: "open", path }))
+        .then((doc) => {
+          showDocument(doc);
+          return doc;
+        })
+        .catch((error) => openError(path, error));
     // Returning to an open document also dismisses the narrow file drawer.
     shell.getState().closeDrawers();
     files.getState().showCircuit();
-    if (open.id === active) return;
-    documents.getState().setActive(open.id);
-    void command({ op: "activate", id: open.id }).catch(onError);
+    if (open.id === active) notices.getState().clearFileError("open");
+    else {
+      documents.getState().setActive(open.id);
+      void command({ op: "activate", id: open.id }).catch(onError);
+    }
+    return open;
   };
 
   /** Imports a circuit file chosen in the upload input. */
@@ -143,7 +162,7 @@ export function createWorkspaceActions(stores: Stores) {
       );
     }).catch((error) => {
       cancelOpen();
-      onError(error);
+      openError(file.name, error);
     });
 
   const needsCopy = (target: Document) =>
@@ -254,7 +273,7 @@ export function createWorkspaceActions(stores: Stores) {
       title: `关闭 ${target.name}？`,
       message: copy
         ? "原文件已变化或无法读取。关闭后将丢弃工作区中的这份副本。"
-        : "这个文档还有未保存的修改。",
+        : "还有未保存的修改。",
       actions: [
         {
           label: copy ? "放弃副本" : "不保存",

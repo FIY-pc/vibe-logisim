@@ -300,6 +300,98 @@ try {
   }
   assert.equal(await readFile(firstPath, "utf8"), source);
   assert.equal(await readFile(secondPath, "utf8"), source);
+  for (const version of ["2.16.2.2", "2.15.0.2.exe"]) {
+    const xml = `<project source="${version}" version="1.0"><lib desc="#Wiring" name="0"/><lib desc="#Memory" name="1"/><main name="main"/><options/><mappings/><toolbar/>
+<circuit name="main">
+<comp lib="0" name="Pin" loc="(100,100)"><a name="width" val="4"/></comp>
+<comp lib="0" name="Pin" loc="(300,100)"><a name="width" val="4"/><a name="output" val="true"/><a name="facing" val="west"/></comp>
+<comp lib="1" name="Counter" loc="(300,200)"><a name="width" val="2"/><a name="max" val="0x3"/></comp>
+<comp lib="0" name="Clock" loc="(280,220)"/>
+</circuit></project>`;
+    const file = path.join(directory, `refresh-${version}.circ`);
+    await writeFile(file, xml);
+    const doc = await command<Document>({ op: "open", path: file });
+    const before = await run.start(doc, "main", 8);
+    await run.act({ kind: "input", componentId: "c100_100", bits: "1010" });
+    await run.act({ kind: "tick" });
+    assert.equal(run.bits("c300_200"), "01");
+    assert.notEqual(run.bits("c300_100"), "1010");
+    await run.act({ kind: "play" });
+    const { change } = await command<{ change: { revision: string } }>({
+      op: "edit",
+      id: doc.id,
+      revision: doc.revision,
+      circuit: "main",
+      edit: {
+        kind: "wire",
+        points: [
+          { x: 100, y: 100 },
+          { x: 300, y: 100 },
+        ],
+      },
+    });
+    assert.equal((await run.ended())?.reasonCode, "revision-changed");
+    const refresh = (extra = {}) =>
+      command<{ runId: string }>({
+        op: "simulationRefresh",
+        documentId: doc.id,
+        previousRunId: before.runId,
+        revision: change.revision,
+        circuit: "main",
+        pins: { c100_100: "1010" },
+        frequency: 8,
+        automatic: true,
+        ...extra,
+      });
+    await assert.rejects(refresh({ previousRunId: active.runId }));
+    await assert.rejects(
+      refresh({ documentId: first.id, revision: first.revision }),
+    );
+    await assert.rejects(refresh({ revision: doc.revision }));
+    await assert.rejects(refresh({ pins: { c300_100: "1111" } }));
+    const automatic = version === "2.16.2.2";
+    const refreshed = await refresh({ automatic });
+    await run.until(
+      (m) => m.run?.runId === refreshed.runId && !!m.frame,
+      "refresh",
+    );
+    assert.equal(run.mirror().frame?.commandSequence, 0);
+    assert.equal(run.bits("c300_100"), "1010");
+    assert.equal(run.bits("c300_200"), "00");
+    assert.equal(clock().automatic, automatic);
+    assert.equal(clock().ticks, 0);
+    assert.equal(clock().running, false);
+    assert.equal(clock().frequency, 8);
+    await assert.rejects(refresh());
+    assert.equal(run.mirror().run?.runId, refreshed.runId);
+    await run.act({ kind: "reset" });
+    assert.notEqual(run.bits("c300_100"), "1010");
+    await run.stop();
+    await run.ended();
+    await assert.rejects(refresh({ previousRunId: refreshed.runId }));
+    assert.equal(
+      (await command<Document>({ op: "read", id: doc.id })).revision,
+      change.revision,
+    );
+    assert.equal(await readFile(file, "utf8"), xml);
+    const current = await command<Document>({ op: "read", id: doc.id });
+    const prior = await run.start(current, "main");
+    await command({
+      op: "reload",
+      id: doc.id,
+      revision: current.revision,
+      source_revision: doc.revision,
+      discard: true,
+    });
+    assert.equal((await run.ended())?.reasonCode, "revision-changed");
+    await assert.rejects(
+      refresh({ previousRunId: prior.runId, revision: doc.revision }),
+      /重新载入/,
+    );
+    console.log(
+      `PASS: ${version} edited wire reflected in frame zero, counter reset, paused clock, stale and stopped runs protected.`,
+    );
+  }
   console.log(
     "Verified runs starting at their frequency with propagation on, sequential/concurrent toggles decided by the runtime, starts of other circuits and documents, rejected starts keeping the run, held buttons across instances/reset/new runs, and unchanged revisions/source bytes.",
   );

@@ -228,14 +228,18 @@ export async function verifyPartDrop(source: Document, wiring: CatalogGroup) {
       canvas.querySelectorAll('[data-placement-state="pending"]').length;
     gate = Promise.withResolvers<void>();
     await startPin("output");
-    await pointer(canvas, "pointerdown", 404);
+    await pointer(canvas, "pointerdown", 359);
+    assert.equal(pending(), 0);
+    await pointer(canvas, "pointerup", 404);
     assert.equal(editor.getState().place, null);
     assert.equal(pending(), 1, "pending at " + edits.length);
     assert.equal(edits.length, 3);
     // Rapid click placement from the rail keeps repeat mode and ordering.
     await act(async () => button().click());
     await pointer(canvas, "pointerdown", 467);
+    await pointer(canvas, "pointerup", 467);
     await pointer(canvas, "pointerdown", 529);
+    await pointer(canvas, "pointerup", 529);
     assert.equal(pending(), 3);
     assert.equal(edits.length, 3);
     await act(async () => gate.resolve());
@@ -257,6 +261,7 @@ export async function verifyPartDrop(source: Document, wiring: CatalogGroup) {
     await act(async () => editor.getState().setPlace(null));
     await startPin("input");
     await pointer(canvas, "pointerdown", 579);
+    await pointer(canvas, "pointerup", 579);
     assert.equal(pending(), 1, "pending at " + edits.length);
     await act(async () =>
       documents.getState().setDocs([{ ...doc, revision: "foreign" }]),

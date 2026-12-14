@@ -71,6 +71,20 @@ export async function verifyEditableTable(
   await key("Home", true);
   assert.equal(focus(), "合 在 0000000000 时为 1");
   await type("输入顺序", "A B");
+  // Clicking a non-current cell must work even if the host leaves focus
+  // on the previous control instead of focusing the clicked button.
+  await click(".logic-panel", "Y 在 10 时为 1");
+  assert.equal(focus(), "Y 在 10 时为 0");
+  await key("ArrowLeft");
+  await key("ArrowUp");
+  assert.equal(focus(), "合 在 01 时为 0");
+  await key("x");
+  assert.equal(focus(), "合 在 01 时为 x");
+  assert(cell("Y 在 10 时为 0"));
+  await key("z", true);
+  await key("z", true);
+  assert.equal(focus(), "合 在 01 时为 0");
+  assert(cell("Y 在 10 时为 1"));
   await click(".logic-panel", "选择 合 列");
   assert.equal(focus(), "合 在 00 时为 0");
   await key("ArrowRight");

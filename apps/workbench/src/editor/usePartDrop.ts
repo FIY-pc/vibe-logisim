@@ -5,9 +5,12 @@ import {
   useRef,
   useState,
   type MouseEvent,
+  type KeyboardEvent,
+  type FocusEvent,
   type PointerEvent,
   type RefObject,
 } from "react";
+import { isComposing } from "../shared/shortcuts";
 import type { CatalogTool, Point } from "../shared/types";
 import type { PlacementState } from "./usePlacement";
 
@@ -16,18 +19,38 @@ export type PartDrag = RefObject<
   ((part: CatalogTool, event: Pointer) => void) | null
 >;
 
+/** Pointer capture routes events to the owner even over a panel or outside
+ * the window. Only the surface actually under the pointer accepts a drop. */
+export function overCanvas(canvas: HTMLElement, event: Pointer) {
+  return canvas.contains(
+    canvas.ownerDocument.elementFromPoint(event.clientX, event.clientY),
+  );
+}
+
 /** Capture on the button first so fast movement out of its bounds still starts
  * the drag. The canvas takes capture once the pointer crosses the threshold. */
 export function usePartButton(target?: PartDrag) {
-  const origin = useRef<Pointer | null>(null);
-  const dragged = useRef(false);
-  return (part: CatalogTool, choose: (button: HTMLButtonElement) => void) => ({
+  const origin = useRef<(Pointer & { source: HTMLButtonElement }) | null>(null);
+  const suppressClick = useRef(false);
+  const abort = (source: HTMLButtonElement) => {
+    if (origin.current?.source !== source) return;
+    origin.current = null;
+    suppressClick.current = true;
+  };
+  return (part: CatalogTool, choose: () => void) => ({
     onPointerDown(e: PointerEvent<HTMLButtonElement>) {
       if (e.button !== 0 || e.isPrimary === false) return;
-      dragged.current = false;
+      suppressClick.current = false;
       if (!target?.current) return;
-      e.currentTarget.setPointerCapture(e.pointerId);
-      origin.current = e;
+      const source = e.currentTarget;
+      source.focus({ preventScroll: true });
+      source.setPointerCapture(e.pointerId);
+      origin.current = {
+        source,
+        clientX: e.clientX,
+        clientY: e.clientY,
+        pointerId: e.pointerId,
+      };
     },
     onPointerMove(e: PointerEvent<HTMLButtonElement>) {
       const start = origin.current;
@@ -35,15 +58,25 @@ export function usePartButton(target?: PartDrag) {
       if (Math.hypot(e.clientX - start.clientX, e.clientY - start.clientY) <= 4)
         return;
       origin.current = null;
-      dragged.current = true;
+      suppressClick.current = true;
       target?.current?.(part, e);
     },
-    onLostPointerCapture() {
-      origin.current = null;
+    onKeyDown(e: KeyboardEvent<HTMLButtonElement>) {
+      if (e.key === "Escape" && !isComposing(e.nativeEvent))
+        abort(e.currentTarget);
+    },
+    onBlur(e: FocusEvent<HTMLButtonElement>) {
+      abort(e.currentTarget);
+    },
+    onPointerUp(e: PointerEvent<HTMLButtonElement>) {
+      if (origin.current?.pointerId === e.pointerId) origin.current = null;
+    },
+    onLostPointerCapture(e: PointerEvent<HTMLButtonElement>) {
+      if (origin.current?.pointerId === e.pointerId) abort(e.currentTarget);
     },
     onClick(e: MouseEvent<HTMLButtonElement>) {
       // Some webviews still send the source a click after capture changes.
-      if (!e.detail || !dragged.current) choose(e.currentTarget);
+      if (!e.detail || !suppressClick.current) choose();
     },
   });
 }
@@ -86,13 +119,10 @@ export function usePartDrop({
   } | null>(null);
   const [drop, setDrop] = useState<Drop | null>(null);
   const inside = (e: Pointer) =>
-    canvas.current?.contains(document.elementFromPoint(e.clientX, e.clientY))
-      ? point(e)
-      : null;
+    canvas.current && overCanvas(canvas.current, e) ? point(e) : null;
   const begin = (tool: CatalogTool) => {
     const part = { ...tool, quick: true };
     start?.(part);
-    canvas.current?.focus({ preventScroll: true });
     return part;
   };
   useImperativeHandle(source, () => (tool, event) => {
@@ -134,6 +164,7 @@ export function usePartDrop({
     cursor(null);
   });
   return {
+    abort,
     insert(tool: CatalogTool, location: Point) {
       cursor(location);
       setDrop({ tool: begin(tool), point: location, revision });

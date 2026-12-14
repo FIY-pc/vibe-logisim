@@ -11,6 +11,7 @@ import type { LogicPreview } from "../generated/LogicPreview";
 import type { LogicDraft } from "../generated/LogicDraft";
 import { coverage } from "./logicTableDraft";
 import { LogicInputs } from "./LogicInputs";
+import { useTableCursor } from "./useTableCursor";
 import { LogicTable } from "./LogicTable";
 import { TrialPicture } from "./LogicPicture";
 import type { LogicTarget } from "./store";
@@ -101,6 +102,8 @@ export function LogicPreviewPanel({
 }) {
   const [row, choose] = useState(0);
   const { check, functions } = preview;
+  const values = { ...draft, outputs: functions };
+  const cursor = useTableCursor(values);
   const { free, total, specified } = coverage(draft);
   const original = view === "before";
   const overview = view === "after";
@@ -129,7 +132,7 @@ export function LogicPreviewPanel({
                 " · 已核对 " + check.parents.length + " 个上层电路"}
             </span>
           </div>
-          {overview && (
+          {overview && preview.previousImage && (
             <span className="logic-note logic-legend">
               蓝框为新增元件{!!preview.inputAreas.length && " · 点输入试算"}
             </span>
@@ -230,7 +233,8 @@ export function LogicPreviewPanel({
       )}
       {view === "values" ? (
         <LogicTable
-          draft={{ ...draft, outputs: functions }}
+          draft={values}
+          cursor={cursor}
           review={{
             specified: draft.outputs,
             selectedRows: preview.samples.selectedRows,

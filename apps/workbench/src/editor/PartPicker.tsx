@@ -2,7 +2,7 @@ import { Popover } from "@radix-ui/themes";
 import { useRef } from "react";
 import type { CatalogTool, Point } from "../shared/types";
 import { keepKeys } from "../shared/layer";
-import { preventComposingDismiss } from "../shared/command";
+import { preventComposingDismiss } from "../shared/shortcuts";
 import { PaletteRegion } from "./PaletteRegion";
 
 export function PartPicker({

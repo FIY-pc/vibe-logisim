@@ -74,24 +74,10 @@ export function CircuitActions({ compact = false }: { compact?: boolean }) {
         </>
       )}
       <MenuItem
-        title={
-          shortcuts.logic
-            ? `按 ${shortcuts.logic} 根据所选输出生成或核对`
-            : undefined
-        }
+        title="用表达式或真值表搭建电路"
         onSelect={() => actions.editor.openLogic(view, "generate")}
       >
         生成组合逻辑…
-      </MenuItem>
-      <MenuItem
-        title={
-          shortcuts.logic
-            ? `按 ${shortcuts.logic} 根据所选输出生成或核对`
-            : undefined
-        }
-        onSelect={() => actions.editor.openLogic(view, "compare")}
-      >
-        核对已有逻辑…
       </MenuItem>
       <MenuItem
         onSelect={() => setInterfaceTarget({ doc, circuit: circuit.name })}

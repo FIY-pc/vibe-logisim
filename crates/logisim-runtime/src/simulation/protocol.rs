@@ -403,8 +403,9 @@ pub(crate) fn init_document(
     circuit: &str,
     frequency: Option<f64>,
     components: &[Component],
+    refresh: Option<(bool, &std::collections::BTreeMap<String, String>)>,
 ) -> Result<String, SimError> {
-    let children = components
+    let mut children = components
         .iter()
         .map(|component| located("component", component))
         .collect::<Result<Vec<_>, _>>()?;
@@ -414,6 +415,17 @@ pub(crate) fn init_document(
         .attr("circuit", circuit)?;
     if let Some(frequency) = frequency {
         session = session.attr("frequency", &frequency.to_string())?;
+    }
+    if let Some((automatic, pins)) = refresh {
+        session = session.attr("automatic", if automatic { "true" } else { "false" })?;
+        for (id, bits) in pins {
+            children.push(
+                Element::new("pin")
+                    .attr("componentId", id)?
+                    .attr("bits", bits)?
+                    .empty(),
+            );
+        }
     }
     Ok(session.children(&children, "session"))
 }

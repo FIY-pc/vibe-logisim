@@ -28,11 +28,8 @@ import {
   Separator,
 } from "@radix-ui/themes";
 import { Command } from "cmdk";
-import {
-  CommandButton,
-  CommandSearch,
-  preventComposingDismiss,
-} from "../shared/command";
+import { CommandButton, CommandSearch } from "../shared/command";
+import { preventComposingDismiss } from "../shared/shortcuts";
 import { DialogFrame, DialogBody } from "../shared/Dialog";
 import { ChatGPTLogin } from "./ChatGPTLogin";
 import { publicText } from "../../../../packages/agent-runtime/src/models/public-fields.mts";

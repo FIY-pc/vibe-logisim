@@ -6,6 +6,9 @@ import type { Document } from "../../../apps/workbench/src/shared/types";
 import { suggestedPinNames } from "../../../apps/workbench/src/editor/logicPinNames";
 import { emptyLogic } from "../../../apps/workbench/src/editor/logicDraft";
 import {
+  availablePageName,
+  blankPage,
+  independentPage,
   initialRequirement,
   selectedOutputs,
 } from "../../../apps/workbench/src/editor/logicEntry";
@@ -92,6 +95,23 @@ export function verifyLogicEntry(base: Document) {
     signals: ["X"],
     parents: [],
   };
+  const generate = { ...target, outputs: [], intent: "generate" as const };
+  assert(!independentPage(generate, blankPage));
+  assert(!independentPage(target, sheet));
+  assert(independentPage(generate, sheet));
+  assert(independentPage(generate, { ...sheet, outputs: [] }));
+  assert(independentPage(target, { ...sheet, feedback: true }));
+  assert.equal(
+    availablePageName({
+      ...doc,
+      circuits: [
+        circuit,
+        { ...circuit, name: "组合逻辑" },
+        { ...circuit, name: "组合逻辑2" },
+      ],
+    }),
+    "组合逻辑3",
+  );
   const pair = initialRequirement(target, sheet, emptyLogic, []);
   assert.equal(pair.compare, false);
   assert.equal(pair.text, "S = \nC = ");

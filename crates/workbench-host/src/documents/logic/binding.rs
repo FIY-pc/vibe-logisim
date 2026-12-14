@@ -413,14 +413,14 @@ impl Board {
         for out in &draft.outputs {
             if self.read.connected.contains(&out.name) {
                 return Err(invalid(format!(
-                    "输出「{}」已有连接。生成只能补接空引脚。要验证原有逻辑，请选择“核对已有”。",
+                    "输出「{}」已有连接。请选择空输出，或新建子电路。",
                     out.name
                 ))
                 .with_context(serde_json::json!({"logic":{"output":out.name}})));
             }
             if !self.read.outputs.contains(&out.name) {
                 return Err(invalid(format!(
-                    "未找到空输出「{}」。请先放置同名输出引脚，或选择列表中的名称。",
+                    "未找到空输出「{}」。请选择已有空输出，或新建子电路。",
                     out.name
                 ))
                 .with_context(serde_json::json!({"logic":{"output":out.name}})));

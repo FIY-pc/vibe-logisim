@@ -1,4 +1,4 @@
-import { EditorState } from "@codemirror/state";
+import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers, placeholder } from "@codemirror/view";
 import {
   history,
@@ -36,6 +36,8 @@ interface Props {
   onSelection: (range: { from: number; to: number }) => void;
 }
 
+const destinationHint = new Compartment();
+
 function initialState(initial: string, hint: string) {
   const line = initial.match(/^[^=＝\n]+[=＝][ \t]*$/m);
   const anchor = line ? (line.index ?? 0) + line[0].length : initial.length;
@@ -49,7 +51,7 @@ function initialState(initial: string, hint: string) {
       history(),
       // Keep Mod-Enter for preview in the containing dialog.
       keymap.of([...historyKeymap, ...standardKeymap]),
-      placeholder(hint),
+      destinationHint.of(placeholder(hint)),
       EditorView.contentAttributes.of({
         "aria-label": "逻辑表达式",
         "aria-multiline": "true",
@@ -74,7 +76,11 @@ export default function LogicExpression(props: Props) {
     const { initial, hint } = callbacks.current;
     const cached = session.current.state;
     const state =
-      cached?.sliceDoc() === initial ? cached : initialState(initial, hint);
+      cached?.sliceDoc() === initial
+        ? cached.update({
+            effects: destinationHint.reconfigure(placeholder(hint)),
+          }).state
+        : initialState(initial, hint);
     const view = new EditorView({
       state,
       parent: mount.current!,

@@ -4,9 +4,16 @@ import { pastedWires } from "./geometry";
 import { keepSymbols } from "./symbols";
 import { selectedOutputs } from "./logicEntry";
 import { catalogGroup } from "./palette";
+import { modalSelector, returnFocusTo } from "../shared/Dialog";
 import { command } from "../shared/transport";
 import { HostError } from "../shared/host-error";
-import type { CatalogTool, Document, Edit, XmlNode } from "../shared/types";
+import type {
+  CatalogTool,
+  Document,
+  Edit,
+  Tool,
+  XmlNode,
+} from "../shared/types";
 import type { SourceDraft, LogicTarget } from "./store";
 import type { Stores } from "../app/createWorkbench";
 import { reaction } from "../app/reaction";
@@ -56,26 +63,36 @@ export function createEditorActions(stores: Stores) {
           destination,
         );
     }
-    // Field commits keep their object selected. Moves and pastes select objects
-    // under their new ids, as in Logisim. Late responses and selections the
-    // user changed meanwhile are left alone.
+    const selected = editor.getState().selected;
     if (
-      editor.getState().selected !== originSelection ||
-      documents.getState().active !== doc.id ||
       navigation.current !== originNavigation ||
       next?.revision !== result.revision ||
-      (change.kind !== "batch" && originSelection.scope !== scope)
+      next.path !== doc.path ||
+      currentView(stores).scope !== destination
     )
       return;
     const sheet = next.circuits.find((item) => item.name === circuit.name);
     if (!sheet) return;
-    const kept: string[] = [];
+    // Attribute changes preserve object ids. Carry the selection the user
+    // has now, including one made while the previous field was committing.
+    if (change.kind === "attributes") {
+      if (selected.scope !== scope || !selected.ids.length) return;
+      const available = new Set(
+        [...sheet.components, ...sheet.wires].map((item) => item.id),
+      );
+      if (selected.ids.every((id) => available.has(id)))
+        editor
+          .getState()
+          .setSelected({ scope: destination, ids: selected.ids });
+      return;
+    }
+    // Moves and pastes return new ids, which belong to the original gesture.
     if (
-      change.kind === "attributes" &&
-      originSelection.ids.includes(change.id) &&
-      sheet.components.some((item) => item.id === change.id)
+      selected !== originSelection ||
+      (change.kind !== "batch" && selected.scope !== scope)
     )
-      kept.push(change.id);
+      return;
+    const kept: string[] = [];
     if (change.kind === "move" || change.kind === "batch") {
       const { components, wires } = result.selection;
       kept.push(
@@ -192,11 +209,28 @@ export function createEditorActions(stores: Stores) {
     field?.focus();
     field?.select();
   };
+  // Choosing a tool commits the next gesture to this view. In particular,
+  // Space must pan instead of activating the button that launched the tool.
+  const focusCanvas = () => {
+    const canvas = editor.getState().canvas;
+    const { closeDrawers, drawer } = shell.getState();
+    // A drag may have only one move. Both focus and elementFromPoint
+    // must already see the uncovered canvas in that pointer event.
+    if (drawer) flushSync(closeDrawers);
+    const dialog = document.activeElement?.closest<HTMLElement>(modalSelector);
+    if (dialog) returnFocusTo(dialog, canvas);
+    else canvas.current?.focus({ preventScroll: true });
+  };
+  const chooseTool = (tool: Tool) => {
+    editor.getState().setTool(tool);
+    editor.getState().setPlace(null);
+    focusCanvas();
+  };
   const startPlacing = (view: View, tool: CatalogTool) => {
     editor.getState().setPlace(tool);
     select(view, []);
     editor.getState().setTool("select");
-    shell.getState().closeDrawers();
+    focusCanvas();
   };
 
   /** Opens the XML source dialog. Only the latest read opens, and only in the
@@ -344,6 +378,8 @@ export function createEditorActions(stores: Stores) {
     placeDrawing,
     history,
     select,
+    chooseTool,
+    focusCanvas,
     startPlacing,
     browseParts: () => browse(true),
     browseCircuits: () => browse(false),

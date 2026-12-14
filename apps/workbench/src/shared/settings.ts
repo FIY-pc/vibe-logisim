@@ -50,7 +50,7 @@ export interface SettingsState {
   bindings: Bindings;
   /** Display labels for `bindings`, by shortcut id. */
   labels: Record<string, string>;
-  /** Whether the shortcut settings dialog is open. */
+  /** Whether the settings dialog is open. */
   open: boolean;
   setOpen(open: Update<boolean>): void;
   saveBindings(bindings: Bindings): void;

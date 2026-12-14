@@ -7,6 +7,7 @@ import type { RunInfo } from "../generated/RunInfo";
 import type { SimulationEvent } from "../generated/SimulationEvent";
 import { observeAssignment, type AssignmentReceipt } from "./assignment";
 import { traced } from "./simulation";
+import { rootStimuli } from "./refresh";
 import { command } from "../shared/transport";
 import type { Component, Document, Point } from "../shared/types";
 import { libraryDescriptor } from "../editor/componentLabels";
@@ -149,14 +150,16 @@ export function createSimulationActions(stores: Stores) {
   /** Sends a request after the ones before it. A failure is shown and reads
    * as `null`. */
   const request = <T>(
-    body: Request,
-    silent = false,
+    body: Request | (() => Promise<Request | null>),
+    silent: boolean | (() => boolean) = false,
     valid?: () => boolean,
   ): Promise<T | null> => {
     const next = queue.then(async () => {
       if (valid && !valid()) return null;
+      const payload = typeof body === "function" ? await body() : body;
+      if (!payload) return null;
       const run = state().run;
-      const reply = await command<T>(body);
+      const reply = await command<T>(payload);
       if (
         run &&
         sameRun(state().run, run) &&
@@ -175,7 +178,7 @@ export function createSimulationActions(stores: Stores) {
         return result;
       },
       (error: unknown) => {
-        if (silent) return null;
+        if (typeof silent === "function" ? silent() : silent) return null;
         patch({ error: message(error) });
         toast(message(error));
         return null;
@@ -223,6 +226,63 @@ export function createSimulationActions(stores: Stores) {
     done: Promise<RunInfo | null>;
   } | null = null;
 
+  let stimuli: ReturnType<typeof rootStimuli> | null = null;
+  let refresh: {
+    previous: RunInfo;
+    generation: number;
+    automatic: boolean;
+    frequency: number;
+    reset: boolean;
+  } | null = null;
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  let stopping: string | undefined;
+  const sameRoot = (view: View, owner: RunInfo) =>
+    view.doc?.id === owner.documentId && view.root === owner.rootCircuit;
+  // Until the reply supplies a run ID, only the cancelled request can
+  // announce a run for this scope. Its stop precedes any subsequent start.
+  let cancelled: { scope: string; runId?: string } | null = null;
+  const discarded = (run: RunInfo) =>
+    cancelled?.runId
+      ? cancelled.runId === run.runId
+      : cancelled?.scope === keyOf(run);
+  const cancelRefresh = () => {
+    if (!refresh) return;
+    refresh = null;
+    clearTimeout(refreshTimer);
+    stimuli = null;
+    if (starting) {
+      const { scope, done } = starting;
+      starting = null;
+      cancelled = { scope };
+      // Reserve the stop now. Waiting for the reply before queuing it
+      // would let an immediate restart reuse the run being stopped.
+      void request(async () => {
+        const owner = await done;
+        cancelled = owner ? { scope, runId: owner.runId } : null;
+        return owner ? { op: "simulationStop", runId: owner.runId } : null;
+      }, true);
+    }
+    const { ended } = state();
+    if (ended?.refreshing) patch({ ended: { ...ended, refreshing: false } });
+  };
+  const scheduleRefresh = () => {
+    clearTimeout(refreshTimer);
+    const job = refresh;
+    if (!job) return;
+    const view = currentView(stores);
+    if (!sameRoot(view, job.previous)) return cancelRefresh();
+    if (starting || shell.getState().pending) return;
+    if (!canRun(view)) return cancelRefresh();
+    // Wait for a break between wire segments. Only one start can be in
+    // flight; a superseded start reschedules against the newest revision.
+    refreshTimer = setTimeout(() => {
+      const target = currentView(stores);
+      if (refresh !== job) return;
+      if (!sameView(view, target) || !canRun(target)) return scheduleRefresh();
+      void run(target, "start").catch(onError);
+    }, 250);
+  };
+
   // A start can answer before its run event or its first picture. Never
   // address a child until the host has actually reached its instance.
   const ready = (view: View, owner: RunInfo): Promise<boolean> => {
@@ -237,7 +297,11 @@ export function createSimulationActions(stores: Stores) {
         resolve(result);
       };
       const inspect = () => {
-        if (!stillHere(view) || (seen && !sameRun(state().run, owner)))
+        if (
+          discarded(owner) ||
+          !stillHere(view) ||
+          (seen && !sameRun(state().run, owner))
+        )
           return finish(false);
         if (check()) return finish(true);
         if (sameRun(state().run, owner)) seen = true;
@@ -246,7 +310,10 @@ export function createSimulationActions(stores: Stores) {
         store.subscribe(inspect),
       );
       const timeout = setTimeout(() => {
-        if (starting?.scope === keyOf(owner)) starting = null;
+        if (starting?.scope === keyOf(owner)) {
+          cancelRefresh();
+          starting = null;
+        }
         toast("未收到这个实例的仿真画面，请重试。");
         finish(false);
       }, PAGE_TIMEOUT);
@@ -260,6 +327,7 @@ export function createSimulationActions(stores: Stores) {
     const { doc, root } = view;
     if (!doc || !root || !stillHere(view)) return null;
     const scope = runKey(doc.id, doc.revision, root);
+    if (refresh && !sameRoot(view, refresh.previous)) cancelRefresh();
     if (starting) {
       if (starting.scope === scope) return starting.done;
       toast("另一电路正在启动，请稍后再试。");
@@ -268,21 +336,41 @@ export function createSimulationActions(stores: Stores) {
     if (ofView(state(), view)) return Promise.resolve(state().run);
     if (!canRun(view) || (state().run && state().run !== replace)) return null;
     const opened = documents.getState().opening(doc.id);
+    const job = refresh;
+    const generation = job?.generation;
+    const target = {
+      documentId: doc.id,
+      revision: doc.revision,
+      circuit: root,
+    };
+    const current = () =>
+      opened === documents.getState().opening(doc.id) &&
+      generation === job?.generation &&
+      stillHere(view);
     const done = request<RunInfo>(
-      {
-        op: "simulationStart",
-        documentId: doc.id,
-        revision: doc.revision,
-        circuit: root,
-        frequency: state().frequency,
-      },
-      false,
+      job
+        ? {
+            op: "simulationRefresh",
+            ...target,
+            previousRunId: job.previous.runId,
+            frequency: job.frequency,
+            automatic: job.automatic,
+            pins: stimuli?.snapshot() ?? {},
+          }
+        : { op: "simulationStart", ...target, frequency: state().frequency },
+      () => !!job && (job !== refresh || !current()),
       () =>
-        opened === documents.getState().opening(doc.id) &&
-        stillHere(view) &&
+        current() &&
+        (!job || (job === refresh && canRun(view))) &&
         (!state().run || state().run === replace),
     ).then((owner) => {
-      if (!owner && starting?.done === done) starting = null;
+      if (!owner && starting?.done === done) {
+        starting = null;
+        if (job && job === refresh) {
+          if (!current() || shell.getState().pending) scheduleRefresh();
+          else cancelRefresh();
+        }
+      }
       return owner;
     });
     starting = { documentId: doc.id, scope, done };
@@ -290,17 +378,24 @@ export function createSimulationActions(stores: Stores) {
   };
   /** Ends only the run the action was made against. */
   const stop = async (): Promise<boolean> => {
+    if (refresh) {
+      cancelRefresh();
+      return true;
+    }
     const owner = state().run;
-    return (
-      !!owner &&
-      !!(
+    if (!owner) return false;
+    stopping = owner.runId;
+    try {
+      return !!(
         await request<{ stopped: boolean }>(
           { op: "simulationStop", runId: owner.runId },
           false,
           () => sameRun(state().run, owner),
         )
-      )?.stopped
-    );
+      )?.stopped;
+    } finally {
+      if (stopping === owner.runId) stopping = undefined;
+    }
   };
   const askToReplace = (view: View, action: RunAction, input = false) => {
     const owner = state().run;
@@ -338,8 +433,14 @@ export function createSimulationActions(stores: Stores) {
     action: RunAction,
     replace?: RunInfo,
   ): Promise<boolean> => {
-    if (action === "stop") return ofView(state(), view) && stop();
+    if (action === "stop")
+      return (
+        (ofView(state(), view) ||
+          (!!refresh && sameRoot(view, refresh.previous))) &&
+        stop()
+      );
     const had = ofView(state(), view);
+    const resuming = refresh && sameRoot(view, refresh.previous);
     if (!had && !canRun(view)) {
       toast("当前电路尚未就绪，请等待载入或处理文件变化后重试");
       return false;
@@ -354,8 +455,18 @@ export function createSimulationActions(stores: Stores) {
       const owner = await target;
       if (!owner || !(await ready(view, owner))) return false;
       if (action === "start") return true;
-      if (action === "toggle-propagation" && !had) return true;
-      return (await sendHere(view, { kind: action }, owner)) !== null;
+      // A fresh start already enables propagation. A refresh preserves
+      // its previous setting, so the user's toggle must still be sent.
+      if (action === "toggle-propagation" && !had && !resuming) return true;
+      const accepted = (await sendHere(view, { kind: action }, owner)) !== null;
+      if (
+        accepted &&
+        action === "reset" &&
+        view.instance.length &&
+        sameRun(state().run, owner)
+      )
+        stimuli?.clear();
+      return accepted;
     });
   };
 
@@ -816,14 +927,31 @@ export function createSimulationActions(stores: Stores) {
     value: number,
   ): Promise<boolean> => {
     if (!(value > 0) || !canRun(view)) return false;
-    const owner = state().run;
+    if (refresh && sameRoot(view, refresh.previous)) refresh.frequency = value;
+    // Once the request has left, changing the refresh parameters is no
+    // longer sufficient. Configure the exact run after its first frame.
     if (
-      owner &&
-      ofView(state(), view) &&
-      (await sendHere(view, { kind: "configure", frequency: value }, owner)) ===
-        null
-    )
-      return false;
+      ofView(state(), view) ||
+      (starting &&
+        view.doc &&
+        view.root &&
+        starting.scope === runKey(view.doc.id, view.doc.revision, view.root))
+    ) {
+      const target = ensureRun(view);
+      const configured = await ordered(async () => {
+        const owner = await target;
+        return (
+          !!owner &&
+          (await ready(view, owner)) &&
+          (await sendHere(
+            view,
+            { kind: "configure", frequency: value },
+            owner,
+          )) !== null
+        );
+      });
+      if (!configured) return false;
+    }
     patch({ frequency: value });
     return true;
   };
@@ -837,6 +965,7 @@ export function createSimulationActions(stores: Stores) {
   const onEvent = (event: SimulationEvent) => {
     const current = state();
     if (event.kind === "run") {
+      if (discarded(event.run)) return;
       const { run } = current;
       if (run && sameRun(run, event.run)) {
         // Save As may change relative references and thus the revision,
@@ -855,7 +984,19 @@ export function createSimulationActions(stores: Stores) {
       if (mine) starting = null;
       acknowledged = 0;
       adopting = mine ? null : event.run;
+      const reset = mine && refresh?.reset;
+      refresh = null;
+      clearTimeout(refreshTimer);
+      const source = documents
+        .getState()
+        .docs.find(
+          (doc) =>
+            doc.id === event.run.documentId &&
+            doc.revision === event.run.revision,
+        );
+      stimuli = source ? rootStimuli(source, event.run) : null;
       patch({ ...initialRun(), run: event.run });
+      if (reset) toast("已更新仿真，时钟暂停，时序状态和波形已重置。");
       return;
     }
     if (event.kind === "ended") {
@@ -873,11 +1014,45 @@ export function createSimulationActions(stores: Stores) {
       // A held button can already be waiting for a replacement run.
       // Its release stays paired to the ID of the actual press.
       adopting = null;
-      patch({ ...initialRun(), ended });
+      const view = currentView(stores);
+      const clock = current.frame?.clock;
+      if (
+        ended.reasonCode === "revision-changed" &&
+        run.runId !== stopping &&
+        !starting &&
+        sameRoot(view, run) &&
+        clock
+      ) {
+        refresh = {
+          previous: run,
+          generation: 0,
+          automatic: clock.automatic,
+          frequency: clock.frequency,
+          reset: !!(
+            clock.running ||
+            clock.ticks ||
+            current.trace?.signals.length ||
+            (current.frame?.commandSequence &&
+              view.doc?.circuits.some((circuit) =>
+                circuit.components.some(
+                  (part) =>
+                    part.name !== "ROM" &&
+                    libraryDescriptor(view.doc!, part.library) === "#Memory",
+                ),
+              ))
+          ),
+        };
+      } else stimuli = null;
+      patch({
+        ...initialRun(),
+        ended: refresh ? { ...ended, refreshing: true } : ended,
+      });
       return;
     }
     if (!current.run) return;
     const { full } = event;
+    if (!event.instancePath.length && event.circuit === current.run.rootCircuit)
+      stimuli?.record(event.components, full);
     patch({
       frame: {
         circuit: event.circuit,
@@ -985,6 +1160,7 @@ export function createSimulationActions(stores: Stores) {
     // Observe removal synchronously. A close followed immediately by a
     // reopen can disappear entirely from a batched reaction.
     const forgetClosed = documents.subscribe(({ docs, active }, previous) => {
+      if (refresh && active !== refresh.previous.documentId) cancelRefresh();
       if (active !== previous.active && state().observations)
         patch({ observations: null });
       if (docs === previous.docs) return;
@@ -992,6 +1168,18 @@ export function createSimulationActions(stores: Stores) {
         previous.docs.some((d) => d.id === id) &&
         !docs.some((d) => d.id === id);
       const { run, ended, lastCapture, observations, memory } = state();
+      if (stimuli || refresh) {
+        const id = (run ?? refresh?.previous)?.documentId;
+        const source = docs.find((doc) => doc.id === id);
+        const before = previous.docs.find((doc) => doc.id === id);
+        // An edit followed by undo can restore the same content hash,
+        // but the host rejects launches against the earlier snapshot.
+        if (refresh && source?.revision !== before?.revision)
+          refresh.generation++;
+        if (!source) stimuli = null;
+        else if (source !== before) stimuli?.retain(source);
+      }
+      if (refresh && closed(refresh.previous.documentId)) cancelRefresh();
       if (starting && closed(starting.documentId)) starting = null;
       if (
         (run && closed(run.documentId)) ||
@@ -1007,6 +1195,23 @@ export function createSimulationActions(stores: Stores) {
         patch({ observations: null });
       if (memory && closed(memory.documentId)) closeMemory();
     });
+    const refreshing = reaction(
+      [simulation, documents, editor, shell],
+      () => {
+        const view = currentView(stores);
+        return [
+          state().ended,
+          view.doc?.id,
+          view.doc?.revision,
+          view.doc?.path,
+          view.root,
+          view.scope,
+          view.instance.join("/"),
+          shell.getState().pending,
+        ] as const;
+      },
+      scheduleRefresh,
+    );
     const following = reaction(
       [simulation, documents, editor],
       () => {
@@ -1064,6 +1269,8 @@ export function createSimulationActions(stores: Stores) {
     document.addEventListener("pointerup", letGo);
     document.addEventListener("visibilitychange", letGo);
     return () => {
+      refreshing();
+      cancelRefresh();
       forgetClosed();
       following();
       moving = null;

@@ -1,5 +1,6 @@
 import { Button, TextField } from "../design/ui";
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
+import { fieldHistory } from "./fieldHistory";
 import { Callout } from "@radix-ui/themes";
 import { DialogFrame, DialogBody, DialogFooter } from "./Dialog";
 
@@ -15,6 +16,7 @@ export function TextPrompt({
   onClose: () => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
+  const errorId = useId();
   const [value, setValue] = useState(initial),
     [pending, setPending] = useState(false),
     [error, setError] = useState("");
@@ -41,9 +43,10 @@ export function TextPrompt({
           setError("");
           void onSubmit(value.trim())
             .then(onClose)
-            .catch((error) =>
-              setError(error instanceof Error ? error.message : String(error)),
-            )
+            .catch((error) => {
+              setError(error instanceof Error ? error.message : String(error));
+              input.current?.focus();
+            })
             .finally(() => setPending(false));
         }}
       >
@@ -52,13 +55,19 @@ export function TextPrompt({
             ref={input}
             data-autofocus
             required
+            {...fieldHistory}
             aria-label={title}
+            aria-invalid={Boolean(error)}
+            aria-describedby={error ? errorId : undefined}
             value={value}
-            onChange={(event) => setValue(event.target.value)}
-            disabled={pending}
+            onChange={(event) => {
+              setValue(event.target.value);
+              setError("");
+            }}
+            readOnly={pending}
           />
           {error && (
-            <Callout.Root color="red" role="alert">
+            <Callout.Root id={errorId} color="red" role="alert">
               <Callout.Text>{error}</Callout.Text>
             </Callout.Root>
           )}

@@ -1,16 +1,5 @@
-import { DropdownMenu } from "@radix-ui/themes";
-import type { AutoSaveMode } from "../generated/AutoSaveMode";
-import { ChevronDown, Settings } from "lucide-react";
-import { useClassroom } from "../classroom/Classroom";
-import { showExplorer } from "../shell/store";
-import { FeedbackMenu, type FeedbackController } from "../shell/Feedback";
-import {
-  Menu,
-  MenuCheckboxItem,
-  MenuItem,
-  MenuSeparator,
-  MenuSub,
-} from "../shared/Menu";
+import { ChevronDown } from "lucide-react";
+import { Menu, MenuItem, MenuSeparator, MenuSub } from "../shared/Menu";
 import { bindingLabel } from "../shared/shortcuts";
 import { desktop } from "../shared/transport";
 import {
@@ -48,6 +37,7 @@ export function FileMenu() {
   const { setInfoTarget } = stores.files.getState();
   const save = (saveAs = false) => workspace.save(view, saveAs);
   const busy = Boolean(pending);
+  const closing = reader?.name ?? doc?.name;
   return (
     <Menu
       label="文件"
@@ -138,7 +128,9 @@ export function FileMenu() {
               : doc && requestClose(doc)
           }
         >
-          {reader ? "关闭资料" : "关闭文档"}
+          <span className="close-file-name" title={closing}>
+            关闭「{closing}」
+          </span>
         </MenuItem>
       )}
       {doc &&
@@ -161,132 +153,5 @@ export function FileMenu() {
           </>
         ))}
     </Menu>
-  );
-}
-
-const saveOptions: Record<AutoSaveMode, string> = {
-  off: "关闭",
-  project: "仅项目文件夹",
-  all: "所有已有文件",
-};
-
-function AutoSaveMenu() {
-  const mode = useDocuments((s) => s.autoSaveMode);
-  const apply = useDocuments((s) => s.setAutoSaveMode);
-  const busy = useShell((s) => s.busy);
-  const pending = useShell((s) => s.pending);
-  const onError = useNotices((s) => s.onError);
-  return (
-    <MenuSub label="自动保存" disabled={pending > 0}>
-      <DropdownMenu.RadioGroup
-        value={mode}
-        aria-label="自动保存"
-        onValueChange={(value) => {
-          if (value !== mode && Object.hasOwn(saveOptions, value))
-            void busy(() => apply(value as AutoSaveMode)).catch(onError);
-        }}
-      >
-        {Object.entries(saveOptions).map(([value, label]) => (
-          <DropdownMenu.RadioItem
-            key={value}
-            value={value}
-            data-tip={
-              value === "off"
-                ? "手动保存电路"
-                : value === "all"
-                  ? "包括单独打开的电路。下次修改或撤销时写回整份文件"
-                  : "只写回当前项目文件夹内的电路"
-            }
-          >
-            {label}
-          </DropdownMenu.RadioItem>
-        ))}
-      </DropdownMenu.RadioGroup>
-    </MenuSub>
-  );
-}
-
-export function SettingsMenu({ feedback }: { feedback: FeedbackController }) {
-  const accelerateCanvas = useSettings((state) => state.accelerateCanvas);
-  const { stores } = useWorkbench();
-  const classroom = useClassroom();
-  const shortcuts = useSettings((state) => state.labels);
-  const rail = useShell(showExplorer);
-  const split = useShell((state) => state.layout.splitNavigation);
-  const right = useShell((state) => state.right);
-  const { doc } = useView();
-  const folder = useFiles((state) => state.folder);
-  return (
-    <>
-      <Menu
-        label="设置与帮助"
-        title="设置、课堂与帮助"
-        trigger={<Settings aria-hidden />}
-      >
-        <AutoSaveMenu />
-        {(doc || folder) && (
-          <>
-            <MenuCheckboxItem
-              checked={rail}
-              shortcut={shortcuts.rail}
-              onCheckedChange={(shown) =>
-                stores.shell.getState().setSide("rail", shown)
-              }
-            >
-              显示项目栏
-            </MenuCheckboxItem>
-            <MenuItem
-              shortcut={shortcuts.review}
-              onSelect={() =>
-                stores.shell.getState().setSide("review", (shown) => !shown)
-              }
-            >
-              显示 / 隐藏工作栏（
-              {right === "chat"
-                ? "AI 助手"
-                : right === "changes"
-                  ? "改动"
-                  : "信号追踪"}
-              ）
-            </MenuItem>
-          </>
-        )}
-        <MenuCheckboxItem
-          checked={split}
-          onCheckedChange={(splitNavigation) =>
-            stores.shell
-              .getState()
-              .setLayout((old) => ({ ...old, splitNavigation }))
-          }
-        >
-          在左栏下方固定电路列表
-        </MenuCheckboxItem>
-        <MenuSeparator />
-        <MenuItem
-          title={classroom.status || undefined}
-          trailing={classroom.sharing ? "自动同步" : undefined}
-          onSelect={classroom.show}
-        >
-          课堂管理…
-        </MenuItem>
-        <MenuItem
-          shortcut={bindingLabel("Mod+,")}
-          onSelect={() => stores.settings.getState().setOpen(true)}
-        >
-          快捷键设置…
-        </MenuItem>
-        <MenuCheckboxItem
-          checked={accelerateCanvas}
-          onCheckedChange={stores.settings.getState().setCanvasAcceleration}
-          title="缩放时复用对齐到相同像素的元件轮廓。遇到显示异常时可关闭。"
-        >
-          加速画布绘制
-        </MenuCheckboxItem>
-        <MenuSub label="帮助与反馈">
-          <FeedbackMenu feedback={feedback} />
-        </MenuSub>
-      </Menu>
-      {classroom.dialog}
-    </>
   );
 }

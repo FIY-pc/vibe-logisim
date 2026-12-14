@@ -8,7 +8,7 @@ use vibe_logisim_runtime::simulation::{Command, MemoryPage, MemoryStorage, RunDo
 
 /// The interactive run and the frames kept from it.
 ///
-/// There is at most one run. The window drives it with `simulationStart`,
+/// There is at most one run. The window drives it with `simulationStart`, `simulationRefresh`,
 /// `simulationCommand`, `simulationNavigate` and `simulationStop`, all
 /// addressed to a specific `runId` (or the current run when omitted).
 /// Follow the run through `simulation` events:
@@ -35,6 +35,18 @@ pub enum SimulationRequest {
         #[serde(default)]
         #[ts(optional)]
         frequency: Option<f64>,
+    },
+    /// After an edit, start paused only if the last run ended on that edit
+    /// and no other run took over. Restore stable root input pins (binary
+    /// strings, including x) together before the first propagation.
+    SimulationRefresh {
+        document_id: String,
+        revision: String,
+        circuit: String,
+        previous_run_id: String,
+        frequency: f64,
+        automatic: bool,
+        pins: BTreeMap<String, String>,
     },
     /// Explicitly replay one binary assignment at this root. Starts if idle.
     /// Returns the run ID, start time and command sequence of the assignment.
@@ -168,6 +180,7 @@ fn page_frame(
 impl SimulationRequest {
     pub(crate) const OPS: &[&str] = &[
         "simulationStart",
+        "simulationRefresh",
         "simulationInputs",
         "simulationCommand",
         "simulationNavigate",
@@ -185,6 +198,7 @@ impl SimulationRequest {
     pub(crate) fn meta(&self) -> Meta {
         match self {
             Self::SimulationStart { .. }
+            | Self::SimulationRefresh { .. }
             | Self::SimulationInputs { .. }
             | Self::SimulationCommand { .. }
             | Self::SimulationNavigate { .. } => Meta::new(Read).stage(Stage::Simulation),
@@ -217,6 +231,31 @@ impl Host {
                 let (revision, view) = self.revision_view(&document_id, &revision).await?;
                 let document = RunDocument { revision, view };
                 value(self.simulation.start(document, &circuit, frequency).await?)
+            }
+            SimulationRequest::SimulationRefresh {
+                document_id,
+                revision,
+                circuit,
+                previous_run_id,
+                frequency,
+                automatic,
+                pins,
+            } => {
+                let _starting = self.simulation_start.lock().await;
+                let (revision, view) = self.revision_view(&document_id, &revision).await?;
+                let document = RunDocument { revision, view };
+                value(
+                    self.simulation
+                        .refresh(
+                            document,
+                            &circuit,
+                            &previous_run_id,
+                            frequency,
+                            automatic,
+                            &pins,
+                        )
+                        .await?,
+                )
             }
             SimulationRequest::SimulationInputs {
                 document_id,

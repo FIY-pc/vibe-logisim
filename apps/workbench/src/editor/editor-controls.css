@@ -179,8 +179,7 @@
   margin: 0;
 }
 .circuit-path .ui-button span,
-.return-simulation span,
-.runtime-restart span {
+.return-simulation span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -199,10 +198,6 @@
   min-width: 0;
   max-width: 28%;
   color: var(--accent);
-}
-.breadcrumbs .runtime-restart {
-  min-width: 0;
-  max-width: min(40cqw, 19em);
 }
 .breadcrumbs .static-state {
   color: var(--muted);

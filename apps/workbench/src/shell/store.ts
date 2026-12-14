@@ -6,7 +6,8 @@ import { field, type Update } from "../shared/setter";
 export const layoutDefaults = {
   rail: 260,
   review: 400,
-  splitNavigation: false,
+  resourceOrder: ["circuits", "components", "files"] as ResourceTab[],
+  docked: null as ResourceTab | null,
   navigationHeight: 0.45,
   inspectorHeight: 0.46,
   inspectorCollapsed: false,
@@ -29,7 +30,19 @@ function savedLayout(): Layout {
     return {
       rail: positive(saved.rail, layoutDefaults.rail),
       review: positive(saved.review, layoutDefaults.review),
-      splitNavigation: saved.splitNavigation === true,
+      resourceOrder:
+        Array.isArray(saved.resourceOrder) &&
+        saved.resourceOrder.length === layoutDefaults.resourceOrder.length &&
+        layoutDefaults.resourceOrder.every((id) =>
+          saved.resourceOrder.includes(id),
+        )
+          ? saved.resourceOrder
+          : layoutDefaults.resourceOrder,
+      docked: layoutDefaults.resourceOrder.includes(saved.docked)
+        ? saved.docked
+        : saved.splitNavigation === true
+          ? "circuits"
+          : null,
       navigationHeight: fraction(
         saved.navigationHeight ??
           saved.navigatorShare / (saved.fileShare + saved.navigatorShare),
@@ -87,10 +100,22 @@ export function createShellStore() {
   return createStore<ShellState>()((set, get) => {
     const measure = () => {
       const narrow = window.innerWidth <= 1000;
-      // Crossing the narrow breakpoint closes any drawer.
+      if (narrow === get().narrow) return;
+      // A field that is still being edited must stay visible across the
+      // breakpoint. Otherwise use the existing wide layout or no drawer.
+      const field = document.activeElement?.closest(
+        'input,textarea,select,[contenteditable="true"],[role="combobox"]',
+      );
+      const side = field?.closest("#workspace-projects")
+        ? "rail"
+        : field?.closest("#workspace-review")
+          ? "review"
+          : null;
       set((state) => ({
         narrow,
-        drawer: narrow === state.narrow ? state.drawer : null,
+        drawer: narrow ? side : null,
+        visible:
+          !narrow && side ? { ...state.visible, [side]: true } : state.visible,
       }));
     };
     return {
@@ -117,7 +142,8 @@ export function createShellStore() {
       closeDrawers: () => set({ drawer: null }),
       revealFiles: () => get().setSide("rail", true),
       revealNavigator: () => {
-        if (!get().layout.splitNavigation) set({ resourceTab: "circuits" });
+        if (get().layout.docked !== "circuits")
+          set({ resourceTab: "circuits" });
         get().setSide("rail", true);
       },
       revealInspector: () => {

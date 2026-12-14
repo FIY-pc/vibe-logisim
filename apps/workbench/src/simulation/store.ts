@@ -81,7 +81,7 @@ export interface SimulationState {
   /** The RAM page the run reports. */
   page: MemoryPage | null;
   /** How the last run ended, until a new one starts. */
-  ended: EndedInfo | null;
+  ended: (EndedInfo & { refreshing?: boolean }) | null;
   /** Why the last request failed, until the next one succeeds. */
   error: string;
   pending: PendingInput[];
@@ -202,6 +202,8 @@ export interface SimulationStatus {
   circuit: string | undefined;
   /** The run of this document ended because the document changed. */
   stale: boolean;
+  /** A replacement for the edited root is pending. Stop cancels it. */
+  refreshing?: boolean;
 }
 
 export function simulationStatus(
@@ -211,6 +213,13 @@ export function simulationStatus(
   const { run, frame, ended } = state;
   const current = ofView(state, view);
   const clock = current ? frame?.clock : undefined;
+  const stale = Boolean(
+    !run &&
+    view.doc &&
+    ended?.reasonCode === "revision-changed" &&
+    ended.documentId === view.doc.id &&
+    ended.rootCircuit === view.root,
+  );
   return {
     exists: Boolean(run),
     current,
@@ -220,12 +229,7 @@ export function simulationStatus(
     ticks: clock?.ticks,
     frequency: run ? clock?.frequency : undefined,
     circuit: view.root,
-    stale: Boolean(
-      !current &&
-      view.doc &&
-      ended?.reasonCode === "revision-changed" &&
-      ended.documentId === view.doc.id &&
-      ended.rootCircuit === view.root,
-    ),
+    stale,
+    refreshing: stale && !!ended?.refreshing,
   };
 }

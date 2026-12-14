@@ -1,3 +1,5 @@
+import { fieldHistory } from "../shared/fieldHistory";
+import { isComposing } from "../shared/shortcuts";
 import {
   Children,
   useRef,
@@ -45,6 +47,7 @@ export function ComponentPalette({
   shortcut,
   place,
   dragTarget,
+  onExit,
   onSelect,
 }: {
   catalog: CatalogGroup[];
@@ -63,6 +66,7 @@ export function ComponentPalette({
   shortcut: string;
   place: CatalogTool | null;
   dragTarget?: PartDrag;
+  onExit?: () => void;
   onSelect: (t: CatalogTool) => void;
 }) {
   // The catalog briefly disappears when the document learns a new library
@@ -116,16 +120,9 @@ export function ComponentPalette({
       "details[open] button:not(:disabled)",
     ) ?? []),
   ];
-  const focusCanvas = () =>
-    list.current
-      ?.closest(".workspace")
-      ?.querySelector<HTMLElement>(".canvas")
-      ?.focus({ preventScroll: true });
   const choose = (tool: CatalogTool) => {
     deferred.current = null;
     onSelect(tool);
-    // Leave text entry so R, Escape and the other tool keys work immediately.
-    focusCanvas();
   };
   useEffect(() => {
     if (!deferred.current) return;
@@ -143,6 +140,7 @@ export function ComponentPalette({
       <div className="palette-search">
         <Search size={15} aria-hidden />
         <input
+          {...fieldHistory}
           ref={inputRef}
           onFocus={onBeginSearch}
           value={search}
@@ -156,11 +154,11 @@ export function ComponentPalette({
           placeholder="搜索元件或型号"
           aria-label="搜索元件"
           onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing) return;
+            if (isComposing(e.nativeEvent)) return;
             if (e.key === "Escape") {
               e.preventDefault();
               if (search) onSearch("");
-              else focusCanvas();
+              else onExit?.();
             } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
               e.preventDefault();
               buttons()
@@ -191,7 +189,11 @@ export function ComponentPalette({
         className="palette"
         ref={list}
         onKeyDown={(e) => {
-          if (!(e.target instanceof HTMLButtonElement)) return;
+          if (
+            isComposing(e.nativeEvent) ||
+            !(e.target instanceof HTMLButtonElement)
+          )
+            return;
           const rows = buttons();
           const at = rows.indexOf(e.target);
           if (at < 0) return;

@@ -105,6 +105,16 @@
 .logic-signals .logic-chips {
   min-width: 0;
 }
+.logic-destination {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+.logic-destination > :last-child:not(:first-child) {
+  flex: 1 1 140px;
+  min-width: 0;
+}
 .logic-edit-context {
   margin-top: auto;
   border-top: 1px solid var(--border);
@@ -145,6 +155,8 @@
   font-size: inherit;
 }
 .logic-expression .cm-placeholder {
+  /* A multiline example must not stretch the empty line's native caret. */
+  max-height: 1lh;
   color: var(--muted);
 }
 .logic-expression .cm-content {
@@ -331,17 +343,35 @@
 .logic-table tr + tr td {
   border-top: 1px solid var(--border);
 }
+/* A long heading must not push the bit at the centre of its cell off screen. */
+.logic-table .logic-signal-name {
+  display: block;
+  margin-inline: auto;
+  min-width: 0;
+  max-width: min(24ch, 30vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .logic-table .logic-output {
   background: var(--accent-soft);
 }
-.logic-table th.logic-output .ui-button {
-  margin-block: 0;
+/* The whole output cell is the hit target, including the space beside its bit. */
+.logic-table .logic-output:has(> .ui-button) {
+  padding: 0;
+}
+.logic-table .logic-output > .ui-button {
+  display: flex;
+  width: 100%;
+  min-height: calc(var(--control-height) + 2 * var(--space-1));
+  border-radius: 0;
   font-family: inherit;
+}
+.logic-table th.logic-output .ui-button {
   font-weight: 600;
 }
-.logic-table td.logic-output .ui-button {
-  font-family: inherit;
-  min-width: 28px;
+.logic-table td.logic-output .ui-button:focus {
+  background: var(--surface);
+  box-shadow: inset 0 0 0 2px var(--accent);
 }
 .logic-table tbody tr:focus-within td:not(.logic-output) {
   background: var(--gray-3);

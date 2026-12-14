@@ -3,11 +3,8 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Check, ChevronDown, RefreshCw, Search, X } from "lucide-react";
 import { Callout, Flex, Popover, Tooltip } from "@radix-ui/themes";
 import { Command } from "cmdk";
-import {
-  CommandButton,
-  CommandSearch,
-  preventComposingDismiss,
-} from "../shared/command";
+import { CommandButton, CommandSearch } from "../shared/command";
+import { preventComposingDismiss } from "../shared/shortcuts";
 
 export interface ModelOption {
   model: string;

@@ -1,3 +1,4 @@
+import { isComposing } from "../shared/shortcuts";
 import { ReviewClose } from "../shell/ReviewClose";
 import {
   ActionRow,
@@ -690,7 +691,7 @@ export function Chat({
             value={editedText}
             onChange={(e) => setEditedText(e.target.value)}
             onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing) return;
+              if (isComposing(e.nativeEvent)) return;
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 resubmit(m, editedText);
@@ -1033,7 +1034,7 @@ export function Chat({
                     resumeTurnId &&
                     event.key === "Enter" &&
                     !event.shiftKey &&
-                    !event.nativeEvent.isComposing
+                    !isComposing(event.nativeEvent)
                   ) {
                     event.preventDefault();
                     continueTurn(resumeTurnId);

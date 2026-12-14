@@ -15,7 +15,6 @@ import { Aside } from "./shell/Aside";
 import { DecisionRegion } from "./shell/DecisionRegion";
 import { ErrorBar, Notice } from "./shell/Notices";
 import { Rail } from "./shell/Rail";
-import { ShortcutSettingsRegion } from "./shell/ShortcutSettingsRegion";
 import { Titlebar } from "./shell/Titlebar";
 import { CaptureNotice } from "./simulation/CaptureNotice";
 import { MemoryRegion } from "./simulation/MemoryRegion";
@@ -151,7 +150,6 @@ function Shell() {
       <SourceDialog />
       <FindRegion />
       <ProjectInfoRegion />
-      <ShortcutSettingsRegion />
     </div>
   );
 }

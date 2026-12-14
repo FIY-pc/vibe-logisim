@@ -5,6 +5,8 @@ import type { GateOptions } from "../shared/settings";
 export interface LogicFields extends GateOptions {
   mode: "expression" | "table";
   compare?: boolean;
+  newPage?: boolean;
+  pageName?: string;
   text: string;
   inputs: string;
   outputs: string;

@@ -1,4 +1,4 @@
-//! Keep the synthesizer's netlist. For an empty sheet keep its rails too.
+//! Keep the synthesizer's netlist. Keep the rails for fanout and shared gates.
 //! In an existing sheet, lay each tree out from the fixed output inward.
 //! No old wire or component is moved to make room.
 use super::{binding::Board, invalid};
@@ -136,6 +136,8 @@ pub(super) fn label_width(s: &str) -> i32 {
         })
         .sum::<i32>()
 }
+const INPUT_COLUMN: i32 = 80;
+
 struct Tree<'a> {
     part: &'a Component,
     branches: Vec<(i32, Self)>,
@@ -149,6 +151,7 @@ impl<'a> Tree<'a> {
         part: &'a Component,
         net: &BTreeMap<Site, &'a Component>,
         budget: &mut usize,
+        standalone: bool,
     ) -> Result<Self> {
         *budget = budget
             .checked_sub(1)
@@ -166,14 +169,15 @@ impl<'a> Tree<'a> {
             let ports = part.ports();
             gap = gap.max(40 + 10 * (part.input_count() as i32 / 2));
             for port in &ports[1..] {
-                let child = Self::build(source(net, *port)?, net, budget)?;
+                let child = Self::build(source(net, *port)?, net, budget, standalone)?;
                 width = width.max(part.gate_depth() + gap + child.width);
                 branches.push((height + child.height / 2, child));
                 height += branches.last().unwrap().1.height;
             }
             // The two gate ports are 20 units apart. A native tunnel is
             // taller than that. Stagger short labels, fan long ones out.
-            if branches.len() == 2
+            if !standalone
+                && branches.len() == 2
                 && branches
                     .iter()
                     .all(|(_, b)| b.branches.is_empty() && b.width <= 64)
@@ -193,13 +197,21 @@ impl<'a> Tree<'a> {
             part,
             branches,
             width,
-            height: height.max(40),
+            height: height.max(if standalone { 60 } else { 40 }),
             gap,
             stagger,
         })
     }
+    // Every input must occur exactly once, in its original top-to-bottom
+    // order. Otherwise a tree would duplicate pins or change the interface.
+    fn ordered_leaves(&self, inputs: &mut impl Iterator<Item = Site>) -> bool {
+        if self.branches.is_empty() {
+            return self.part.kind == Kind::Pin && inputs.next() == Some(self.part.position);
+        }
+        self.branches.iter().all(|(_, b)| b.ordered_leaves(inputs))
+    }
     fn draw(&self, board: &Board, plan: &mut Plan, at: Point) -> Result<()> {
-        if self.part.kind == Kind::Pin {
+        if self.part.kind == Kind::Pin && !board.read.blank {
             let name = &self.part.label;
             let src = board
                 .tunnels
@@ -214,10 +226,12 @@ impl<'a> Tree<'a> {
         let ports = self.part.local_ports();
         for (i, (offset, branch)) in self.branches.iter().enumerate() {
             let to = point(at.x + ports[i + 1].x, at.y + ports[i + 1].y);
-            let from = point(
-                to.x - self.gap - if i == 0 { self.stagger } else { 0 },
-                at.y + offset,
-            );
+            let x = if board.read.blank && branch.part.kind == Kind::Pin {
+                INPUT_COLUMN
+            } else {
+                to.x - self.gap - if i == 0 { self.stagger } else { 0 }
+            };
+            let from = point(x, at.y + offset);
             branch.draw(board, plan, from)?;
             if from.y == to.y {
                 plan.join(from, to);
@@ -434,6 +448,43 @@ fn attach(
     None
 }
 
+/// A single expression tree with no fanout needs no distribution rails.
+/// Only use this compact layout when the same pins fit in a single column.
+fn standalone_tree<'a>(
+    circuit: &'a Circuit,
+    net: &BTreeMap<Site, &'a Component>,
+) -> Option<(Tree<'a>, &'a Component)> {
+    let mut outputs = circuit
+        .components
+        .iter()
+        .filter(|c| c.kind == Kind::Pin && c.output);
+    let out = outputs.next()?;
+    if outputs.next().is_some()
+        || circuit
+            .components
+            .iter()
+            .any(|c| c.kind == Kind::Pin && label_width(&c.label) > 90)
+    {
+        return None;
+    }
+    let root = net.get(&out.position)?;
+    if !matches!(root.kind, Kind::Gate(_)) {
+        return None;
+    }
+    let mut budget = circuit.components.len() - 1;
+    let tree = Tree::build(root, net, &mut budget, true).ok()?;
+    let mut inputs: Vec<_> = circuit
+        .components
+        .iter()
+        .filter(|c| c.kind == Kind::Pin && !c.output)
+        .map(|c| c.position)
+        .collect();
+    inputs.sort_by_key(|p| p.y);
+    let mut inputs = inputs.into_iter();
+    (budget == 0 && tree.ordered_leaves(&mut inputs) && inputs.next().is_none())
+        .then_some((tree, out))
+}
+
 /// On an empty sheet the generator puts input and output pins in two
 /// outer columns. Extend their straight leads if half a label would reach
 /// a vertical rail or gate. Moving the whole block would not fix this.
@@ -591,6 +642,20 @@ pub(super) fn plan(
         .chain(board.scene.wires.iter().map(|w| Rect::line(w.from, w.to)))
         .collect();
     if board.read.blank {
+        if !nand_only
+            && shared.is_empty()
+            && let Some((tree, out)) = standalone_tree(circuit, &net)
+        {
+            let at = point(
+                INPUT_COLUMN + (tree.width + 9) / 10 * 10,
+                60 + tree.height / 2,
+            );
+            tree.draw(board, &mut plan, at)?;
+            let end = point(at.x + 90, at.y);
+            plan.join(at, end);
+            plan.part(board, out, end)?;
+            return Ok(plan);
+        }
         draw_block(board, circuit, &net, &mut plan, &mut busy, shared)?;
         return Ok(plan);
     }
@@ -626,7 +691,7 @@ pub(super) fn plan(
                 out.label
             )));
         }
-        let tree = Tree::build(source(&net, out.position)?, &net, &mut budget)?;
+        let tree = Tree::build(source(&net, out.position)?, &net, &mut budget, false)?;
         let h = tree.height / 2;
         let direct = [50, 40, 30, 20]
             .into_iter()

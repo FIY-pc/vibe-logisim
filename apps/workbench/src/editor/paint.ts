@@ -270,7 +270,7 @@ function deviceOutline(s: Segments, k: number, fx: number, fy: number) {
   return p;
 }
 /** Where Java2D puts a stroked point: the centre of its device pixel. */
-const centre = (d: number) => Math.floor(d) + 0.5;
+export const centre = (d: number) => Math.floor(d) + 0.5;
 
 function roundRect(
   p: Path2D,
@@ -912,6 +912,7 @@ function replay(
 }
 
 export interface Frame {
+  showGrid?: boolean;
   accelerateCanvas?: boolean;
   view: View;
   /** The canvas size in CSS pixels. */
@@ -992,6 +993,12 @@ const WIRE = 3;
 const BLACK = "#000000";
 const ERROR = "#ff7b00";
 
+/** Match the picture and snap grid at the same whole-device-pixel origin. */
+export function deviceView(view: View, dpr: number) {
+  const k = view.scale * dpr;
+  return { k, ox: Math.round(-view.x * k), oy: Math.round(-view.y * k) };
+}
+
 /** Paints one frame of the editor picture onto `canvas`, `dpr` device pixels to the CSS pixel. */
 export function paintFrame(
   canvas: HTMLCanvasElement,
@@ -1012,10 +1019,7 @@ export function paintFrame(
   ctx.globalAlpha = 1;
   ctx.clearRect(0, 0, width, height);
   if (!frame.scene) return;
-  const k = view.scale * dpr;
-  // Whole device pixels at the origin keep 100% on Logisim's pixel grid.
-  const ox = Math.round(-view.x * k),
-    oy = Math.round(-view.y * k);
+  const { k, ox, oy } = deviceView(view, dpr);
   const left = view.x - 10,
     top = view.y - 10,
     right = view.x + frame.width / view.scale + 10,

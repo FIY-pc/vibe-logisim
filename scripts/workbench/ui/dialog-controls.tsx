@@ -250,6 +250,7 @@ export async function verifyDialogControls() {
     await act(async () => button("放置输入引脚").click());
     assert.deepEqual(placing, ["input"]);
 
+    let comparisons = 0;
     const aliases = { left: "A", right: "B", out: "Y" };
     const ids = ["right", "out", "left"];
     const unnamed: any[] = [];
@@ -284,6 +285,7 @@ export async function verifyDialogControls() {
       root.render(
         <VectorCheck
           key="unnamed"
+          onCompare={() => comparisons++}
           doc={
             {
               id: "id",
@@ -314,6 +316,16 @@ export async function verifyDialogControls() {
       ["connections", "simulate"],
     );
     assert.equal(document.querySelectorAll(".vector-check tbody tr").length, 4);
+    assert.match(
+      document.querySelector(".vector-check thead")!.textContent!,
+      /实际输出/,
+    );
+    assert.equal(
+      document.querySelector<HTMLDetailsElement>(".vector-options")!.open,
+      false,
+    );
+    await act(async () => button("核对预期输出…").click());
+    assert.equal(comparisons, 1);
     assert.match(
       document.querySelector(".vector-check")!.textContent!,
       /输出引脚是否已接线/,

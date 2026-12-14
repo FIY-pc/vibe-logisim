@@ -21,6 +21,7 @@ export function Aside() {
   return (
     <aside
       id="workspace-review"
+      tabIndex={layout.narrow ? -1 : undefined}
       aria-label={
         right === "chat"
           ? "AI 助手面板"

@@ -54,6 +54,12 @@
 .brand {
   flex: none;
 }
+.close-file-name {
+  max-width: 18em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .file-title {
   display: flex;
   align-items: center;

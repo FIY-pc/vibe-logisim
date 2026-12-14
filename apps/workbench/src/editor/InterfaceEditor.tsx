@@ -1,3 +1,4 @@
+import { isComposing } from "../shared/shortcuts";
 import { Button, IconButton, TextField, Heading } from "../design/ui";
 
 import { createElement, useEffect, useRef, useState } from "react";
@@ -794,7 +795,7 @@ function Field({
         onChange={(e) => setText(e.target.value)}
         onBlur={commit}
         onKeyDown={(e) => {
-          if (e.key === "Enter") {
+          if (e.key === "Enter" && !isComposing(e.nativeEvent)) {
             e.preventDefault();
             e.currentTarget.blur();
           }

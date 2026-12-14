@@ -44,6 +44,20 @@ export function handleShortcuts(stores: Stores, actions: Actions): () => void {
     const shortcut = Object.entries(settings.getState().bindings).find(
       ([, binding]) => binding === key,
     )?.[0];
+    const redo = key === "Mod+Shift+Z" || key === "Mod+Y";
+    // A drawer makes the canvas inert, but key events from the drawer still
+    // reach the window. Leave the title bar and sidebar navigation available.
+    if (
+      document.querySelector("#editor[inert]") &&
+      (redo ||
+        (shortcut &&
+          !["rail", "review", "palette", "circuitSearch", "save"].includes(
+            shortcut,
+          )))
+    ) {
+      e.preventDefault();
+      return;
+    }
     const files = stores.files.getState();
     if (files.preview && files.editorFocus === "material") {
       if (key === "Mod+W") {
@@ -64,8 +78,7 @@ export function handleShortcuts(stores: Stores, actions: Actions): () => void {
     if (shortcut) {
       e.preventDefault();
       if (["select", "wire", "poke", "pan"].includes(shortcut)) {
-        editor.getState().setTool(shortcut as Tool);
-        editor.getState().setPlace(null);
+        editing.chooseTool(shortcut as Tool);
       } else if (shortcut === "palette") {
         if (doc) editing.browseParts();
       } else if (shortcut === "rotate") {
@@ -113,7 +126,7 @@ export function handleShortcuts(stores: Stores, actions: Actions): () => void {
       e.preventDefault();
       workspace.requestClose(doc);
     }
-    if (["Mod+Shift+Z", "Mod+Y"].includes(key)) {
+    if (redo) {
       e.preventDefault();
       editing.history(view, "redo");
     }

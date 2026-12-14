@@ -24,6 +24,17 @@
   }
 }
 
+/* Radix retains focus while a popup plays its exit animation. Release the
+ * next key on dismissal, while preserving opening motion and noninteractive
+ * layers such as tooltips. */
+:is(
+  .rt-BaseMenuContent,
+  .rt-SelectContent,
+  .rt-PopoverContent
+)[data-state="closed"] {
+  animation: none;
+}
+
 /* Themes ghost controls align with inline text using negative margins. Our
  * controls live in toolbars and rows: reserve the same 32px box for every
  * emphasis. This is the only geometry adapter; pages must not reskin them. */

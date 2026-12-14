@@ -4,7 +4,9 @@ import {
   useMemo,
   useRef,
   useState,
+  type PointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import type { SymbolKey } from "../generated/SymbolKey";
 import type {
@@ -19,6 +21,7 @@ import type {
 import type { DocumentRevision } from "../shared/notices";
 import { ContextMenu } from "../shared/ContextMenu";
 import { CanvasPicture } from "./CanvasPicture";
+import { snap } from "./grid";
 import { Connections } from "./Connections";
 import { SelectionConnections } from "./SelectionConnections";
 import {
@@ -52,13 +55,14 @@ import { useMovePreview } from "./useMovePreview";
 import { useConnections, type ConnectionSeeds } from "./useConnections";
 import type { PlacementState, PlacementTemplate } from "./usePlacement";
 import { PartPicker } from "./PartPicker";
-import { type PartDrag, usePartDrop } from "./usePartDrop";
+import { type PartDrag, overCanvas, usePartDrop } from "./usePartDrop";
 import { usePlacementQueue, type PlaceDrawing } from "./usePlacementQueue";
-import { eventBinding } from "../shared/shortcuts";
+import { eventBinding, isComposing } from "../shared/shortcuts";
 import { type PastePreview, useCanvasClipboard } from "./useCanvasClipboard";
 
 interface Props {
   commands?: (insert: () => void) => ReactNode;
+  canvasRef?: RefObject<HTMLDivElement | null>;
   partDrag?: PartDrag;
   onStartPart?: (tool: CatalogTool) => void;
   accelerateCanvas?: boolean;
@@ -125,7 +129,6 @@ interface Overlay {
 }
 const still: Point = { x: 0, y: 0 };
 const none: Frame["ghosts"] = [];
-const snap = (v: number) => Math.round(v / 10) * 10;
 const route = (a: Point, b: Point): Point[] =>
   [a, { x: b.x, y: a.y }, b].filter(
     (p, i, arr) => i === 0 || p.x !== arr[i - 1].x || p.y !== arr[i - 1].y,
@@ -133,6 +136,7 @@ const route = (a: Point, b: Point): Point[] =>
 
 export function Canvas({
   commands,
+  canvasRef,
   partDrag,
   onStartPart,
   accelerateCanvas = true,
@@ -168,7 +172,8 @@ export function Canvas({
   onSignalOpen,
   onOpenMemory,
 }: Props) {
-  const container = useRef<HTMLDivElement>(null);
+  const local = useRef<HTMLDivElement>(null);
+  const container = canvasRef ?? local;
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [view, setView] = useState<View>({ x: -40, y: -40, scale: 1 });
   const lastZoom = useRef(zoomRequest?.token);
@@ -307,6 +312,7 @@ export function Canvas({
   const [wire, setWire] = useState<Point[]>([]);
   const [cursor, setCursor] = useState<Point | null>(null);
   const [drag, setDrag] = useState<{
+    pointerId: number;
     mode: "pan" | "move" | "box";
     axis?: "x" | "y";
     start: Point;
@@ -382,7 +388,15 @@ export function Canvas({
         unconnected: [],
       },
     );
-  const held = useRef<(() => void) | null>(null);
+  const held = useRef<{ pointerId: number; release: () => void } | null>(null);
+  // A chosen part or a clipboard copy is still a preview while pressed.
+  // Only an in-bounds release may enqueue the edit. A tool switch or a
+  // foreign revision cancels the press, just as it does for wires.
+  const dropPress = useRef<{
+    pointerId: number;
+    copy: PastePreview | null;
+  } | null>(null);
+  const awaitingDefaults = useRef<Point | null>(null);
   const wireGesture = useRef<{
     x: number;
     y: number;
@@ -392,26 +406,29 @@ export function Canvas({
   } | null>(null);
   const [terminalHover, setTerminalHover] = useState<Point | null>(null);
   const releaseHeld = () => {
-    const release = held.current;
+    const press = held.current;
     held.current = null;
-    if (release) release();
+    press?.release();
   };
-  const releaseRef = useRef(releaseHeld);
-  releaseRef.current = releaseHeld;
+  const stopDrag = () => {
+    setDrag(null);
+    setDelta(still);
+    setDetach(false);
+    setTerminalHover(null);
+  };
+  const cancelGesture = () => {
+    awaitingDefaults.current = null;
+    dropPress.current = null;
+    releaseHeld();
+    wireGesture.current = null;
+    setWire([]);
+    stopDrag();
+  };
   useEffect(() => {
-    const release = () => {
-      releaseRef.current();
-      if (wireGesture.current) {
-        wireGesture.current = null;
-        setWire([]);
-      }
-      setDrag(null);
-      setTerminalHover(null);
-    };
-    window.addEventListener("blur", release);
+    window.addEventListener("blur", cancelGesture);
     return () => {
-      release();
-      window.removeEventListener("blur", release);
+      releaseHeld();
+      window.removeEventListener("blur", cancelGesture);
     };
   }, []);
   useEffect(() => {
@@ -424,14 +441,14 @@ export function Canvas({
   }, []);
   useEffect(() => {
     if (doc.revision !== ownRevision.current) {
+      awaitingDefaults.current = null;
+      dropPress.current = null;
       setWire([]);
       wireGesture.current = null;
     }
     ownRevision.current = null;
-    setTerminalHover(null);
-    setDrag(null);
-    setDelta(still);
-    releaseRef.current();
+    stopDrag();
+    releaseHeld();
     setSignal(null);
     setSignalHistory([]);
     setTraceRequest(null);
@@ -445,7 +462,7 @@ export function Canvas({
         e.ctrlKey ||
         e.metaKey ||
         e.altKey ||
-        e.isComposing ||
+        isComposing(e) ||
         !(e.target instanceof Element) ||
         e.target.closest(
           'input,textarea,select,button,summary,a,[role="tab"],[role="treeitem"],[role="button"],[contenteditable="true"],.document-reader',
@@ -557,6 +574,7 @@ export function Canvas({
     const moved = overlay?.move.length ? new Set(overlay.move) : null;
     return {
       accelerateCanvas,
+      showGrid,
       view,
       width: size.width,
       height: size.height,
@@ -586,6 +604,7 @@ export function Canvas({
     pendingLines,
     floating,
     accelerateCanvas,
+    showGrid,
   ]);
 
   const visitSignal = (peer: ConnectionPeer, previousSignal = signal) => {
@@ -786,13 +805,27 @@ export function Canvas({
     lastDelete.current = deleteRequest.token;
     if (deleteRequest.ids.length) commitDelete(deleteRequest.ids);
   }, [deleteRequest]);
+  useEffect(cancelGesture, [tool, place?.name, place?.library, place?.pinRole]);
+  // A one-shot click normally leaves the tool immediately. When the press
+  // also submitted a default, keep the inspector until the native reply.
+  // Escape, focus loss, tool and document changes cancel this intent above.
   useEffect(() => {
-    wireGesture.current = null;
-    setWire([]);
-    setTerminalHover(null);
-    setDrag(null);
-    setDelta(still);
-  }, [tool, place?.name, place?.library, place?.pinRole]);
+    const drop = awaitingDefaults.current;
+    if (!drop || placement.loading) return;
+    awaitingDefaults.current = null;
+    if (placement.template) enqueue(drop);
+  }, [placement.loading, placement.template]);
+  const panTo = (event: PointerEvent) => {
+    if (drag?.mode !== "pan") return;
+    // The same circuit point stays under the pointer. Recomputing it with
+    // the previous view would move the ghost twice on the last frame.
+    setCursor(drag.start);
+    setView({
+      ...drag.origin,
+      x: drag.origin.x - (event.clientX - drag.client.x) / drag.origin.scale,
+      y: drag.origin.y - (event.clientY - drag.client.y) / drag.origin.scale,
+    });
+  };
   const point = (
     event: { clientX: number; clientY: number },
     grid = true,
@@ -816,6 +849,30 @@ export function Canvas({
     point,
     enqueue,
   });
+  const pressPreview = (event: PointerEvent<HTMLDivElement>) => {
+    event.currentTarget.setPointerCapture(event.pointerId);
+    dropPress.current = { pointerId: event.pointerId, copy: preview };
+  };
+  const lostPointer = (event: PointerEvent<HTMLDivElement>) => {
+    parts.lost(event);
+    if (dropPress.current && dropPress.current.pointerId === event.pointerId) {
+      if (dropPress.current.copy) clipboard.cancel();
+      dropPress.current = null;
+      setCursor(null);
+    }
+    // Normal release also drops capture. A clicked bend is still pending,
+    // but its pointer gesture has already ended.
+    if (
+      wireGesture.current &&
+      wireGesture.current.pointerId === event.pointerId
+    ) {
+      wireGesture.current = null;
+      setWire([]);
+    }
+    if (drag && drag.pointerId === event.pointerId) stopDrag();
+    if (held.current && held.current.pointerId === event.pointerId)
+      releaseHeld();
+  };
   // Freeze the snapped point at menu invocation. Choosing an entry, flipping
   // the popup at a window edge or showing an inspector must not move it.
   const anchor = useRef<{
@@ -858,16 +915,23 @@ export function Canvas({
     wire.length && cursor
       ? [...wire, ...route(wire[wire.length - 1], cursor).slice(1)]
       : wire;
-  // At a distance show every other snap point (or every fourth, etc.)
-  // instead of turning sub-pixel dots into a solid fill.
-  const gridStep =
-    10 * 2 ** Math.max(0, Math.ceil(Math.log2(0.7 / view.scale)));
   const viewBox = `${view.x} ${view.y} ${size.width / view.scale} ${size.height / view.scale}`;
   const right = view.x + size.width / view.scale,
     bottom = view.y + size.height / view.scale;
   const onScreen = (p: Point) =>
     p.x >= view.x && p.x <= right && p.y >= view.y && p.y <= bottom;
   const displaced = overlay?.move.length ? new Set(overlay.move) : null;
+  // Highlight the actual drop point even where low zoom hides minor dots.
+  // A gate may be grabbed by its body, far away from its origin.
+  let snapTarget: Point | null = null;
+  if (showGrid && !heldSpace) {
+    if (moving && drag) {
+      const origin = pictureFrame.moved?.parts[0] ?? drag.start;
+      snapTarget = { x: origin.x + delta.x, y: origin.y + delta.y };
+    } else if (!drag && (place || wire.length)) {
+      snapTarget = cursor;
+    }
+  }
   const surface = (
     <div
       ref={container}
@@ -884,7 +948,11 @@ export function Canvas({
       tabIndex={0}
       aria-busy={!!place && placement.loading}
       aria-label="电路画布"
-      onBlur={clipboard.cancel}
+      onBlur={() => {
+        parts.abort();
+        clipboard.cancel();
+        cancelGesture();
+      }}
       onCopy={(e) => {
         if (clipboard.handle("copy")) e.preventDefault();
       }}
@@ -903,8 +971,7 @@ export function Canvas({
         ) {
           e.preventDefault();
           clipboard.cancel();
-          wireGesture.current = null;
-          setWire([]);
+          cancelGesture();
           if (place) onCancelPlace();
           return;
         }
@@ -932,6 +999,7 @@ export function Canvas({
         if (e.key === "Shift") clipboard.setLock(false);
       }}
       onKeyDown={(e) => {
+        if (isComposing(e.nativeEvent)) return;
         if (
           commands &&
           (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))
@@ -966,14 +1034,12 @@ export function Canvas({
         }
         if (preview && ["Escape", "Delete", "Backspace"].includes(e.key)) {
           e.preventDefault();
+          dropPress.current = null;
           clipboard.cancel();
           return;
         }
         if (e.key === "Escape") {
-          setWire([]);
-          wireGesture.current = null;
-          setDrag(null);
-          setDelta(still);
+          cancelGesture();
           selectObjects([]);
         }
         if (e.key === "Enter" && wire.length && tool === "wire") {
@@ -987,17 +1053,26 @@ export function Canvas({
       }}
       onPointerDown={(e) => {
         if (e.button !== 0 && e.button !== 1) return;
-        if (wireGesture.current || drag) return;
+        if (
+          e.isPrimary === false ||
+          wireGesture.current ||
+          dropPress.current ||
+          drag ||
+          held.current
+        )
+          return;
+        // WebKit can extend an invisible text range from the SVG into a
+        // splitter. It then turns the next drag into HTML drag without pointerup.
+        e.preventDefault();
         e.currentTarget.focus();
         const p = point(e, tool !== "poke");
         setCursor(p);
         if (preview && e.button === 0 && !spaceHeld.current) {
-          clipboard.drop(p, e.shiftKey);
+          pressPreview(e);
           return;
         }
         const target = hit(p);
         if (e.button === 0 && (e.ctrlKey || e.metaKey) && !spaceHeld.current) {
-          e.preventDefault();
           if (wire.length) {
             onError("请先按 Esc 结束连线，再追踪信号");
             return;
@@ -1013,6 +1088,7 @@ export function Canvas({
         if (e.button === 1 || tool === "pan" || spaceHeld.current) {
           e.currentTarget.setPointerCapture(e.pointerId);
           setDrag({
+            pointerId: e.pointerId,
             mode: "pan",
             start: p,
             client: { x: e.clientX, y: e.clientY },
@@ -1023,7 +1099,7 @@ export function Canvas({
         }
         setSignal(null);
         if (place) {
-          enqueue(p);
+          pressPreview(e);
           return;
         }
         const fromTerminal =
@@ -1050,7 +1126,7 @@ export function Canvas({
           const component = circuit.components.find((c) => c.id === target);
           if (!component) return;
           if (component.name === "Button") {
-            held.current = onRelease;
+            held.current = { pointerId: e.pointerId, release: onRelease };
             e.currentTarget.setPointerCapture(e.pointerId);
             onPress(component);
           } else {
@@ -1077,6 +1153,7 @@ export function Canvas({
               ? "x"
               : "y"
             : undefined,
+          pointerId: e.pointerId,
           mode: target ? "move" : "box",
           start: p,
           client: { x: e.clientX, y: e.clientY },
@@ -1085,7 +1162,17 @@ export function Canvas({
         });
       }}
       onPointerMove={(e) => {
-        if (parts.move(e)) return;
+        if (
+          parts.move(e) ||
+          e.isPrimary === false ||
+          (drag && drag.pointerId !== e.pointerId)
+        )
+          return;
+        if (dropPress.current) {
+          if (dropPress.current.pointerId !== e.pointerId) return;
+          if (!overCanvas(e.currentTarget, e)) return setCursor(null);
+        }
+        if (drag?.mode === "pan") return panTo(e);
         if (preview) clipboard.setLock(e.shiftKey);
         const p = point(e);
         setCursor(p);
@@ -1100,13 +1187,7 @@ export function Canvas({
               : null,
           );
         }
-        if (drag?.mode === "pan")
-          setView({
-            ...drag.origin,
-            x: drag.origin.x - (e.clientX - drag.client.x) / drag.origin.scale,
-            y: drag.origin.y - (e.clientY - drag.client.y) / drag.origin.scale,
-          });
-        else if (drag) {
+        if (drag) {
           setDelta(offset(e));
           setDetach(e.shiftKey);
         }
@@ -1117,8 +1198,39 @@ export function Canvas({
       }}
       onPointerUp={(e) => {
         if (parts.release(e)) return;
+        const press = dropPress.current;
+        if (press) {
+          if (press.pointerId !== e.pointerId) return;
+          dropPress.current = null;
+          if (press.copy !== preview) return;
+          if (!overCanvas(e.currentTarget, e)) {
+            if (press.copy) clipboard.cancel();
+            setCursor(null);
+            return;
+          }
+          const p = point(e);
+          setCursor(p);
+          if (press.copy) clipboard.drop(p, e.shiftKey);
+          else if (place && !placement.error) {
+            if (!placement.repeat && placement.validatingDefaults)
+              awaitingDefaults.current ??= p;
+            else enqueue(p);
+          }
+          return;
+        }
         const gesture = wireGesture.current;
-        if (gesture && gesture.pointerId !== e.pointerId) return;
+        if (
+          (gesture && gesture.pointerId !== e.pointerId) ||
+          (drag && drag.pointerId !== e.pointerId) ||
+          (held.current && held.current.pointerId !== e.pointerId)
+        )
+          return;
+        if (drag?.mode === "pan") panTo(e);
+        else if ((gesture || drag) && !overCanvas(e.currentTarget, e)) {
+          cancelGesture();
+          setCursor(null);
+          return;
+        }
         wireGesture.current = null;
         if (gesture && wire.length) {
           if (Math.hypot(e.clientX - gesture.x, e.clientY - gesture.y) > 4) {
@@ -1173,24 +1285,10 @@ export function Canvas({
             }),
           );
         }
-        setDrag(null);
-        setDelta(still);
-        setDetach(false);
-        if (e.currentTarget.hasPointerCapture(e.pointerId))
-          e.currentTarget.releasePointerCapture(e.pointerId);
+        stopDrag();
       }}
-      onLostPointerCapture={(e) => {
-        parts.lost(e);
-        releaseHeld();
-      }}
-      onPointerCancel={(e) => {
-        parts.lost(e);
-        wireGesture.current = null;
-        setWire([]);
-        releaseHeld();
-        setDrag(null);
-        setDelta(still);
-      }}
+      onLostPointerCapture={lostPointer}
+      onPointerCancel={lostPointer}
       onDoubleClick={(e) => {
         if (tool === "wire") {
           finishWire();
@@ -1203,38 +1301,6 @@ export function Canvas({
         else if (c && ["RAM", "ROM"].includes(c.name)) onOpenMemory(c.id);
       }}
     >
-      <svg
-        className="canvas-grid"
-        width="100%"
-        height="100%"
-        viewBox={viewBox}
-        aria-hidden="true"
-      >
-        <defs>
-          <pattern
-            id="grid"
-            width={gridStep}
-            height={gridStep}
-            patternUnits="userSpaceOnUse"
-            patternTransform={`translate(${-gridStep / 2} ${-gridStep / 2})`}
-          >
-            {/* Center the full dot in its tile. WebKit clips the corners. */}
-            <circle
-              cx={gridStep / 2}
-              cy={gridStep / 2}
-              r={1 / view.scale}
-              fill="var(--grid)"
-            />
-          </pattern>
-        </defs>
-        <rect
-          x={view.x}
-          y={view.y}
-          width={size.width / view.scale}
-          height={size.height / view.scale}
-          fill={showGrid ? "url(#grid)" : "transparent"}
-        />
-      </svg>
       <CanvasPicture frame={pictureFrame} />
       <svg width="100%" height="100%" viewBox={viewBox}>
         {overlay && overlay.lines.length > 0 && (
@@ -1429,6 +1495,16 @@ export function Canvas({
             fill="var(--selection-fill)"
             stroke="var(--accent)"
             strokeWidth={1 / view.scale}
+          />
+        )}
+        {snapTarget && (
+          <path
+            className="snap-target"
+            transform={`translate(${snapTarget.x} ${snapTarget.y}) scale(${1 / view.scale})`}
+            d="M-9 0H-3 M3 0H9 M0 -9V-3 M0 3V9"
+            stroke="var(--accent)"
+            strokeWidth={1.5}
+            pointerEvents="none"
           />
         )}
       </svg>

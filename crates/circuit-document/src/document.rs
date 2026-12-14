@@ -954,7 +954,32 @@ impl Document {
         edit: Edit,
         title: &str,
     ) -> Result<(Document, PreparedEdit)> {
-        let (preview, mut outcome) = self.preview_edit(expected, circuit, edit)?;
+        let (preview, outcome) = self.preview_edit(expected, circuit, edit)?;
+        Ok(self.prepared_change(preview, outcome, title))
+    }
+
+    /// Create and populate one page in a single checked patch. Neither the
+    /// empty page nor a partial layout should become a real undo step.
+    pub fn prepare_new_circuit(
+        &self,
+        expected: &str,
+        source: &str,
+        name: &str,
+        edits: Vec<Edit>,
+        title: &str,
+    ) -> Result<(Document, PreparedEdit)> {
+        let blank = self.preview(expected, source, Edit::AddCircuit { name: name.into() })?;
+        let (preview, outcome) =
+            blank.preview_edit(&blank.revision(), name, Edit::Batch { edits })?;
+        Ok(self.prepared_change(preview, outcome, title))
+    }
+
+    fn prepared_change(
+        &self,
+        preview: Document,
+        mut outcome: EditOutcome,
+        title: &str,
+    ) -> (Document, PreparedEdit) {
         outcome.title = title.to_owned();
         let prepared = PreparedEdit {
             base: self.revision_identity(),
@@ -962,7 +987,7 @@ impl Document {
             result: preview.revision(),
             outcome,
         };
-        Ok((preview, prepared))
+        (preview, prepared)
     }
     /// Commit the exact, previously checked bytes using normal history
     /// and journal recording. No buffer from the caller can be substituted.

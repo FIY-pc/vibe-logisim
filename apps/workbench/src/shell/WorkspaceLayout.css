@@ -75,6 +75,7 @@
   color: var(--text);
 }
 .rail-section-content {
+  scroll-padding-block: var(--space-2);
   min-height: 0;
   flex: 1;
   display: flex;
@@ -272,4 +273,54 @@
 /* Embedded viewers must not capture the pointer during a library-owned drag. */
 .workspace:has([data-separator="active"]) iframe {
   pointer-events: none;
+}
+
+.rail-resources {
+  position: relative;
+}
+.rail-resources [data-rail-tab] {
+  position: relative;
+  touch-action: none;
+  cursor: grab;
+}
+.rail-resources [data-rail-tab]:active {
+  cursor: grabbing;
+}
+.rail-docked > header {
+  border-bottom: 1px solid var(--border);
+  padding-block: 0;
+}
+.rail-docked [data-rail-tab] {
+  text-align: left;
+  justify-content: flex-start;
+  flex: 1;
+  height: var(--control-height);
+  font-size: var(--font-size-2);
+}
+.rail-insert-end,
+.resource-tabs [data-insert]::before {
+  width: 2px;
+  background: var(--accent);
+}
+.resource-tabs [data-insert]::before {
+  content: "";
+  position: absolute;
+  inset: 3px auto 2px -4px;
+}
+.rail-drop {
+  pointer-events: none;
+  position: absolute;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  border-radius: var(--radius-2);
+  border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 88%, transparent);
+}
+.rail-drop.above {
+  inset: calc(var(--section-height) + 3px) 4px 47%;
+}
+.rail-drop.below {
+  inset: 53% 4px 4px;
 }

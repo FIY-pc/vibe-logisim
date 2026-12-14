@@ -39,7 +39,7 @@ export const defaultBindings = Object.fromEntries(
 ) as Bindings;
 const modifiers = ["Mod", "Ctrl", "Meta", "Alt", "Shift"];
 const reserved = new Map([
-  ["Mod+,", "快捷键设置"],
+  ["Mod+,", "设置"],
   ["Mod+C", "复制"],
   ["Mod+X", "剪切"],
   ["Mod+V", "粘贴"],
@@ -53,7 +53,7 @@ const reserved = new Map([
   ["Mod+Shift+S", "另存为"],
   ["Mod+N", "新建文件"],
   ["Mod+O", "打开文件"],
-  ["Mod+W", "关闭文档"],
+  ["Mod+W", "关闭当前文件"],
   ["F5", "刷新"],
   ["Mod+Q", "退出应用"],
   ["Alt+F4", "关闭窗口"],
@@ -99,16 +99,21 @@ export function normalizeBinding(value: unknown): string | null | undefined {
     return undefined;
   return [...modifiers.filter((m) => mods.includes(m)), key].join("+");
 }
+// Some WebViews signal the key that commits a candidate only with code 229.
+export function isComposing(event: KeyboardEvent): boolean {
+  return event.isComposing || event.keyCode === 229;
+}
+
+// Radix checks Escape during document capture, before the field sees it.
+export function preventComposingDismiss(event: KeyboardEvent) {
+  if (isComposing(event)) event.preventDefault();
+}
+
 export function eventBinding(
   event: KeyboardEvent,
   mac = isMac(),
 ): string | null {
-  if (
-    event.isComposing ||
-    event.keyCode === 229 ||
-    event.getModifierState?.("AltGraph")
-  )
-    return null;
+  if (isComposing(event) || event.getModifierState?.("AltGraph")) return null;
   if (
     ["Control", "Meta", "Alt", "Shift", "Dead", "Unidentified"].includes(
       event.key,

@@ -1,11 +1,9 @@
-import { brandName } from "../../brand";
 import { Button, TextArea } from "../design/ui";
 
 import { useEffect, useRef, useState } from "react";
 import { command, desktop } from "../shared/transport";
 import type { JsonValue } from "../generated/serde_json/JsonValue";
-import { Download, ExternalLink, MessageSquare, RefreshCw } from "lucide-react";
-import { MenuCheckboxItem, MenuItem, MenuSeparator } from "../shared/Menu";
+import { Download, ExternalLink } from "lucide-react";
 import { DialogFrame, DialogBody, DialogFooter } from "../shared/Dialog";
 
 const RELEASES = "https://github.com/FIY-pc/vibe-logisim/releases";
@@ -158,42 +156,6 @@ export function useFeedback(
   };
 }
 export type FeedbackController = ReturnType<typeof useFeedback>;
-/** The help and update commands, as items of the app menu. */
-export function FeedbackMenu({ feedback }: { feedback: FeedbackController }) {
-  const { status } = feedback;
-  return (
-    <>
-      <MenuItem
-        icon={<MessageSquare size={16} />}
-        onSelect={() => feedback.setDialogOpen(true)}
-      >
-        反馈问题…
-      </MenuItem>
-      <MenuSeparator />
-      <MenuCheckboxItem
-        checked={Boolean(status?.enabled && !status.forcedOff)}
-        disabled={!status || status.forcedOff}
-        onCheckedChange={(enabled) => void feedback.setAutomatic(enabled)}
-      >
-        自动检查更新
-      </MenuCheckboxItem>
-      <MenuItem
-        icon={<RefreshCw size={16} />}
-        disabled={feedback.checking || status?.forcedOff}
-        onSelect={() => void feedback.checkNow()}
-      >
-        {feedback.checking ? "正在检查…" : "立即检查更新"}
-      </MenuItem>
-      <MenuSeparator />
-      <MenuItem
-        trailing={<ExternalLink size={16} aria-hidden="true" />}
-        onSelect={() => void feedback.openRelease()}
-      >
-        关于 {brandName} {status?.current || ""}
-      </MenuItem>
-    </>
-  );
-}
 export function FeedbackDialog({ onClose }: { onClose: () => void }) {
   const [report, setReport] = useState<DiagnosticReport | null>(null);
   const [error, setError] = useState("");

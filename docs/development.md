@@ -28,4 +28,12 @@ npm run desktop
 
 `npm run check` 检查 TypeScript，`npm run test:core` 检查文档边界，`npm run test:native` 使用临时电路和真实 Java 运行时检查跨进程行为。`npm run test:ui` 验证 React 的交互状态与异步边界，`npm run test:compatibility` 检查外部库、自定义外观与合成大电路。代理网络、资料引用和内置运行时指令检查使用 `npm run test:runtime`。这些命令不调用远端模型。
 
+`npm run test:interactions` 在 Chromium 中加载实际组件和工作台样式，按可见格子的中心及边缘坐标点击，检查键盘焦点、移格、改值、撤销和空表达式行高。默认使用本机 Chrome，也可用 `BROWSER_PATH` 指定 Chromium 可执行文件，或先执行 `npx playwright install chromium` 再设 `BROWSER_CHANNEL=chromium`。检查使用内存中的样例数据，无需启动宿主。
+
+可用 `npm run test:interactions -- --shrink-target` 复现漏点。它只在本次浏览器页面把有效点击区域缩到单元格中央的 32×32。中心点击应通过，右边缘点击后的焦点断言应失败，命令以非零状态结束。去掉参数即可重新检查正常布局。
+
+`npm run test:editor-browser` 构建工作台并在 Chromium 中打开生产页面，连接本机 Rust 宿主和 Java 运行时。先完成 `npm run setup`。检查会使用临时状态和回环端口，覆盖元件搜索、拖放与布线、属性提交与撤销、组合逻辑粘贴、弹窗返回、窄窗侧栏及文件夹写入恢复。它会延迟部分请求、模拟一次读取失败，并检查实际修订和临时文件，不调用模型。
+
+桌面 WebView 的原生拖动、系统输入法和文件对话框需要另行实窗复测。更新交互时，从用户看到的目标区域开始操作，检查下一个按键的焦点和执行后的电路或文件。
+
 开发状态、外部运行时和分发资源不进入 Git。详细配置、持久化边界、分发命令和验证范围见 [工作台开发参考](native-workbench.md)，模块划分见 [架构](architecture.md)，每个模块目录下的 README 写明它的接口、不变量和待办。

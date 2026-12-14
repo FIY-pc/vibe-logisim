@@ -90,7 +90,13 @@ export async function verifyInstanceNavigation(doc: Document) {
         actualFrequency: 0,
         oscillating: false,
       },
-      components: {},
+      components: {
+        [pin.id]: {
+          control: path.length ? "parent-input" : "input",
+          input: path.length ? "0" : "1",
+          ports: [],
+        },
+      },
       paint: { wires: {}, dots: {}, components: {}, ops: [], lists: [] },
       timing: { captureMs: 1, encodeMs: 1 },
     });
@@ -100,6 +106,8 @@ export async function verifyInstanceNavigation(doc: Document) {
   const inputs: string[] = [];
   let sequence = 0;
   const gate = block();
+  let refreshed:
+    { previousRunId: string; pins: Record<string, string> } | undefined;
   let fail = false;
   let early = false;
   documents.getState().setDocs([a, b]);
@@ -108,9 +116,11 @@ export async function verifyInstanceNavigation(doc: Document) {
   try {
     (globalThis as any).__command = async (request: any) => {
       switch (request.op) {
+        case "simulationRefresh":
         case "simulationStart": {
           starts.push(request.documentId + ":" + request.circuit);
           if (starts.length === 1) await gate.waiting;
+          if (request.op === "simulationRefresh") refreshed = request;
           const target = documents
             .getState()
             .docs.find((d) => d.id === request.documentId)!;
@@ -211,12 +221,14 @@ export async function verifyInstanceNavigation(doc: Document) {
     assert.deepEqual(shown().instance, ["right", "inner"]);
     assert(simulationStatus(simulation.getState(), shown()).stale);
     sequence = 0;
-    const restarted = sim.run(shown(), "start");
-    await flush();
+    assert(simulationStatus(simulation.getState(), shown()).refreshing);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(refreshed?.previousRunId, "Alpha:1");
+    assert.deepEqual(refreshed?.pins, { [pin.id]: "1" });
     assert.equal(starts.at(-1), "Alpha:root");
     assert.deepEqual(requests.at(-1), ["right", "inner"]);
     frame("leaf", ["right", "inner"], 1);
-    assert(await restarted);
+    await flush();
     assert(live(simulation.getState(), shown()));
     fail = true;
     nav.leaveInstance(shown(), 0);
@@ -281,6 +293,7 @@ export async function verifyInstanceNavigation(doc: Document) {
     active(a.id);
     active(b.id);
     assert(simulationStatus(simulation.getState(), shown()).stale);
+    assert(!simulationStatus(simulation.getState(), shown()).refreshing);
     const readGate = block();
     const sent: string[] = [];
     (globalThis as any).__command = async (request: any) => {

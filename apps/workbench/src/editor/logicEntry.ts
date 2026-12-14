@@ -40,8 +40,45 @@ export interface SavedRequirement {
   fields: LogicFields;
   appliedRevision?: string;
 }
-export const canGenerate = (sheet: LogicRead) =>
-  !sheet.feedback && (sheet.blank || sheet.outputs.length > 0);
+export const blankPage: LogicRead = {
+  blank: true,
+  feedback: false,
+  inputs: [],
+  outputs: [],
+  connected: [],
+  signals: [],
+  comparable: [],
+  parents: [],
+};
+
+export const canConnect = (sheet: LogicRead) =>
+  !sheet.feedback && sheet.outputs.length > 0;
+
+export function availablePageName(doc: Document) {
+  const names = new Set(doc.circuits.map((c) => c.name));
+  const base = "组合逻辑";
+  let name = base;
+  for (let i = 2; names.has(name); ++i) name = base + i;
+  return name;
+}
+
+// A selected free output takes precedence over the destination of an older
+// draft, even when that draft names exactly the same outputs.
+export function independentPage(
+  target: LogicTarget,
+  sheet: LogicRead,
+  previous = true,
+) {
+  if (sheet.blank) return false;
+  if (!canConnect(sheet)) return true;
+  if (
+    target.outputs?.length &&
+    target.outputs.every((name) => sheet.outputs.includes(name))
+  )
+    return false;
+  return previous;
+}
+
 const requestedNames = (f: LogicFields) =>
   f.mode === "table" ? names(f.outputs) : Array.from(assignedNames(f.text));
 
@@ -72,7 +109,7 @@ export function initialRequirement(
   const compare = target.intent
     ? target.intent === "compare"
     : !!sheet.comparable.length &&
-      (!canGenerate(sheet) ||
+      ((!canConnect(sheet) && !!outputs.length) ||
         connected ||
         (!outputs.length && !!matches[0] && !!check(matches[0])));
   const saved = matches.find((r) => {

@@ -1,7 +1,14 @@
 import { Button, IconButton, TextField } from "../design/ui";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChevronDown, Pause, Play, RotateCcw, StepForward } from "lucide-react";
+import {
+  ChevronDown,
+  Pause,
+  Play,
+  RotateCcw,
+  Square,
+  StepForward,
+} from "lucide-react";
 import {
   Menu,
   MenuCheckboxItem,
@@ -74,7 +81,9 @@ export function SimulationMenu({
     </MenuItem>
   );
   const state = !active
-    ? "尚未开始"
+    ? status.refreshing
+      ? "正在更新仿真…"
+      : "尚未开始"
     : `${running ? "时钟运行" : "时钟暂停"}${automatic ? "" : " · 自动传播已暂停"} · ${status.ticks || 0} tick`;
   const runCircuit = rootCircuit || circuitName || "尚未打开电路";
   return (
@@ -103,7 +112,7 @@ export function SimulationMenu({
         {onReturnToSimulation && (
           <MenuItem onSelect={onReturnToSimulation}>返回运行电路</MenuItem>
         )}
-        {!active && action("启动仿真", "start")}
+        {!active && !status.refreshing && action("启动仿真", "start")}
         {action(
           running ? "暂停时钟" : "运行时钟",
           "toggle-clock",
@@ -129,7 +138,7 @@ export function SimulationMenu({
         <MenuSeparator />
         {onCheck && (
           <MenuItem disabled={disabled} onSelect={onCheck}>
-            批量试输入…
+            真值表与时序测试…
           </MenuItem>
         )}
         <MenuItem
@@ -150,7 +159,9 @@ export function SimulationMenu({
           仿真设置…
         </MenuItem>
         <MenuItem
-          disabled={!active || disabled || !status.exists}
+          disabled={
+            !status.refreshing && (!active || disabled || !status.exists)
+          }
           title="清除本次运行的输入和状态，电路设计与留存观察会保留"
           onSelect={() => run("stop")}
         >
@@ -281,7 +292,7 @@ export function SimulationTransport({
         正在读取实例…
       </span>
     );
-  if (!active && !status.stale && tool !== "poke")
+  if (!active && !status.refreshing && tool !== "poke")
     return (
       <button
         type="button"
@@ -299,8 +310,8 @@ export function SimulationTransport({
     );
   const running = status.running;
   const automatic = status.automatic;
-  const text = status.stale
-    ? "电路已改动"
+  const text = status.refreshing
+    ? "正在更新仿真…"
     : !active
       ? "未仿真"
       : !automatic
@@ -319,17 +330,14 @@ export function SimulationTransport({
       <output role="status" aria-live="polite">
         {text}
       </output>
-      {status.stale ? (
-        <Button
-          variant="soft"
-          className="runtime-restart"
-          disabled={disabled}
-          onClick={() => dispatch("start")}
+      {status.refreshing ? (
+        <IconButton
+          aria-label="结束本次仿真"
+          {...tip("结束本次仿真")}
+          onClick={() => dispatch("stop")}
         >
-          <span {...tip(`从 ${status.circuit} 启动全新仿真，原运行状态已清空`)}>
-            重新仿真 {status.circuit}
-          </span>
-        </Button>
+          <Square size={15} />
+        </IconButton>
       ) : (
         <>
           <IconButton

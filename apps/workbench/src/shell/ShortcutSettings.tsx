@@ -11,16 +11,13 @@ import {
   type Bindings,
   type ShortcutId,
 } from "../shared/shortcuts";
-import { DialogFrame, DialogBody } from "../shared/Dialog";
 
 export function ShortcutSettings({
   bindings,
   onChange,
-  onClose,
 }: {
   bindings: Bindings;
   onChange: (value: Bindings) => void;
-  onClose: () => void;
 }) {
   const [query, setQuery] = useState(""),
     [error, setError] = useState("");
@@ -54,82 +51,73 @@ export function ShortcutSettings({
     }
   };
   return (
-    <DialogFrame
-      title="快捷键"
-      onClose={onClose}
-      className="shortcut-dialog"
-      aria-label="快捷键"
-      maxWidth="640px"
-      maxHeight="85dvh"
-    >
-      <DialogBody className="shortcut-dialog-content">
-        <TextField.Root
-          data-autofocus
-          aria-label="查找快捷键"
-          placeholder="查找命令或快捷键"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          style={{ flexShrink: 0 }}
+    <div className="shortcut-dialog-content">
+      <TextField.Root
+        data-autofocus
+        aria-label="查找快捷键"
+        placeholder="查找命令或快捷键"
+        value={query}
+        onChange={(event) => setQuery(event.target.value)}
+        style={{ flexShrink: 0 }}
+      >
+        <TextField.Slot>
+          <Search size={16} />
+        </TextField.Slot>
+      </TextField.Root>
+      <div className="shortcut-list">
+        {groups.map(([group, commands]) => (
+          <section key={group}>
+            <Heading as="h3">{group}</Heading>
+            {commands.map((command) => (
+              <label key={command.id}>
+                <span>{command.label}</span>
+                <TextField.Root
+                  readOnly
+                  aria-label={command.label + " 快捷键"}
+                  value={bindingLabel(bindings[command.id])}
+                  onKeyDown={(event) => {
+                    if (["Tab", "Escape"].includes(event.key)) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const binding = eventBinding(event.nativeEvent);
+                    if (binding) change(command.id, binding);
+                  }}
+                />
+                <IconButton
+                  variant="soft"
+                  color="gray"
+                  aria-label={`清除 ${command.label} 快捷键`}
+                  onClick={() => change(command.id, null)}
+                >
+                  <X size={16} />
+                </IconButton>
+              </label>
+            ))}
+          </section>
+        ))}
+        {!groups.length && <p>没有匹配的命令</p>}
+      </div>
+      {error && (
+        <Callout.Root color="red" role="alert">
+          <Callout.Text>{error}</Callout.Text>
+        </Callout.Root>
+      )}
+      <Flex justify="end" flexShrink="0">
+        <Button
+          variant="soft"
+          color="gray"
+          onClick={() => {
+            try {
+              onChange({ ...defaultBindings });
+              setError("");
+            } catch (error) {
+              setError(String(error));
+            }
+          }}
         >
-          <TextField.Slot>
-            <Search size={16} />
-          </TextField.Slot>
-        </TextField.Root>
-        <div className="shortcut-list">
-          {groups.map(([group, commands]) => (
-            <section key={group}>
-              <Heading as="h3">{group}</Heading>
-              {commands.map((command) => (
-                <label key={command.id}>
-                  <span>{command.label}</span>
-                  <TextField.Root
-                    readOnly
-                    aria-label={command.label + " 快捷键"}
-                    value={bindingLabel(bindings[command.id])}
-                    onKeyDown={(event) => {
-                      if (["Tab", "Escape"].includes(event.key)) return;
-                      event.preventDefault();
-                      event.stopPropagation();
-                      const binding = eventBinding(event.nativeEvent);
-                      if (binding) change(command.id, binding);
-                    }}
-                  />
-                  <IconButton
-                    variant="soft"
-                    color="gray"
-                    aria-label={`清除 ${command.label} 快捷键`}
-                    onClick={() => change(command.id, null)}
-                  >
-                    <X size={16} />
-                  </IconButton>
-                </label>
-              ))}
-            </section>
-          ))}
-          {!groups.length && <p>没有匹配的命令</p>}
-        </div>
-        {error && (
-          <Callout.Root color="red" role="alert">
-            <Callout.Text>{error}</Callout.Text>
-          </Callout.Root>
-        )}
-        <Flex justify="end" flexShrink="0">
-          <Button
-            variant="soft"
-            color="gray"
-            onClick={() => {
-              try {
-                onChange({ ...defaultBindings });
-                setError("");
-              } catch (error) {
-                setError(String(error));
-              }
-            }}
-          >
-            恢复默认
-          </Button>
-        </Flex>
-      </DialogBody>
-    </DialogFrame>
+          恢复默认
+        </Button>
+      </Flex>
+    </div>
   );
 }

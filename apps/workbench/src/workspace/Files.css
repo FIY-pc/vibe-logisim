@@ -3,8 +3,14 @@
   outline: 1px solid var(--accent, var(--accent));
   outline-offset: -1px;
 }
-.file-row.file-selected {
-  background: var(--accent-soft, var(--accent-soft));
+/* A tree command targets its selection. In the editor, highlight the open
+   file instead of the old row that last held keyboard focus. */
+.files:focus-within .file-row.file-selected,
+.file-tree[data-state="open"] .file-row.file-selected,
+.files:not(:focus-within)
+  .file-tree:not([data-state="open"])
+  .file-row.file-current {
+  background: var(--accent-soft);
 }
 .file-row.file-current .file-entry {
   font-weight: 600;

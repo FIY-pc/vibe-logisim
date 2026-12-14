@@ -100,7 +100,7 @@ export async function verifyDocumentWorkspace() {
         (item) => item.textContent,
       );
     assert(!items().some((text) => text?.includes("编辑源文件")));
-    assert(items().some((text) => text?.includes("关闭资料")));
+    assert(items().some((text) => text?.includes("关闭「notes.md」")));
     const back = [
       ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
     ].find((item) => item.textContent?.includes("返回电路"));

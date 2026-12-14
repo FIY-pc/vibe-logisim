@@ -36,13 +36,11 @@ export function PlacementInspector({
     );
     accepted.current = { ...placement.attributes };
   }, [placement.template]);
-  const confirmedValues = JSON.stringify(
-    fields.map((field) => [field.attributes.name, field.attributes.value]),
-  );
   const renderField = (field: XmlNode) => (
     <PropertyField
-      key={`${field.attributes.name}:${confirmedValues}`}
+      key={`${field.attributes.name}:${field.attributes.value}`}
       field={field}
+      previewOnBlur
       disabled={placement.loading}
       error={lastField === field.attributes.name ? placement.error : undefined}
       onCommit={(value) => {

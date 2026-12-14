@@ -1,9 +1,11 @@
+import { fieldHistory } from "../shared/fieldHistory";
 import { lazy, Suspense, useState, type RefObject } from "react";
 import { SegmentedControl } from "@radix-ui/themes";
 import { LockKeyhole, PanelRightOpen, Parentheses } from "lucide-react";
 import { Button, IconButton, TextField } from "../design/ui";
 import type { LogicRead } from "../generated/LogicRead";
 import { LogicGateMenu } from "./LogicGateMenu";
+import { blankPage, canConnect } from "./logicEntry";
 import {
   assignedNames,
   halfAdder,
@@ -33,17 +35,16 @@ interface Props {
   expressionError: string;
   applying: boolean;
   comparing: boolean;
-  generatingAvailable: boolean;
+  nameField: RefObject<HTMLInputElement | null>;
   showOriginal: boolean;
   toggleOriginal: () => void;
   change: (patch: Partial<LogicFields>) => void;
-  onSwitch: () => void;
   onError: (message: string) => void;
   onOverflow: () => void;
 }
 
 export function LogicSpecification({
-  sheet,
+  sheet: source,
   fields,
   input,
   session,
@@ -53,14 +54,14 @@ export function LogicSpecification({
   expressionError,
   applying,
   comparing,
-  generatingAvailable,
+  nameField,
   showOriginal,
   toggleOriginal,
   change,
-  onSwitch,
   onError,
   onOverflow,
 }: Props) {
+  const sheet = fields.newPage ? blankPage : source;
   const [range, setRange] = useState({ from: 0, to: 0 });
   const table = fields.mode === "table";
   const hasTable = hasTableDraft(fields);
@@ -147,6 +148,37 @@ export function LogicSpecification({
       className="logic-settings"
       aria-label={comparing ? "核对要求" : "生成规格"}
     >
+      {!comparing && !source.blank && (
+        <div className="logic-destination">
+          {canConnect(source) ? (
+            <SegmentedControl.Root
+              aria-label="生成位置"
+              value={fields.newPage ? "new" : "current"}
+              disabled={applying}
+              onValueChange={(value) => change({ newPage: value === "new" })}
+            >
+              <SegmentedControl.Item value="new">
+                新建子电路
+              </SegmentedControl.Item>
+              <SegmentedControl.Item value="current">
+                接到现有引脚
+              </SegmentedControl.Item>
+            </SegmentedControl.Root>
+          ) : (
+            <span>新建子电路</span>
+          )}
+          {fields.newPage && (
+            <TextField.Root
+              {...fieldHistory}
+              aria-label="子电路名称"
+              placeholder="子电路名称"
+              ref={nameField}
+              value={fields.pageName ?? ""}
+              onChange={(e) => change({ pageName: e.target.value })}
+            />
+          )}
+        </div>
+      )}
       <div className="logic-row">
         <SegmentedControl.Root
           aria-label="输入方式"
@@ -180,7 +212,7 @@ export function LogicSpecification({
       </div>
       {sheet.feedback && (
         <div className="logic-caution">
-          可能存在反馈回路，已暂停生成。核对时每组输入独立启动，画布结果可能受先前状态影响。
+          可能存在反馈回路。每组输入独立核对，画布结果可能受先前状态影响。
         </div>
       )}
       {table ? (
@@ -188,6 +220,7 @@ export function LogicSpecification({
           <label className="logic-group">
             输入顺序
             <TextField.Root
+              {...fieldHistory}
               ref={inputNames}
               aria-label="输入顺序"
               aria-invalid={invalidHeader === "inputs"}
@@ -200,6 +233,7 @@ export function LogicSpecification({
           <label className="logic-group">
             输出名称
             <TextField.Root
+              {...fieldHistory}
               ref={outputNames}
               aria-label="输出名称"
               aria-invalid={invalidHeader === "outputs"}
@@ -209,12 +243,7 @@ export function LogicSpecification({
               onChange={(e) => change({ outputs: e.target.value })}
             />
           </label>
-          <span className="logic-note">
-            名称用空格分开，每种输入顺序单独保留真值。
-            {!comparing &&
-              chosen.size > 1 &&
-              "各列独立生成，引用前面的输出请用表达式。"}
-          </span>
+          <span className="logic-note">多个名称用空格分开。</span>
         </>
       ) : (
         <>
@@ -244,6 +273,7 @@ export function LogicSpecification({
               }
             >
               <LogicExpression
+                key={sheet.blank ? "standalone" : "existing"}
                 ref={input}
                 session={session}
                 error={expressionError}
@@ -304,17 +334,7 @@ export function LogicSpecification({
         {!table &&
           rhs &&
           chips(comparing ? "引用期望值" : "共用输出", references)}
-        {!table && !rhs && !sheet.blank && (
-          <span className="logic-note">
-            点输出名开始填写，再点同一个名称可跳到那一行。
-          </span>
-        )}
       </div>
-      {sheet.blank && (
-        <span className="logic-note">
-          按名称新建单比特引脚，最多 10 个输入、8 个输出。
-        </span>
-      )}
       {text.trim() && (hasTable || table) && (
         <span className="logic-note">
           {table
@@ -329,20 +349,10 @@ export function LogicSpecification({
           还将核对当前文件的上层电路 {sheet.parents.join("、")}
         </span>
       )}
-      {((!comparing && !!sheet.connected.length) ||
-        (generatingAvailable && !!sheet.comparable.length)) && (
-        <div className="logic-row logic-edit-context">
-          {!comparing && !!sheet.connected.length && (
-            <div className="logic-protected">
-              <LockKeyhole size={14} aria-hidden /> 保留{" "}
-              {sheet.connected.join("、")}
-            </div>
-          )}
-          {generatingAvailable && !!sheet.comparable.length && (
-            <Button variant="ghost" onClick={onSwitch}>
-              {comparing ? "生成组合逻辑…" : "核对已有逻辑…"}
-            </Button>
-          )}
+      {!comparing && !!sheet.connected.length && (
+        <div className="logic-edit-context logic-protected">
+          <LockKeyhole size={14} aria-hidden /> 保留{" "}
+          {sheet.connected.join("、")}
         </div>
       )}
     </section>
