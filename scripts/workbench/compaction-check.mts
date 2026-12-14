@@ -81,6 +81,7 @@ new ServiceStore(options.profileDir).save({
   vision: false,
 });
 let runner = new TurnRunner(options);
+const requestText = "Inspect the large circuit and preserve its interface.";
 const ask = async (extra: any = {}) => {
   const ended = new Promise<any>((resolve) => {
     const handler = (e: any) => {
@@ -92,7 +93,7 @@ const ask = async (extra: any = {}) => {
     runner.on("event", handler);
   });
   await runner.ask({
-    question: "Inspect the large circuit and preserve its interface.",
+    question: requestText,
     references: [],
     selection: [],
     ...extra,
@@ -130,6 +131,27 @@ try {
       r.tools && JSON.stringify(r.messages).includes("<context-checkpoint>"),
   );
   assert.ok(projected.length > 0);
+  for (const request of projected) {
+    const text = JSON.stringify(request.messages);
+    assert.equal(
+      text.split(requestText).length,
+      2,
+      "keep the active request exactly once",
+    );
+    assert(
+      !text.includes("<workspace_context>"),
+      "avoid repeating a stale workspace snapshot",
+    );
+  }
+  const workspace = JSON.parse(
+    await readFile(options.conversationsFile, "utf8"),
+  ).workspaces.fixture;
+  const checkpoints = workspace.conversations[workspace.activeId].compactions;
+  assert(checkpoints.length >= 2);
+  assert(
+    !JSON.stringify(checkpoints).includes(requestText),
+    "the reminder is only for the running turn",
+  );
   const last = projected.at(-1).messages;
   for (const m of last.filter((m: any) => m.role === "tool"))
     assert.ok(
@@ -138,11 +160,20 @@ try {
       ),
       "tool results keep their matching calls",
     );
+  const afterInspection = summaries;
+  const fresh = await ask({ question: "Which operations did you inspect?" });
+  assert.equal(fresh.status, "completed", fresh.error);
+  assert.equal(summaries, afterInspection);
+  assert(!JSON.stringify(seen.at(-1).messages).includes(requestText));
   // Tokenizer disagreement is recovered through a forced summary in the same turn.
   rejectContext = true;
   const overflow = await ask({ question: "Continue checking." });
   assert.equal(overflow.status, "completed", overflow.error);
   assert.equal(rejectContext, false);
+  assert(
+    !JSON.stringify(seen.at(-1).messages).includes(requestText),
+    "a new turn must not inherit the reminder",
+  );
   const originalUser = runner.history.find((m) => m.type === "user")!;
   const count = runner.snapshot().contextUsage!.compactions;
   await runner.stop();
@@ -240,6 +271,94 @@ try {
   const api = await transport(config.api);
   const stream = (m: any, c: any, o: any) =>
     api.streamSimple(m, c, { ...o, apiKey: "fixture-only", maxRetries: 0 });
+  const afterCut = async (question: string, contextWindow = 64000) => {
+    const budget = new ConversationContext();
+    const messages = [
+      {
+        ...full[0],
+        content:
+          question +
+          "\n\n<workspace_context>\n" +
+          evidence.repeat(4) +
+          "\n</workspace_context>",
+      },
+      full[1],
+    ];
+    assert(
+      await budget.prepare(
+        messages,
+        { ...modelFor(config), contextWindow },
+        stream,
+        undefined,
+        () => {},
+        true,
+        { thinkingLevel: "high", question },
+      ),
+    );
+    const projected = JSON.stringify(budget.project(messages));
+    assert(!projected.includes("<workspace_context>"));
+    budget.finishTurn();
+    assert.deepEqual(
+      budget.project(messages),
+      new ConversationContext(budget.checkpoints).project(messages),
+    );
+    return projected;
+  };
+  const echoed = "Preserve the circuit interface A/B/Sum/Cout.";
+  assert.equal((await afterCut(echoed)).split(echoed).length, 2);
+  assert((await afterCut(requestText)).includes(requestText));
+  assert(!(await afterCut(requestText, 512)).includes(requestText));
+  assert(!(await afterCut(requestText.repeat(160))).includes(requestText));
+  // A rejection can leave a failed response and a paired result after a
+  // still-unanswered request. With no older history there is nothing to cut.
+  for (const stopReason of ["error", "aborted"]) {
+    const unanswered = {
+      role: "user",
+      content: "Preserve the input pin.",
+      timestamp: 3,
+    };
+    const tail = [
+      unanswered,
+      {
+        ...full[1],
+        stopReason,
+        timestamp: 4,
+        content: [
+          {
+            type: "toolCall",
+            id: "cancelled",
+            name: "read_file",
+            arguments: {},
+          },
+        ],
+      },
+      {
+        role: "toolResult",
+        toolCallId: "cancelled",
+        toolName: "read_file",
+        content: [],
+        timestamp: 5,
+      },
+    ] as any;
+    const budget = new ConversationContext();
+    const prepare = (messages: any[]) =>
+      budget.prepare(
+        messages,
+        modelFor(config),
+        stream,
+        undefined,
+        () => {},
+        true,
+        { thinkingLevel: "high" },
+      );
+    assert.equal(await prepare(tail), false);
+    assert.equal(await prepare([...full, ...tail]), true);
+    assert.equal(budget.checkpoints[0].through, full.length);
+    const retry = budget.project([...full, ...tail]);
+    assert.equal(retry.length, 2);
+    assert.equal(retry[1], unanswered);
+    assert.equal(await prepare([...full, ...tail]), false);
+  }
   failSummary = true;
   await assert.rejects(
     context.prepare(full, modelFor(config), stream, undefined, () => {}, true, {

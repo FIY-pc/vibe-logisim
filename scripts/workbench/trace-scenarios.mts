@@ -1,11 +1,21 @@
 /** Same-tick ordering, direct clocks, native port order and whole-trace fallback. */
 import assert from "node:assert/strict";
-import { readFile, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { validateToolArguments } from "@earendil-works/pi-ai";
 import { ToolContext } from "../../packages/agent-runtime/src/tools/context.mts";
 import { circuitTools } from "../../packages/agent-runtime/src/tools/index.mts";
 import { stimulus } from "../../packages/agent-runtime/src/tools/verify.mts";
+import {
+  findTraceBaseline,
+  listTraceChecks,
+} from "../../packages/agent-runtime/src/tools/trace-history.mts";
+import {
+  checkTrace,
+  traceExpectations,
+} from "../../packages/agent-runtime/src/tools/trace-checks.mts";
 import type { DocumentView } from "../../apps/workbench/src/generated/DocumentView.ts";
 import type { InputEvent } from "../../apps/workbench/src/generated/InputEvent.ts";
 import type { Transport } from "./simulation-client.mts";
@@ -282,6 +292,8 @@ function source(version: string) {
   <circuit name="main">
     <comp lib="4" name="Counter" loc="(300,200)"><a name="width" val="4"/><a name="max" val="0xf"/></comp>
     ${pin("280,220", "CLK")}${pin("290,220", "CLR")}
+    <comp lib="0" name="Pin" loc="(380,200)"><a name="output" val="true"/><a name="label" val="Q"/><a name="width" val="4"/><a name="facing" val="west"/></comp>
+    <wire from="(300,200)" to="(380,200)"/>
     <comp lib="5" name="Button" loc="(100,100)"/>
   </circuit>
   <circuit name="store">
@@ -302,14 +314,56 @@ const high = change(2, "CLK", 1),
   low = change(3, "CLK", 0);
 const clock = { name: "CLK", firstRiseTick: 2, cycles: 1 };
 
+function verifyIncompleteChecks() {
+  const pins = [{ name: "out", width: 32 }];
+  const row = (tick: number) => ({ tick, values: { out: 0xffffffff } });
+  const samples = [
+    {
+      tick: 0,
+      oscillating: false,
+      signals: { out: { bits: "1".repeat(32), value: 0xffffffff } },
+    },
+  ];
+  const points = traceExpectations([row(0)], 1, pins);
+  // Even if the checked prefix passed, an aborted run cannot pass.
+  assert.equal(
+    checkTrace(points, { completed: false, samples }).status,
+    "incomplete",
+  );
+  const missing = checkTrace(traceExpectations([row(1), row(0)], 1, pins), {
+    completed: false,
+    samples,
+  });
+  assert.equal(missing.passed, 1);
+  assert.equal(missing.unreached, 1);
+  assert.equal(missing.issues[0].tick, 1);
+  samples[0].oscillating = true;
+  const unstable = checkTrace(points, { completed: false, samples });
+  assert.equal(unstable.failed, 1);
+  assert.equal(unstable.issues[0].reason, "oscillating");
+  samples[0].oscillating = false;
+  for (const bits of ["1", "0".repeat(32), "x".repeat(32)]) {
+    samples[0].signals.out.bits = bits;
+    assert.equal(
+      checkTrace(points, { completed: true, samples }).status,
+      "failed",
+    );
+  }
+}
+
 export async function verifyTraceClocks(post: (request: any) => Promise<any>) {
+  verifyIncompleteChecks();
   const { folder } = await post({ op: "status", summary: true });
   for (const version of ["2.16.2.2", "2.15.0.2.exe"]) {
     const file = path.join(folder.path, `pulse-${version}.circ`);
     const xml = source(version);
     await writeFile(file, xml);
     const doc = await post({ op: "open", path: file });
+    let revision = doc.revision;
+    const history: any[] = [];
     const context = new ToolContext({
+      findTrace: (id) => findTraceBaseline(history, id),
+      listTraces: (...args) => listTraceChecks(history, ...args),
       host: { call: post },
       folder,
       emit() {},
@@ -321,18 +375,48 @@ export async function verifyTraceClocks(post: (request: any) => Promise<any>) {
       (t) => t.name === "trace_circuit",
     )!;
     async function trace(args: Record<string, any>) {
-      const input = validateToolArguments(tool, {
-        id: "trace",
-        type: "toolCall",
+      const call = {
+        id: "trace-" + history.length,
+        type: "toolCall" as const,
         name: tool.name,
-        arguments: args,
-      });
-      const result = await tool.execute("trace", input);
+        arguments: JSON.parse(JSON.stringify(args)),
+      };
+      tool.prepareArguments!(call.arguments);
+      const input = validateToolArguments(tool, call);
+      const result = await tool.execute(call.id, input);
       const text = result.content[0];
       assert(text.type === "text");
       const data = JSON.parse(text.text);
       if (data.error) throw new Error(data.error.message);
-      assert(data.completed && data.isolated && data.revision === doc.revision);
+      if (args.listChecks) {
+        assert.equal(data.revision, revision);
+        assert.equal(data.completed, undefined);
+        assert.equal(data.samples, undefined);
+        assert.equal(result.details, null);
+        return data;
+      }
+      assert(data.completed && data.isolated && data.revision === revision);
+      if (data.checks?.id) {
+        assert.equal(result.details.traceCheck.id, data.checks.id);
+        assert(
+          !text.text.includes('"failedMask"') &&
+            !text.text.includes('"checksum"'),
+        );
+        // Reopen the call and its local result as persisted JSON.
+        history.push(
+          ...JSON.parse(
+            JSON.stringify([
+              { role: "assistant", stopReason: "toolUse", content: [call] },
+              {
+                role: "toolResult",
+                toolName: tool.name,
+                toolCallId: call.id,
+                ...result,
+              },
+            ]),
+          ),
+        );
+      }
       return data;
     }
     const counter = {
@@ -354,10 +438,180 @@ export async function verifyTraceClocks(post: (request: any) => Promise<any>) {
       ),
     );
     assert.equal(exact.samples.length, 34);
+    assert.equal(exact.checks, undefined);
+    assert.deepEqual((await trace({ listChecks: true })).previousChecks, []);
     for (const { tick, signals } of exact.samples) {
       assert.equal(signals.CLK.value, Number(tick >= 2 && tick % 2 === 0));
       assert.equal(signals.Q.value, Math.floor(tick / 2) % 16);
     }
+    // Only the first row is returned. A late mismatch must still be visible.
+    const long = {
+      ...counter,
+      ticks: 161,
+      watches: undefined,
+      outputPins: ["Q"],
+      inputClocks: [{ ...clock, cycles: 80 }],
+      rowLimit: 1,
+    };
+    const expected = Array.from({ length: 162 }, (_, tick) => ({
+      tick,
+      values: { Q: Math.floor(tick / 2) % 16 },
+    }));
+    const ok = await trace({ ...long, expected });
+    assert.equal(ok.samples.length, 1);
+    assert.deepEqual(ok.checks, {
+      id: ok.checks.id,
+      status: "passed",
+      total: 162,
+      passed: 162,
+      failed: 0,
+      unreached: 0,
+      issues: [],
+    });
+    const wrong = expected
+      .map(({ tick, values }) => ({
+        tick,
+        values: { Q: tick < 128 ? values.Q : values.Q ^ 1 },
+      }))
+      .reverse();
+    const { checks } = await trace({ ...long, expected: wrong });
+    assert.equal(checks.status, "failed");
+    assert.equal(checks.passed, 128);
+    assert.equal(checks.failed, 34);
+    assert.equal(checks.issues.length, 8);
+    assert.deepEqual(checks.issues[0], {
+      tick: 128,
+      name: "Q",
+      expected: 1,
+      actual: 0,
+      bits: "0000",
+      reason: "mismatch",
+    });
+    const pageOne = await trace({ listChecks: true, rowLimit: 1 });
+    assert.equal(pageOne.more, true);
+    assert.deepEqual(pageOne.previousChecks, [
+      { id: checks.id, revision, ticks: 161, total: 162, passed: 128 },
+    ]);
+    const pageTwo = await trace({ listChecks: true, rowStart: 1 });
+    assert.equal(pageTwo.more, false);
+    assert.deepEqual(pageTwo.previousChecks, [
+      { id: ok.checks.id, revision, ticks: 161, total: 162, passed: 162 },
+    ]);
+    for (const invalid of [
+      { listChecks: false },
+      { listChecks: "true" },
+      { listChecks: true, recheck: checks.id },
+      { listChecks: true, traceFile: "checks.json" },
+      { listChecks: true, ticks: 1 },
+      { listChecks: true, rowStart: -1 },
+      { listChecks: true, rowLimit: 9 },
+    ])
+      await assert.rejects(trace(invalid), /listChecks/);
+    assert.deepEqual(
+      (await trace({ listChecks: true, circuit: "store" })).previousChecks,
+      [],
+    );
+    assert.deepEqual(
+      listTraceChecks(history, "other", "main", 0, 8).previousChecks,
+      [],
+    );
+    const repeated = await trace({
+      recheck: pageOne.previousChecks[0].id,
+      rowStart: 161,
+    });
+    assert.deepEqual(repeated.checks.issues, checks.issues);
+    assert.equal(repeated.samples[0].tick, 161);
+    assert.deepEqual(repeated.checks.comparison, {
+      id: checks.id,
+      revision,
+      retained: 128,
+      fixed: 0,
+      regressed: 0,
+      stillFailing: 34,
+    });
+    assert.equal(findTraceBaseline([], checks.id), undefined);
+    assert.equal(findTraceBaseline(history.slice(0, -1), checks.id), undefined);
+    assert.equal(findTraceBaseline(history.slice(-1), checks.id), undefined);
+    const edited = structuredClone(history);
+    edited.at(-2).content[0].arguments.expected[0].values.Q ^= 1;
+    assert.equal(findTraceBaseline(edited, checks.id), undefined);
+    const corrupt = structuredClone(history);
+    corrupt.at(-1).details.traceCheck.failed = "AAAA";
+    assert.equal(findTraceBaseline(corrupt, checks.id), undefined);
+    const badResult = structuredClone(history);
+    badResult.at(-1).isError = true;
+    for (const incomplete of [
+      history.slice(0, -1),
+      edited,
+      corrupt,
+      badResult,
+    ]) {
+      assert.deepEqual(
+        listTraceChecks(incomplete, doc.id, "main", 0, 8).previousChecks,
+        pageTwo.previousChecks,
+      );
+    }
+    assert.deepEqual(
+      listTraceChecks(history.slice(-1), doc.id, "main", 0, 8).previousChecks,
+      [],
+    );
+    for (const field of ["aborted", "error"]) {
+      const interrupted = structuredClone(history);
+      interrupted.at(-2).stopReason = field;
+      assert.equal(findTraceBaseline(interrupted, checks.id), undefined);
+      assert.deepEqual(
+        listTraceChecks(interrupted, doc.id, "main", 0, 8).previousChecks,
+        pageTwo.previousChecks,
+      );
+    }
+    await assert.rejects(trace({ recheck: "missing" }), /找不到/);
+    await assert.rejects(trace({ recheck: checks.id, ticks: 1 }), /recheck/);
+    await assert.rejects(
+      trace({ recheck: checks.id, circuit: "store" }),
+      /同一文档/,
+    );
+    // A rejected check on a different file must not redirect the next edit.
+    const second = `second-${version}.circ`;
+    await writeFile(path.join(folder.path, second), xml);
+    await assert.rejects(
+      trace({ recheck: checks.id, path: second }),
+      /同一文档/,
+    );
+    assert.equal((await context.target({})).document.id, doc.id);
+    await assert.rejects(
+      trace({ traceFile: "../outside.json", path: second }),
+      /traceFile|路径/,
+    );
+    assert.equal((await context.target({})).document.id, doc.id);
+    await trace({ ...long, path: second });
+    const otherDoc = (await context.target({})).document;
+    assert.notEqual(otherDoc.id, doc.id);
+    await trace({ ...long, path: path.basename(file) });
+    assert.equal((await context.target({})).document.id, doc.id);
+    await post({ op: "close", id: otherDoc.id, revision, discard: true });
+    await assert.rejects(trace({ outputPins: ["Q"] }), /ticks/);
+    const positional = await trace({
+      ...long,
+      expected,
+      buttonEvents: [{ component: "c100_100", tick: 1, pressed: true }],
+    });
+    assert.equal(positional.checks.id, undefined);
+    for (const invalid of [
+      [],
+      ...[null, false, 1.3, "0", ""].map((Q) => [{ tick: 0, values: { Q } }]),
+      [{ tick: 0.5, values: { Q: 1 } }],
+      [expected[1], expected[1]],
+      [{ tick: 162, values: { Q: 0 } }],
+      [{ tick: 0, values: { Q: 16 } }],
+      [{ tick: 0, values: { Q: -1 } }],
+      [{ tick: 0, values: {} }],
+      [{ tick: 0, values: { other: 0 } }],
+    ])
+      await assert.rejects(trace({ ...long, expected: invalid }), /expected/);
+    await assert.rejects(
+      trace({ ...counter, expected: [expected[1]] }),
+      /outputPins/,
+    );
     assert.deepEqual(exact.stimulus.clocks, [
       {
         name: "CLK",
@@ -489,12 +743,187 @@ export async function verifyTraceClocks(post: (request: any) => Promise<any>) {
       inputs: { ...ram.inputs, WE: 0 },
     });
     assert.equal(disabled.samples[4].signals.Q.value, 0);
+    const named = { ...prepared, watches: undefined, outputPins: ["Q"] };
+    const external = await trace(named);
+    assert.deepEqual(external.resolvedOutputPins, [
+      { name: "Q", component: "c480_200", port: 0, width: 8 },
+    ]);
+    assert.equal(external.samples[4].signals.Q.value, 42);
+    const readback = { ...named, expected: [{ tick: 4, values: { Q: 42 } }] };
+    const checked = await trace(readback);
+    assert.equal(checked.checks.status, "passed");
+    const name = `pulses-${version}.json`;
+    const json = path.join(folder.path, name);
+    const { circuit, ...plan } = readback;
+    const sourceText = "\ufeff" + JSON.stringify(plan);
+    await writeFile(json, sourceText);
+    const fromFile = { traceFile: name, circuit };
+    const saved = await trace(fromFile);
+    assert.equal(saved.samples.length, 1);
+    assert.equal(saved.checks.status, "passed");
+    assert.equal(
+      saved.checks.fileSha256,
+      createHash("sha256").update(sourceText).digest("hex"),
+    );
+    assert.equal(await readFile(json, "utf8"), sourceText);
+    for (const invalid of [
+      { ...fromFile, ticks: 4 },
+      { ...fromFile, expected: readback.expected },
+      { traceFile: json },
+      { traceFile: "../outside.json" },
+      { traceFile: "." },
+      { traceFile: name, recheck: saved.checks.id },
+    ])
+      await assert.rejects(trace(invalid), /traceFile|recheck|路径/);
+    for (const bad of [
+      JSON.stringify({ ...plan, path: "other.circ" }),
+      JSON.stringify({ ...plan, recheck: saved.checks.id }),
+      JSON.stringify({ ...plan, traceFile: name }),
+      JSON.stringify({ ...plan, inputs: { CLK: false } }),
+      JSON.stringify({ ...plan, expected: [{ tick: 1, values: { Q: null } }] }),
+      JSON.stringify({ ...plan, expected: undefined }),
+      "bad JSON",
+      " ".repeat(1024 * 1024 + 1),
+      "",
+    ]) {
+      await writeFile(json, bad);
+      await assert.rejects(trace(fromFile), /traceFile/);
+    }
+    if (process.platform !== "win32") {
+      const outside = await mkdtemp(path.join(tmpdir(), "trace-outside-"));
+      try {
+        const valid = path.join(outside, "valid.json");
+        await writeFile(valid, sourceText);
+        await rm(json);
+        await symlink(valid, json);
+        await assert.rejects(trace(fromFile), /traceFile/);
+      } finally {
+        await rm(json, { force: true });
+        await rm(outside, { recursive: true, force: true });
+      }
+    }
+    await writeFile(json, sourceText + "\n");
+    await assert.rejects(trace({ recheck: saved.checks.id }), /已改变/);
+    await writeFile(json, sourceText);
+    const floating = await trace({
+      ...named,
+      expected: [{ tick: 0, values: { Q: 0 } }],
+    });
+    assert.equal(floating.checks.status, "failed");
+    assert.equal(floating.checks.issues[0].reason, "unknown");
+    const mixedPins = await trace({
+      ...named,
+      watches: [{ component: "c400_200", port: 0, name: "bus" }],
+    });
+    for (const { signals } of mixedPins.samples)
+      assert.deepEqual(signals.bus, signals.Q);
+    for (const invalid of [
+      { outputPins: [] },
+      { outputPins: [""] },
+      { outputPins: ["CLK"] },
+      { outputPins: ["missing"] },
+      { outputPins: ["Q", "Q"] },
+      { watches: ram.watches },
+      { watches: Array(24).fill({ component: "c400_200", port: 0 }) },
+    ])
+      await assert.rejects(
+        trace({ ...named, ...invalid }),
+        /outputPins|输出引脚/,
+      );
     assert.equal((await post({ op: "read", id: doc.id })).canUndo, false);
     assert.equal(await readFile(file, "utf8"), xml);
+    // Reissue exactly the same request after moving the pin in this document.
+    await post({
+      op: "edit",
+      id: doc.id,
+      revision,
+      circuit: "store",
+      edit: { kind: "move", ids: ["c480_200"], delta: { x: 40, y: 0 } },
+    });
+    revision = (await post({ op: "read", id: doc.id })).revision;
+    assert.notEqual(revision, doc.revision);
+    const moved = await trace(named);
+    assert.equal(moved.resolvedOutputPins[0].component, "c520_200");
+    assert.deepEqual(moved.samples, external.samples);
+    const replay = await trace({ recheck: checked.checks.id });
+    assert.equal(replay.resolvedOutputPins[0].component, "c520_200");
+    assert.equal(replay.checks.status, "passed");
+    const found = await trace({ listChecks: true, circuit });
+    const oldCheck = found.previousChecks.find(
+      (entry: any) => entry.traceFile === name,
+    );
+    assert.deepEqual(oldCheck, {
+      id: saved.checks.id,
+      revision: doc.revision,
+      ticks: plan.ticks,
+      total: 1,
+      passed: 1,
+      traceFile: name,
+      fileSha256: saved.checks.fileSha256,
+    });
+    const replayFile = await trace({ recheck: oldCheck.id });
+    assert.equal(replayFile.checks.fileSha256, saved.checks.fileSha256);
+    assert.equal(replayFile.checks.comparison.retained, 1);
+    assert.equal(replayFile.resolvedOutputPins[0].component, "c520_200");
+    await rm(json);
+    await assert.rejects(trace({ recheck: saved.checks.id }), /traceFile/);
+    assert.deepEqual(replay.checks.comparison, {
+      id: checked.checks.id,
+      revision: doc.revision,
+      retained: 1,
+      fixed: 0,
+      regressed: 0,
+      stillFailing: 0,
+    });
+
+    // Both results fail the same number of points. The failures moved.
+    const mixedChecks = await trace({
+      ...long,
+      expected: [
+        { tick: 0, values: { Q: 0 } },
+        { tick: 16, values: { Q: 0 } },
+        { tick: 17, values: { Q: 8 } },
+        { tick: 18, values: { Q: 2 } },
+      ],
+    });
+    const shorter = xml.replace('val="0xf"', 'val="0x7"');
+    await writeFile(file, shorter);
+    revision = (await post({ op: "read", id: doc.id })).revision;
+    const rerun = await trace({ recheck: mixedChecks.checks.id });
+    assert.equal(rerun.checks.failed, mixedChecks.checks.failed);
+    assert.deepEqual(rerun.checks.comparison, {
+      id: mixedChecks.checks.id,
+      revision: mixedChecks.revision,
+      retained: 1,
+      fixed: 1,
+      regressed: 1,
+      stillFailing: 1,
+      firstFixed: { tick: 16, name: "Q", expected: 0 },
+      firstRegression: {
+        tick: 17,
+        name: "Q",
+        expected: 8,
+        actual: 0,
+        bits: "0000",
+      },
+    });
+    await writeFile(
+      file,
+      shorter.replace(
+        '<circuit name="main">',
+        '<circuit name="main">' + pin("180,80", "EXTRA"),
+      ),
+    );
+    revision = (await post({ op: "read", id: doc.id })).revision;
+    await assert.rejects(trace({ recheck: mixedChecks.checks.id }), /接口/);
+    const other = version.startsWith("2.15") ? "2.16.2.2" : "2.15.0.2.exe";
+    await writeFile(file, source(other));
+    revision = (await post({ op: "read", id: doc.id })).revision;
+    await assert.rejects(trace({ recheck: mixedChecks.checks.id }), /运行时/);
     await post({
       op: "close",
       id: doc.id,
-      revision: doc.revision,
+      revision,
       discard: true,
     });
   }

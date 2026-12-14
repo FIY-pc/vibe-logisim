@@ -6,9 +6,19 @@
  */
 import * as fs from "node:fs/promises";
 import { CircuitToolError } from "./errors.mts";
+import {
+  checkTrace,
+  compareChecks,
+  traceExpectations,
+} from "./trace-checks.mts";
+import { pinSignature, recheckArgs, traceReceipt } from "./trace-history.mts";
+import { readTraceFile } from "./trace-file.mts";
+import { TOOL_DETAILS } from "./output.mts";
 import type { ToolContext } from "./context.mts";
 import type { InputEvent } from "../generated/InputEvent.ts";
 import type { ButtonEvent } from "../generated/ButtonEvent.ts";
+import type { TraceWatch } from "../generated/TraceWatch.ts";
+import type { ObservedComponent } from "./observe.mts";
 
 interface InputClock {
   name: string;
@@ -261,21 +271,147 @@ export async function simulateCircuit(
   };
 }
 
+// Re-resolve external signals at the revision being traced. A component ID
+// from an earlier layout can now identify a different, perfectly valid port.
+function bindOutputPins(
+  labels: string[],
+  components: ObservedComponent[],
+  watches: TraceWatch[],
+) {
+  const names = new Set(watches.map((w) => w.name));
+  return labels.map((label) => {
+    if (!label.trim() || names.has(label))
+      throw new CircuitToolError(
+        "INVALID_ARGUMENT",
+        "outputPins 需要非空标签，且不能与其他观察名称重复。",
+      );
+    names.add(label);
+    const matches = components.filter(
+      (c) =>
+        c.factory === "Pin" &&
+        c.attributes.output === "true" &&
+        c.label === label,
+    );
+    if (matches.length !== 1)
+      throw new CircuitToolError(
+        "INVALID_ARGUMENT",
+        `当前电路有 ${matches.length} 个标签为 ${label} 的输出引脚，需要恰好一个。`,
+        {
+          hint: "用 inspect_circuit 核对输出引脚，或用 watches 明确指定当前元件和端口。",
+        },
+      );
+    const pin = matches[0];
+    return {
+      name: label,
+      component: pin.componentId,
+      port: 0,
+      width: pin.ends[0]?.width ?? null,
+    };
+  });
+}
+
 export async function traceCircuit(
   context: ToolContext,
   args: Record<string, any>,
 ) {
-  const { document, circuit } = await context.target(args);
-  if (!args.watches?.length)
+  // Resolve first. A rejected check must not redirect later edits to its file.
+  const prior = context.currentDocumentId;
+  const select = (id: string) => {
+    context.assertCurrent();
+    if (context.folder && context.currentDocumentId === prior)
+      context.currentDocumentId = id;
+  };
+  if (args.listChecks !== undefined) {
+    const { rowStart = 0, rowLimit = 8 } = args;
+    if (
+      args.listChecks !== true ||
+      !Number.isSafeInteger(rowStart) ||
+      rowStart < 0 ||
+      !Number.isSafeInteger(rowLimit) ||
+      rowLimit < 1 ||
+      rowLimit > 8 ||
+      Object.keys(args).some(
+        (k) =>
+          !["listChecks", "path", "circuit", "rowStart", "rowLimit"].includes(
+            k,
+          ),
+      )
+    )
+      throw new CircuitToolError(
+        "INVALID_ARGUMENT",
+        "listChecks 需为 true，只能另给 path、circuit、从 0 起的 rowStart 和 1–8 的 rowLimit。",
+      );
+    const { document, circuit } = await context.target(args, { select: false });
+    const page = context.listTraces?.(document.id, circuit, rowStart, rowLimit);
+    select(document.id);
+    return {
+      ...context.identity(document, circuit),
+      rowStart,
+      ...(page ?? { previousChecks: [], more: false }),
+    };
+  }
+  const baseline =
+    args.recheck === undefined ? undefined : context.findTrace?.(args.recheck);
+  if (args.recheck !== undefined) args = recheckArgs(args, baseline);
+  if (args.ticks === undefined && args.traceFile === undefined)
     throw new CircuitToolError(
       "INVALID_ARGUMENT",
-      "trace_circuit 需要 watches。",
+      "trace_circuit 需要指定 ticks、traceFile、recheck 或 listChecks。",
+    );
+  const { document, circuit } = await context.target(args, { select: false });
+  if (
+    baseline &&
+    (baseline.receipt.documentId !== document.id ||
+      baseline.receipt.circuit !== circuit)
+  )
+    throw new CircuitToolError(
+      "INVALID_ARGUMENT",
+      "recheck 仅适用于原检查所在的同一文档与电路。",
+    );
+  let fileSha256;
+  if (args.traceFile !== undefined) {
+    const file = await readTraceFile(
+      context,
+      args,
+      baseline?.receipt.fileSha256,
+    );
+    context.assertCurrent();
+    fileSha256 = file.sha256;
+    args = { ...args, ...file.plan, rowLimit: args.rowLimit ?? 1 };
+  }
+  const watches: TraceWatch[] = (args.watches ?? []).map((w: TraceWatch) => ({
+    component: w.component,
+    port: w.port,
+    name: w.name ?? `${w.component}:${w.port}`,
+  }));
+  const labels: string[] = args.outputPins ?? [];
+  const count = watches.length + labels.length;
+  if (count < 1 || count > 24)
+    throw new CircuitToolError(
+      "INVALID_ARGUMENT",
+      "trace_circuit 的 outputPins 与 watches 合计需要 1–24 个观察点。",
       {
-        hint: "给出要观察的元件 id 和端口编号。",
+        hint: "用 outputPins 指定输出引脚标签，或用 watches 指定元件 id 和端口编号。",
       },
     );
   const events = stimulus(args);
   const buttons = args.buttonEvents ?? [];
+  const components = labels.length
+    ? (await context.observe(document, circuit)).view.circuit.components
+    : [];
+  const pins = args.expected ? pinSignature(components) : "";
+  if (baseline && baseline.receipt.pins !== pins)
+    throw new CircuitToolError(
+      "INVALID_ARGUMENT",
+      "引脚接口已改变，请重新指定输入与预期。",
+    );
+  const resolved = bindOutputPins(labels, components, watches);
+  for (const { name, component, port } of resolved)
+    watches.push({ name, component, port });
+  const points =
+    args.expected === undefined
+      ? null
+      : traceExpectations(args.expected, args.ticks ?? 1, resolved);
   const result = await context.host.call<any>({
     op: "trace",
     id: document.id,
@@ -287,15 +423,47 @@ export async function traceCircuit(
     buttons,
     reset: args.resetButton ?? undefined,
     program: args.program ?? undefined,
-    watches: args.watches.map((w: any) => ({
-      component: w.component,
-      port: w.port,
-      name: w.name ?? `${w.component}:${w.port}`,
-    })),
+    watches,
   });
+  const identity = context.identity(document, circuit);
+  let checks, traceCheck;
+  if (points) {
+    const { failedMask, ...summary } = checkTrace(points, result);
+    checks = summary;
+    if (summary.status !== "incomplete") {
+      const runtime = result.runtime?.runtimeJarSha256;
+      if (baseline) {
+        const comparison = compareChecks(
+          baseline,
+          runtime,
+          points,
+          failedMask,
+          result,
+        );
+        checks = { ...summary, comparison };
+      } else if (context.findTrace) {
+        traceCheck = traceReceipt(
+          args,
+          identity,
+          pins,
+          runtime,
+          failedMask,
+          summary,
+          fileSha256,
+        );
+        if (traceCheck) checks = { ...summary, id: traceCheck.id };
+      }
+    }
+  }
   const page = boundedRows(result, args.rowStart ?? 0, args.rowLimit ?? 64);
+  select(document.id);
   return {
-    ...context.identity(document, circuit),
+    ...identity,
+    ...(traceCheck ? { [TOOL_DETAILS]: { traceCheck } } : {}),
+    ...(resolved.length ? { resolvedOutputPins: resolved } : {}),
+    ...(checks
+      ? { checks: fileSha256 ? { ...checks, fileSha256 } : checks }
+      : {}),
     stimulus: stimulusReceipt(
       args,
       events,
