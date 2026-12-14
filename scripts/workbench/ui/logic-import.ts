@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { emptyLogic } from "../../../apps/workbench/src/editor/logicDraft";
+import {
+  sourceRow,
+  tableText,
+  writeTable,
+} from "../../../apps/workbench/src/editor/logicTableText";
+import {
+  tableDraft,
+  emptyLogic,
+} from "../../../apps/workbench/src/editor/logicDraft";
 import { blankPage } from "../../../apps/workbench/src/editor/logicEntry";
 import {
   inspectTable,
@@ -64,12 +72,49 @@ export function verifyTableImport() {
   const quoted =
     '\uFEFF"A","B", S ,C\r\n1,0,"1",0\r\n0,1,1,0\r\n1,1,0,1\r\n0,0,0,0\r\n';
   assert.deepEqual(read(quoted).edits, expected);
+  assert.equal(sourceRow(quoted, 2, 2, true), 1);
+  assert.equal(sourceRow(quoted, 2, 3, true), 3);
   assert.deepEqual(read(quoted.replaceAll(",", "\t")).edits, expected);
   assert.deepEqual(read("X,Y\r1,0\r0,1\r").edits, [["Y", "10"]]);
+  const unfinished = tableDraft({
+    ...emptyLogic,
+    inputs: "A B",
+    outputs: "S C",
+  });
+  const text = tableText(unfinished);
+  assert.deepEqual(read(text.text).edits, [
+    ["S", "xxxx"],
+    ["C", "xxxx"],
+  ]);
+  const constant = tableText(tableDraft({ ...emptyLogic, outputs: "Y" }));
+  assert.deepEqual(inspectTable(constant, emptyLogic, blankPage).edits, [
+    ["Y", "x"],
+  ]);
+  const output = {
+    ...unfinished,
+    outputs: [
+      { name: "和", column: "0100" },
+      { name: "C", column: "0001" },
+    ],
+  };
+  const changed = writeTable({ text: quoted, header: true, count: 2 }, output);
+  assert.equal(
+    changed.text,
+    quoted.replace(" S ", " 和 ").replace('1,0,"1"', '1,0,"0"'),
+  );
+  assert.deepEqual(read(changed.text).edits, [
+    ["和", "0100"],
+    ["C", "0001"],
+  ]);
+  const bare = "  1 0   X 0\n0 1 1 0\n  1 1 0 1\n0 0 0 0  ";
+  assert.equal(
+    writeTable({ text: bare, header: false, count: 2 }, output).text,
+    bare.replace("X", "0"),
+  );
   for (const invalid of [
     "A B Y\n0 0 1\n1 0 1\n1 1 0",
     "A Y\n1 0\n0 1\n0 0",
-    "A Y\n0 x\n1 X",
+
     "0 ?\n1 0\n0 1",
     "0 1\n1 x\n\n",
     "A B Y\n0 0 1\n\n1 1 0",

@@ -96,7 +96,7 @@ export function inspectTable(
     const grid = readTable(source.text);
     const top = grid[0];
     width = top.length;
-    if (width < 2)
+    if (width < 2 && count !== 0)
       throw new Error(
         "请一并复制输入列和输出列。单列可直接粘贴到表格的输出列。",
       );
@@ -126,7 +126,7 @@ export function inspectTable(
       throw new Error(
         `收到 ${rows} 行数据。请检查表头和缺行、多行，或指定输入列数。`,
       );
-    if (count < 1 || count > 10 || width <= count || width - count > 8)
+    if (count < 0 || count > 10 || width <= count || width - count > 8)
       throw new Error(
         `共 ${width} 列，无法分为 ${count} 个输入和 1–8 个输出。请检查行列数和表头。`,
       );
@@ -157,8 +157,8 @@ export function inspectTable(
       );
     checkNames([...left, ...right], 0);
     const values = tableColumns(data, left, right, rows, header ? 2 : 1);
-    const free = values.find(([, column]) => !/[01]/.test(column));
-    if (free) throw new Error(`输出「${free[0]}」至少要指定一行 0 或 1。`);
+    // An all-x output is an editable draft. Preview still requires a
+    // specified bit in each column, just as it does for hand-edited cells.
     if (!sheet.blank) {
       const unknown = left.find(
         (name) => !sheet.inputs.includes(name) && !sheet.signals.includes(name),

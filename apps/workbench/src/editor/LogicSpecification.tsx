@@ -1,5 +1,11 @@
 import { fieldHistory } from "../shared/fieldHistory";
-import { lazy, Suspense, useState, type RefObject } from "react";
+import {
+  lazy,
+  Suspense,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { SegmentedControl } from "@radix-ui/themes";
 import { LockKeyhole, PanelRightOpen, Parentheses } from "lucide-react";
 import { Button, IconButton, TextField } from "../design/ui";
@@ -31,6 +37,7 @@ interface Props {
   session: RefObject<ExpressionSession>;
   inputNames: RefObject<HTMLInputElement | null>;
   outputNames: RefObject<HTMLInputElement | null>;
+  tableEditor?: ReactNode;
   invalidHeader?: "inputs" | "outputs" | "text";
   expressionError: string;
   applying: boolean;
@@ -51,6 +58,7 @@ export function LogicSpecification({
   inputNames,
   outputNames,
   invalidHeader,
+  tableEditor,
   expressionError,
   applying,
   comparing,
@@ -217,33 +225,35 @@ export function LogicSpecification({
       )}
       {table ? (
         <>
-          <label className="logic-group">
-            输入顺序
-            <TextField.Root
-              {...fieldHistory}
-              ref={inputNames}
-              aria-label="输入顺序"
-              aria-invalid={invalidHeader === "inputs"}
-              value={fields.inputs}
-              maxLength={400}
-              placeholder="A B"
-              onChange={(e) => change({ inputs: e.target.value })}
-            />
-          </label>
-          <label className="logic-group">
-            输出名称
-            <TextField.Root
-              {...fieldHistory}
-              ref={outputNames}
-              aria-label="输出名称"
-              aria-invalid={invalidHeader === "outputs"}
-              value={fields.outputs}
-              maxLength={320}
-              placeholder="S C"
-              onChange={(e) => change({ outputs: e.target.value })}
-            />
-          </label>
-          <span className="logic-note">多个名称用空格分开。</span>
+          <div className="logic-headings">
+            <label className="logic-group">
+              输入顺序
+              <TextField.Root
+                {...fieldHistory}
+                ref={inputNames}
+                aria-label="输入顺序"
+                aria-invalid={invalidHeader === "inputs"}
+                value={fields.inputs}
+                maxLength={400}
+                placeholder="A B"
+                onChange={(e) => change({ inputs: e.target.value })}
+              />
+            </label>
+            <label className="logic-group">
+              输出名称
+              <TextField.Root
+                {...fieldHistory}
+                ref={outputNames}
+                aria-label="输出名称"
+                aria-invalid={invalidHeader === "outputs"}
+                value={fields.outputs}
+                maxLength={320}
+                placeholder="Y"
+                onChange={(e) => change({ outputs: e.target.value })}
+              />
+            </label>
+          </div>
+          {tableEditor}
         </>
       ) : (
         <>

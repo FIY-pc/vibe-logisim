@@ -30,11 +30,11 @@ import { LogicPicture } from "./LogicPicture";
 import { LogicPreviewPanel } from "./LogicPreviewPanel";
 import { LogicComparePanel } from "./LogicComparePanel";
 import { LogicTable } from "./LogicTable";
-import { LogicTableImport } from "./LogicTableImport";
-import { useTableImport } from "./useTableImport";
-import { tableDiffers, tableHeaderIssue, tableValues } from "./logicTableDraft";
+import { LogicTableImport, locateTableLine } from "./LogicTableImport";
+import { useTableEditor } from "./useTableEditor";
+import { tableDiffers, tableValues } from "./logicTableDraft";
+import { sourceRow } from "./logicTableText";
 import { useTableCursor } from "./useTableCursor";
-import { useTableHistory } from "./useTableHistory";
 import {
   emptyLogic,
   expressionDraft,
@@ -177,10 +177,10 @@ function LogicDialog({
   const sequence = useRef(0);
   const table = fields.mode === "table";
   const hasTable = hasTableDraft(fields);
-  const tableEdits = useTableHistory(fields, change);
-  const paste = useTableImport(fields, sheet, change);
-  const importing = paste.active;
-  const blocked = table ? !importing && !!pasteError : oversize;
+  const tableEditor = useTableEditor(fields, sheet, change);
+  const { grid, headerIssue } = tableEditor;
+  const issueLine = tableEditor.pending?.result?.line;
+  const blocked = table ? !!pasteError : oversize;
   const comparing = !!fields.compare;
   const open = comparing ? !!sheet?.comparable.length : !!sheet;
   const independent = !!fields.newPage;
@@ -188,37 +188,42 @@ function LogicDialog({
   const originalVisible = !independent && showOriginal;
   const inputNames = useRef<HTMLInputElement>(null);
   const outputNames = useRef<HTMLInputElement>(null);
-  const headerIssue = table && !importing && tableHeaderIssue(fields);
-  // Review unmounts the editable table. Keep its cursor with the draft,
-  // independent of any paging in the read-only results.
-  const grid = tableDraft(fields);
-  const cursor = useTableCursor(grid);
-  const pastePanel =
-    table && !checked && (importing || (!grid.outputs.length && !headerIssue));
-  const redoButton = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!pastePanel || document.activeElement === outputNames.current) return;
-    // Undo can remove the entire grid. Keep redo on the table's history
-    // until the user actually moves into the text editor.
-    const control =
-      redoButton.current ?? panel.current?.querySelector("textarea");
-    control?.focus();
-  }, [pastePanel, sheet, independent]);
-  function redoTable() {
-    tableEdits.redo?.();
-    if (pastePanel) cursor.go(0, 0);
-  }
-  function fillTable() {
-    const replacement = paste.replacement();
-    if (!replacement || !active) return;
-    paste.clear();
-    tableEdits.commit(replacement);
-    cursor.go(0, 0);
-  }
+  const area = useRef<HTMLTextAreaElement>(null);
   const editButton = useRef<HTMLButtonElement>(null);
+  const cursor = useTableCursor(tableEditor.visible);
   useEffect(() => {
-    if (sheet && !pastePanel) inputNames.current?.focus();
-  }, [sheet]);
+    if (sheet && table && !checked) {
+      if (tableEditor.pending || !grid.outputs.length) area.current?.focus();
+      else inputNames.current?.focus();
+    }
+  }, [sheet, table, independent]);
+  useEffect(() => {
+    const control = area.current;
+    if (
+      !control ||
+      !table ||
+      tableEditor.pending ||
+      !panel.current?.contains(document.activeElement) ||
+      control.scrollHeight <= control.clientHeight
+    )
+      return;
+    // When editing a long sorted table, reveal the source row without
+    // moving text selection or taking keyboard focus away from the cell.
+    const line = sourceRow(
+      tableEditor.source.text,
+      grid.inputs.length,
+      cursor.row,
+      !!tableEditor.source.header,
+    );
+    if (line < 0) return;
+    const height = parseFloat(getComputedStyle(control).lineHeight);
+    const top = line * height;
+    if (
+      top < control.scrollTop ||
+      top + height * 2 > control.scrollTop + control.clientHeight
+    )
+      control.scrollTop = top - control.clientHeight / 2;
+  }, [table, tableEditor.source.text, cursor.row, tableEditor.pending]);
   useEffect(() => {
     if (!selection || !active) return;
     const { field, start, end } = selection;
@@ -307,7 +312,7 @@ function LogicDialog({
     setFields((old) => ({ ...old, ...patch }));
   }
   async function preview(click?: MouseEvent) {
-    if (pending || !active || !open || blocked || importing) return;
+    if (pending || !active || !open || blocked || tableEditor.pending) return;
     if (
       independent &&
       (!newCircuit || doc?.circuits.some((c) => c.name === newCircuit))
@@ -557,14 +562,15 @@ function LogicDialog({
   }
   function tableFromReview() {
     if (!review || applying) return;
-    paste.clear();
     if (table) return editAgain();
+    tableEditor.restore();
     const { inputs } = review.draft;
     const values = review.result.functions.map((item): [string, string] => [
       item.name,
       item.column,
     ]);
-    tableEdits.commit({
+    tableEditor.commit({
+      tableSource: undefined,
       inputs: inputs.join(" "),
       outputs: review.result.functions.map((f) => f.name).join(" "),
       columns: tableValues(fields, inputs, values),
@@ -637,7 +643,7 @@ function LogicDialog({
         if (
           table &&
           !checked &&
-          !importing &&
+          !tableEditor.pending &&
           !applying &&
           (e.metaKey || e.ctrlKey) &&
           !e.altKey &&
@@ -646,8 +652,8 @@ function LogicDialog({
           ["z", "y"].includes(e.key.toLowerCase())
         ) {
           e.preventDefault();
-          if (e.shiftKey || e.key.toLowerCase() === "y") redoTable();
-          else tableEdits.undo?.();
+          if (e.shiftKey || e.key.toLowerCase() === "y") tableEditor.redo?.();
+          else tableEditor.undo?.();
           return;
         }
         if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
@@ -660,8 +666,11 @@ function LogicDialog({
           <div className="logic-footer-note">
             {feedback ? (
               <span role="alert">{feedback}</span>
-            ) : importing ? (
-              <span>只修改真值表草稿 · 可一次撤销</span>
+            ) : tableEditor.pending ? (
+              <span role="alert">
+                {tableEditor.pending.result?.error ||
+                  "文本已清空，右侧仍为原表。"}
+              </span>
             ) : comparing ? (
               <span>仅核对当前页。重现只改变仿真输入。</span>
             ) : review && previewTab === "before" ? (
@@ -682,7 +691,29 @@ function LogicDialog({
               <span>预览不改动电路或文件 · {bindingLabel("Mod+Enter")}</span>
             )}
           </div>
-          {!review && !importing && (
+          {tableEditor.pending && (
+            <>
+              {!!issueLine && (
+                <Button
+                  variant="soft"
+                  onClick={() => locateTableLine(area.current, issueLine)}
+                >
+                  定位原文
+                </Button>
+              )}
+              <Button
+                color="gray"
+                variant="soft"
+                onClick={() => {
+                  tableEditor.restore();
+                  area.current?.focus();
+                }}
+              >
+                恢复文本
+              </Button>
+            </>
+          )}
+          {!review && !tableEditor.pending && (
             <Button
               color="gray"
               variant="soft"
@@ -692,26 +723,7 @@ function LogicDialog({
               {comparing ? "关闭" : "取消"}
             </Button>
           )}
-          {importing ? (
-            <>
-              <Button
-                color="gray"
-                variant="soft"
-                onClick={() => {
-                  paste.clear();
-                  cursor.restore();
-                }}
-              >
-                取消导入
-              </Button>
-              <Button
-                disabled={!active || !paste.result?.edits}
-                onClick={fillTable}
-              >
-                {grid.outputs.length ? "替换真值表" : "填入真值表"}
-              </Button>
-            </>
-          ) : blocked ? (
+          {blocked ? (
             <Button onClick={keepDraft}>
               {table ? "沿用原表" : "沿用原式"}
             </Button>
@@ -729,7 +741,7 @@ function LogicDialog({
           ) : (
             <Button
               onClick={(event) => void preview(event)}
-              disabled={!active || !!pending || !open}
+              disabled={!active || !!pending || !open || !!tableEditor.pending}
               {...tip(
                 headerIssue
                   ? "定位需要修改的名称"
@@ -795,7 +807,30 @@ function LogicDialog({
             {!checked && (
               <LogicSpecification
                 sheet={sheet}
-                fields={paste.display}
+                fields={tableEditor.display}
+                tableEditor={
+                  <LogicTableImport
+                    area={area}
+                    source={tableEditor.source}
+                    result={tableEditor.pending?.result}
+                    width={
+                      tableEditor.pending
+                        ? (tableEditor.pending.result?.width ?? 0)
+                        : grid.inputs.length + grid.outputs.length
+                    }
+                    placeholder={
+                      grid.inputs.length || !tableEditor.visible.outputs.length
+                        ? "粘贴输入列和输出列，可带表头"
+                        : undefined
+                    }
+                    onReplace={cursor.reset}
+                    update={(source, type) => {
+                      setPasteError("");
+                      tableEditor.update(source, type);
+                    }}
+                    invalid={!!tableEditor.pending}
+                  />
+                }
                 input={input}
                 session={expressionSession}
                 showOriginal={originalVisible}
@@ -814,7 +849,7 @@ function LogicDialog({
                 }
                 applying={applying}
                 comparing={comparing}
-                change={paste.edit}
+                change={tableEditor.edit}
                 nameField={nameField}
                 onError={(message) => {
                   setSelection(undefined);
@@ -827,7 +862,11 @@ function LogicDialog({
                 ref={panel}
                 className="logic-panel"
                 aria-label={
-                  comparison ? "核对结果" : pastePanel ? "表格导入" : "电路预览"
+                  comparison
+                    ? "核对结果"
+                    : table && !review
+                      ? "真值表"
+                      : "电路预览"
                 }
               >
                 {comparison ? (
@@ -852,53 +891,42 @@ function LogicDialog({
                     applying={applying}
                     table={table}
                   />
-                ) : pastePanel ? (
-                  <>
-                    <LogicTableImport
-                      source={paste.source ?? { text: "" }}
-                      result={paste.result}
-                      update={paste.update}
-                    />
-                    {!importing && (tableEdits.undo || tableEdits.redo) && (
-                      <div className="logic-chips">
-                        {tableEdits.undo && (
-                          <Button variant="soft" onClick={tableEdits.undo}>
-                            撤销表格修改
-                          </Button>
-                        )}
-                        {tableEdits.redo && (
-                          <Button
-                            variant="soft"
-                            ref={redoButton}
-                            onClick={redoTable}
-                          >
-                            重做表格修改
-                          </Button>
-                        )}
-                      </div>
-                    )}
-                  </>
                 ) : headerIssue ? (
                   <div className="logic-wait">
                     <strong role="alert">{headerIssue.message}</strong>
                     <span>修正名称后可继续填写。原表中的值仍按名称保留。</span>
                   </div>
+                ) : table && !tableEditor.visible.outputs.length ? (
+                  <div className="logic-wait">
+                    <Button
+                      variant="soft"
+                      onClick={() => outputNames.current?.focus()}
+                    >
+                      填写输出名称
+                    </Button>
+                    {tableEditor.undo && (
+                      <Button variant="ghost" onClick={tableEditor.undo}>
+                        撤销表格修改
+                      </Button>
+                    )}
+                    {tableEditor.redo && (
+                      <Button variant="ghost" onClick={tableEditor.redo}>
+                        重做表格修改
+                      </Button>
+                    )}
+                  </div>
                 ) : table ? (
                   <LogicTable
-                    draft={grid}
-                    onImport={() => paste.update({ text: "" })}
+                    draft={tableEditor.visible}
                     cursor={cursor}
                     onError={(message) => {
                       change({});
                       setPasteError(message);
                     }}
-                    undo={tableEdits.undo}
-                    redo={tableEdits.redo}
-                    onChange={(edits) =>
-                      tableEdits.commit({
-                        columns: tableValues(fields, grid.inputs, edits),
-                      })
-                    }
+                    undo={tableEditor.undo}
+                    redo={tableEditor.redo}
+                    frozen={!!tableEditor.pending}
+                    onChange={tableEditor.pending ? undefined : tableEditor.put}
                   />
                 ) : picture ? (
                   <>

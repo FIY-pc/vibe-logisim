@@ -579,15 +579,20 @@
     height: calc(100dvh - 148px);
   }
 }
-.logic-panel .logic-paste {
-  flex: 0 0 clamp(132px, 28dvh, 260px);
+.logic-settings .logic-paste {
+  flex: 1 0 138px;
   font-family: var(--code-font-family, monospace);
   font-size: var(--font-size-3);
   line-height: 1.6;
-  tab-size: 6;
+  tab-size: 4;
 }
 .logic-paste textarea {
   white-space: pre;
   overflow: auto;
   resize: none;
+}
+.logic-headings {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
 }

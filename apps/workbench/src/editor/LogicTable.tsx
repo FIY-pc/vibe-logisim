@@ -13,19 +13,19 @@ export function LogicTable({
   draft,
   undo,
   redo,
-  onImport,
   onChange,
   onError,
   cursor,
   review,
+  frozen,
 }: {
   draft: LogicDraft;
   undo?: () => void;
   redo?: () => void;
-  onImport?: () => void;
   onChange?: (edits: ColumnEdit[]) => void;
   onError?: (message: string) => void;
   cursor: ReturnType<typeof useTableCursor>;
+  frozen?: boolean;
   review?: {
     specified: Column[];
     selectedRows: number[];
@@ -47,11 +47,6 @@ export function LogicTable({
       <div className="logic-row logic-table-toolbar">
         {onChange ? (
           <div className="logic-row">
-            {onImport && (
-              <Button variant="soft" onClick={onImport}>
-                粘贴整表
-              </Button>
-            )}
             <span>
               已指定 {specified} / {total} 项
             </span>
@@ -94,7 +89,9 @@ export function LogicTable({
             )}
           </div>
         ) : (
-          <span>综合后的真值（x 表示无关项）</span>
+          <span>
+            {frozen ? "文本有误，表格暂时只读" : "综合后的真值（x 表示无关项）"}
+          </span>
         )}
         {(first > 0 || last < rows) && (
           <div className="logic-row logic-table-pages">
@@ -261,8 +258,7 @@ export function LogicTable({
       </div>
       {onChange && (
         <span className="logic-note">
-          方向键移格，按 0、1 或 x 修改。x 可取 0 或 1，首个输入为高位。
-          点输出列名可粘贴整列。
+          方向键移格，按 0、1 或 x 修改。点输出列名可粘贴整列。
         </span>
       )}
     </>

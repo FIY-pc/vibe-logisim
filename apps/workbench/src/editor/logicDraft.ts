@@ -10,6 +10,8 @@ export interface LogicFields extends GateOptions {
   text: string;
   inputs: string;
   outputs: string;
+  // Keep spelling and row order only for a successfully parsed text draft.
+  tableSource?: { text: string; header: boolean; count: number };
   // Columns belong to a particular input order, even when the number of
   // variables stays the same. Switching back restores that column.
   columns: Record<string, string>;
