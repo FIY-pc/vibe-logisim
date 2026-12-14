@@ -341,12 +341,28 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
     name: "trace_circuit",
     label: "观察时钟执行",
     description:
-      "Trace a fresh isolated run, sampling watched ports at ticks 0..ticks. Set inputs by pin label. For exact clocks use inputClocks with firstRiseTick and cycles. At each tick apply clock events, then inputEvents in list order, then buttonEvents in list order. Each event settles separately before the single sample. Set data before the edge. program preloads ROM and resetButton pulses before tick 0. stimulus reports scheduled edges and same-tick order; check samples for observed values. Page with rowStart and rowLimit.",
+      "Trace a fresh isolated run, sampling watched ports at ticks 0..ticks. Set inputs by pin label. Use outputPins for labeled outputs across edits, watches for current component ports, or both. For exact clocks use inputClocks with firstRiseTick and cycles. At each tick apply clock events, then inputEvents in list order, then buttonEvents in list order. Each event settles separately before the single sample. Set data before the edge. program preloads ROM and resetButton pulses before tick 0. stimulus reports scheduled edges and same-tick order; check samples for observed values. Page with rowStart and rowLimit.",
     parameters: object(
       {
         path: PATH,
         circuit: CIRCUIT,
-        ticks: int({ minimum: 1, maximum: 10000 }),
+        ticks: int({
+          minimum: 1,
+          maximum: 10000,
+          description:
+            "Required unless using traceFile, recheck or listChecks.",
+        }),
+        traceFile: str(
+          "Folder-relative UTF-8 JSON file (up to 1 MiB) with ticks, outputPins, expected and optional inputs, inputClocks, inputEvents. Only path, circuit, rowStart and rowLimit (default 1) may accompany traceFile. Keep this file unchanged for recheck.",
+        ),
+        recheck: str(
+          "Use a previous checks.id from this conversation to repeat its exact stimulus and expected outputs after editing the same document and definition. Returns checks.comparison with retained, fixed, regressed and stillFailing point counts. Only path, circuit, rowStart and rowLimit (default 1) may accompany recheck.",
+        ),
+        listChecks: {
+          ...bool,
+          description:
+            "Set true to find previousChecks IDs in this conversation for the same document and definition, newest first. Does not run a trace. Only path, circuit, rowStart (default 0) and rowLimit (1–8) may accompany it. Select the intended revision before using recheck.",
+        },
         inputs: map(UNSIGNED),
         inputClocks: array(
           object(
@@ -381,12 +397,32 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
           1000,
         ),
         resetButton: str(),
+        outputPins: array(
+          str(),
+          24,
+          "Exact, unique output Pin labels in this definition. Resolved again on each call, including after edits. Use outputPins or watches or both, up to 24 total.",
+        ),
+        expected: {
+          ...array(
+            object(
+              {
+                tick: int({ minimum: 0, maximum: 10000 }),
+                values: map(int({ minimum: 0, maximum: 4294967295 })),
+              },
+              ["tick", "values"],
+            ),
+            10001,
+            "Independent expected output values by tick (0..ticks, one row per checked tick). Use exact outputPins labels and unsigned values. checks covers every requested point before paging and reports up to eight issues. completed alone only means the run finished.",
+          ),
+          minItems: 1,
+        },
         watches: array(
           object({ name: str(), component: str(), port: int() }, [
             "component",
             "port",
           ]),
           24,
+          "Specific component ports. Inspect again after edits because a component ID can be reused. name only labels the sample.",
         ),
         rowStart: int(),
         rowLimit: int({ minimum: 1, maximum: 256 }),
@@ -395,7 +431,8 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
           "words",
         ]),
       },
-      ["ticks", "watches"],
+      [],
+      "Set ticks for a new trace. A completed check using only pin inputs can return checks.id for recheck.",
     ),
   },
   undo_edit: {

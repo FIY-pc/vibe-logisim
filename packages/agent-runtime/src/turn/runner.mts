@@ -17,6 +17,7 @@ import { retryDelayMs } from "@earendil-works/pi-ai/utils/retry";
 import { modelFailure, RETRY_POLICY, type RetryPolicy } from "./recovery.mts";
 import path from "node:path";
 import { ToolOutputStore } from "../tools/output-store.mts";
+import { findTraceBaseline, listTraceChecks } from "../tools/trace-history.mts";
 import { preserveToolOutput } from "../tools/preserve-output.mts";
 import type { Agent, AgentMessage } from "@earendil-works/pi-agent-core";
 import { ServiceStore, modelFor, transport } from "../models/services.mts";
@@ -820,6 +821,7 @@ export class TurnRunner extends EventEmitter {
         if (this.pending !== pending || this.agent?.signal?.aborted)
           throw new Error("工具调用已停止或过期");
       };
+      const history = () => this.agent?.state.messages ?? this.transcript;
       const context = new ToolContext({
         host: this.host,
         folder: status.folder,
@@ -828,6 +830,8 @@ export class TurnRunner extends EventEmitter {
         userDocumentId: request.documentId,
         userCircuit: request.circuit,
         documents: status.documents,
+        findTrace: (id) => findTraceBaseline(history(), id),
+        listTraces: (...args) => listTraceChecks(history(), ...args),
       });
       const outputs = this.outputStore(workspaceKey, pending.conversationId);
       const tools = [
@@ -930,6 +934,7 @@ export class TurnRunner extends EventEmitter {
       this.emitMessage(record);
       const model = modelFor(config, metadata);
       const compactionOptions = {
+        question: request.question,
         thinkingLevel:
           config.effort === "none" ? ("off" as const) : config.effort,
       };
@@ -1326,6 +1331,7 @@ export class TurnRunner extends EventEmitter {
         status = "failed";
         error = "工作区刷新或会话保存失败：" + e.message;
       }
+      this.context.finishTurn();
       this.pending = null;
       this.activeTurnId = null;
       this.run = null;

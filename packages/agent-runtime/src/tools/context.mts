@@ -29,6 +29,7 @@ import type {
   Request,
 } from "../protocol/host.mts";
 import type { RuntimeEvent } from "../protocol/messages.mts";
+import type { listTraceChecks, TraceBaseline } from "./trace-history.mts";
 
 /** Edits the host applies together as one change. */
 const BATCHED = new Set<Edit["kind"]>([
@@ -49,6 +50,13 @@ export interface ToolContextOptions {
   userCircuit: string | null;
   /** The open documents at the start of the turn, so a path they cover is not opened again. */
   documents?: { id: string; path: string | null }[];
+  findTrace?: (id: string) => TraceBaseline | undefined;
+  listTraces?: (
+    documentId: string,
+    circuit: string,
+    start: number,
+    limit: number,
+  ) => ReturnType<typeof listTraceChecks>;
 }
 
 /**
@@ -91,6 +99,8 @@ export class ToolContext {
   readonly folder: HostFolder | null;
   readonly emit: (event: RuntimeEvent) => void;
   readonly assertCurrent: () => void;
+  readonly findTrace?: ToolContextOptions["findTrace"];
+  readonly listTraces?: ToolContextOptions["listTraces"];
   /** The document tools work on when no path is given. */
   currentDocumentId: string | null;
   /** The definition tools work on when no circuit is given (only meaningful for the user's document). */
@@ -104,6 +114,8 @@ export class ToolContext {
     this.folder = options.folder;
     this.emit = options.emit;
     this.assertCurrent = options.assertCurrent;
+    this.findTrace = options.findTrace;
+    this.listTraces = options.listTraces;
     this.userDocumentId = options.userDocumentId;
     this.userCircuit = options.userCircuit;
     this.currentDocumentId = options.userDocumentId;
@@ -163,6 +175,7 @@ export class ToolContext {
   async resolveDocument(
     relative?: string | null,
     all = false,
+    { select = true } = {},
   ): Promise<DocumentRef> {
     const content = all ? undefined : [];
     if (!this.folder) {
@@ -186,7 +199,7 @@ export class ToolContext {
       const document =
         (known && (await this.readOpen(known, content))) ||
         (await this.open(target));
-      this.currentDocumentId = document.id;
+      if (select) this.currentDocumentId = document.id;
       return document;
     }
     const id = this.currentDocumentId ?? (await this.status()).active;
@@ -194,7 +207,7 @@ export class ToolContext {
       throw new CircuitToolError("NO_DOCUMENT_OPEN", "当前没有打开的电路文件", {
         hint: "给出 path 打开文件夹里的 .circ，或用 create_circuit 新建。",
       });
-    this.currentDocumentId = id;
+    if (select) this.currentDocumentId = id;
     return this.read(id, content);
   }
 
@@ -246,8 +259,11 @@ export class ToolContext {
    * Resolves document and definition together; most tools start here. One
    * host request: the document's fields.
    */
-  async target(args: { path?: string | null; circuit?: string | null }) {
-    const document = await this.resolveDocument(args.path);
+  async target(
+    args: { path?: string | null; circuit?: string | null },
+    options?: { select?: boolean },
+  ) {
+    const document = await this.resolveDocument(args.path, false, options);
     const circuit = this.circuitOf(document, args.circuit);
     return { document, circuit };
   }

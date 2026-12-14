@@ -14,11 +14,60 @@ const root = path.resolve(import.meta.dirname, "../..");
 const directory = await mkdtemp(path.join(tmpdir(), "vibe-standalone-"));
 const state = path.join(directory, "state");
 let modelFailure: unknown;
+let checkId = "";
+let compactNext = false;
 const model = await startScriptedModel(({ question, calls, request }) => {
   try {
+    if (!request.tools) {
+      assert(checkId && JSON.stringify(request.messages).includes(checkId));
+      return { text: "The Copy output was checked." };
+    }
     const tools = request.tools.map((t: any) => t.function.name);
     assert(tools.includes("place_component"));
     assert(tools.includes("synthesize_logic"));
+    const trace = (args: Record<string, unknown>) => ({
+      tool: { name: "trace_circuit", args },
+    });
+    if (question === "check output") {
+      if (!calls.length)
+        return trace({
+          ticks: 1,
+          inputs: { A: 1, B: 0 },
+          outputPins: ["Copy"],
+          expected: [{ tick: 1, values: { Copy: 1 } }],
+        });
+      assert.equal(calls[0].result.checks.status, "passed");
+      checkId = calls[0].result.checks.id;
+      assert(checkId);
+      return { text: "Checked Copy." };
+    }
+    assert(
+      !question.startsWith("<context-checkpoint>"),
+      "Lost the unanswered request on retry",
+    );
+    const repeat = question === "repeat check";
+    if (repeat || question === "after rewind") {
+      if (compactNext) {
+        compactNext = false;
+        return { error: "maximum context length exceeded" };
+      }
+      if (!calls.length) {
+        const visible = JSON.stringify(request.messages);
+        assert.equal(visible.includes("<context-checkpoint>"), repeat);
+        assert(!visible.includes(checkId));
+        return trace({ listChecks: true });
+      }
+      const previous = calls[0].result.previousChecks;
+      if (question === "after rewind") {
+        assert.deepEqual(previous, []);
+        return { text: "No previous check." };
+      }
+      assert.equal(previous.length, 1);
+      assert.equal(previous[0].id, checkId);
+      if (calls.length === 1) return trace({ recheck: previous[0].id });
+      assert.equal(calls[1].result.checks.comparison.retained, 1);
+      return { text: "Copy still matches." };
+    }
     if (question === "optional") {
       if (!calls.length)
         return {
@@ -217,12 +266,14 @@ async function ask(
   documentId: string,
   question: string,
   references: string[] = [],
+  editMessageId?: string,
 ) {
   const started = await agent("ask", {
     documentId,
     circuit: "main",
     question,
     references,
+    editMessageId,
   });
   for (let i = 0; i < 300; i++) {
     const history = await agent("history");
@@ -361,6 +412,18 @@ try {
   await writeFile(logic, before);
   const src = await command({ op: "open", path: logic });
   await agent("bind", { documentId: src.id });
+  const receipt = await ask(src.id, "check output");
+  const initial = receipt.messages.find((m: any) => m.type === "user");
+  assert(initial);
+  await agent("bind", { documentId: second.id });
+  await agent("bind", { documentId: src.id });
+  compactNext = true;
+  await ask(src.id, "repeat check");
+  assert(!compactNext);
+  await ask(src.id, "after rewind", [], initial.id);
+  console.log(
+    "PASS: restored trace checks survive a summary and disappear on rewind.",
+  );
   await ask(src.id, "combinational");
   const done = await command({ op: "read", id: src.id });
   assert(done.dirty);
