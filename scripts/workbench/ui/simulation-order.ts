@@ -48,6 +48,7 @@ export async function verifySimulationOrder() {
   const stop = sim.start();
   const point = { x: 100, y: 100 };
   const log: string[] = [];
+  const writes: string[] = [];
   let active: RunInfo | null = null;
   let startCount = 0;
   let failStart = false;
@@ -80,7 +81,7 @@ export async function verifySimulationOrder() {
         limitReached: false,
         captured: null,
         ports: [],
-        pins: {},
+        pins: { mouse: { input: true, bits: "0".repeat(32) } },
       },
       full: true,
       circuit: "main",
@@ -152,6 +153,8 @@ export async function verifySimulationOrder() {
     assert.equal(request.op, "simulationCommand");
     assert(active);
     assert.equal(request.runId, active.runId);
+    if (request.command.kind === "drive")
+      writes.push(request.command.values.mouse);
     log.push(
       (request.command.kind === "button"
         ? "button " + request.command.value
@@ -183,6 +186,42 @@ export async function verifySimulationOrder() {
       sim.run(shown(), "tick"),
     ]);
     assert.deepEqual(log, ["poke first", "poke first", "tick first"]);
+
+    // Switching files can happen before React detaches the old screen.
+    // Accept only that screen's cancellation, never a new value or stale target.
+    log.length = 0;
+    const pointerOwner = simulation.getState().run!;
+    const pointer = (word: number, generation = 0) =>
+      sim.panelCommand(pointerOwner, {
+        kind: "pointer",
+        id: "mouse",
+        generation,
+        word,
+      });
+    const held = "00000000000000111000000010000000";
+    const zero = "0".repeat(32);
+    await pointer(0x38080);
+    show("second");
+    assert.equal(await pointer(0x20001), null);
+    assert.equal(await pointer(0, 1), null);
+    assert.deepEqual(writes, [held]);
+    await pointer(0);
+    await pointer(0);
+    assert.deepEqual(writes, [held, zero]);
+    show("first");
+    await Promise.all([
+      pointer(0x38080),
+      sim.run(shown(), "toggle-propagation"),
+      pointer(0),
+    ]);
+    assert.deepEqual(writes, [held, zero, held, zero]);
+    assert.deepEqual(log, [
+      "drive first",
+      "drive first",
+      "drive first",
+      "drive first",
+      "toggle-propagation first",
+    ]);
 
     // A live run belongs to the user. An attempted switch must not
     // discard inputs or replay a stale click after confirmation.
@@ -304,7 +343,7 @@ async function verifyAutomaticRefresh() {
     name: "Pin",
     library: "0",
     attributes: { width },
-    location: { x: (id.charCodeAt(0)-96)*10, y: 10 },
+    location: { x: (id.charCodeAt(0) - 96) * 10, y: 10 },
   });
   const pins = [pin("a", "4"), pin("b"), pin("c"), pin("d"), pin("e")];
   const doc = (revision: string, components = pins) =>

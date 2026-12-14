@@ -12,6 +12,7 @@ import { pathToFileURL } from "node:url";
 import { chromium, type Browser } from "playwright";
 import type { DocumentView } from "../../apps/workbench/src/generated/DocumentView.ts";
 import type { DocumentRequest } from "../../apps/workbench/src/generated/DocumentRequest.ts";
+import { verifyMouse } from "./browser/mouse.mts";
 import { verifyFiles } from "./browser/files.mts";
 import { verifyLogic } from "./browser/logic.mts";
 import { verifyCircuitPages, exampleSheets } from "./browser/circuit-pages.mts";
@@ -120,6 +121,9 @@ try {
   await page.reload();
   await verifyCircuitPages(page, () => command({ op: "read", id: sheets.id }));
   await verifyFiles(page, path.join(state, "project"));
+  const mouse = await command({ op: "new", name: "mouse.circ" });
+  await page.reload();
+  await verifyMouse(page, () => command({ op: "read", id: mouse.id }));
   assert.deepEqual(errors, []);
 } finally {
   await browser?.close();

@@ -1,3 +1,4 @@
+import { mouseIndex } from "../peripherals/mouse";
 import { Text } from "../design/ui";
 import { Command } from "cmdk";
 
@@ -35,6 +36,7 @@ export function FindDialog({
 }) {
   const title = mode === "circuit" ? "查找电路" : "查找元件";
   const placeholder = mode === "circuit" ? "电路名称" : "元件名称或标签";
+  const mice = mouseIndex(doc, circuit.components);
   const items =
     mode === "circuit"
       ? doc.circuits.map((c) => ({
@@ -44,15 +46,25 @@ export function FindDialog({
           circuit: c.name,
           component: undefined,
         }))
-      : circuit.components.map((c) => ({
-          id: c.id,
-          label:
-            c.attributes.label || c.attributes.text || names[c.name] || c.name,
-          detail: `${names[c.name] || c.name} · ${c.location.x}, ${c.location.y}`,
-          search: c.name,
-          circuit: circuit.name,
-          component: c.id,
-        }));
+      : circuit.components.flatMap((c) => {
+          const mouse = mice.byId.get(c.id);
+          if (mouse && mouse.x.id !== c.id) return [];
+          const name = mouse ? "鼠标输入" : names[c.name] || c.name;
+          return [
+            {
+              id: c.id,
+              label:
+                mouse?.data.label ||
+                c.attributes.label ||
+                c.attributes.text ||
+                name,
+              detail: `${name} · ${c.location.x}, ${c.location.y}`,
+              search: mouse ? "Mouse Pointer" : c.name,
+              circuit: circuit.name,
+              component: c.id,
+            },
+          ];
+        });
   return (
     <DialogFrame
       title={title}

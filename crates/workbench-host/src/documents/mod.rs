@@ -5,6 +5,7 @@ pub(crate) mod files;
 pub(crate) mod history;
 pub(crate) mod interfaces;
 pub(crate) mod logic;
+pub(crate) mod mouse;
 pub(crate) mod movement;
 pub(crate) mod picture;
 pub(crate) mod project_info;

@@ -15,6 +15,7 @@ import { command } from "../shared/transport";
 import type { Document } from "../shared/types";
 import type { Stores } from "../app/createWorkbench";
 import type { View } from "../app/view";
+import { mouseIndex } from "../peripherals/mouse";
 import type { EditorActions } from "./actions";
 
 /**
@@ -132,6 +133,8 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
   const focusObject = (view: View, name: string, id: string) => {
     const { doc } = view;
     if (!doc || documents.getState().active !== doc.id) return;
+    const parts = doc.circuits.find((c) => c.name === name)?.components;
+    if (parts) id = mouseIndex(doc, parts).byId.get(id)?.x.id ?? id;
     showPath(view, {
       circuitName: name,
       ancestors: view.circuit?.name === name ? view.ancestors : [],

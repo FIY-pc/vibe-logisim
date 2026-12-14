@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { trackPointer, type WritePointer } from "./pointer";
 import { Button, TextField } from "../design/ui";
 import { inputBits, inputDisplay } from "../simulation/simulationInputs";
 import type { Component } from "../shared/types";
@@ -132,17 +133,26 @@ export function Readouts({ entries }: { entries: [string, string | null][] }) {
 
 export function Screen({
   paused,
+  pointer,
   screen,
   panel,
 }: {
   paused: boolean;
+  pointer?: { write: WritePointer; focusKeys: () => void };
   screen: NonNullable<Profile["screen"]>;
   panel: Peripheral;
 }) {
+  const target = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (pointer && target.current)
+      return trackPointer(target.current, pointer.write, pointer.focusKeys);
+  }, [pointer]);
   const frame = layers(screen, panel);
   return (
     <div
+      ref={target}
       className="panel-screen"
+      data-pointing={pointer ? "" : undefined}
       role="img"
       aria-label="显示器画面"
       style={{ aspectRatio: screen.width + "/" + screen.height }}

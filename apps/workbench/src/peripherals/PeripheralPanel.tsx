@@ -1,3 +1,6 @@
+import { mouseIndex, type MouseGroup } from "./mouse";
+import { isPictureDevice, pictureData } from "./picture";
+import type { MouseControl } from "./MouseSurface";
 import { useEffect, useRef, useState, useMemo } from "react";
 import {
   LocateFixed,
@@ -97,11 +100,23 @@ function Board({ doc, root }: { doc: Document; root: string }) {
     () => eligible.filter((c) => isDevice(doc, c)),
     [doc, eligible],
   );
+  const mice = useMemo(() => mouseIndex(doc, parts), [doc, parts]);
+  const forHost = (b: Binding) => ({ ...b, pins: mice.expand(b.pins) });
   const pins = useMemo(
-    () => eligible.filter((c) => isInstrument(doc, c)),
-    [doc, eligible],
+    () =>
+      eligible.filter(
+        (c) =>
+          isInstrument(doc, c) &&
+          (!mice.byId.has(c.id) || mice.byId.get(c.id)?.x === c),
+      ),
+    [doc, eligible, mice],
   );
-  const [permission, grant] = useState<string>();
+  const [permission, grant] = useState<{
+    runId: string;
+    generation: number;
+    keyboard?: string;
+    pointer?: string;
+  }>();
   const [source, setSource] = useState<Source>();
   const [binding, setBinding] = useState<Binding>(none);
   const [profile, setProfile] = useState<Profile>();
@@ -120,12 +135,14 @@ function Board({ doc, root }: { doc: Document; root: string }) {
   const connected = !!(
     panel &&
     (binding.display || binding.pins.length) &&
-    samePanel(panel, binding)
+    samePanel(panel, forHost(binding))
   );
   const verified =
     connected && panel && active && matches(active, panel) ? active : undefined;
   const k = verified?.keyboard;
-  const inputs = pins.filter((p) => p.name === "Pin" && canPress(p));
+  const inputs = pins.filter(
+    (p) => p.name === "Pin" && canPress(p) && !p.attributes.vibeMouse,
+  );
   const keyboardPins = k
     ? inputs.filter(
         (p) =>
@@ -136,10 +153,37 @@ function Board({ doc, root }: { doc: Document; root: string }) {
       )
     : [];
   const keyboard = keyboardPins.length === 1 ? keyboardPins[0] : undefined;
+  const mouse = verified?.pointer;
+  const targets = mouse
+    ? parts.filter((p) => p.name === "Pin" && p.attributes.label === mouse.pin)
+    : [];
+  const legacyPointer =
+    targets.length === 1 &&
+    inputs.includes(targets[0]) &&
+    Number(targets[0].attributes.width) === 32
+      ? targets[0]
+      : undefined;
+  const granted =
+    permission &&
+    permission.runId === run?.runId &&
+    permission.generation === panel?.generation
+      ? permission
+      : undefined;
   const controlsOn =
     keyboard &&
     panel?.pins[keyboard.id]?.input &&
-    permission === JSON.stringify([run?.runId, panel.generation, keyboard.id]);
+    granted?.keyboard === keyboard.id;
+  const pads = mice.groups.filter((g) => binding.pins.includes(g.x.id));
+  const linkedScreens = pads.filter((g) => g.data.target === "screen");
+  const pointer =
+    legacyPointer ??
+    (verified?.screen && !mouse && linkedScreens.length === 1
+      ? linkedScreens[0].x
+      : undefined);
+  const pointId = granted?.pointer;
+  const activeMouse = pads.find((g) => g.x.id === pointId);
+  const pointing =
+    !!pointer && pointId === pointer.id && !!panel?.pins[pointer.id]?.input;
   const running = !!frame?.clock.running;
   const ready =
     !!frame?.clock.automatic &&
@@ -161,10 +205,15 @@ function Board({ doc, root }: { doc: Document; root: string }) {
   async function connect(
     b: Binding,
     from = source,
-    enable?: string,
-    observedRun?: string,
+    enable?: { kind: "pointer" | "keyboard"; id: string },
+    observedRun = enable ? run?.runId : undefined,
   ) {
     if (!from || !here()) return;
+    const full = forHost(b);
+    if (full.pins.length > 32) {
+      setError("所选端口过多，请减少同时使用的外设。");
+      return;
+    }
     setBusy(true);
     setError("");
     const token = ++ticket.current;
@@ -193,12 +242,18 @@ function Board({ doc, root }: { doc: Document; root: string }) {
         return;
       const { run, peripheral } = stores.simulation.getState();
       if (!run || !peripheral || !here() || ticket.current !== token) return;
-      if (!samePanel(peripheral, b)) {
+      if (
+        enable &&
+        (run.runId !== observedRun ||
+          peripheral.generation !== panel?.generation)
+      )
+        return;
+      if (!samePanel(peripheral, full)) {
         const sequence = await sim.panelCommand(run, {
           kind: "peripheral",
           generation: peripheral.generation,
           display: b.display,
-          pins: b.pins,
+          pins: full.pins,
           commit: b.commit,
         });
         if (sequence === null)
@@ -210,18 +265,18 @@ function Board({ doc, root }: { doc: Document; root: string }) {
         !here() ||
         ticket.current !== token ||
         stores.simulation.getState().run?.runId !== run.runId ||
-        !samePanel(stores.simulation.getState().peripheral, b)
+        !samePanel(stores.simulation.getState().peripheral, full)
       )
         return;
-      if (enable)
-        grant(
-          JSON.stringify([
-            run.runId,
-            stores.simulation.getState().peripheral?.generation,
-            enable,
-          ]),
-        );
-      if (!enable) grant(undefined);
+      const attached = stores.simulation.getState().peripheral!;
+      if (enable) {
+        grant({
+          ...granted,
+          runId: run.runId,
+          generation: attached.generation,
+          [enable.kind]: enable.id,
+        });
+      } else grant(undefined);
       if (!remember(doc, root, from, b))
         setError("已连接。本机存储空间不足，重开后需要重新选择。");
       setProfile(b.profile ? parseProfile(b.profile) : undefined);
@@ -273,14 +328,45 @@ function Board({ doc, root }: { doc: Document; root: string }) {
         const device = devices.find((d) => d.id === display);
         const auto =
           !stale && !display && !raw && !saved?.layout && !explicit?.add;
-        const chosen = explicit?.add
-          ? [...new Set([...(saved?.pins ?? []), ...explicit.add])]
+        const initial = explicit?.add
+          ? [
+              ...new Set([
+                ...(saved?.pins ??
+                  (!raw && !display && !stale ? suggestedParts(pins) : [])),
+                ...explicit.add,
+              ]),
+            ]
           : auto
             ? suggestedParts(pins)
             : (saved?.pins ?? []);
-        if (chosen.length > 32) {
+        const chosen = mice.compact(initial);
+        if (!stale && !saved?.layout && !explicit?.add) {
+          for (const g of mice.groups) {
+            if (!chosen.includes(g.x.id) && mice.expand(chosen).length <= 28)
+              chosen.push(g.x.id);
+          }
+        }
+        // Project the display together with its pointing device, including when
+        // the user adds only the input from the circuit's context menu.
+        for (const g of mice.groups) {
+          if (
+            !chosen.includes(g.x.id) ||
+            !g.data.target ||
+            g.data.target === "pad" ||
+            g.data.target === "screen"
+          )
+            continue;
+          const pictures = parts.filter(
+            (p) =>
+              isPictureDevice(doc, p) &&
+              pictureData(p)?.screenId === g.data.target,
+          );
+          if (pictures.length === 1 && !chosen.includes(pictures[0].id))
+            chosen.push(pictures[0].id);
+        }
+        if (mice.expand(chosen).length > 32) {
           setEditing(true);
-          problem(Error("最多同时选择 32 个元件。"));
+          problem(Error("所选端口过多，请减少同时使用的外设。"));
           return;
         }
         const next: Binding = {
@@ -387,12 +473,101 @@ function Board({ doc, root }: { doc: Document; root: string }) {
   const bound = pins.filter((p) => binding.pins.includes(p.id));
   const outlets = panel?.ports.filter((p) => !p.input) ?? [];
   const hot = keyboard && k && controlsOn;
-  const manual = bound.filter((p) => !hot || p !== keyboard);
+  const manual = bound.filter(
+    (p) =>
+      (!hot || p !== keyboard) && p !== legacyPointer && !mice.byId.has(p.id),
+  );
+  const focusKeys = useRef(false);
+  const generation = panel?.generation;
+  const pointerControl = useMemo(() => {
+    if (
+      !pointId ||
+      (!activeMouse && !pointing) ||
+      !run ||
+      generation === undefined ||
+      !ready ||
+      busy
+    )
+      return;
+    return {
+      write: (word: number) =>
+        sim.panelCommand(run, {
+          kind: "pointer",
+          generation,
+          id: pointId,
+          ports: activeMouse
+            ? {
+                y: activeMouse.y.id,
+                buttons: activeMouse.buttons.id,
+                valid: activeMouse.valid.id,
+                maxX: activeMouse.data.maxX ?? 255,
+                maxY: activeMouse.data.maxY ?? 255,
+              }
+            : undefined,
+          word,
+        }),
+      focusKeys: () => controls.current?.focus({ preventScroll: true }),
+    };
+  }, [pointing, pointId, activeMouse, run, generation, ready, busy, sim]);
+  function enableInput(kind: "pointer" | "keyboard", id: string) {
+    if (!binding.pins.includes(id) && binding.pins.length >= 32) {
+      setError("最多同时选择 32 个元件，请先在「选择外设」中移除一个。");
+      return;
+    }
+    focusKeys.current = kind === "keyboard" || !!hot;
+    void connect(
+      {
+        ...binding,
+        pins: [...new Set([...binding.pins, id])],
+      },
+      source,
+      { kind, id },
+    );
+  }
   const projected = manual.filter(
     (p) =>
       !(p.name === "Pin" && canPress(p) && Number(p.attributes.width || 1) > 1),
   );
   const textInputs = manual.filter((p) => !projected.includes(p));
+  function toggleMouse(id: string) {
+    if (pointId === id) {
+      grant(granted && { ...granted, pointer: undefined });
+      controls.current?.focus({ preventScroll: true });
+    } else enableInput("pointer", id);
+  }
+  const mouseViews = new Map<string, MouseControl>();
+  const unresolved: MouseGroup[] = [];
+  for (const g of pads) {
+    const target = g.data.target ?? "pad";
+    if (target === "screen" && pointer === g.x) continue;
+    const pictures =
+      target === "pad"
+        ? []
+        : parts.filter(
+            (p) =>
+              isPictureDevice(doc, p) && pictureData(p)?.screenId === target,
+          );
+    const surface =
+      target === "pad"
+        ? g.x
+        : pictures.length === 1 &&
+            projected.includes(pictures[0]) &&
+            pads.filter((p) => p.data.target === target).length === 1
+          ? pictures[0]
+          : undefined;
+    if (!surface) {
+      unresolved.push(g);
+      continue;
+    }
+    if (surface === g.x) projected.push(g.x);
+    mouseViews.set(surface.id, {
+      group: g,
+      toggle: () => toggleMouse(g.x.id),
+      active: pointId === g.x.id,
+      disabled: busy || (!ready && pointId !== g.x.id),
+      input: pointId === g.x.id ? pointerControl : undefined,
+    });
+  }
   const pulse = (componentId: string) => {
     if (here() && run && panel && ready && !busy)
       void sim.panelCommand(run, {
@@ -401,13 +576,12 @@ function Board({ doc, root }: { doc: Document; root: string }) {
         componentId,
       });
   };
-  const focusKeys = useRef(false);
   useEffect(() => {
     if (hot && focusKeys.current && !busy) {
       focusKeys.current = false;
       controls.current?.focus({ preventScroll: true });
     }
-  }, [hot, busy, running]);
+  }, [hot, busy, running, pointing]);
   const trace = useSimulation((s) => s.trace);
   const watched =
     verified?.watch?.flatMap((label) => {
@@ -514,6 +688,7 @@ function Board({ doc, root }: { doc: Document; root: string }) {
           key={JSON.stringify([binding.display, binding.pins])}
           binding={binding}
           pins={pins}
+          mice={mice.byId}
           devices={devices}
           connect={(b) => {
             markSaved(false);
@@ -529,7 +704,13 @@ function Board({ doc, root }: { doc: Document; root: string }) {
           <strong>
             {device
               ? caption(device)
-              : bound.map((p) => p.attributes.label || caption(p)).join("、")}
+              : bound
+                  .map((p) =>
+                    mice.byId.has(p.id)
+                      ? mice.byId.get(p.id)?.data.label || "鼠标输入"
+                      : p.attributes.label || caption(p),
+                  )
+                  .join("、")}
           </strong>
           <Button disabled={busy} onClick={() => void connect(binding)}>
             {busy ? "正在连接…" : current ? "连接外设" : "启动仿真"}
@@ -556,6 +737,20 @@ function Board({ doc, root }: { doc: Document; root: string }) {
                   {running ? "运行" : "暂停"} T{frame.clock.ticks}
                 </small>
               )}
+              {pointer && (
+                <Button
+                  variant="soft"
+                  disabled={busy || (!ready && !pointing)}
+                  data-tip={
+                    pointer === legacyPointer
+                      ? "控制 " + pointer.attributes.label
+                      : "控制作品屏幕"
+                  }
+                  onClick={() => toggleMouse(pointer.id)}
+                >
+                  {pointing ? "停用鼠标" : "启用鼠标"}
+                </Button>
+              )}
               <IconButton
                 aria-label="定位显示器"
                 data-tip="在电路中定位显示器"
@@ -570,8 +765,19 @@ function Board({ doc, root }: { doc: Document; root: string }) {
               显示器的接口与描述不符，已停用按键和图像。请核对端口名称、方向和位宽。
             </p>
           )}
+          {mouse && !legacyPointer && (
+            <p role="status">
+              请在顶层放置一个名为 {mouse.pin} 的 32
+              位输入引脚，且名称不能重复。
+            </p>
+          )}
           {verified?.screen && (
-            <Screen screen={verified.screen} panel={panel} paused={!running} />
+            <Screen
+              screen={verified.screen}
+              panel={panel}
+              paused={!running}
+              pointer={pointing ? pointerControl : undefined}
+            />
           )}
           {summary && (
             <div className="panel-summary">
@@ -650,17 +856,7 @@ function Board({ doc, root }: { doc: Document; root: string }) {
             <Button
               variant="soft"
               disabled={busy}
-              onClick={() => {
-                focusKeys.current = true;
-                void connect(
-                  {
-                    ...binding,
-                    pins: [...new Set([...binding.pins, keyboard.id])],
-                  },
-                  source,
-                  keyboard.id,
-                );
-              }}
+              onClick={() => enableInput("keyboard", keyboard.id)}
             >
               启用键盘和按钮 · 写入 {keyboard.attributes.label}
             </Button>
@@ -730,11 +926,23 @@ function Board({ doc, root }: { doc: Document; root: string }) {
               )}
             </div>
           )}
+          {unresolved.map((g) => (
+            <div className="panel-row" key={g.x.id}>
+              <span>{g.data.label || "鼠标输入"} 找不到唯一的操作区域</span>
+              <Button
+                variant="soft"
+                onClick={() => navigation.focusObject(view, root, g.x.id)}
+              >
+                重新选择
+              </Button>
+            </div>
+          ))}
           {projected.length > 0 && (
             <Artwork
               key={JSON.stringify(binding.pins)}
               doc={doc}
               parts={projected}
+              mouseViews={mouseViews}
               selected={view.circuit?.name === root ? selection : []}
               panel={panel}
               value={binding.layout}

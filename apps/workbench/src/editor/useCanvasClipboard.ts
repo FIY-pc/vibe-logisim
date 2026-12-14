@@ -9,11 +9,18 @@ import type {
   Point,
 } from "../shared/types";
 import { useClipboardMenu } from "../shared/useClipboardMenu";
+import { mouseGroups } from "../peripherals/mouse";
+import { isPictureDevice, pictureData } from "../peripherals/picture";
 import type { Scene } from "./paint";
 
 // Keep the selected values, not ids to resolve later. A revision can reuse a
 // wire id for an unrelated segment. Canvas is keyed by document and circuit.
-function snapshot(circuit: Circuit, scene: Scene, selection: string[]) {
+export function snapshot(
+  doc: Document,
+  circuit: Circuit,
+  scene: Scene,
+  selection: string[],
+) {
   const ids = new Set(selection);
   const components = circuit.components.filter((c) => ids.has(c.id));
   const wires = circuit.wires.filter((w) => ids.has(w.id));
@@ -40,14 +47,29 @@ function snapshot(circuit: Circuit, scene: Scene, selection: string[]) {
     y: Math.round((top + bottom) / 20) * 10,
   };
   const bounds = { x: left, y: top, width: right - left, height: bottom - top };
-  return { name: circuit.name, components, wires, anchor, bounds };
+  const screenIds = new Map<string, number>();
+  for (const part of circuit.components) {
+    if (!isPictureDevice(doc, part)) continue;
+    const id = pictureData(part)?.screenId;
+    if (id) screenIds.set(id, (screenIds.get(id) ?? 0) + 1);
+  }
+  const count = ids.size - mouseGroups(doc, components).length * 3;
+  return {
+    name: circuit.name,
+    components,
+    wires,
+    anchor,
+    bounds,
+    screenIds,
+    count,
+  };
 }
 
 type Copy = NonNullable<ReturnType<typeof snapshot>>;
 
 // In a vector run, input and output pins share one label namespace. Tunnels
 // intentionally share labels. A circuit called Pin is still a subcircuit.
-function preparePaste(doc: Document, circuit: Circuit, copy: Copy) {
+export function preparePaste(doc: Document, circuit: Circuit, copy: Copy) {
   const wiring = new Set(
     doc.libraries.filter((l) => l.descriptor === "#Wiring").map((l) => l.id),
   );
@@ -58,7 +80,31 @@ function preparePaste(doc: Document, circuit: Circuit, copy: Copy) {
   );
   const signals = new Set<string>();
   const renamed: string[] = [];
-  const components = copy.components.map((c) => {
+  // Give each copy its own display. Only remap a pointer when its unique
+  // display was copied with it. Never redirect existing pointers on the sheet.
+  const screens = new Map<string, string>();
+  const changed = new Map<string, Record<string, string>>();
+  for (const part of copy.components) {
+    if (!isPictureDevice(doc, part)) continue;
+    const data = pictureData(part);
+    if (!data?.screenId) continue;
+    const screenId = crypto.randomUUID();
+    if (copy.screenIds.get(data.screenId) === 1)
+      screens.set(data.screenId, screenId);
+    changed.set(part.id, {
+      vibePicture: JSON.stringify({ ...data, screenId }),
+    });
+  }
+  for (const { x, data } of mouseGroups(doc, copy.components)) {
+    const target = data.target && screens.get(data.target);
+    if (target)
+      changed.set(x.id, { vibeMouse: JSON.stringify({ ...data, target }) });
+  }
+  const components = copy.components.map((component) => {
+    const patch = changed.get(component.id);
+    const c = patch
+      ? { ...component, attributes: { ...component.attributes, ...patch } }
+      : component;
     const label = c.attributes.label;
     if (!label) return c;
     if (c.name === "Tunnel" && c.library && wiring.has(c.library))
@@ -164,7 +210,7 @@ export function useCanvasClipboard({
     if (!enabled || placing || action === "cut") return false;
     if (action !== "paste") {
       if (!selection.length) return false;
-      buffer.current = snapshot(circuit, scene, selection);
+      buffer.current = snapshot(doc, circuit, scene, selection);
       if (!buffer.current) {
         cancel();
         onError("部分选中对象尚未绘制，无法复制整组选区", doc);
@@ -217,7 +263,7 @@ export function useCanvasClipboard({
       ? "正在放置副本…"
       : "点击放置 · Shift 对齐 · Esc 取消"
     : copied
-      ? `已复制 ${copied.components.length + copied.wires.length} 个对象 · ${bindingLabel("Mod+V")} 粘贴`
+      ? `已复制 ${copied.count} 个对象 · ${bindingLabel("Mod+V")} 粘贴`
       : null;
   return {
     delta: preview && at ? offset(preview, at) : null,

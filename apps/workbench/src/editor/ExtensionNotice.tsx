@@ -54,10 +54,14 @@ export function useExtensionNotice(
         <p>
           用原版 Logisim 直接打开 .circ 文件时，部分扩展元件可能缺失或显示不全。
         </p>
-        <p>
-          如需用原版 Logisim 打开，请选择
-          <span style={{ whiteSpace: "nowrap" }}>「文件 → 导出工程」</span>。
-        </p>
+        {tool?.mouse ? (
+          <p>请保留原文件。用原版覆盖保存会把鼠标输入变成四个普通引脚。</p>
+        ) : (
+          <p>
+            如需用原版 Logisim 打开，请选择
+            <span style={{ whiteSpace: "nowrap" }}>「文件 → 导出工程」</span>。
+          </p>
+        )}
       </DialogBody>
     </DialogFrame>
   );

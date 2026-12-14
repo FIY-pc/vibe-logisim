@@ -1,3 +1,5 @@
+import { mouseGroups } from "../peripherals/mouse";
+import { MouseInspector } from "../peripherals/MouseInspector";
 import { isPictureDevice } from "../peripherals/picture";
 import { PictureInspector } from "../peripherals/PictureInspector";
 import { Button, IconButton } from "../design/ui";
@@ -47,13 +49,17 @@ export function Inspector(props: Props) {
     selection.length === 1
       ? circuit.components.find((c) => c.id === selection[0])
       : undefined;
+  const mice = mouseGroups(doc, circuit.components);
+  const mouse = selected && mice.find((g) => g.x === selected);
   const wires = circuit.wires.filter((w) => selection.includes(w.id));
   const components = circuit.components.filter((c) => selection.includes(c.id));
   const count = components.length;
   // A larger selection reads as how many of each kind it holds, most first.
   const byKind = new Map<string, string[]>();
   for (const c of components) {
-    const label = componentLabel(doc, c);
+    const label = mice.some((g) => g.x === c)
+      ? "鼠标输入"
+      : componentLabel(doc, c);
     byKind.set(label, [...(byKind.get(label) ?? []), c.id]);
   }
   const kinds = [...byKind].sort(
@@ -62,7 +68,9 @@ export function Inspector(props: Props) {
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   return (
     <div className="inspector">
-      {selected && isPictureDevice(doc, selected) ? (
+      {mouse ? (
+        <MouseInspector group={mouse} edit={props.edit} key={mouse.x.id} />
+      ) : selected && isPictureDevice(doc, selected) ? (
         <PictureInspector
           key={JSON.stringify([doc.id, circuit.name, selected.id])}
           part={selected}
