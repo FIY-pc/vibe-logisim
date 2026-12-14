@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { Page } from "playwright";
+import type { Page, Request } from "playwright";
 
 export async function verifyFiles(page: Page, folder: string) {
   await mkdir(folder);
@@ -123,8 +123,35 @@ async function editNotes(page: Page, file: string, source: string) {
   await command("edit", "Control+Enter");
   await page.locator(".canvas:focus").waitFor();
   assert((await readFile(file, "utf8")).includes(changed));
+  const wide = page.viewportSize()!;
+  await page.setViewportSize({ width: 900, height: 640 });
+  await page.locator("#workspace-projects").waitFor({ state: "hidden" });
+  const history: string[] = [];
+  const onRequest = (request: Request) => {
+    if (!request.url().endsWith("/api/command")) return;
+    const { op } = request.postDataJSON();
+    if (op === "undo" || op === "redo") history.push(op);
+  };
+  page.on("request", onRequest);
+  await page.getByRole("button", { name: "AI 助手", exact: true }).click();
+  await page.locator("#workspace-review:focus").waitFor();
+  await key("Control+z");
+  await key("Escape");
+  await page.locator(".workspace-shade").waitFor({ state: "hidden" });
+  assert.deepEqual(history, []);
+  assert((await readFile(file, "utf8")).includes(changed));
   await command("undo", "Control+z");
+  await page.locator('.editor-toolbar [aria-label="重做"]:enabled').waitFor();
+  await key("Control+b");
+  await page.locator("#workspace-projects:focus").waitFor();
+  await key("Control+y");
+  await key("Control+Shift+z");
+  await key("Escape");
+  await page.locator(".workspace-shade").waitFor({ state: "hidden" });
+  page.off("request", onRequest);
+  assert.deepEqual(history, ["undo"]);
   assert.equal(await readFile(file, "utf8"), source);
+  await page.setViewportSize(wide);
   console.log(
     "Multiline project drafts stay local until Ctrl+Enter. Undo restores the original bytes",
   );
