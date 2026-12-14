@@ -11,7 +11,7 @@ export async function verifyTableDrop(page: Page) {
   const drop = async (
     name: string,
     bytes: Uint8Array | string,
-    options: { outside?: boolean; slow?: boolean; multiple?: boolean } = {},
+    options: { target?: string; slow?: boolean; multiple?: boolean } = {},
   ) => {
     await area.evaluate(
       (element, { name, body, options }) => {
@@ -33,8 +33,8 @@ export async function verifyTableDrop(page: Page) {
         }
         data.items.add(file);
         if (options.multiple) data.items.add(new File([""], "other.csv"));
-        const target = options.outside
-          ? document.querySelector(".logic-panel")!
+        const target = options.target
+          ? document.querySelector(options.target)!
           : element;
         for (const type of ["dragover", "drop"])
           target.dispatchEvent(
@@ -50,8 +50,15 @@ export async function verifyTableDrop(page: Page) {
   };
   const csv = "A,B,S,C\n1,0,1,0\n1,1,0,1\n0,0,0,0\n0,1,1,0\n";
   const raw = "\uFEFF" + csv.replaceAll("\n", "\r\n");
-  await drop("sorted.csv", raw, { outside: true });
+  await drop("sorted.csv", raw, { target: ".logic-panel" });
   assert.equal(await area.inputValue(), "");
+  for (const target of ['label[for="logic-paste"] + span', ".logic-paste"]) {
+    await drop("sorted.csv", raw, { target });
+    await button("S 在 10 时为 1").waitFor();
+    assert.equal(await area.inputValue(), csv);
+    await button("撤销表格修改").click();
+    assert.equal(await area.inputValue(), "");
+  }
   await drop("测试 1.CSV", raw);
   await button("S 在 10 时为 1").waitFor();
   assert.equal(await area.inputValue(), csv);

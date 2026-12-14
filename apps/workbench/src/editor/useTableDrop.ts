@@ -45,6 +45,9 @@ export function useTableDrop(
   useEffect(() => {
     const control = area.current;
     if (!enabled || !control) return;
+    // Include the drop hint and field chrome. Hit-test the visible element
+    // so an open menu in front of the editor cannot accept a drop behind it.
+    const zone = control.closest(".logic-table-drop") ?? control;
     let disposed = false;
     let unlisten: (() => void) | undefined;
 
@@ -77,7 +80,7 @@ export function useTableDrop(
               if (disposed) return;
               if (payload.type === "leave") return setHover(false);
               const { x, y } = nativeDropPoint(payload.position);
-              const over = document.elementFromPoint(x, y) === control;
+              const over = zone.contains(document.elementFromPoint(x, y));
               setHover(over && payload.type !== "drop");
               if (over && payload.type === "drop") void receive(payload.paths);
             },
@@ -95,7 +98,8 @@ export function useTableDrop(
         const data = event.dataTransfer;
         if (!data?.types.includes("Files")) return;
         event.preventDefault();
-        const over = event.target === control;
+        const over =
+          event.target instanceof Node && zone.contains(event.target);
         if (event.type === "drop") {
           setHover(false);
           if (over) void receive(Array.from(data.files));

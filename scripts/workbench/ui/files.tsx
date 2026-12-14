@@ -307,32 +307,44 @@ export async function verifyFilesUI() {
     );
     assert.equal(opened.length, 1, "Moving a file must not also open it");
     assert(row("dir/main.circ"));
-    // Native paths come from the OS event; physical coordinates map to CSS pixels.
-    let position: number[] = [];
+    // Exercise the actual subscription. Distinct native units must hit the
+    // same CSS row, even if the pointer crosses monitors between drops.
+    const oldPlatform = navigator.platform;
     const oldScale = window.devicePixelRatio;
-    Object.defineProperty(window, "devicePixelRatio", {
-      value: 2,
-      configurable: true,
-    });
+    let position: number[] = [];
     document.elementFromPoint = (x, y) => {
       position = [x, y];
-      return row("dir");
+      return x === 40 && y === 80 ? row("dir") : null;
     };
     assert.equal(typeof g.__fileDropHandler, "function");
-    await act(async () =>
-      g.__fileDropHandler({
-        payload: {
-          type: "drop",
-          paths: ["/outside/new.circ"],
-          position: { x: 40, y: 20 },
-        },
-      }),
-    );
-    assert.deepEqual(position, [20, 10]);
-    Object.defineProperty(window, "devicePixelRatio", {
-      value: oldScale,
-      configurable: true,
-    });
+    async function dropOnRow(
+      platform: string,
+      scale: number,
+      x: number,
+      y: number,
+    ) {
+      Object.defineProperty(navigator, "platform", {
+        value: platform,
+        configurable: true,
+      });
+      Object.defineProperty(window, "devicePixelRatio", {
+        value: scale,
+        configurable: true,
+      });
+      position = [];
+      await act(async () =>
+        g.__fileDropHandler({
+          payload: {
+            type: "drop",
+            paths: ["/outside/new.circ"],
+            position: { x, y },
+          },
+        }),
+      );
+      assert.deepEqual(position, [40, 80], platform + " at " + scale);
+      assert(document.querySelector('[aria-label="文件同名冲突"]'));
+    }
+    await dropOnRow("Win32", 2, 80, 160);
     const prepare = calls.find((c) => c.op === "folderImportPrepare");
     assert.equal(prepare.destination, "dir");
     assert.deepEqual(prepare.sources, ["/outside/new.circ"]);
@@ -351,33 +363,15 @@ export async function verifyFilesUI() {
       calls.find((c) => c.op === "folderImportApply").choices[0].action,
       "replace",
     );
-    // Retina Mac drops are AppKit points, not physical pixels. Test the actual
-    // native subscription, so a double scale cannot accidentally pass hit testing.
-    const oldPlatform = navigator.platform;
-    Object.defineProperty(navigator, "platform", {
-      value: "MacIntel",
-      configurable: true,
-    });
-    Object.defineProperty(window, "devicePixelRatio", {
-      value: 2,
-      configurable: true,
-    });
-    document.elementFromPoint = (x, y) => {
-      position = [x, y];
-      return x === 40 && y === 80 ? row("dir") : null;
-    };
-    await act(async () =>
-      g.__fileDropHandler({
-        payload: {
-          type: "drop",
-          paths: ["/outside/new.circ"],
-          position: { x: 40, y: 80 },
-        },
-      }),
-    );
-    assert.deepEqual(position, [40, 80]);
-    assert(document.querySelector('[aria-label="文件同名冲突"]'));
-    await click("取消");
+    for (const [platform, scale, x, y] of [
+      ["Linux x86_64", 2, 40, 80],
+      ["Linux x86_64", 1.5, 40, 80],
+      ["MacIntel", 2, 40, 80],
+      ["Win32", 1.5, 60, 120],
+    ] as const) {
+      await dropOnRow(platform, scale, x, y);
+      await click("取消");
+    }
     Object.defineProperty(navigator, "platform", {
       value: oldPlatform,
       configurable: true,

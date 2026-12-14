@@ -32,47 +32,49 @@ export function LogicTableImport({
   const replaceAll = useRef(false);
   return (
     <>
-      <div className="logic-row">
-        <label htmlFor="logic-paste">粘贴真值表</label>
-        <span className="logic-note">或拖入 CSV / Excel 文件</span>
-      </div>
-      <TextArea
-        id="logic-paste"
-        ref={area}
-        className={hovering ? "logic-paste logic-file-over" : "logic-paste"}
-        {...fieldHistory}
-        wrap="off"
-        spellCheck={false}
-        autoCorrect="off"
-        autoCapitalize="off"
-        placeholder={
-          placeholder ?? "A\tB\tY\n0\t0\tx\n0\t1\tx\n1\t0\tx\n1\t1\tx"
-        }
-        value={source.text}
-        aria-invalid={invalid}
-        onPaste={({ currentTarget }) => {
-          replaceAll.current =
-            currentTarget.selectionStart === 0 &&
-            currentTarget.selectionEnd === currentTarget.value.length;
-        }}
-        onChange={(e) => {
-          const text = e.target.value;
-          const type = (e.nativeEvent as InputEvent).inputType;
-          const replaced = replaceAll.current && type === "insertFromPaste";
-          replaceAll.current = false;
-          if (replaced) {
-            onReplace();
-            const control = e.currentTarget;
-            requestAnimationFrame(() => {
-              if (control.value === text) control.scrollTo(0, 0);
-            });
+      <div className="logic-table-drop">
+        <div className="logic-row">
+          <label htmlFor="logic-paste">粘贴真值表</label>
+          <span className="logic-note">或拖入 CSV / Excel 文件</span>
+        </div>
+        <TextArea
+          id="logic-paste"
+          ref={area}
+          className={hovering ? "logic-paste logic-file-over" : "logic-paste"}
+          {...fieldHistory}
+          wrap="off"
+          spellCheck={false}
+          autoCorrect="off"
+          autoCapitalize="off"
+          placeholder={
+            placeholder ?? "A\tB\tY\n0\t0\tx\n0\t1\tx\n1\t0\tx\n1\t1\tx"
           }
-          if (!text || replaced) return update({ text }, type);
-          // A successful parse locks its split. Incomplete rows while
-          // typing a first table are not enough to infer a permanent split.
-          update({ ...source, text }, type);
-        }}
-      />
+          value={source.text}
+          aria-invalid={invalid}
+          onPaste={({ currentTarget }) => {
+            replaceAll.current =
+              currentTarget.selectionStart === 0 &&
+              currentTarget.selectionEnd === currentTarget.value.length;
+          }}
+          onChange={(e) => {
+            const text = e.target.value;
+            const type = (e.nativeEvent as InputEvent).inputType;
+            const replaced = replaceAll.current && type === "insertFromPaste";
+            replaceAll.current = false;
+            if (replaced) {
+              onReplace();
+              const control = e.currentTarget;
+              requestAnimationFrame(() => {
+                if (control.value === text) control.scrollTo(0, 0);
+              });
+            }
+            if (!text || replaced) return update({ text }, type);
+            // A successful parse locks its split. Incomplete rows while
+            // typing a first table are not enough to infer a permanent split.
+            update({ ...source, text }, type);
+          }}
+        />
+      </div>
       {width > 1 && count !== 0 && (
         <div className="logic-row">
           <label className="logic-chips">

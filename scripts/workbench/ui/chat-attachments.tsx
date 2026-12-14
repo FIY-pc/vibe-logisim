@@ -14,6 +14,8 @@ export async function verifyChatAttachments() {
     desktop: globals.__desktop,
     invoke: globals.__nativeInvoke,
     point: document.elementFromPoint,
+    platform: navigator.platform,
+    scale: window.devicePixelRatio,
     clipboard: Object.getOwnPropertyDescriptor(navigator, "clipboard"),
   };
   const container = document.createElement("div");
@@ -275,7 +277,16 @@ export async function verifyChatAttachments() {
       "An empty user-paused composer offers continue",
     );
     // Native drop and DOM paste must use the same staging path, without importing to the project.
-    document.elementFromPoint = () => input();
+    Object.defineProperty(navigator, "platform", {
+      value: "Linux x86_64",
+      configurable: true,
+    });
+    Object.defineProperty(window, "devicePixelRatio", {
+      value: 2,
+      configurable: true,
+    });
+    document.elementFromPoint = (x, y) =>
+      x === 10 && y === 10 ? input() : null;
     await act(async () =>
       globals.__fileDropHandler({
         payload: {
@@ -319,6 +330,14 @@ export async function verifyChatAttachments() {
     globals.__desktop = previous.desktop;
     globals.__nativeInvoke = previous.invoke;
     document.elementFromPoint = previous.point;
+    Object.defineProperty(navigator, "platform", {
+      value: previous.platform,
+      configurable: true,
+    });
+    Object.defineProperty(window, "devicePixelRatio", {
+      value: previous.scale,
+      configurable: true,
+    });
     if (previous.clipboard)
       Object.defineProperty(navigator, "clipboard", previous.clipboard);
     else delete (navigator as any).clipboard;

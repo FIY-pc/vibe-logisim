@@ -579,6 +579,12 @@
     height: calc(100dvh - 148px);
   }
 }
+.logic-settings > .logic-table-drop {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+  flex: 1 0 auto;
+}
 .logic-settings .logic-paste {
   flex: 1 0 138px;
   font-family: var(--code-font-family, monospace);
