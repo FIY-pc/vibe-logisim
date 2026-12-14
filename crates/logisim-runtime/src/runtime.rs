@@ -328,7 +328,7 @@ impl Launcher {
             .map_err(|_| "图片扩展编译超时")?
             .map_err(|e| format!("无法启动图片扩展编译器：{e}"))?;
         if !output.status.success() {
-            return Err("无法编译图片扩展，请检查 Java 编译器和 Logisim 运行时。可取消勾选后导出工作台工程。".into());
+            return Err("无法编译图片扩展，请检查 Java 编译器和 Logisim 运行时。".into());
         }
         Ok(())
     }

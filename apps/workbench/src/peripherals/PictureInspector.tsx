@@ -281,7 +281,7 @@ export function PictureInspector({
         )}
         <details>
           <summary>在原版 Logisim 中显示图片</summary>
-          从「文件 → 文件信息与导出」打包，解压后打开 logisim 文件夹里的电路。
+          从「文件 → 导出工程」打包，解压后打开 logisim 文件夹里的电路。
         </details>
       </div>
     </>

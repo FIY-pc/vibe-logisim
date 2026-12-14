@@ -468,7 +468,7 @@ function Board({ doc, root }: { doc: Document; root: string }) {
                 if (doc.dirty || !doc.path) {
                   const saved = await workspace.saveDocument(doc);
                   if (!saved && here() && !doc.path && !desktop())
-                    setError("请在桌面端保存，或从文件信息导出工程包。");
+                    setError("请在桌面端保存，或从「文件 → 导出工程」打包。");
                 } else {
                   const key = await saveArtwork(doc);
                   if (here() && key) {

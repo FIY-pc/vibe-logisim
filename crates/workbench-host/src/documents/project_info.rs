@@ -367,8 +367,14 @@ impl Host {
         doc.check(revision).map_err(|e| e.to_string())?;
         let mut package = Package::new(&doc)?;
         if extras.native_display {
+            if !package.issues.is_empty() {
+                return Err(package.issues.join("\n").into());
+            }
             let launcher = self.native.lock().await.launcher().clone();
-            package.include_displays(&launcher).await?;
+            package
+                .include_displays(&launcher)
+                .await
+                .map_err(|error| error.with_context(json!("pictureCopy")))?;
         }
         if let Some(raw) = extras.artwork {
             let bytes =

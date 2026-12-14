@@ -118,7 +118,7 @@ async function extensionNotice({ page, read, key, button }: EditorControls) {
   await dialog.waitFor();
   const [risk, action] = await dialog.locator("p").allTextContents();
   assert.match(risk, /^用原版 Logisim 直接打开 \.circ.*扩展元件/);
-  assert.match(action, /如需用原版 Logisim 打开.*文件信息与导出.*导出工程 ZIP/);
+  assert.match(action, /如需用原版 Logisim 打开.*文件 → 导出工程/);
   assert.doesNotMatch(await dialog.innerText(), /原生|内置|工作台|JAR/);
   assert.equal((await read()).revision, before);
   await dialog.locator("[data-autofocus]:focus").waitFor();

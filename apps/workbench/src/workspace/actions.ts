@@ -12,6 +12,7 @@ import { chooseFolder, openFolderPath } from "./useFolderPicker";
 import type { Stores } from "../app/createWorkbench";
 import type { View } from "../app/view";
 
+import { exportProject } from "./projectExport";
 import { requiresCopy } from "./documents";
 import { within, samePath } from "./paths";
 
@@ -458,6 +459,8 @@ export function createWorkspaceActions(stores: Stores) {
 
   return {
     showDocument,
+    exportProject: (doc: Document) =>
+      busy(() => exportProject(doc, notices.getState())).catch(onError),
     newFile,
     createFile,
     openFile,

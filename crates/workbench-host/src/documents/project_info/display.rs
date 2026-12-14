@@ -1,4 +1,4 @@
-//! An opt-in second entrypoint for the native program. Work only on the frozen
+//! A second entrypoint for the native program. Work only on the frozen
 //! package (including its rewritten dependencies), never on the source files.
 use super::super::picture;
 use super::{Cursor, Element, Package, Result, SimpleFileOptions, Write, ZipWriter};
@@ -176,9 +176,6 @@ impl Package {
     ) -> Result<()> {
         if self.displays.is_empty() {
             return Err("工程中没有图片显示器".into());
-        }
-        if !self.issues.is_empty() {
-            return Err(self.issues.join("\n").into());
         }
         self.add_entry(format!("logisim/libraries/{JAR}"), jar(launcher).await?)?;
         let files = self

@@ -1,7 +1,7 @@
 import { ProjectInfo } from "./ProjectInfo";
 import { useDocuments, useFiles } from "../app/hooks";
 
-/** File information and export for an open document. */
+/** File information for an open document. */
 export function ProjectInfoRegion() {
   const docs = useDocuments((state) => state.docs);
   const infoTarget = useFiles((state) => state.infoTarget);

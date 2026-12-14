@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { act } from "react";
 import { createRoot } from "./themed-root";
+import { exportProject } from "../../../apps/workbench/src/workspace/projectExport";
+import { createNoticesStore } from "../../../apps/workbench/src/shared/notices";
+import { HostError } from "../../../apps/workbench/src/shared/host-error";
+import { remember } from "../../../apps/workbench/src/peripherals/binding";
 import { ProjectInfo } from "../../../apps/workbench/src/workspace/ProjectInfo";
 import { FindDialog } from "../../../apps/workbench/src/editor/FindDialog";
 export async function verifyProjectInfoUI() {
@@ -11,24 +15,36 @@ export async function verifyProjectInfoUI() {
     previous = g.__command;
   const calls: any[] = [];
   let missing = false;
+  let target: string | null = "target-version";
+  let failure: HostError | undefined;
+  const notices = createNoticesStore();
+  const start = (current: typeof doc) =>
+    exportProject(current, notices.getState());
+  const answer = async (label: string) => {
+    const action = notices.getState().decision?.actions[0];
+    assert.equal(action?.label, label);
+    if ((await action!.run()) !== false) notices.getState().setDecision(null);
+  };
+  const exports = () => calls.filter((c) => c.op === "projectExport");
+  const source = {
+    stamp: null,
+    artwork: undefined as string | undefined,
+    libraries: "one",
+    profileKey: "local",
+    profile: JSON.stringify({
+      version: 1,
+      device: "Meter",
+      inputs: {},
+      outputs: { Value: 4 },
+      commit: "",
+      extra: "unrelated",
+    }),
+  };
   g.__desktop = true;
   g.__saveTarget = "/fixture/project.zip";
   g.__command = async (request: any) => {
     calls.push(request);
-    if (request.op === "peripheralSource")
-      return {
-        stamp: null,
-        libraries: "one",
-        profileKey: "local",
-        profile: JSON.stringify({
-          version: 1,
-          device: "Meter",
-          inputs: {},
-          outputs: { Value: 4 },
-          commit: "",
-          extra: "unrelated",
-        }),
-      };
+    if (request.op === "peripheralSource") return source;
     if (request.op === "projectInfo")
       return {
         documentId: request.id,
@@ -56,10 +72,11 @@ export async function verifyProjectInfoUI() {
         runtimeVersion: null,
         sourceStatus: { state: "unchanged" },
       };
-    if (request.op === "projectExportTarget")
-      return { revision: "target-version" };
-    if (request.op === "projectExport")
+    if (request.op === "projectExportTarget") return { revision: target };
+    if (request.op === "projectExport") {
+      if (failure) throw failure;
       return { saved: true, name: "fixture.zip" };
+    }
     throw Error(`Unexpected request ${request.op}`);
   };
   const doc: any = {
@@ -68,12 +85,9 @@ export async function verifyProjectInfoUI() {
     name: "fixture.circ",
     dirty: true,
     main: "main",
+    libraries: [{ id: "5", descriptor: "#I/O" }],
     circuits: [{ name: "main", components: [] }],
   };
-  const button = (text: string) =>
-    Array.from(document.querySelectorAll(".project-info button")).find(
-      (b) => b.textContent === text,
-    )!;
   try {
     await act(async () =>
       root.render(<ProjectInfo doc={doc} onClose={() => {}} />),
@@ -92,90 +106,134 @@ export async function verifyProjectInfoUI() {
       document.querySelector(".project-info")!.textContent!,
       /未保存的改动/,
     );
-    await act(async () => button("导出工程 ZIP…").click());
-    assert(
-      !calls.some((c) => c.op === "projectExport"),
-      "Existing target needs explicit replacement confirmation",
+    assert.doesNotMatch(
+      document.querySelector(".project-info")!.textContent!,
+      /导出/,
     );
-    await act(async () => button("替换文件").click());
-    const exported = calls.find((c) => c.op === "projectExport");
+    assert.equal(
+      document.querySelectorAll(".project-info [role=checkbox]").length,
+      0,
+    );
+    await act(async () => root.render(null));
+    g.__saveTarget = null;
+    await start(doc);
+    assert.equal(exports().length, 0);
+    assert.equal(notices.getState().decision, null);
+    g.__saveTarget = "/fixture/project.zip";
+    await start(doc);
+    assert.equal(exports().length, 0);
+    await answer("替换文件");
+    const exported = exports()[0];
     assert.equal(exported.id, "doc-a");
     assert.equal(exported.revision, "r1");
     assert.equal(exported.expected_revision, "target-version");
-    assert(!("panel" in exported));
-    assert(!("native_display" in exported));
-    assert(!document.querySelector('[aria-label="图片显示器"]'));
+    assert(
+      !(
+        "panel" in exported ||
+        "native_display" in exported ||
+        "artwork" in exported
+      ),
+    );
+
+    target = null;
     const meter = {
       ...doc,
       revision: "with-meter",
       circuits: [
-        { name: "main", components: [{ name: "Meter", id: "d" }] },
+        {
+          name: "main",
+          components: [
+            {
+              name: "Meter",
+              id: "d",
+              library: null,
+              location: { x: 30, y: 30 },
+            },
+            { name: "LED", id: "l", library: "5", location: { x: 100, y: 30 } },
+          ],
+        },
         { name: "Meter", components: [] },
       ],
     };
-    await act(async () =>
-      root.render(<ProjectInfo doc={meter} onClose={() => {}} />),
+    await start(meter);
+    assert.equal(exports().at(-1).native_display, true);
+    assert(
+      !("panel" in exports().at(-1)),
+      "An adjacent profile with a matching name alone is not an active display",
     );
-    const check = document.querySelector<HTMLElement>(
-      ".project-panel [role=checkbox], .project-panel input",
-    )!;
-    assert(check);
-    assert.notEqual(check.getAttribute("aria-checked"), "true");
-    await act(async () => check.click());
-    const native = document.querySelector<HTMLElement>(
-      '[aria-label="图片显示器"] [role=checkbox]',
-    )!;
-    assert.equal(native.getAttribute("aria-checked"), "true");
-    await act(async () => button("导出工程 ZIP…").click());
-    await act(async () => button("替换文件").click());
-    const included = calls.find(
-      (c) => c.op === "projectExport" && c.revision === "with-meter",
-    );
+    source.artwork = JSON.stringify({
+      version: 1,
+      revision: "old",
+      views: { main: { items: ["l"], layout: { positions: {} } } },
+    });
+    await start({ ...meter });
+    assert(!("artwork" in exports().at(-1)));
+    assert.match(notices.getState().notice, /未能读取完整的作品设置/);
+    source.artwork = undefined;
+    const binding = {
+      display: "d",
+      commit: "",
+      pins: ["l"],
+      profile: source.profile,
+      layout: { positions: { l: { x: 10, y: 22 } } },
+    };
+    remember(meter, "main", source, binding);
+    await start(meter);
+    const included = exports().at(-1);
     assert.equal(JSON.parse(included.panel).device, "Meter");
     assert(!included.panel.includes("unrelated"));
+    assert.deepEqual(
+      JSON.parse(included.artwork).views.main.layout.positions,
+      binding.layout.positions,
+    );
     assert.equal(included.native_display, true);
-    await act(async () => native.click());
-    assert.equal(native.getAttribute("aria-checked"), "false");
-    assert.match(
-      document.querySelector(".project-info")!.textContent!,
-      /丢失图片/,
+    assert.equal(notices.getState().decision, null);
+
+    const previous = exports().length;
+    await start({ ...meter, revision: "no-compiler" });
+    assert.equal(
+      exports().length,
+      previous,
+      "An incomplete native copy requires a decision",
     );
-    assert.doesNotMatch(
-      document.querySelector(".project-info")!.textContent!,
-      /工程包已导出/,
-    );
-    await act(async () => button("导出工程 ZIP…").click());
-    await act(async () => button("替换文件").click());
-    const optOut = calls.filter((c) => c.op === "projectExport").at(-1);
-    assert(!("native_display" in optOut));
-    assert.equal(included.panel, optOut.panel);
-    await act(async () =>
-      root.render(
-        <ProjectInfo
-          doc={{ ...doc, revision: "no-compiler" }}
-          onClose={() => {}}
-        />,
-      ),
-    );
-    const disabled = document.querySelector<HTMLButtonElement>(
-      '[aria-label="图片显示器"] [role=checkbox]',
-    )!;
-    assert(disabled.disabled);
-    assert.equal(disabled.getAttribute("aria-checked"), "false");
-    assert(!button("导出工程 ZIP…").disabled);
-    await act(async () => button("导出工程 ZIP…").click());
-    await act(async () => button("替换文件").click());
-    const ordinary = calls.filter((c) => c.op === "projectExport").at(-1);
-    assert.equal(ordinary.revision, "no-compiler");
-    assert(!("native_display" in ordinary));
-    assert(!("panel" in ordinary));
+    await answer("仅导出 Vibe 工程");
+    assert(!("native_display" in exports().at(-1)));
+
+    target = "replace-this";
+    failure = new HostError({
+      code: "UNKNOWN",
+      message: "picture compile failed",
+      context: "pictureCopy",
+      retryable: false,
+    });
+    await start(meter);
+    await answer("替换文件");
+    assert.equal(exports().at(-1).native_display, true);
+    failure = undefined;
+    await answer("仅导出 Vibe 工程");
+    const fallback = exports().at(-1);
+    assert.equal(fallback.expected_revision, "replace-this");
+    assert.equal(fallback.panel, included.panel);
+    assert.equal(fallback.artwork, included.artwork);
+    assert(!("native_display" in fallback));
+    target = null;
+    failure = new HostError({
+      code: "UNKNOWN",
+      message: "disk full",
+      retryable: false,
+    });
+    await assert.rejects(start(meter), /disk full/);
+    assert.equal(notices.getState().decision, null);
+    failure = undefined;
     missing = true;
+    const beforeMissing = exports().length;
+    await assert.rejects(start(meter), /missing/);
+    assert.equal(exports().length, beforeMissing);
     await act(async () =>
       root.render(
         <ProjectInfo doc={{ ...doc, revision: "r2" }} onClose={() => {}} />,
       ),
     );
-    assert(button("导出工程 ZIP…").disabled);
     assert.match(
       document.querySelector(".project-info")!.textContent!,
       /组件库文件不存在/,

@@ -96,14 +96,31 @@ export async function verifyArtwork(page: Page, path: string) {
   await center(42);
   await button("撤销排版").click();
   await number("1");
+  // Export the current layout before saving it, without changing either source.
+  const sidecar = path + ".view.json";
+  const before = await readFile(sidecar, "utf8");
+  await button("文件").click();
+  const request = page.waitForRequest(
+    (r) =>
+      r.url().endsWith("/api/command") &&
+      r.postDataJSON().op === "projectExport",
+  );
+  const download = page.waitForEvent("download");
+  await page.getByRole("menuitem", { name: "导出工程…" }).click();
+  const exported = (await request).postDataJSON();
+  assert.equal(exported.native_display, true);
+  assert.equal((await download).suggestedFilename(), "meter.zip");
+  assert.equal(await readFile(sidecar, "utf8"), before);
+  assert.equal(await readFile(path, "utf8"), updated);
+  await center(42);
   await button("保存作品").click();
   await button("已保存").waitFor();
-  const sidecar = path + ".view.json";
   const saved = JSON.parse(await readFile(sidecar, "utf8"));
   assert.equal(
     saved.revision,
     createHash("sha256").update(updated).digest("hex"),
   );
+  assert.deepEqual(JSON.parse(exported.artwork).views, saved.views);
   const layout = saved.views.main.layout;
   assert.equal(layout.positions.c300_100.x, 7);
   assert.equal(layout.widths.c300_180, 48);
