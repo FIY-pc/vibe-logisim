@@ -1,4 +1,5 @@
 //! The Logisim process boundary. No Python or desktop APIs are required.
+mod builtin;
 pub mod evaluation;
 mod opening;
 mod process;
@@ -208,6 +209,14 @@ impl Worker {
             ],
             body.into_iter().collect(),
         );
+        if self.held.is_empty()
+            && matches!(sent, Sent::Load)
+            && opening::prepare_fonts(revision, operation)
+        {
+            request
+                .attributes
+                .insert("prepareFonts".into(), "true".into());
+        }
         request.children.push(XMLNode::Element(operation.clone()));
         let mut line = B64.encode(encode_xml(&request)?);
         if let Some(text) = text {
@@ -565,6 +574,11 @@ impl Native {
             files: LibraryCache::default(),
         }
     }
+    fn builtin(&self, revision: &Revision) -> bool {
+        self.facts()
+            .runtime_for_version(revision.source_version().as_deref())
+            .is_err()
+    }
     pub fn launcher(&self) -> &Launcher {
         &self.launcher
     }
@@ -686,6 +700,11 @@ impl Native {
         circuit: &str,
         items: &[SymbolSource],
     ) -> Result<Box<RawValue>> {
+        if let Some(result) =
+            self.editor_read(revision, |lib| lib.symbols(revision, circuit, items))
+        {
+            return result;
+        }
         let made = items
             .iter()
             .any(|item| matches!(item, SymbolSource::Made { .. }));
@@ -736,6 +755,11 @@ impl Native {
         seeds: &ConnectionSeeds,
     ) -> Result<Box<RawValue>> {
         let mut children = Vec::new();
+        if let Some(result) = self.editor_read(revision, |lib| {
+            lib.sheet(revision, circuit)?.connections(seeds)
+        }) {
+            return result;
+        }
         for id in &seeds.components {
             children.push(xml("component", &[("id", id.clone())], vec![]));
         }
@@ -774,6 +798,11 @@ impl Native {
         delta: Point,
         connect: bool,
     ) -> Result<MoveResult> {
+        if let Some(result) = self.editor_read(revision, |lib| {
+            lib.moves(revision, circuit, ids, delta, connect)
+        }) {
+            return result;
+        }
         let is_wire = |id: &&String| {
             id.strip_prefix('w')
                 .is_some_and(|k| !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()))
@@ -837,6 +866,19 @@ impl Native {
         revision: &Revision,
         circuits: &[String],
     ) -> Result<Vec<Option<Vec<[i32; 2]>>>> {
+        if let Some(result) = self.editor_read(revision, |library| {
+            circuits
+                .iter()
+                .map(|name| {
+                    if revision.circuit(name).map_err(|e| e.to_string())?.is_none() {
+                        return Ok(None);
+                    }
+                    Ok(Some(library.sheet(revision, name)?.width_errors()?))
+                })
+                .collect()
+        }) {
+            return result;
+        }
         let children = circuits
             .iter()
             .map(|name| xml("circuit", &[("name", name.clone())], vec![]))
@@ -858,6 +900,12 @@ impl Native {
         Element::parse(bytes.as_slice()).map_err(|e| e.to_string())
     }
     pub async fn catalog(&mut self, revision: &Revision, circuit: &str) -> Result<Value> {
+        if self.builtin(revision) {
+            return Ok(builtin::Library::new(revision)?.catalog(circuit));
+        }
+        if let Some(catalog) = self.packaged_catalog(revision, circuit) {
+            return Ok(catalog);
+        }
         let bytes = self
             .request(
                 revision,
@@ -881,6 +929,19 @@ impl Native {
         location: Option<Point>,
         attributes: BTreeMap<String, String>,
     ) -> Result<Value> {
+        if let Some(result) = self.editor_read(revision, |library_model| {
+            if library.is_none() && location.is_none() {
+                library_model.check_child(circuit, &name)?;
+            }
+            library_model.template(
+                library.as_deref(),
+                &name,
+                location.map(|at| (revision, circuit, at)),
+                &attributes,
+            )
+        }) {
+            return result;
+        }
         let mut children = libraries(revision);
         children.extend(
             attributes
@@ -926,6 +987,11 @@ impl Native {
         values: BTreeMap<String, String>,
         list: bool,
     ) -> Result<Value> {
+        if let Some(result) = self.editor_read(revision, |lib| {
+            lib.properties(revision, circuit, component, values.clone(), list)
+        }) {
+            return result;
+        }
         let bytes = self
             .request(
                 revision,

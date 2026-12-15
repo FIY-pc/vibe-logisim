@@ -24,6 +24,7 @@ import { fileTools } from "../../packages/agent-runtime/src/tools/files.mts";
 import { eventStream } from "./event-stream.mts";
 import { sameRun, simulationClient } from "./simulation-client.mts";
 import { verifyTraces } from "./trace-scenarios.mts";
+import { verifyRom } from "./rom-scenarios.mts";
 import { verifyEvaluation } from "./evaluation-scenarios.mts";
 
 const root = path.resolve(import.meta.dirname, "../..");
@@ -187,6 +188,7 @@ try {
   await render(local);
   await verifyEvaluation(command, open, client);
   await verifyTraces(command, open);
+  await verifyRom(command, open);
   // Reusing a child many times used to enqueue invalidations on all
   // previous rows. Exercise the full batch on fresh, independent states.
   {

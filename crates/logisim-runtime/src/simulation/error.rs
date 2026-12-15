@@ -53,7 +53,12 @@ impl Code {
                 "请输入位宽内的整数（支持 0x / 0b）；三态输入也支持 x 或等位宽的 0b10x…"
             }
             Self::Oscillating => "电路出现振荡，无法继续运行；请检查反馈回路",
-            Self::FrequencyRange => "时钟频率范围为 0.25–4096 tick/s",
+            Self::FrequencyRange => {
+                static MESSAGE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+                    format!("时钟频率至少为 {} tick/s", super::MIN_CLOCK_FREQUENCY)
+                });
+                &MESSAGE
+            }
             Self::NotRam => "请选择运行实例中的 RAM",
             Self::RamNeedsRun => "RAM 的内容只在仿真运行中存在，请先开始仿真",
             Self::MemoryAddress => "地址超出存储器范围",

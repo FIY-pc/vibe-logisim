@@ -1,5 +1,10 @@
 use super::{Effect::*, Meta};
-use crate::{Host, Result, app::diagnostics::Stage, documents::history::Action, value};
+use crate::{
+    Host, Result,
+    app::diagnostics::Stage,
+    documents::{history::Action, verification::CheckEngine},
+    value,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -18,6 +23,12 @@ use vibe_logisim_runtime::simulation::{Command, MemoryPage, MemoryStorage, RunDo
 /// stimulus never makes a revision and never saves. Only `memoryWrite`,
 /// which edits a ROM's stored contents, does.
 ///
+/// Optional `engine` on start or refresh chooses `auto` or `compatibility`.
+/// Omission prefers the original runtime when installed. In automatic mode `RunInfo.engine`
+/// identifies the active propagator. A further `run` event with the same id
+/// reports a switch to compatibility. Keep the frame until the new one arrives.
+/// The same command numbers continue across the switch.
+///
 /// The agent reads frames the user kept (`observationList`, `observationGet`,
 /// `observationImage`); it never drives the run. Its vector and trace tools
 /// are the `simulate` and `trace` review requests, which run in a separate
@@ -33,6 +44,17 @@ pub enum SimulationRequest {
         #[ts(optional)]
         summary_only: Option<bool>,
     },
+    /// Let an idle host prepare or discard an empty process while the
+    /// simulation menu is open. Does not start a run or load the document.
+    SimulationPrepare {
+        document_id: String,
+        revision: String,
+        circuit: String,
+        active: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        engine: Option<CheckEngine>,
+    },
     /// Ends the current run and starts one of `circuit` at `revision`, its
     /// clock at `frequency` (2 Hz otherwise). Returns the `RunInfo` once the
     /// run showed its first frame.
@@ -40,6 +62,9 @@ pub enum SimulationRequest {
         document_id: String,
         revision: String,
         circuit: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        engine: Option<CheckEngine>,
         #[serde(default)]
         #[ts(optional)]
         frequency: Option<f64>,
@@ -51,6 +76,9 @@ pub enum SimulationRequest {
         document_id: String,
         revision: String,
         circuit: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        engine: Option<CheckEngine>,
         previous_run_id: String,
         frequency: f64,
         automatic: bool,
@@ -206,6 +234,7 @@ fn page_frame(
 impl SimulationRequest {
     pub(crate) const OPS: &[&str] = &[
         "peripheralSource",
+        "simulationPrepare",
         "simulationStart",
         "simulationRefresh",
         "simulationInputs",
@@ -232,7 +261,7 @@ impl SimulationRequest {
             | Self::SimulationCommand { .. }
             | Self::SimulationNavigate { .. }
             | Self::SimulationMirror { .. } => Meta::new(Read).stage(Stage::Simulation),
-            Self::SimulationStop { .. } => Meta::new(Read),
+            Self::SimulationPrepare { .. } | Self::SimulationStop { .. } => Meta::new(Read),
             Self::ObservationList { .. }
             | Self::ObservationGet { .. }
             | Self::ObservationImage { .. } => Meta::new(Read).agent(),
@@ -249,6 +278,17 @@ impl SimulationRequest {
 }
 
 impl Host {
+    fn interactive(
+        &self,
+        engine: Option<CheckEngine>,
+    ) -> vibe_logisim_runtime::simulation::SimulationRegistry {
+        match engine {
+            Some(CheckEngine::Auto) => self.simulation.automatic(self.native.clone()),
+            Some(CheckEngine::Compatibility) => self.simulation.compatibility(),
+            None => self.simulation.clone(),
+        }
+    }
+
     pub(crate) async fn simulation_request(&self, request: SimulationRequest) -> Result<Value> {
         match request {
             SimulationRequest::PeripheralSource {
@@ -263,21 +303,38 @@ impl Host {
                 .await
                 .map_err(|e| e.to_string())?
             }
+            SimulationRequest::SimulationPrepare {
+                document_id,
+                revision,
+                circuit,
+                active,
+                engine,
+            } => {
+                self.interactive(engine)
+                    .prepare_start(&document_id, &revision, &circuit, active);
+                Ok(Value::Null)
+            }
             SimulationRequest::SimulationStart {
                 document_id,
                 revision,
                 circuit,
+                engine,
                 frequency,
             } => {
                 let _starting = self.simulation_start.lock().await;
                 let (revision, view) = self.revision_view(&document_id, &revision).await?;
                 let document = RunDocument { revision, view };
-                value(self.simulation.start(document, &circuit, frequency).await?)
+                value(
+                    self.interactive(engine)
+                        .start(document, &circuit, frequency)
+                        .await?,
+                )
             }
             SimulationRequest::SimulationRefresh {
                 document_id,
                 revision,
                 circuit,
+                engine,
                 previous_run_id,
                 frequency,
                 automatic,
@@ -287,7 +344,7 @@ impl Host {
                 let (revision, view) = self.revision_view(&document_id, &revision).await?;
                 let document = RunDocument { revision, view };
                 value(
-                    self.simulation
+                    self.interactive(engine)
                         .refresh(
                             document,
                             &circuit,

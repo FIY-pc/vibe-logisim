@@ -181,6 +181,29 @@ export async function verifyTraces(
         ),
       );
     }
+    // A floating select keeps ROM enabled. The address change before
+    // the first edge takes effect immediately. The one after the next
+    // edge must wait for another rising edge.
+    await check(
+      "rom-capture",
+      '<comp lib="1" name="Register" loc="(450,300)"/>' +
+        pin("430,320", "CLK") +
+        pin("160,300", "A", 2) +
+        '<comp lib="1" name="ROM" loc="(300,300)"><a name="addrWidth" val="2"/><a name="contents">addr/data: 2 8\na5 5a 0 ff\n</a></comp>' +
+        '<wire from="(300,300)" to="(420,300)"/>',
+      { CLK: 0, A: 0 },
+      [
+        event(1, "A", 1),
+        event(1, "CLK", 1),
+        event(2, "CLK", 0),
+        event(2, "CLK", 1),
+        event(2, "A", 3),
+        event(3, "CLK", 0),
+        event(3, "CLK", 1),
+      ],
+      [0],
+      [[0, 0x5a, 0x5a, 0xff]],
+    );
     const register =
       '<comp lib="1" name="Register" loc="(300,200)"/>' +
       pin("270,200", "D", 8);

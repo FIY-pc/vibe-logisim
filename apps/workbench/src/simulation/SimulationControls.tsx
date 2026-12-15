@@ -1,5 +1,6 @@
+import { MIN_CLOCK_FREQUENCY } from "../generated/clock";
 import { Button, IconButton, TextField } from "../design/ui";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   ChevronDown,
@@ -17,6 +18,9 @@ import {
   MenuSeparator,
 } from "../shared/Menu";
 import type { RunAction } from "./actions";
+import type { CheckEngine } from "../generated/CheckEngine";
+import type { LiveEngine } from "../generated/LiveEngine";
+import { CheckEngineChoice, CompatibilityProblem } from "./CheckEngineChoice";
 import type { SimulationStatus } from "./store";
 import { DialogFrame, DialogBody, DialogFooter } from "../shared/Dialog";
 import { tip } from "../shared/Tooltips";
@@ -32,10 +36,13 @@ interface MenuProps extends SimulationProps {
   contextKey: string;
   circuitName: string | null;
   frequency: number;
-  onFrequencyChange: (value: number) => Promise<void>;
+  engineChoice: CheckEngine;
+  activeEngine?: LiveEngine;
+  onApply: (frequency: number, engine: CheckEngine) => Promise<void>;
   capture: () => Promise<void>;
   onObservations: () => void;
   onPanel?: () => void;
+  prepareStart?: () => (() => void) | undefined;
   onCheck?: () => void;
   onReturnToSimulation?: () => void;
   onError: (error: unknown) => void;
@@ -51,10 +58,13 @@ export function SimulationMenu({
   onObservations,
   onPanel,
   onCheck,
+  prepareStart,
   onReturnToSimulation,
   onError,
   frequency,
-  onFrequencyChange,
+  engineChoice,
+  activeEngine,
+  onApply,
 }: MenuProps) {
   const [open, setOpen] = useState(false);
   const [settings, setSettings] = useState(false);
@@ -66,6 +76,9 @@ export function SimulationMenu({
     setOpen(false);
     setSettings(false);
   }, [contextKey]);
+  useEffect(() => {
+    if (open) return prepareStart?.();
+  }, [open, prepareStart]);
   const action = (
     label: string,
     target: RunAction,
@@ -104,7 +117,10 @@ export function SimulationMenu({
           </>
         }
       >
-        <MenuLabel>{circuitName ? state : "尚未打开电路"}</MenuLabel>
+        <MenuLabel>
+          {circuitName ? state : "尚未打开电路"}
+          {active && (activeEngine === "rust" ? " · Rust" : " · 原版")}
+        </MenuLabel>
         {onReturnToSimulation && (
           <MenuItem onSelect={onReturnToSimulation}>返回运行电路</MenuItem>
         )}
@@ -173,7 +189,8 @@ export function SimulationMenu({
         createPortal(
           <SimulationSettings
             frequency={status.frequency || frequency}
-            onApply={onFrequencyChange}
+            engineChoice={engineChoice}
+            onApply={onApply}
             onClose={() => {
               setSettings(false);
               trigger.current?.focus();
@@ -187,15 +204,19 @@ export function SimulationMenu({
 
 function SimulationSettings({
   frequency,
+  engineChoice,
   onApply,
   onClose,
 }: {
   frequency: number;
-  onApply: (value: number) => Promise<void>;
+  engineChoice: CheckEngine;
+  onApply: (frequency: number, engine: CheckEngine) => Promise<void>;
   onClose: () => void;
 }) {
   const alive = useRef(true);
   const [value, setValue] = useState(String(frequency));
+  const issue = useContext(CompatibilityProblem);
+  const [engine, setEngine] = useState(engineChoice);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -220,7 +241,7 @@ function SimulationSettings({
           if (pending) return;
           setPending(true);
           setError("");
-          void onApply(Number(value))
+          void onApply(Number(value), engine)
             .then(() => {
               if (alive.current) onClose();
             })
@@ -242,8 +263,7 @@ function SimulationSettings({
               <TextField.Root
                 data-autofocus
                 type="number"
-                min="0.25"
-                max="4096"
+                min={MIN_CLOCK_FREQUENCY}
                 step="any"
                 required
                 disabled={pending}
@@ -253,7 +273,35 @@ function SimulationSettings({
               tick/s
             </span>
           </label>
-          <p>高、低电平各 1 tick 时，2 tick/s 为每秒一个完整周期。</p>
+          <p>
+            高、低电平各 1 tick 时，2 tick/s 为每秒一个完整周期。
+            实际频率取决于电路复杂度和设备性能。
+          </p>
+          {!issue ? (
+            <>
+              <div className="simulation-engine">
+                交互仿真
+                <CheckEngineChoice
+                  value={engine}
+                  onChange={setEngine}
+                  disabled={pending}
+                />
+              </div>
+              <p>
+                自动模式优先使用内置引擎，遇到不支持的电路时用原版
+                Logisim。下次启动仿真或改图后生效。
+              </p>
+            </>
+          ) : (
+            <p>
+              当前使用内置引擎。
+              {issue === "incomplete"
+                ? "兼容包不完整或版本不匹配，请重新安装后重启。"
+                : issue === "missing"
+                  ? "如需原版 Logisim，便携版可加装同版本兼容包，也可直接使用完整版。"
+                  : "需要原版 Logisim 的电路，请使用完整版打开。"}
+            </p>
+          )}
           {error && (
             <p className="dialog-error" role="alert">
               {error}

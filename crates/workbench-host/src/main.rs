@@ -7,6 +7,7 @@ use axum::{
         sse::{Event, KeepAlive},
     },
     routing::{get, post},
+    serve::ListenerExt,
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -110,6 +111,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .parse::<u16>()?;
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
     eprintln!("Vibe Logisim Rust host: http://{}", listener.local_addr()?);
+    // Interactive frame deltas often fit in one small SSE record. Do not
+    // hold the next update on this local connection for a delayed ACK.
+    let listener = listener.tap_io(|socket| {
+        if let Err(error) = socket.set_nodelay(true) {
+            eprintln!("Unable to disable Nagle on loopback connection: {error}");
+        }
+    });
     let shutdown_host = host.clone();
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {

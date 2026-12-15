@@ -7,6 +7,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { DocumentView as Document } from "../../apps/workbench/src/generated/DocumentView.ts";
 import { eventStream } from "./event-stream.mts";
+import {
+  verifyIndependentRegions,
+  verifyPaneHandover,
+  verifyInteractiveBus,
+  verifyInteractiveInstances,
+  verifyInteractiveInputs,
+  verifyInteractiveClocks,
+} from "./paint-scenarios.mts";
 import { sameRun, simulationClient } from "./simulation-client.mts";
 
 const root = path.resolve(import.meta.dirname, "../..");
@@ -238,7 +246,7 @@ try {
   await run.act({ kind: "toggle-clock" });
 
   // A start that cannot happen keeps the run there is.
-  for (const frequency of [0, 0.2, 4096.1]) {
+  for (const frequency of [-1, 0, 0.2]) {
     await assert.rejects(run.start(second, "main", frequency), /时钟频率/);
     const kept = await probe();
     assert(sameRun(kept.run, bank), "A rejected start ended the run");
@@ -246,10 +254,22 @@ try {
     assert.equal(kept.frame?.clock.frequency, 3.25);
   }
 
-  const other = await run.start(second, "main", 11.5);
+  const other = await run.start(second, "main", 32768);
   assert.equal(other.documentId, second.id);
   assert.equal(clock().automatic, true);
   assert.equal(clock().running, false);
+  assert.equal(clock().frequency, 32768);
+  await run.act({ kind: "play" });
+  await run.act({ kind: "configure", frequency: 65536.5 });
+  assert.equal(clock().frequency, 65536.5);
+  const before = clock().ticks;
+  await run.until(
+    (m) => (m.frame?.clock.ticks ?? 0) > before,
+    "clock advances after a high rate change",
+  );
+  await run.act({ kind: "pause" });
+  assert.equal(clock().running, false);
+  await run.act({ kind: "configure", frequency: 11.5 });
   assert.equal(clock().frequency, 11.5);
 
   const instances = first.circuits
@@ -724,7 +744,79 @@ try {
   }
   assert.equal(await readFile(firstPath, "utf8"), source);
   assert.equal(await readFile(secondPath, "utf8"), source);
+  // While a busy tick is being encoded, a pin and a view change can
+  // both be acknowledged before the next sample. An edit inside the child
+  // restores the last input shown by a root frame, never a child's ports.
+  const lanes = Array.from({ length: 120 }, (_, lane) => {
+    const x = 600 + (lane % 8) * 720;
+    const y = 80 + Math.floor(lane / 8) * 60;
+    let xml = `<comp lib="0" name="Clock" loc="(${x},${y})"/>`;
+    for (let i = 0; i < 8; i++) {
+      const start = x + i * 70;
+      xml += `<wire from="(${start},${y})" to="(${start + 40},${y})"/>
+<comp lib="1" name="NOT Gate" loc="(${start + 70},${y})"><a name="size" val="30"/></comp>`;
+    }
+    return (
+      xml +
+      `<wire from="(${x + 560},${y})" to="(${x + 610},${y})"/>
+<comp lib="0" name="Pin" loc="(${x + 610},${y})"><a name="output" val="true"/><a name="facing" val="west"/></comp>`
+    );
+  }).join("");
+  const busy = await command<Document>({
+    op: "import",
+    name: "switch.circ",
+    xml: source
+      .replace("<main name=", '<lib desc="#Gates" name="1"/><main name=')
+      .replace('<circuit name="main">', (head) => head + lanes),
+  });
+  const busyRun = await run.start(busy, "main", 512);
+  await run.act({ kind: "input", componentId: input, bits: "1" });
+  await run.act({ kind: "play" });
+  for (const bits of ["0", "1", "0", "1", "0", "1"]) {
+    const from = stream.events.length;
+    await run.send({ kind: "tick" });
+    const sequence = await run.send({
+      kind: "input",
+      componentId: input,
+      bits,
+    });
+    await run.navigate([instances[0].id]);
+    const saved = stream.events
+      .slice(from)
+      .find(
+        ({ topic, data }) =>
+          topic === "simulation" &&
+          data.kind === "frame" &&
+          !data.instancePath.length &&
+          data.commandSequence >= sequence &&
+          data.components[input]?.input === bits,
+      );
+    assert(
+      saved,
+      "The input must reach the root frame before switching instances",
+    );
+    assert(saved.data.commandSequence < run.mirror().frame!.commandSequence);
+    assert(sameRun(busyRun, run.mirror().run));
+    await run.navigate([]);
+    assert.equal(run.bits(input), bits);
+  }
+  await run.stop();
+  await run.ended();
+  await command({
+    op: "close",
+    id: busy.id,
+    revision: busy.revision,
+    discard: true,
+  });
+
   for (const version of ["2.16.2.2", "2.15.0.2.exe"]) {
+    await verifyInteractiveInputs(command, stream, version);
+    await verifyInteractiveClocks(command, stream, version);
+    await verifyIndependentRegions(command, stream, version);
+    await verifyInteractiveBus(command, stream, version);
+    await verifyInteractiveInstances(command, stream, version);
+    await verifyPaneHandover(command, stream, version);
+
     // Identical coordinates in two disconnected circuits, with independent
     // stimuli and counters. A second camera must never double the clock.
     const counter = `<comp lib="0" name="Pin" loc="(100,160)"/>

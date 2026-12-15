@@ -28,6 +28,7 @@
     "check:contracts": "cargo run -p vibe-workbench-host --bin export-contract -- --check",
     "bundle:agent": "node scripts/workbench/bundle-agent.mts",
     "package:desktop": "node scripts/workbench/package.mts",
+    "package:compatibility": "node scripts/workbench/prepare-product.mts --compatibility-only",
     "prepare:product": "node scripts/workbench/prepare-product.mts",
     "test:product": "cargo build -p vibe-workbench-host --bin vibe-workbench-host && node scripts/workbench/verify-product.mts",
     "test:desktop": "node scripts/workbench/verify-desktop.mts",

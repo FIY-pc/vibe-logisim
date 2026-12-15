@@ -498,6 +498,57 @@ fn located(tag: &str, component: &Component) -> Result<String, SimError> {
         .empty())
 }
 
+pub(crate) enum ResumeClock {
+    Playing,
+    BeforeCommand,
+}
+
+pub(crate) struct Restore<'a> {
+    pub automatic: bool,
+    pub pins: &'a std::collections::BTreeMap<String, String>,
+    // Only a handover in the same run may carry elapsed time.
+    pub ticks: u64,
+    pub clock: Option<ResumeClock>,
+    // A validated view_line for the restored root, before the first frame.
+    pub view: Option<&'a str>,
+    pub mirror: Option<&'a str>,
+    pub trace: Option<&'a TraceDelta>,
+}
+
+/// Preserve channel boundaries when restoring the concatenated binary samples.
+fn resume_trace(trace: &TraceDelta) -> Result<String, SimError> {
+    let keys = trace
+        .signals
+        .iter()
+        .map(|s| s.id.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut rows = Vec::with_capacity(trace.samples.len());
+    for row in &trace.samples {
+        rows.push(
+            Element::new("sample")
+                .attr("sequence", &row.sample.to_string())?
+                .attr("tick", &row.tick.to_string())?
+                .attr("cause", &row.cause)?
+                .attr("values", &row.values.concat())?
+                .empty(),
+        );
+    }
+    let widths = trace
+        .signals
+        .iter()
+        .map(|s| s.width.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    Ok(Element::new("resumeTrace")
+        .attr("widths", &widths)?
+        .attr("id", &trace.id)?
+        .attr("signals", &keys)?
+        .attr("recording", &trace.recording.to_string())?
+        .attr("total", &trace.total.to_string())?
+        .children(&rows, "resumeTrace"))
+}
+
 /// What the process reads at start, before the document's bytes: the file's
 /// name and folder (relative libraries resolve there), the root circuit, the
 /// clock frequency and how its component ids address components.
@@ -505,9 +556,9 @@ pub(crate) fn init_document(
     name: &str,
     directory: &str,
     circuit: &str,
-    frequency: Option<f64>,
+    frequency: f64,
     components: &[Component],
-    refresh: Option<(bool, &std::collections::BTreeMap<String, String>)>,
+    restore: Option<Restore<'_>>,
 ) -> Result<String, SimError> {
     let mut children = components
         .iter()
@@ -516,11 +567,39 @@ pub(crate) fn init_document(
     let mut session = Element::new("session")
         .attr("name", name)?
         .attr("directory", directory)?
-        .attr("circuit", circuit)?;
-    if let Some(frequency) = frequency {
-        session = session.attr("frequency", &frequency.to_string())?;
-    }
-    if let Some((automatic, pins)) = refresh {
+        .attr("circuit", circuit)?
+        .attr("frequency", &frequency.to_string())?;
+    if let Some(Restore {
+        automatic,
+        pins,
+        ticks,
+        clock,
+        view,
+        mirror,
+        trace,
+    }) = restore
+    {
+        if let Some(view) = view {
+            children.push(view.trim_end().into());
+        }
+        if let Some(mirror) = mirror {
+            children.push(mirror.trim_end().into());
+        }
+        if let Some(trace) = trace {
+            children.push(resume_trace(trace)?);
+        }
+        if let Some(clock) = clock {
+            session = session.attr(
+                "resumeClock",
+                match clock {
+                    ResumeClock::Playing => "play",
+                    ResumeClock::BeforeCommand => "command",
+                },
+            )?;
+        }
+        if ticks > 0 {
+            session = session.attr("resumeTicks", &ticks.to_string())?;
+        }
         session = session.attr("automatic", if automatic { "true" } else { "false" })?;
         for (id, bits) in pins {
             children.push(

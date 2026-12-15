@@ -14,7 +14,7 @@ mod workspace;
 pub use document::*;
 pub use file::{FileReplacement, FileStamp};
 pub use journal::flush as flush_journals;
-pub use revision::{CircuitChange, CircuitIds, Revision, WireEdit};
+pub use revision::{CircuitChange, CircuitHeader, CircuitIds, Revision, WireEdit};
 use serde::Serialize;
 pub use symbol::{SymbolDraft, SymbolPort, SymbolShape};
 pub use workspace::*;

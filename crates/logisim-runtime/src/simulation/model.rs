@@ -5,6 +5,15 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 use ts_rs::TS;
 
+/// Propagation currently driving the interactive run. The runtime version
+/// still identifies the original loader, drawing and compatibility target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[serde(rename_all = "kebab-case")]
+pub enum LiveEngine {
+    Rust,
+    Compatibility,
+}
+
 /// The run: one root circuit of one document revision. The run ID stays
 /// stable across Save As and changes on every restart, even when two
 /// processes start in the same millisecond. `startedAt` is the start
@@ -18,6 +27,9 @@ pub struct RunInfo {
     pub revision: String,
     pub root_circuit: String,
     pub runtime: RuntimeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub engine: Option<LiveEngine>,
     #[ts(type = "number")]
     pub started_at: u64,
     pub run_id: String,
@@ -240,7 +252,8 @@ pub struct Peripheral {
     pub committed: bool,
     pub limit_reached: bool,
     /// Tick of the stable display sample. Absent during propagation or an undefined commit.
-    pub captured: Option<u32>,
+    #[ts(type = "number | null")]
+    pub captured: Option<u64>,
     pub ports: Vec<PeripheralPort>,
     pub pins: BTreeMap<String, PeripheralPin>,
 }

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createWorkbench } from "../../../apps/workbench/src/app/createWorkbench";
+import { createSimulationStore } from "../../../apps/workbench/src/simulation/store";
 import { currentView } from "../../../apps/workbench/src/app/view";
 import type {
   Component,
@@ -15,7 +16,28 @@ const documentDefaults = {
   canRedo: false,
 };
 
+function verifyEngineChoice() {
+  const key = "vibe.simulation.auto";
+  const saved = localStorage.getItem(key);
+  try {
+    localStorage.removeItem(key);
+    const simulation = createSimulationStore();
+    assert.equal(simulation.getState().engineChoice, "auto");
+    simulation.getState().chooseEngine("compatibility");
+    assert.equal(
+      createSimulationStore().getState().engineChoice,
+      "compatibility",
+    );
+    simulation.getState().chooseEngine("auto");
+    assert.equal(createSimulationStore().getState().engineChoice, "auto");
+  } finally {
+    if (saved === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, saved);
+  }
+}
+
 export async function verifySimulationOrder() {
+  verifyEngineChoice();
   const g = globalThis as any;
   const previous = g.__command;
   const { actions, stores } = createWorkbench();
@@ -37,7 +59,10 @@ export async function verifySimulationOrder() {
         path: null,
         libraries: [],
         revision: "same",
-        circuits: [{ name: "main", components: [pin], wires: [] }],
+        circuits: [
+          { name: "main", components: [pin], wires: [] },
+          { name: "other", components: [pin], wires: [] },
+        ],
       }) as Document,
   );
   const { documents, notices, simulation } = stores;
@@ -102,10 +127,25 @@ export async function verifySimulationOrder() {
     });
   const started = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
+  const hints: boolean[] = [];
+  const prepared: string[] = [];
+  const dismissed = Promise.withResolvers<void>();
   g.__command = async (request: Request) => {
+    if (request.op === "simulationPrepare") {
+      assert.equal(request.documentId, "first");
+      assert.equal(request.revision, "same");
+      prepared.push(request.circuit);
+      assert.equal(request.engine, "auto");
+      hints.push(request.active);
+      if (!request.active) dismissed.resolve();
+      // A real start must proceed even if this hint is still in flight.
+      if (hints.length === 3) await resume.promise;
+      return null;
+    }
     if (request.op === "simulationStart") {
       log.push("start " + request.documentId);
       if (startCount === 0) {
+        assert.equal(request.engine, "auto");
         started.resolve();
         await resume.promise;
       }
@@ -120,6 +160,7 @@ export async function verifySimulationOrder() {
         revision: request.revision,
         rootCircuit: request.circuit,
         runtime: "current",
+        engine: "rust",
         startedAt: ++startCount,
       };
       sim.onEvent({ kind: "run", run: active });
@@ -169,8 +210,27 @@ export async function verifySimulationOrder() {
   try {
     // A → B → A before the first start completes. Both files share a
     // revision and pin id. Reject B explicitly, keep both A clicks in order.
+    // A stored preference from a full installation must not disable a standalone one.
+    simulation.setState({ engineChoice: "compatibility" });
+    documents.setState({ compatibilityIssue: "missing" });
+    // Opening the menu on an independent page still prepares the file's
+    // main circuit. Only the subsequent navigation is page-specific.
+    stores.editor.getState().showPath({ circuitName: "other", ancestors: [] });
+    assert.equal(shown().root, "other");
+    const cancel = sim.prepareStart();
+    assert(cancel);
+    cancel();
+    await dismissed.promise;
+    assert.deepEqual(hints, [true, false]);
+    assert.deepEqual(prepared, ["main", "main"]);
+    stores.editor.getState().showPath({ circuitName: "main", ancestors: [] });
+    assert.deepEqual(log, []);
+    const close = sim.prepareStart();
+    assert(close);
     const firstClick = sim.poke(shown(), pin, point);
     await started.promise;
+    close();
+    assert.equal(sim.prepareStart(), undefined);
     show("second");
     await sim.poke(shown(), pin, point);
     assert.match(notices.getState().notice, /正在启动/);
@@ -178,6 +238,11 @@ export async function verifySimulationOrder() {
     const secondClick = sim.poke(shown(), pin, point);
     resume.resolve();
     await Promise.all([firstClick, secondClick]);
+    assert.equal(simulation.getState().engineChoice, "compatibility");
+    simulation.setState({ engineChoice: "auto" });
+    documents.setState({ compatibilityIssue: undefined });
+    assert.equal(sim.prepareStart(), undefined);
+    assert.deepEqual(hints, [true, false, true]);
     assert.deepEqual(log, ["start first", "poke first", "poke first"]);
     log.length = 0;
     await Promise.all([
@@ -201,6 +266,16 @@ export async function verifySimulationOrder() {
     const held = "00000000000000111000000010000000";
     const zero = "0".repeat(32);
     await pointer(0x38080);
+    // Switching propagators updates the engine but retains the panel,
+    // its frame and the pending release, even after changing documents.
+    const beforeSwitch = simulation.getState();
+    sim.onEvent({
+      kind: "run",
+      run: { ...pointerOwner, engine: "compatibility" },
+    });
+    assert.equal(simulation.getState().run?.engine, "compatibility");
+    assert.equal(simulation.getState().frame, beforeSwitch.frame);
+    assert.equal(simulation.getState().peripheral, beforeSwitch.peripheral);
     show("second");
     assert.equal(await pointer(0x20001), null);
     assert.equal(await pointer(0, 1), null);
@@ -322,6 +397,21 @@ export async function verifySimulationOrder() {
     assert.equal(await sim.setInput(shown(), pin, "0"), true);
     assert.deepEqual(log, ["start first", "start first", "input first"]);
     assert.equal(stores.simulation.getState().error, "");
+    // A free-running clock can fail without a pending command to report it.
+    const running = simulation.getState().run!;
+    const failure = {
+      runId: running.runId,
+      documentId: running.documentId,
+      rootCircuit: running.rootCircuit,
+      reasonCode: "failed" as const,
+      message: "Restart with the original runtime",
+      at: running.startedAt + 1,
+    };
+    sim.onEvent({ kind: "ended", ended: { ...failure, runId: "stale" } });
+    assert.notEqual(notices.getState().notice, failure.message);
+    sim.onEvent({ kind: "ended", ended: failure });
+    assert.equal(simulation.getState().run, null);
+    assert.equal(notices.getState().notice, failure.message);
     console.log(
       "PASS: delayed starts, rapid clicks, held buttons and retries keep their own simulation target",
     );
@@ -362,6 +452,7 @@ async function verifyAutomaticRefresh() {
   documents.getState().setDocs([doc("one")]);
   documents.getState().setActive("root");
   const cleanup = sim.start();
+  let accelerated = false;
   const frame = (runId = String(serial), root?: string) =>
     sim.onEvent({
       kind: "frame",
@@ -383,7 +474,7 @@ async function verifyAutomaticRefresh() {
       clock: {
         ticks: 9,
         running: false,
-        automatic: false,
+        automatic: accelerated,
         pending: false,
         frequency: 8,
         actualFrequency: 0,
@@ -421,6 +512,7 @@ async function verifyAutomaticRefresh() {
       runId: String(++serial),
       startedAt: serial,
       runtime: "current",
+      ...(accelerated ? { engine: "rust" as const } : {}),
     };
     const announce = () => {
       sim.onEvent({ kind: "run", run });
@@ -490,6 +582,7 @@ async function verifyAutomaticRefresh() {
     assert.deepEqual(calls, [
       {
         op: "simulationRefresh",
+        engine: "auto",
         documentId: "root",
         revision: "four",
         circuit: "main",
@@ -665,6 +758,36 @@ async function verifyAutomaticRefresh() {
       1,
       "reopening the same id cannot revive the old run",
     );
+    // A quick local run can refresh earlier. If a second edit overtakes
+    // that attempt, the remaining segments get the full coalescing delay.
+    calls.length = 0;
+    refuse = false;
+    accelerated = true;
+    simulation.setState({ engineChoice: "auto" });
+    assert(await sim.run(shown(), "start"));
+    await debounce();
+    const beforeFullDelay = () =>
+      new Promise<void>((resolve) => setTimeout(resolve, 175));
+    gate = Promise.withResolvers<void>();
+    end();
+    edit("branch");
+    await flush();
+    await beforeFullDelay();
+    assert.deepEqual(
+      calls.map((r) => r.op),
+      ["simulationStart", "simulationRefresh"],
+    );
+    edit("segment");
+    gate.reject(new Error("newer revision"));
+    gate = undefined;
+    await flush();
+    await beforeFullDelay();
+    assert.equal(calls.length, 2);
+    edit("junction");
+    await debounce();
+    assert.equal(calls.length, 3);
+    assert.equal(simulation.getState().run?.revision, "junction");
+    assert.equal(simulation.getState().error, "");
     console.log(
       "PASS: edits coalesce, stable inputs survive, stale starts yield, stop and failure stay idle",
     );

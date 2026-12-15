@@ -23,6 +23,7 @@ export async function verifyEvaluation(
   open: Open,
   client: ReturnType<typeof simulationClient>,
 ) {
+  const { runtime } = await command({ op: "status", summary: true });
   const compare = async (
     doc: DocumentView,
     vectors: {
@@ -31,6 +32,7 @@ export async function verifyEvaluation(
     }[],
     expectedEngine = "rust",
     failures = 0,
+    builtin = false,
   ) => {
     const check = { op: "simulate", ...scope(doc), vectors };
     const result = await command({ ...check, engine: "auto" });
@@ -47,7 +49,12 @@ export async function verifyEvaluation(
     assert.equal(original.engine, "compatibility");
     assert.equal(original.fallbackReason, undefined);
     assert.deepEqual(result.rows, original.rows);
-    assert.deepEqual(result.runtime, original.runtime);
+    assert.deepEqual(
+      result.runtime,
+      builtin && runtime.builtinEditor
+        ? { runtimeVersion: "logisim-rs" }
+        : original.runtime,
+    );
     const backwards = await command({
       ...check,
       engine: "auto",
@@ -293,6 +300,7 @@ export async function verifyEvaluation(
         [{ inputs: { A: 0 }, expected: { Y: 0 } }],
         count === 32 ? "rust" : "compatibility",
         count === 998 ? 1 : 0,
+        count === 32,
       );
       assert.equal(rows[0].oscillating, count === 998);
       assert.equal(rows[0].status, count === 998 ? "failed" : "passed");
@@ -366,6 +374,9 @@ export async function verifyEvaluation(
           inputs: { A: i & 1, B: i >> 1 },
           expected: both ? undefined : { X: i & 1, Y: i >> 1 },
         })),
+        "rust",
+        0,
+        true,
       );
       assert.deepEqual(rows[1].outputs.Z, { bits: "x", value: null });
       if (both) assert.deepEqual(rows[1].outputs.X, { bits: "E", value: null });

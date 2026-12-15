@@ -6,6 +6,7 @@ import { Canvas, type ZoomRequest } from "./Canvas";
 import type { PlacementState } from "./usePlacement";
 import { live, mirrored } from "../simulation/store";
 import {
+  useDocuments,
   useEditor,
   useNotices,
   useSelection,
@@ -42,6 +43,7 @@ export function CanvasRegion({
       : currentView;
   const { doc, circuit } = view;
   const selection = useSelection();
+  const issue = useDocuments((state) => state.compatibilityIssue);
   const accelerateCanvas = useSettings((state) => state.accelerateCanvas);
   const tool = useEditor((state) => state.tool);
   const place = useEditor((state) => state.place);
@@ -76,6 +78,7 @@ export function CanvasRegion({
   return (
     <PictureView.Provider value={view}>
       <Canvas
+        compatibilityIssue={issue}
         key={`${doc.id}:${circuit.name}`}
         commands={(insert) => <CanvasCommands insert={insert} />}
         active={active}

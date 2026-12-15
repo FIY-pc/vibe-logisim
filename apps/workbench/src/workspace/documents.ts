@@ -30,8 +30,11 @@ type DocumentResult = Document & {
   saveError?: string;
 };
 
+export type CompatibilityIssue = "missing" | "incomplete" | "unavailable";
+
 export interface DocumentsState {
   autoSaveMode: AutoSaveMode;
+  compatibilityIssue?: CompatibilityIssue;
   setAutoSaveMode(mode: AutoSaveMode): Promise<void>;
   /** The open documents. Written synchronously, so continuations read the latest list. */
   docs: Document[];
@@ -246,6 +249,11 @@ export function createDocumentsStore({
           folder: ProjectFolder | null;
           recoveryError: string | null;
           autoSaveMode?: AutoSaveMode;
+          runtime?: {
+            available: boolean;
+            legacyAvailable?: boolean;
+            compatibilityPack?: "installed" | "missing" | "incomplete";
+          };
         }>({ op: "status" });
         // Status can wait on the native runtime after taking its document snapshot.
         // Never let that earlier snapshot replace a newer event or local action.
@@ -255,6 +263,15 @@ export function createDocumentsStore({
           ? active
           : status.active;
         if (status.autoSaveMode) set({ autoSaveMode: status.autoSaveMode });
+        if (status.runtime)
+          set({
+            compatibilityIssue:
+              status.runtime.available || status.runtime.legacyAvailable
+                ? undefined
+                : status.runtime.compatibilityPack === "installed"
+                  ? "incomplete"
+                  : (status.runtime.compatibilityPack ?? "unavailable"),
+          });
         // The host stores views by id. A refresh should not reorder the
         // tabs under the pointer when a file was saved or renamed.
         const remaining = new Map(status.documents.map((doc) => [doc.id, doc]));

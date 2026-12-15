@@ -40,15 +40,18 @@ public final class CircuitSession {
     // Explicit frame stepping uses the same clock thread, lock and trace.
     private int ticksLeft;
     private boolean limitReached;
-    private int ticks;
+    private long ticks;
     private Element memoryRequest;
     private final CircuitTrace trace = new CircuitTrace();
     private boolean running, automatic = true, pending;
-    private double frequency = 2, actualFrequency;
+    private double frequency, actualFrequency;
     private long version, commandSequence, nextTick, rateStart = System.nanoTime();
     // Compared with version under the session lock. Only the first tick
     // since a sample needs to wake the frame thread.
     private long rendered = -1;
+    // The window restores root stimuli from sampled inputs after an edit.
+    // A child can have identical component IDs, but cannot supply this state.
+    private boolean rootInputPending;
     // The command thread sets this before it acquires the circuit lock.
     private volatile boolean commandWaiting;
     private int rateTicks;
@@ -60,24 +63,169 @@ public final class CircuitSession {
     private Camera mirror;
 
     private CircuitSession(LogisimFile file, Element init) {
+        this(file, init, null);
+    }
+
+    private CircuitSession(LogisimFile file, Element init, Project isolated) {
         this.file = file;
         circuit = file.getCircuit(init.getAttribute("circuit"));
         if (circuit == null) throw new SessionError("UNKNOWN_CIRCUIT", "Unknown circuit");
-        project = new Project(file);
+        project = isolated == null ? new Project(file) : isolated;
         view = new CircuitSessionView(circuit, init);
         primary = new Camera(view);
         rootComponents = view.components;
         reset(init);
+        // Resolve only after root inputs and clock phases have settled.
+        Element restored = (Element) init.getElementsByTagName("view").item(0);
+        if (restored != null) navigate(restored, false);
+        Element second = (Element) init.getElementsByTagName("mirror").item(0);
+        if (second != null) navigate(second, true);
+        Element waveform = (Element) init.getElementsByTagName("resumeTrace").item(0);
+        if (waveform != null) trace.restore(waveform, view.components, ticks);
         // The clock the run starts with, so no command has to set it before the first frame.
-        if (init.hasAttribute("frequency")) setFrequency(init.getAttribute("frequency"));
+        setFrequency(init.getAttribute("frequency"));
+    }
+
+    private record SamplePin(Component component, int stride, int radix) {}
+
+    private static int commonPeriod(int a, int b) {
+        for (int period = a; period <= 32; period += a)
+            if (period % b == 0) return period;
+        throw new IllegalArgumentException("时钟周期超出加速范围");
+    }
+
+    private static int clockPeriod(Component clock) {
+        AttributeSet attrs = clock.getAttributeSet();
+        int low = attrs.getValue(Clock.ATTR_LOW), high = attrs.getValue(Clock.ATTR_HIGH);
+        if (low < 1 || high < 1 || low > 32 || high > 32)
+            throw new IllegalArgumentException("无法确认时钟周期");
+        return low + high;
+    }
+
+    /**
+     * Record the original symbols and every native port of a root without
+     * storage. First record any restored stimuli, then sweep each independent
+     * region in parallel. Phase varies fastest, then pins in sorted id order.
+     * No session threads, retained document, or user files are involved.
+     */
+    static byte[] inputPictures(LoadedProject snapshot, Element init, NodeList views,
+                                String digest, DocumentBuilder parser) throws Exception {
+        CircuitSession session = new CircuitSession(snapshot.file, init, snapshot.project());
+        try {
+            Map<String, Component> pins = new TreeMap<>();
+            Map<String, Integer> periods = new HashMap<>();
+            int cycle = 1;
+            for (var entry : session.view.components.entrySet()) {
+                Component c = entry.getValue();
+                if (c.getFactory() instanceof Pin && Pin.FACTORY.isInputPin(Instance.getInstanceFor(c)))
+                    pins.put(entry.getKey(), c);
+                if (c.getFactory() instanceof Clock) {
+                    int period = clockPeriod(c);
+                    periods.put(entry.getKey(), period);
+                    cycle = commonPeriod(cycle, period);
+                }
+            }
+            int size = session.view.components.size();
+            if (!session.automatic || (pins.isEmpty() && periods.isEmpty()) || size > 4096)
+                throw new IllegalArgumentException("输入组合超出加速范围");
+            // Keep a small root as one unit, including unrelated loose wires.
+            int total = 1;
+            if (pins.size() <= 4) {
+                for (Component pin : pins.values())
+                    total *= pin.getAttributeSet().getValue(Pin.ATTR_TRISTATE) ? 3 : 2;
+            }
+            Map<String, Integer> groups = cycle > 1 || pins.size() > 4 || total * size > 512
+                ? new HashMap<>() : null;
+            byte[] nets = CircuitNetlist.inputs(snapshot.file, snapshot.ids, init.getAttribute("circuit"), digest, groups);
+            Map<Integer, Integer> counts = new HashMap<>(), products = new HashMap<>();
+            List<SamplePin> inputs = new ArrayList<>();
+            int combinations = 1;
+            for (var entry : periods.entrySet()) {
+                int period = products.merge(groups.get(entry.getKey()), entry.getValue(), CircuitSession::commonPeriod);
+                // Observe a second cycle, even when there are no pins.
+                combinations = Math.max(combinations, 2 * period);
+            }
+            for (var entry : pins.entrySet()) {
+                Component pin = entry.getValue();
+                int group = groups == null ? 0 : groups.get(entry.getKey());
+                if (counts.merge(group, 1, Integer::sum) > 4)
+                    throw new IllegalArgumentException("同一组的输入过多");
+                int stride = products.getOrDefault(group, 1);
+                int radix = pin.getAttributeSet().getValue(Pin.ATTR_TRISTATE) ? 3 : 2;
+                inputs.add(new SamplePin(pin, stride, radix));
+                products.put(group, stride * radix);
+                combinations = Math.max(combinations, stride * radix);
+            }
+            if (groups != null) {
+                Map<Integer, Integer> sizes = new HashMap<>();
+                for (int group : groups.values())
+                    if (sizes.merge(group, 1, Integer::sum) * products.getOrDefault(group, 1) > 512)
+                        throw new IllegalArgumentException("单组输入画面超出加速范围");
+            }
+            // Each assignment propagates through every occurrence of a
+            // subcircuit, including the ones not currently displayed.
+            int work = init.hasAttribute("expandedSize")
+                ? Math.max(size, Integer.parseInt(init.getAttribute("expandedSize"))) : size;
+            if (work > 12288 / combinations)
+                throw new IllegalArgumentException("输入画面超出加速范围");
+            // Reset discards the stimuli restored after an edit. Leave
+            // reset to the original runtime if this extra picture would
+            // push a previously eligible circuit over the work limit.
+            boolean sampleReset = init.hasAttribute("resetPicture") && work <= 12288 / (combinations + 1);
+            int passes = combinations + (sampleReset ? 1 : 0);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            out.write(nets);
+            CircuitPaint paint = new CircuitPaint();
+            String[] levels = {"0", "1", "x"};
+            for (int index = -1; index < passes; index++) {
+                if (index == combinations) session.reset(null);
+                else if (index >= 0) {
+                    for (SamplePin pin : inputs)
+                        session.drivePin(session.state, pin.component, levels[index / pin.stride % pin.radix]);
+                    session.settle();
+                    if (cycle > 1 && index > 0) session.tick();
+                }
+                session.writePicture(out, paint, parser);
+                for (int n = 0; n < views.getLength(); n++) {
+                    session.view.navigate((Element) views.item(n), session.state, () -> {});
+                    session.writePicture(out, paint, parser);
+                }
+                if (views.getLength() > 0) session.view.navigate(init, session.state, () -> {});
+            }
+            return out.toByteArray();
+        } finally {
+            CircuitWorkbench.releaseState(session.state);
+        }
+    }
+
+    private void writePicture(ByteArrayOutputStream out, CircuitPaint paint,
+                              DocumentBuilder parser) throws Exception {
+        primary.sentGeneration = -1;
+        Document frame = parser.newDocument();
+        Element root = frame.createElement("frame");
+        frame.appendChild(root);
+        root.setAttribute("captureMs", "0");
+        root.setAttribute("encodeMs", "0");
+        Element picture = frame.createElement("paint");
+        picture.setTextContent(paint.delta(sample(frame), true));
+        root.appendChild(picture);
+        out.write('\n');
+        out.write(xml(frame).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        if (out.size() > 8 * 1024 * 1024) throw new IllegalArgumentException("图面过大");
+    }
+
+    private long clockIntervalNanos() {
+        return Math.max(1L, (long)(1e9 / frequency));
     }
 
     private void setFrequency(String text) {
         double value;
         try { value = Double.parseDouble(text); }
         catch (NumberFormatException error) { value = Double.NaN; }
-        if (!Double.isFinite(value) || value < .25 || value > 4096) throw new SessionError("FREQUENCY_RANGE", "Frequency must be 0.25–4096 ticks/s");
-        frequency = value; nextTick = System.nanoTime() + (long)(1e9 / frequency);
+        // The host validates the requested rate before forwarding it.
+        if (!Double.isFinite(value) || value <= 0)
+            throw new SessionError("FREQUENCY_RANGE", "Expected a finite positive clock frequency");
+        frequency = value; nextTick = System.nanoTime() + clockIntervalNanos();
         rateStart = System.nanoTime(); rateTicks = 0; actualFrequency = 0;
     }
 
@@ -106,10 +254,24 @@ public final class CircuitSession {
             NodeList pins = init.getElementsByTagName("pin");
             for (int i = 0; i < pins.getLength(); i++) {
                 Element item = (Element) pins.item(i);
-                drivePin(state, view.components.get(item.getAttribute("componentId")), item.getAttribute("bits"));
+                drivePin(state, rootComponents.get(item.getAttribute("componentId")), item.getAttribute("bits"));
             }
         }
         state.getPropagator().propagate();
+        // A handover of a storage-free root carries the elapsed tick count.
+        // Without a clock there is no phase to replay (period one).
+        if (init != null && init.hasAttribute("resumeTicks")) {
+            int cycle = 1;
+            for (Component c : rootComponents.values())
+                if (c.getFactory() instanceof Clock)
+                    cycle = commonPeriod(cycle, clockPeriod(c));
+            ticks = Long.parseLong(init.getAttribute("resumeTicks"));
+            if (ticks < 0) throw new IllegalArgumentException("无法恢复时钟");
+            for (int i = 0; i < ticks % cycle; i++) {
+                state.getPropagator().tick();
+                state.getPropagator().propagate();
+            }
+        }
         held.clear(); failure = null; failureCode = null;
         roots.computeIfAbsent(view.root, this::createRoot);
         if (mirror != null) roots.computeIfAbsent(mirror.view.root, this::createRoot);
@@ -204,7 +366,7 @@ public final class CircuitSession {
         if (oscillating()) throw new SessionError("OSCILLATING", "Circuit is oscillating; reset or edit it first");
         automatic = true; settle();
         running = !oscillating();
-        nextTick = System.nanoTime() + (long)(1e9 / frequency);
+        nextTick = System.nanoTime() + clockIntervalNanos();
         rateStart = System.nanoTime(); rateTicks = 0; actualFrequency = 0;
     }
 
@@ -412,6 +574,9 @@ public final class CircuitSession {
         if (!running && ticksLeft > 0) cancelFrameStep();
         if (Arrays.asList("poke", "input", "inputs", "step", "memory-write").contains(op))
             trace.capture(shown(view), ticks, op);
+        if (view.root == circuit && !view.nested()
+                && (op.equals("input") || op.equals("inputs") || op.equals("poke") || op.equals("reset") || op.equals("drive")))
+            rootInputPending = true;
         version++;
     }
 
@@ -545,7 +710,7 @@ public final class CircuitSession {
         // A manual step has no pacing delay. Retain the normal bounded
         // batches so a pause, reset or another command can interrupt it.
         if (ticksLeft > 0) nextTick = now;
-        long interval = ticksLeft > 0 ? 0 : (long)(1e9 / frequency);
+        long interval = ticksLeft > 0 ? 0 : clockIntervalNanos();
         // A pause or input should only have to wait for the current tick.
         boolean idle = version == rendered;
         for (int count = 0; running && now >= nextTick && count < 32 && !commandWaiting; count++) {
@@ -610,6 +775,7 @@ public final class CircuitSession {
                             }
                         }
                         captured = System.nanoTime();
+                        if (rootInputPending) { rootInputPending = false; notifyAll(); }
                     }
                     // What changed, its JSON and the XML do not hold the live circuit lock.
                     primary.encode(result.getDocumentElement(), recorded);
@@ -736,6 +902,23 @@ public final class CircuitSession {
         return HexFormat.of().formatHex(digest.digest());
     }
 
+    private static Thread prepareGraphics(DocumentBuilder parser, byte[] text) {
+        // The first frame's fonts, text and XML writing load beside the project.
+        Document warm = parser.newDocument();
+        warm.appendChild(warm.createElement("warm"));
+        Thread warmUp = new Thread(() -> {
+            try {
+                CircuitPaint.warmUp(text);
+                xml(warm);
+            } catch (Throwable ignored) {
+                // Only time is lost.
+            }
+        }, "warm-up");
+        warmUp.setDaemon(true);
+        warmUp.start();
+        return warmUp;
+    }
+
     public static void main(String[] args) throws Exception {
         System.setProperty("java.awt.headless", "true");
         // The host reads UTF-8 whatever the platform's encoding (labels, messages).
@@ -751,9 +934,26 @@ public final class CircuitSession {
             verifyLoop(Paths.get(args[1]).toAbsolutePath().normalize(), args[2], parser, protocol);
             return;
         }
+        // The menu or an edit can start an empty process. No file,
+        // library path or input is available until the real start.
+        boolean preparing = args.length == 1 && args[0].equals("--prepare");
+        Thread graphics = null;
+        if (preparing) {
+            graphics = prepareGraphics(parser, new byte[0]);
+            // Acknowledge the protocol before loading built-in tools.
+            // The host can queue a fast click while those classes load.
+            protocol.print("prepared\n");
+            protocol.flush();
+            try {
+                new NativeCircuitLoader.CheckedLoader(null);
+            } catch (RuntimeException | LinkageError ignored) {
+                // The ordinary load below reports any actual loader error.
+            }
+        }
         BufferedReader in = new BufferedReader(new InputStreamReader(System.in, "UTF-8"), 1 << 16);
         List<String> loaderMessages = new ArrayList<>();
         CircuitSession session;
+        String resumeClock;
         try {
             // base64(init) TAB base64(document text); init names the file, its directory and the run.
             String first = in.readLine();
@@ -761,21 +961,10 @@ public final class CircuitSession {
             int tab = first.indexOf('\t');
             if (tab < 0) throw new IllegalArgumentException("运行请求缺少电路文本");
             Element init = parser.parse(new ByteArrayInputStream(Base64.getDecoder().decode(first.substring(0, tab)))).getDocumentElement();
+            resumeClock = init.getAttribute("resumeClock");
             byte[] text = Base64.getDecoder().decode(first.substring(tab + 1));
             first = null;
-            // The first frame's fonts, text and XML writing load beside the project.
-            Document warm = parser.newDocument();
-            warm.appendChild(warm.createElement("warm"));
-            Thread warmUp = new Thread(() -> {
-                try {
-                    CircuitPaint.warmUp(text);
-                    xml(warm);
-                } catch (Throwable ignored) {
-                    // Only time is lost.
-                }
-            }, "warm-up");
-            warmUp.setDaemon(true);
-            warmUp.start();
+            if (graphics == null) graphics = prepareGraphics(parser, text);
             session = new CircuitSession(NativeCircuitLoader.openChecked(text, init.getAttribute("name"),
                 directory(init), loaderMessages), init);
         } catch (Throwable error) {
@@ -793,7 +982,16 @@ public final class CircuitSession {
             return;
         }
         for (String message : loaderMessages) System.err.println("loader: " + message);
-        session.startWorkers(protocol);
+        // Project loading can overlap font initialization. The first real
+        // label measurement must not race it: the same one-character label
+        // can otherwise move by a unit between independent loads.
+        graphics.join();
+        // A trace or poke crossing from the live Rust run must see the
+        // last settled phase before the first native tick. No clock debt
+        // accrues while loading this private copy of the document.
+        boolean defer = resumeClock.equals("command");
+        if (defer || resumeClock.equals("play")) session.play();
+        if (!defer) session.startWorkers(protocol);
         String line;
         while ((line = in.readLine()) != null) {
             Document result = parser.newDocument();
@@ -804,6 +1002,11 @@ public final class CircuitSession {
                 session.commandWaiting = true;
                 synchronized (session) {
                     session.commandWaiting = false;
+                    // Reserve the view's sequence only after the old root has
+                    // been captured. The frame thread sends in order, so the
+                    // view need not wait for encoding or the socket write.
+                    if (request.getTagName().equals("view"))
+                        while (session.rootInputPending) session.wait();
                     session.commandSequence++;
                     session.command(request);
                     session.notifyAll();
@@ -817,6 +1020,10 @@ public final class CircuitSession {
                 if (error.getMessage() != null) ack.setAttribute("message", error.getMessage());
             }
             send(result, protocol);
+            if (defer) {
+                defer = false;
+                session.startWorkers(protocol);
+            }
         }
         System.exit(0);
     }

@@ -217,6 +217,13 @@ export async function verifyPeripheralRecovery(base: Document) {
     commit: "Count",
   };
   assert.equal(parseProfile(JSON.stringify(preset)).device, "Display");
+  assert.equal(
+    parseProfile(JSON.stringify({ ...preset, frequency: 65536 })).frequency,
+    65536,
+  );
+  for (const frequency of [0, -1, 2.5, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => parseProfile(JSON.stringify({ ...preset, frequency })));
+  }
   const shared = portableProfile(
     JSON.stringify({
       ...preset,

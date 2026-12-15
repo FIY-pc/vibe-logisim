@@ -20,7 +20,7 @@ final class CircuitTrace {
     private String sentId;
     private long sentSequence;
     private boolean sentRecording;
-    private record Sample(long sequence, int tick, String cause, List<String> values) { }
+    private record Sample(long sequence, long tick, String cause, List<String> values) { }
 
     void configure(String selection, Map<String, Component> available) {
         List<String> nextKeys = new ArrayList<>();
@@ -41,15 +41,67 @@ final class CircuitTrace {
         ports.clear(); ports.addAll(nextPorts);
         reset(); recording = !keys.isEmpty();
     }
+    /** Same run only. Bind the selection against the restored instance
+     * before accepting its bounded, contiguous sample history. */
+    void restore(Element saved, Map<String, Component> available, long ticks) {
+        configure(saved.getAttribute("signals"), available);
+        // The handover packs samples without separators. Check each port
+        // independently before splitting, even if the total width matches.
+        int[] ends = new int[keys.size()];
+        int length = 0;
+        StringJoiner widths = new StringJoiner(",");
+        for (int i = 0; i < components.size(); i++) {
+            int width = components.get(i).getEnd(ports.get(i)).getWidth().getWidth();
+            if (width < 1 || width > 32)
+                throw new IllegalArgumentException("Invalid signal width");
+            widths.add(Integer.toString(width));
+            length += width;
+            ends[i] = length;
+        }
+        if (saved.hasAttribute("widths") ? !widths.toString().equals(saved.getAttribute("widths"))
+                : length != keys.size())
+            throw new IllegalArgumentException("Signal width changed");
+        id = UUID.fromString(saved.getAttribute("id")).toString();
+        recording = Boolean.parseBoolean(saved.getAttribute("recording"));
+        long total = Long.parseLong(saved.getAttribute("total"));
+        NodeList rows = saved.getElementsByTagName("sample");
+        if (total < 0 || rows.getLength() != Math.min(total, LIMIT)
+                // Reset clears a stopped history but keeps the selection.
+                || (keys.isEmpty() ? recording || total != 0 : recording && total == 0))
+            throw new IllegalArgumentException("Incomplete waveform");
+        sequence = total - rows.getLength();
+        long previous = 0;
+        for (int i = 0; i < rows.getLength(); i++) {
+            Element row = (Element) rows.item(i);
+            long tick = Long.parseLong(row.getAttribute("tick"));
+            String cause = row.getAttribute("cause");
+            String bits = row.getAttribute("values");
+            if (Long.parseLong(row.getAttribute("sequence")) != sequence
+                    || tick < previous || tick > ticks || bits.length() != length
+                    || !bits.matches("[01xE]+")
+                    || !(sequence == 0 ? cause.equals("start") || (cause.equals("reset") && tick == 0)
+                        : Set.of("tick", "input", "inputs", "poke").contains(cause)))
+                throw new IllegalArgumentException("Invalid waveform sample");
+            List<String> values = new ArrayList<>(ends.length);
+            int start = 0;
+            for (int end : ends) {
+                values.add(bits.substring(start, end));
+                start = end;
+            }
+            samples.addLast(new Sample(sequence++, tick, cause, values));
+            previous = tick;
+        }
+    }
+
     void clear() { keys.clear(); components.clear(); ports.clear(); reset(); recording = false; }
     void reset() { samples.clear(); sequence = 0; id = UUID.randomUUID().toString(); }
     void stop() { recording = false; }
-    void capture(CircuitState state, int ticks, String cause) {
+    void capture(CircuitState state, long ticks, String cause) {
         if (!recording) return;
         List<String> values = new ArrayList<>();
         for (int i = 0; i < components.size(); i++) {
             Value v = state.getValue(components.get(i).getEnd(ports.get(i)).getLocation());
-            values.add(v.toDisplayString(2));
+            values.add(v.toDisplayString(2).replace(" ", ""));
         }
         samples.addLast(new Sample(sequence++, ticks, cause, values));
         if (samples.size() > LIMIT) samples.removeFirst();

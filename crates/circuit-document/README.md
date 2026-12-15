@@ -46,6 +46,9 @@ impl Document {
     fn relocate(&mut self, from: &Path, to: &Path);
 }
 pub struct Revision;            // document() revision name() directory() bytes() library_descriptors() source_version(); circuits() -> Vec<CircuitIds>; circuit(name); changes(&Revision) -> Option<Vec<CircuitChange>>
+impl Revision {
+    fn circuit_appearance(&self, name: &str) -> Result<Option<&str>>; // original <appear> element from this revision, if present
+}
 pub struct WireEdit { removed: Vec<String>, added: Vec<(Point, Point)> }   // wires a move takes out and the segments it adds, in file order
 pub struct Workspace;           // insert, open(path) (reuses an open doc with the same path or identity), get, get_mut, save, save_checked, save_in_place, close, restore(dir), persist(dir), relocate
 pub struct Folder { id, path, name }   // Folder::open(path); resolve(relative, existing) ; list ; create(relative, directory) ; read ; rename ; entry_path

@@ -65,11 +65,14 @@ import { type PartDrag, overCanvas, usePartDrop } from "./usePartDrop";
 import { usePlacementQueue, type PlaceDrawing } from "./usePlacementQueue";
 import { eventBinding, isComposing } from "../shared/shortcuts";
 import { type PastePreview, useCanvasClipboard } from "./useCanvasClipboard";
+import type { CompatibilityIssue } from "../workspace/documents";
+import { CompatibilityNotice } from "./CompatibilityNotice";
 
 /** A menu command is scoped to its own pane, even when another pane has focus. */
 export type ZoomRequest = { factor: number } | { fit: true };
 
 interface Props {
+  compatibilityIssue?: CompatibilityIssue;
   commands?: (insert: () => void) => ReactNode;
   active?: boolean;
   viewport?: { current?: View };
@@ -146,6 +149,7 @@ const route = (a: Point, b: Point): Point[] =>
   );
 
 export function Canvas({
+  compatibilityIssue,
   commands,
   active = true,
   viewport,
@@ -1674,6 +1678,14 @@ export function Canvas({
   );
   return (
     <>
+      {compatibilityIssue && symbols.ready && (
+        <CompatibilityNotice
+          issue={compatibilityIssue}
+          doc={doc}
+          circuit={circuit}
+          symbols={symbols}
+        />
+      )}
       {(!place?.quick || parts.pendingDrop) && notice}
       {commands ? (
         <>

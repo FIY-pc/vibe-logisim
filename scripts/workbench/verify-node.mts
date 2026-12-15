@@ -228,12 +228,16 @@ export async function verifyNodeRuntime(resources: string, label: string) {
   if (process.platform === "win32")
     await probe(resources, label + " with canonical Windows path", true);
 }
-async function checkWithNode(resources: string, script: string) {
+async function checkWithNode(
+  resources: string,
+  script: string,
+  ...args: string[]
+) {
   const windows = process.platform === "win32";
   await new Promise<void>((resolve, reject) => {
     const child = spawn(
       path.join(resources, "runtimes/node", windows ? "node.exe" : "node"),
-      [path.join(import.meta.dirname, script), resources],
+      [path.join(import.meta.dirname, script), resources, ...args],
       {
         env: cleanEnvironment(resources),
         stdio: "inherit",
@@ -248,7 +252,10 @@ async function checkWithNode(resources: string, script: string) {
     );
   });
 }
-export async function verifyNodeRelocation(resources: string) {
+export async function verifyNodeRelocation(
+  resources: string,
+  includeJava = true,
+) {
   await verifyNodeRuntime(resources, "original Node runtime");
   const directory = await mkdtemp(
     path.join(tmpdir(), "Vibe Node product 电路 check "),
@@ -256,7 +263,7 @@ export async function verifyNodeRelocation(resources: string) {
   try {
     for (const item of [
       "runtimes/node",
-      ...(["win32", "darwin"].includes(process.platform)
+      ...(includeJava && ["win32", "darwin"].includes(process.platform)
         ? ["runtimes/java"]
         : []),
       "packages/agent-runtime",
@@ -272,10 +279,11 @@ export async function verifyNodeRelocation(resources: string) {
       "Node runtime relocated to Unicode path",
     );
     await checkWithNode(directory, "packaged-material-check.mts");
+    const flags = includeJava ? [] : ["--standalone"];
     if (process.platform === "win32")
-      await checkWithNode(directory, "windows-command-check.mts");
+      await checkWithNode(directory, "windows-command-check.mts", ...flags);
     if (process.platform === "darwin")
-      await checkWithNode(directory, "macos-command-check.mts");
+      await checkWithNode(directory, "macos-command-check.mts", ...flags);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

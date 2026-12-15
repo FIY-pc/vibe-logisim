@@ -92,6 +92,7 @@ async fn replacing_a_library_retires_the_preview_and_hides_the_old_simulation_af
     assert_eq!(view(&host, 3).await.revision, start.revision);
     assert_eq!(host.external_call(id, inspect()).await.err(), Some(CLOSED));
     host.dispatch(crate::SimulationRequest::SimulationStart {
+        engine: None,
         document_id: start.id.clone(),
         revision: start.revision.clone(),
         circuit: "main".into(),
@@ -439,6 +440,7 @@ async fn save_as_retires_the_grant_but_keeps_the_same_running_source() {
     let v = view(&host, 0).await;
     let first = connect(&host).await.id;
     host.dispatch(crate::SimulationRequest::SimulationStart {
+        engine: None,
         document_id: v.id.clone(),
         revision: v.revision.clone(),
         circuit: "main".into(),
@@ -553,6 +555,7 @@ async fn moving_a_running_file_only_follows_a_rebase_to_the_same_libraries() {
         let shared = connect(&host).await.id;
         let v = view(&host, 0).await;
         host.dispatch(crate::SimulationRequest::SimulationStart {
+            engine: None,
             document_id: v.id.clone(),
             revision: v.revision.clone(),
             circuit: "main".into(),

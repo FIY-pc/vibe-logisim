@@ -1,3 +1,4 @@
+import { DEFAULT_CLOCK_FREQUENCY } from "../generated/clock";
 import type { RunAction } from "./actions";
 import { SimulationTransport } from "./SimulationControls";
 import { simulationStatus } from "./store";
@@ -26,7 +27,9 @@ export function SimulationTransportRegion() {
   const artwork =
     status.current && panel?.runId === state.run?.runId ? panel : undefined;
   const speed =
-    !status.running && status.frequency === 2 ? artwork?.frequency : undefined;
+    !status.running && status.frequency === DEFAULT_CLOCK_FREQUENCY
+      ? artwork?.frequency
+      : undefined;
   const dispatch = async (action: RunAction) => {
     const starting = action === "toggle-clock" && !status.running;
     if (starting && speed) {
