@@ -466,10 +466,31 @@ export async function verifyInstanceNavigation(doc: Document) {
     delayed.done();
     assert.equal(await blockedTick, false);
     assert.match(notices.getState().notice, /independent view unavailable/);
+    assert.equal(await sim.run(shown(), "toggle-clock"), false);
+    // A failed mirror must not trap a clock that is already running.
+    // Even two clicks before the next frame must never restart it.
+    frame("root", [], ++sequence, true);
+    const switchedPause = sim.run(shown(), "toggle-clock");
+    active(a.id);
+    active(b.id);
+    assert.equal(await switchedPause, false);
+    const stalePause = sim.run(shown(), "toggle-clock");
+    sim.onEvent({ kind: "run", run: owner(b, 20) });
+    frame("root", [], 0, true);
+    assert.equal(await stalePause, false);
+    await flush();
+    const pauses = [
+      sim.run(shown(), "toggle-clock"),
+      sim.run(shown(), "toggle-clock"),
+    ];
+    assert.deepEqual(await Promise.all(pauses), [true, true]);
+    assert.deepEqual(inputs.slice(originalCount), ["pause", "pause"]);
+    frame("root", [], sequence);
+    assert.equal(await sim.run(shown(), "toggle-clock"), false);
     nav.showPages(shown(), shownBefore);
     await flush();
     assert(await sim.run(shown(), "tick"));
-    assert.deepEqual(inputs.slice(originalCount), ["tick"]);
+    assert.deepEqual(inputs.slice(originalCount), ["pause", "pause", "tick"]);
     assert.deepEqual(mirrors.splice(0), [null]);
     (globalThis as any).__command = dispatch;
     nav.browseCircuit(shown(), "cell", true);

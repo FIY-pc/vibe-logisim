@@ -597,6 +597,28 @@ export function createSimulationActions(stores: Stores) {
       askToReplace(view, action);
       return false;
     }
+    // A missing view can block advancing the clock, but must not trap a
+    // running one. Pause the same run explicitly so a delayed click cannot
+    // restart it. Keep normal toggles ordered by the host on ready views.
+    const owner = state().run;
+    if (
+      action === "toggle-clock" &&
+      had &&
+      owner &&
+      state().frame?.clock.running &&
+      !clockReady(view, owner)
+    ) {
+      const navigation = editor.getState().navigation.current;
+      const valid = () =>
+        navigation === editor.getState().navigation.current &&
+        stillHere(view) &&
+        ofView(state(), view) &&
+        sameRun(state().run, owner);
+      return ordered(
+        async () =>
+          (await send({ kind: "pause" }, owner, false, valid)) !== null,
+      );
+    }
     const target = ensureRun(view, replace);
     if (!target) return false;
     return ordered(async () => {
