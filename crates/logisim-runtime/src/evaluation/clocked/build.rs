@@ -174,6 +174,14 @@ impl Builder {
                         };
                         self.add(component(Kind::Gate(Gate::Buffer), c.bits), &buses)?;
                     }
+                    Kind::DotMatrix => {
+                        // The stable solver does not accept matrix components.
+                        // A non-persistent column is just a passive bus tap.
+                        view.matrices.insert(key.clone(), c.io.matrix_rows);
+                        for &bus in &ports {
+                            self.add(component(Kind::Probe, c.io.matrix_rows), &[bus])?;
+                        }
+                    }
                     Kind::Ram => {
                         let id = self.ram(*c.clone(), &ports)?;
                         view.rams.insert(key.clone(), (id, c.memory.address_bits));

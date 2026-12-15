@@ -3,8 +3,8 @@
 use super::{Device, Terminal};
 use crate::Result;
 use logisim_core::{
-    Arithmetic, Component, Extension, Facing, Gate, GateSize, Kind, Plexer, Point, Shift,
-    SplitAppearance, Trigger,
+    Arithmetic, Component, Extension, Facing, Gate, GateSize, Kind, MatrixInput, Plexer, Point,
+    Shift, SplitAppearance, Trigger,
 };
 use vibe_circuit_document::Component as Placed;
 
@@ -83,6 +83,8 @@ pub(super) fn read(p: &Placed, library: &str, bank: Option<&str>) -> Result<Devi
                 .ok_or("不支持的逻辑门")?,
         ),
         ("#Plexers", "Multiplexer") => Kind::Plexer(Plexer::Multiplexer),
+        ("#Plexers", "Demultiplexer") => Kind::Plexer(Plexer::Demultiplexer),
+        ("#I/O", "DotMatrix") => Kind::DotMatrix,
         ("#I/O", "Button") => Kind::Button,
         ("#I/O", "LED") => Kind::Led,
         ("#I/O", "Hex Digit Display") => Kind::HexDisplay,
@@ -111,6 +113,14 @@ pub(super) fn read(p: &Placed, library: &str, bank: Option<&str>) -> Result<Devi
             }
             c.output = attr("output") == Some("true");
             c.pin.three_state = attr("tristate") != Some("false");
+        }
+        Kind::DotMatrix => {
+            if attr("inputtype") != Some("column") || attr("persist") != Some("0") {
+                return Err("仅支持无余辉的按列输入点阵".into());
+            }
+            c.io.matrix_input = MatrixInput::Columns;
+            c.io.matrix_columns = width("matrixcols")?;
+            c.io.matrix_rows = width("matrixrows")?;
         }
         Kind::Constant => {
             let value = attr("value").unwrap_or("0x1");
@@ -168,6 +178,7 @@ pub(super) fn read(p: &Placed, library: &str, bank: Option<&str>) -> Result<Devi
             }
             c.gate_options.size = match (g.unary(), attr("size")) {
                 (true, Some("20")) | (false, Some("30")) => GateSize::Narrow,
+                (false, Some("50")) => GateSize::Medium,
                 _ => return Err("未支持的门尺寸".into()),
             };
             if !g.unary() {
@@ -182,6 +193,7 @@ pub(super) fn read(p: &Placed, library: &str, bank: Option<&str>) -> Result<Devi
                     && g == Gate::Or
                     && mask == 0
                     && c.facing == Facing::East
+                    && c.gate_options.size == GateSize::Narrow
                 {
                     return Ok(Device::WideOr(c.bits, count));
                 }
@@ -193,7 +205,10 @@ pub(super) fn read(p: &Placed, library: &str, bank: Option<&str>) -> Result<Devi
                 c.gate_options.xor_odd = attr("xor").unwrap_or("odd") == "odd";
             }
         }
-        Kind::Plexer(_) => {
+        Kind::Plexer(plexer) => {
+            if plexer == Plexer::Demultiplexer && attr("tristate") != Some("false") {
+                return Err("不支持三态解复用器".into());
+            }
             if attr("enable") != Some("false") {
                 return Err("仅支持无使能的选择器".into());
             }

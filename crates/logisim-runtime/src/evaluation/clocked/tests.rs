@@ -5,6 +5,7 @@ fn source(body: &str) -> Revision {
     let xml = format!(
         r##"<project source="2.15.0.2.exe" version="1.0">
         <lib name="w" desc="#Wiring"/><lib name="m" desc="#Memory"/>
+        <lib name="p" desc="#Plexers"/><lib name="i" desc="#I/O"/>
         <lib name="g" desc="#Gates"/><lib name="b" desc="jar#bank.jar#Bank"/>
         <main name="main"/><circuit name="main">{body}</circuit></project>"##
     );
@@ -179,4 +180,79 @@ fn wide_or_includes_middle_and_both_extreme_inputs() {
             assert_eq!(run.port(&[], "c150_100", 0).unwrap().number(), Some(bit));
         }
     }
+}
+
+#[test]
+fn demultiplexer_drives_columns_with_the_high_bit_at_the_top() {
+    let mut body = format!(
+        r#"{}{}<wire from="(80,100)" to="(120,100)"/>
+        <comp lib="p" name="Demultiplexer" loc="(120,100)">
+        <a name="width" val="3"/><a name="select" val="2"/><a name="selloc" val="bl"/>
+        <a name="tristate" val="false"/><a name="enable" val="false"/></comp>
+        <comp lib="i" name="DotMatrix" loc="(200,40)">
+        <a name="matrixcols" val="4"/><a name="matrixrows" val="3"/>
+        <a name="inputtype" val="column"/><a name="persist" val="0"/></comp>"#,
+        pin(80, 100, 3),
+        pin(140, 120, 2)
+    );
+    for i in 0..4 {
+        let (x, y) = (200 + i * 10, 80 + i * 10);
+        body.push_str(&format!(
+            r#"<wire from="(160,{y})" to="({x},{y})"/>
+            <wire from="({x},{y})" to="({x},40)"/>"#
+        ));
+    }
+    let mut run = Clocked::compile(&source(&body), "main", None).unwrap();
+    for sel in 0..4 {
+        run.set_inputs(&[("c80_100", 6), ("c140_120", sel)])
+            .unwrap();
+        let mut expected = vec![Bit::Zero; 12];
+        expected[sel as usize] = Bit::One;
+        expected[4 + sel as usize] = Bit::One;
+        assert_eq!(run.matrix_cells(&[], "c200_40").unwrap(), expected);
+        let port = |i| run.port(&[], "c120_100", i).unwrap().number().unwrap();
+        assert_eq!(port(sel as usize), 6);
+        assert_eq!(port(4), sel);
+        assert_eq!(port(5), 6);
+    }
+    assert!(run.matrix_cells(&[], "c120_100").is_none());
+    for (from, to) in [
+        (r#"persist" val="0"#, r#"persist" val="1"#),
+        ("column", "row"),
+        (r#"tristate" val="false"#, r#"tristate" val="true"#),
+    ] {
+        assert!(Clocked::compile(&source(&body.replace(from, to)), "main", None).is_err());
+    }
+}
+
+#[test]
+fn invalid_group_does_not_schedule_partial_input_changes() {
+    let body = format!("{}{}", pin(60, 100, 2), pin(60, 120, 1));
+    let mut run = Clocked::compile(&source(&body), "main", None).unwrap();
+    for bad in [("c60_120", 2), ("missing", 0), ("c60_100", 2)] {
+        assert!(run.set_inputs(&[("c60_100", 1), bad]).is_err());
+        run.set("c60_120", 1).unwrap();
+        assert_eq!(run.port(&[], "c60_100", 0).unwrap().number(), Some(0));
+    }
+}
+
+#[test]
+fn medium_bus_gate_preserves_all_eight_input_contacts() {
+    let mut body = String::from(
+        r#"<comp lib="g" name="OR Gate" loc="(150,100)"><a name="inputs" val="8"/>
+        <a name="width" val="32"/><a name="size" val="50"/></comp>"#,
+    );
+    let mut values = vec![];
+    for (i, y) in [60, 70, 80, 90, 110, 120, 130, 140].into_iter().enumerate() {
+        body.push_str(&pin(100, y, 32));
+        values.push((format!("c100_{y}"), 1u32 << (4 * i + 3)));
+    }
+    let mut run = Clocked::compile(&source(&body), "main", None).unwrap();
+    for (id, value) in values {
+        run.set(&id, value).unwrap();
+    }
+    assert_eq!(
+        run.port(&[], "c150_100", 0).unwrap().number(),
+        Some(0x8888_8888)
+    );
 }

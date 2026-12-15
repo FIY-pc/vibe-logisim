@@ -5,7 +5,7 @@ mod design;
 mod parts;
 
 use crate::Result;
-use logisim_core::{Component, Id, Point, Value};
+use logisim_core::{Bit, Component, Id, Point, Value};
 use logisim_sim::Simulator;
 use std::collections::BTreeMap;
 use vibe_circuit_document::Revision;
@@ -24,6 +24,7 @@ enum Device {
 #[derive(Default)]
 struct Instance {
     ports: BTreeMap<String, Vec<usize>>,
+    matrices: BTreeMap<String, u8>,
     banks: BTreeMap<String, Vec<Id>>,
     rams: BTreeMap<String, (Id, u8)>,
 }
@@ -72,11 +73,24 @@ impl Clocked {
 
     /// Change one root pin or button and settle before the next stimulus.
     pub fn set(&mut self, id: &str, value: u32) -> Result<()> {
-        let &(key, width) = self.index.inputs.get(id).ok_or("找不到输入端口")?;
-        if width < 32 && value >= 1 << width {
-            return Err("输入值超出位宽".into());
+        self.set_inputs(&[(id, value)])
+    }
+
+    /// Validate all changes first and settle once for the entire stimulus.
+    pub fn set_inputs(&mut self, inputs: &[(&str, u32)]) -> Result<()> {
+        let mut changes = BTreeMap::new();
+        for &(id, value) in inputs {
+            let &(key, width) = self.index.inputs.get(id).ok_or("找不到输入端口")?;
+            if width < 32 && value >= 1 << width {
+                return Err("输入值超出位宽".into());
+            }
+            if changes.insert(key, value).is_some() {
+                return Err("重复指定输入端口".into());
+            }
         }
-        self.simulator.set_input(key, value);
+        for (key, value) in changes {
+            self.simulator.set_input(key, value);
+        }
         self.settle()
     }
 
@@ -91,7 +105,29 @@ impl Clocked {
     /// Instance path contains placed component IDs from the selected root.
     pub fn port(&self, path: &[String], id: &str, port: usize) -> Option<Value> {
         let bus = self.index.views.get(path)?.ports.get(id)?.get(port)?;
-        self.simulator.port_value(*self.index.probes.get(bus)?, 0)
+        self.bus_value(*bus)
+    }
+
+    fn bus_value(&self, bus: usize) -> Option<Value> {
+        self.simulator.port_value(*self.index.probes.get(&bus)?, 0)
+    }
+
+    /// Non-persistent display cells in row-major order, starting at top left.
+    pub fn matrix_cells(&self, path: &[String], id: &str) -> Option<Vec<Bit>> {
+        let view = self.index.views.get(path)?;
+        let &rows = view.matrices.get(id)?;
+        let columns = view
+            .ports
+            .get(id)?
+            .iter()
+            .map(|&bus| self.bus_value(bus))
+            .collect::<Option<Vec<_>>>()?;
+        Some(
+            (0..rows)
+                .rev()
+                .flat_map(|bit| columns.iter().map(move |column| column.bit(bit)))
+                .collect(),
+        )
     }
 
     pub fn register(&self, path: &[String], id: &str, index: usize) -> Option<Value> {
