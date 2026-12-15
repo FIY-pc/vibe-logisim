@@ -4,6 +4,7 @@ import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { standalone } from "./package-layout.mts";
 import { fileTools } from "../../packages/agent-runtime/src/tools/files.mts";
 import { ToolOutputStore } from "../../packages/agent-runtime/src/tools/output-store.mts";
 import type { AgentToolUpdateCallback } from "@earendil-works/pi-agent-core";
@@ -172,7 +173,7 @@ console.log('脚本完成', process.version);
     console.log(
       "Verified Windows exit codes, long commands, UTF-8 output and reference paths.",
     );
-    if (runtimeRoot) {
+    if (runtimeRoot && !standalone) {
       const java = await run("java -version");
       assert.equal(java.exitCode, 0, java.output);
       assert.match(java.output, /version "21\./);

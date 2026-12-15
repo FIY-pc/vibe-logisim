@@ -228,12 +228,16 @@ export async function verifyNodeRuntime(resources: string, label: string) {
   if (process.platform === "win32")
     await probe(resources, label + " with canonical Windows path", true);
 }
-async function checkWithNode(resources: string, script: string) {
+async function checkWithNode(
+  resources: string,
+  script: string,
+  ...args: string[]
+) {
   const windows = process.platform === "win32";
   await new Promise<void>((resolve, reject) => {
     const child = spawn(
       path.join(resources, "runtimes/node", windows ? "node.exe" : "node"),
-      [path.join(import.meta.dirname, script), resources],
+      [path.join(import.meta.dirname, script), resources, ...args],
       {
         env: cleanEnvironment(resources),
         stdio: "inherit",
@@ -275,10 +279,11 @@ export async function verifyNodeRelocation(
       "Node runtime relocated to Unicode path",
     );
     await checkWithNode(directory, "packaged-material-check.mts");
+    const flags = includeJava ? [] : ["--standalone"];
     if (process.platform === "win32")
-      await checkWithNode(directory, "windows-command-check.mts");
+      await checkWithNode(directory, "windows-command-check.mts", ...flags);
     if (process.platform === "darwin")
-      await checkWithNode(directory, "macos-command-check.mts");
+      await checkWithNode(directory, "macos-command-check.mts", ...flags);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

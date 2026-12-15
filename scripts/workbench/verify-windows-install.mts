@@ -34,6 +34,7 @@ let installedOnce = false;
 let failure: unknown;
 try {
   const options = {
+    expectedEngine: "compatibility" as const,
     binary: path.join(installed, "vibe-logisim-app.exe"),
     resources: path.join(installed, "workbench"),
     state: path.join(directory, "isolated-profile"),

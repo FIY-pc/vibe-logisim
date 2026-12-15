@@ -11,7 +11,12 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { checkDesktop, cleanupDesktop, run } from "./desktop-check.mts";
+import {
+  checkDesktop,
+  cleanupDesktop,
+  run,
+  type SimulationEngine,
+} from "./desktop-check.mts";
 
 const root = path.resolve(import.meta.dirname, "../..");
 const { productName, version } = JSON.parse(
@@ -140,7 +145,8 @@ try {
     portable: layout.portable,
     state: path.join(directory, "isolated-state"),
     report: path.join(reports, `${reportName}-first.json`),
-  };
+    expectedEngine: standalone ? "rust" : "compatibility",
+  } as const;
   const manifest = JSON.parse(
     await readFile(path.join(options.resources, "product.json"), "utf8"),
   );
@@ -160,8 +166,6 @@ try {
     previous,
     report: path.join(reports, `${reportName}-restart.json`),
   });
-  for (const check of [previous, restarted])
-    assert.equal(check.simulationEngine, standalone ? "rust" : "compatibility");
   console.log(
     `${deb ? "Debian package" : dmg ? "DMG-installed" : "Archived"} desktop passed: mounted frontend and IPC, ${standalone ? "built-in" : "bundled Java"} simulation, bundled Node startup, and draft recovery after restart. No system runtime PATH.`,
   );
@@ -173,17 +177,13 @@ try {
       `vibe-logisim-${version}-${target}-compatibility.${windows ? "zip" : "tar.gz"}`,
     );
     const dir = path.join(options.resources, "compatibility");
-    const launch = async (
-      stage: string,
-      expected: "rust" | "compatibility",
-    ) => {
-      const report = await checkDesktop({
+    const launch = (stage: string, expectedEngine: SimulationEngine) =>
+      checkDesktop({
         ...options,
         previous: restarted,
+        expectedEngine,
         report: path.join(reports, `${reportName}-${stage}.json`),
       });
-      assert.equal(report.simulationEngine, expected, stage);
-    };
     await extract(pack, options.resources);
     await launch("installed", "compatibility");
     // Keep the same draft and empty system PATH for all transitions.

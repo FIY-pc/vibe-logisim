@@ -4,13 +4,14 @@ import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { retryWindowsFileOperation } from "./windows-file-operation.mts";
 
+export type SimulationEngine = "rust" | "compatibility";
 export type DesktopReport = {
   schema: number;
   version: string;
   resources: string;
   frontend: boolean;
   nativeSimulation: boolean;
-  simulationEngine?: "rust" | "compatibility";
+  simulationEngine?: SimulationEngine;
   builtinRuntime: boolean;
   recovered: boolean;
   documentId: string;
@@ -146,6 +147,7 @@ export async function checkDesktop(options: {
   state: string;
   report: string;
   resources: string;
+  expectedEngine: SimulationEngine;
   portable?: boolean;
   previous?: DesktopReport;
 }): Promise<DesktopReport> {
@@ -235,6 +237,11 @@ export async function checkDesktop(options: {
     report.nativeSimulation,
     true,
     "Installed simulator must evaluate both NOT vectors",
+  );
+  assert.equal(
+    report.simulationEngine,
+    options.expectedEngine,
+    "Installed simulation must use the expected engine",
   );
   assert.equal(
     report.builtinRuntime,

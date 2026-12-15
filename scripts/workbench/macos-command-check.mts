@@ -4,6 +4,7 @@ import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { standalone } from "./package-layout.mts";
 import { fileTools } from "../../packages/agent-runtime/src/tools/files.mts";
 import { ToolOutputStore } from "../../packages/agent-runtime/src/tools/output-store.mts";
 
@@ -86,7 +87,7 @@ console.log('完成', process.execPath);
         .exitCode,
       0,
     );
-    if (runtimeRoot) {
+    if (runtimeRoot && !standalone) {
       const java = await run("java -version");
       assert.equal(java.details.exitCode, 0, java.text);
       assert.match(java.text, /version "21\./);

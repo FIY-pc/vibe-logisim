@@ -50,6 +50,7 @@ Write-Output 'Built-in Windows extraction passed.'
     reports = path.join(cache, "checks");
   await mkdir(reports, { recursive: true });
   const options = {
+    expectedEngine: "compatibility" as const,
     binary: path.join(portable, "vibe-logisim.exe"),
     resources: path.join(portable, "resources/workbench"),
     state: path.join(temporary, "state"),
