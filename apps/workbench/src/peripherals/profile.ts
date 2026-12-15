@@ -1,3 +1,4 @@
+import { MIN_CLOCK_FREQUENCY } from "../generated/clock";
 import type { Peripheral } from "../generated/Peripheral";
 
 export interface Key {
@@ -35,7 +36,7 @@ export interface Profile {
 
 const uint = (v: number, max: number) =>
   Number.isInteger(v) && v >= 0 && v <= max;
-const positive = (v: number, max = 4096) => uint(v, max) && v > 0;
+const positive = (v: number, max: number) => uint(v, max) && v > 0;
 const label = (v: unknown) =>
   typeof v === "string" && v.trim() && v.length <= 128;
 
@@ -81,7 +82,9 @@ export function parseProfile(text: string): Profile {
     const out = (n: string) => Object.hasOwn(p.outputs, n);
     if (
       p.version !== 1 ||
-      (p.frequency !== undefined && !positive(p.frequency)) ||
+      (p.frequency !== undefined &&
+        (!Number.isSafeInteger(p.frequency) ||
+          p.frequency < MIN_CLOCK_FREQUENCY)) ||
       !label(p.device) ||
       names.length > 64 ||
       new Set(names).size !== names.length ||

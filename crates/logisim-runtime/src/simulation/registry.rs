@@ -219,7 +219,7 @@ fn start_error(ended: &Ended) -> SimError {
 }
 
 pub(super) fn frequency_in_range(frequency: f64) -> Result<(), SimError> {
-    if (0.25..=4096.0).contains(&frequency) {
+    if frequency.is_finite() && frequency >= super::MIN_CLOCK_FREQUENCY {
         Ok(())
     } else {
         Err(Code::FrequencyRange.into())
@@ -343,7 +343,7 @@ impl Resume {
             self.revision.name(),
             &directory(&self.revision),
             &root.name,
-            Some(inputs.clock.frequency),
+            inputs.clock.frequency,
             &root.components,
             Some(protocol::Restore {
                 automatic: true,
@@ -612,9 +612,8 @@ impl SimulationRegistry {
         frequency: Option<f64>,
         mode: Start<'_>,
     ) -> Result<Arc<Run>, SimError> {
-        if let Some(frequency) = frequency {
-            frequency_in_range(frequency)?;
-        }
+        let frequency = frequency.unwrap_or(super::DEFAULT_CLOCK_FREQUENCY);
+        frequency_in_range(frequency)?;
         let RunDocument { revision, view } = document;
         let definition = view
             .circuits

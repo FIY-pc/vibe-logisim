@@ -81,7 +81,7 @@ impl Session {
         dependencies: &LibrarySnapshot,
         root: &str,
         sheets: &[Circuit],
-        frequency: Option<f64>,
+        frequency: f64,
         pins: Option<&BTreeMap<String, String>>,
     ) -> Option<Self> {
         let desc = bank(revision, dependencies)?;
@@ -110,7 +110,7 @@ impl Session {
         {
             return None;
         }
-        Some(Self::new(sim, frequency.unwrap_or(2.)))
+        Some(Self::new(sim, frequency))
     }
 
     fn new(sim: Clocked, frequency: f64) -> Self {

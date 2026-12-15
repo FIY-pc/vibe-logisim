@@ -556,7 +556,7 @@ pub(crate) fn init_document(
     name: &str,
     directory: &str,
     circuit: &str,
-    frequency: Option<f64>,
+    frequency: f64,
     components: &[Component],
     restore: Option<Restore<'_>>,
 ) -> Result<String, SimError> {
@@ -567,10 +567,8 @@ pub(crate) fn init_document(
     let mut session = Element::new("session")
         .attr("name", name)?
         .attr("directory", directory)?
-        .attr("circuit", circuit)?;
-    if let Some(frequency) = frequency {
-        session = session.attr("frequency", &frequency.to_string())?;
-    }
+        .attr("circuit", circuit)?
+        .attr("frequency", &frequency.to_string())?;
     if let Some(Restore {
         automatic,
         pins,

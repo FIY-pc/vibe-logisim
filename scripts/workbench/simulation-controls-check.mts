@@ -246,7 +246,7 @@ try {
   await run.act({ kind: "toggle-clock" });
 
   // A start that cannot happen keeps the run there is.
-  for (const frequency of [0, 0.2, 4096.1]) {
+  for (const frequency of [-1, 0, 0.2]) {
     await assert.rejects(run.start(second, "main", frequency), /时钟频率/);
     const kept = await probe();
     assert(sameRun(kept.run, bank), "A rejected start ended the run");
@@ -254,10 +254,22 @@ try {
     assert.equal(kept.frame?.clock.frequency, 3.25);
   }
 
-  const other = await run.start(second, "main", 11.5);
+  const other = await run.start(second, "main", 32768);
   assert.equal(other.documentId, second.id);
   assert.equal(clock().automatic, true);
   assert.equal(clock().running, false);
+  assert.equal(clock().frequency, 32768);
+  await run.act({ kind: "play" });
+  await run.act({ kind: "configure", frequency: 65536.5 });
+  assert.equal(clock().frequency, 65536.5);
+  const before = clock().ticks;
+  await run.until(
+    (m) => (m.frame?.clock.ticks ?? 0) > before,
+    "clock advances after a high rate change",
+  );
+  await run.act({ kind: "pause" });
+  assert.equal(clock().running, false);
+  await run.act({ kind: "configure", frequency: 11.5 });
   assert.equal(clock().frequency, 11.5);
 
   const instances = first.circuits

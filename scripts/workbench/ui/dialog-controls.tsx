@@ -144,7 +144,7 @@ export async function verifyDialogControls() {
     )!;
     assert.equal(number.type, "number");
     assert.equal(number.min, "0.25");
-    assert.equal(number.max, "4096");
+    assert.equal(number.max, "");
     assert(number.required);
     const auto = document.querySelector<HTMLButtonElement>(
       '.simulation-settings [role="radio"]',
@@ -153,11 +153,11 @@ export async function verifyDialogControls() {
     assert.equal(auto.getAttribute("aria-checked"), "false");
     await act(async () => auto.click());
     assert.equal(engine, "compatibility");
-    await type(number, "4.5");
+    await type(number, "65536.5");
     assert.equal(button("应用").type, "submit");
     assert.equal(button("取消").type, "button");
     await act(async () => button("应用").click());
-    assert.equal(frequency, 4.5);
+    assert.equal(frequency, 65536.5);
     assert.equal(engine, "auto");
     assert(!document.querySelector(".simulation-settings"));
 

@@ -1,3 +1,4 @@
+import { MIN_CLOCK_FREQUENCY } from "../generated/clock";
 import type { MirrorFrame } from "../generated/MirrorFrame";
 import { otherPage, rootOf, simulationPath } from "../editor/circuitPages";
 import type { Command } from "../generated/Command";
@@ -1216,7 +1217,8 @@ export function createSimulationActions(stores: Stores) {
     view: View,
     value: number,
   ): Promise<boolean> => {
-    if (!(value > 0) || !canRun(view)) return false;
+    if (!Number.isFinite(value) || value < MIN_CLOCK_FREQUENCY || !canRun(view))
+      return false;
     if (refresh && sameRoot(view, refresh.previous)) refresh.frequency = value;
     // Once the request has left, changing the refresh parameters is no
     // longer sufficient. Configure the exact run after its first frame.

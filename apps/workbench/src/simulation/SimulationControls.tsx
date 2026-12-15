@@ -1,3 +1,4 @@
+import { MIN_CLOCK_FREQUENCY } from "../generated/clock";
 import { Button, IconButton, TextField } from "../design/ui";
 import { useContext, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -262,8 +263,7 @@ function SimulationSettings({
               <TextField.Root
                 data-autofocus
                 type="number"
-                min="0.25"
-                max="4096"
+                min={MIN_CLOCK_FREQUENCY}
                 step="any"
                 required
                 disabled={pending}
@@ -273,7 +273,10 @@ function SimulationSettings({
               tick/s
             </span>
           </label>
-          <p>高、低电平各 1 tick 时，2 tick/s 为每秒一个完整周期。</p>
+          <p>
+            高、低电平各 1 tick 时，2 tick/s 为每秒一个完整周期。
+            实际频率取决于电路复杂度和设备性能。
+          </p>
           {!issue ? (
             <>
               <div className="simulation-engine">

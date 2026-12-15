@@ -44,7 +44,7 @@ public final class CircuitSession {
     private Element memoryRequest;
     private final CircuitTrace trace = new CircuitTrace();
     private boolean running, automatic = true, pending;
-    private double frequency = 2, actualFrequency;
+    private double frequency, actualFrequency;
     private long version, commandSequence, nextTick, rateStart = System.nanoTime();
     // Compared with version under the session lock. Only the first tick
     // since a sample needs to wake the frame thread.
@@ -83,7 +83,7 @@ public final class CircuitSession {
         Element waveform = (Element) init.getElementsByTagName("resumeTrace").item(0);
         if (waveform != null) trace.restore(waveform, view.components, ticks);
         // The clock the run starts with, so no command has to set it before the first frame.
-        if (init.hasAttribute("frequency")) setFrequency(init.getAttribute("frequency"));
+        setFrequency(init.getAttribute("frequency"));
     }
 
     private record SamplePin(Component component, int stride, int radix) {}
@@ -214,12 +214,18 @@ public final class CircuitSession {
         if (out.size() > 8 * 1024 * 1024) throw new IllegalArgumentException("图面过大");
     }
 
+    private long clockIntervalNanos() {
+        return Math.max(1L, (long)(1e9 / frequency));
+    }
+
     private void setFrequency(String text) {
         double value;
         try { value = Double.parseDouble(text); }
         catch (NumberFormatException error) { value = Double.NaN; }
-        if (!Double.isFinite(value) || value < .25 || value > 4096) throw new SessionError("FREQUENCY_RANGE", "Frequency must be 0.25–4096 ticks/s");
-        frequency = value; nextTick = System.nanoTime() + (long)(1e9 / frequency);
+        // The host validates the requested rate before forwarding it.
+        if (!Double.isFinite(value) || value <= 0)
+            throw new SessionError("FREQUENCY_RANGE", "Expected a finite positive clock frequency");
+        frequency = value; nextTick = System.nanoTime() + clockIntervalNanos();
         rateStart = System.nanoTime(); rateTicks = 0; actualFrequency = 0;
     }
 
@@ -360,7 +366,7 @@ public final class CircuitSession {
         if (oscillating()) throw new SessionError("OSCILLATING", "Circuit is oscillating; reset or edit it first");
         automatic = true; settle();
         running = !oscillating();
-        nextTick = System.nanoTime() + (long)(1e9 / frequency);
+        nextTick = System.nanoTime() + clockIntervalNanos();
         rateStart = System.nanoTime(); rateTicks = 0; actualFrequency = 0;
     }
 
@@ -704,7 +710,7 @@ public final class CircuitSession {
         // A manual step has no pacing delay. Retain the normal bounded
         // batches so a pause, reset or another command can interrupt it.
         if (ticksLeft > 0) nextTick = now;
-        long interval = ticksLeft > 0 ? 0 : (long)(1e9 / frequency);
+        long interval = ticksLeft > 0 ? 0 : clockIntervalNanos();
         // A pause or input should only have to wait for the current tick.
         boolean idle = version == rendered;
         for (int count = 0; running && now >= nextTick && count < 32 && !commandWaiting; count++) {

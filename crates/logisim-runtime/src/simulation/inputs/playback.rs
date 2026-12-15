@@ -3,6 +3,7 @@
 //! a poke, pause or handover. No timer survives an ended run.
 use std::time::{Duration, Instant};
 
+const MAX_BATCH_TICKS: usize = 512;
 const FRAME: Duration = Duration::from_millis(16);
 const MAX_LAG: Duration = Duration::from_millis(100);
 
@@ -16,7 +17,7 @@ pub(in crate::simulation) struct Playback {
 
 impl Playback {
     pub fn new(now: Instant, frequency: f64) -> Self {
-        let interval = Duration::from_nanos((1e9 / frequency) as u64);
+        let interval = Duration::from_nanos(((1e9 / frequency) as u64).max(1));
         Self {
             interval,
             next: now + interval,
@@ -41,23 +42,25 @@ impl Playback {
         let Some(late) = now.checked_duration_since(self.next) else {
             return 0;
         };
-        // A resumed machine must not spend unbounded time catching up.
-        // The public 4096 Hz limit bounds a batch to at most 410 ticks.
-        let due = 1 + late.min(MAX_LAG).as_nanos() / self.interval.as_nanos();
-        self.next = if late > MAX_LAG {
+        // Bound the work between command checks even at high rates. On overload
+        // discard wall-clock debt, never count or skip unexecuted ticks.
+        let requested = 1 + late.min(MAX_LAG).as_nanos() / self.interval.as_nanos();
+        let due = requested.min(MAX_BATCH_TICKS as u128) as usize;
+        self.next = if late > MAX_LAG || requested > MAX_BATCH_TICKS as u128 {
             now + self.interval
         } else {
             self.next + self.interval * due as u32
         };
-        self.sample = now + FRAME;
-        self.count += due as usize;
+        // Faster designs may fill the window before the next picture.
+        self.sample = now + FRAME.min(self.interval * MAX_BATCH_TICKS as u32);
+        self.count += due;
         let elapsed = now.duration_since(self.since);
         if elapsed >= Duration::from_secs(1) {
             *rate = self.count as f64 / elapsed.as_secs_f64();
             self.count = 0;
             self.since = now;
         }
-        due as usize
+        due
     }
 }
 
@@ -98,6 +101,22 @@ mod tests {
         assert_eq!(rate, 0.0);
         assert_eq!(timer.take(at(2000), &mut rate), 1);
         assert_eq!(rate, 3.0 / 1.25);
+    }
+
+    #[test]
+    fn fast_clocks_bound_batches_and_measure_only_work_issued() {
+        let start = Instant::now();
+        let mut rate = 0.0;
+        let mut p = Playback::new(start, 8192.0);
+        assert_eq!(p.take(start + FRAME, &mut rate), 131);
+        let mut fast = Playback::new(start, f64::MAX);
+        let wake = start + Duration::from_secs(1);
+        assert_eq!(fast.take(wake, &mut rate), MAX_BATCH_TICKS);
+        assert_eq!(rate, MAX_BATCH_TICKS as f64);
+        assert_eq!(fast.take(wake, &mut rate), 0);
+        let next = fast.deadline();
+        assert!(next > wake && next < wake + FRAME);
+        assert_eq!(fast.take(next, &mut rate), MAX_BATCH_TICKS);
     }
 
     #[test]

@@ -100,17 +100,15 @@ impl Inputs {
     pub(in crate::simulation) async fn builtin(
         revision: &Revision,
         root: &str,
-        frequency: Option<f64>,
+        frequency: f64,
         pins: Option<&BTreeMap<String, String>>,
     ) -> Result<(Self, RawFrame)> {
         let revision = revision.clone();
         let name = root.to_string();
         let pins = pins.cloned().unwrap_or_default();
-        tokio::task::spawn_blocking(move || {
-            Self::load(&revision, name, frequency.unwrap_or(2.), pins)
-        })
-        .await
-        .map_err(|_| "未能启动内置仿真")?
+        tokio::task::spawn_blocking(move || Self::load(&revision, name, frequency, pins))
+            .await
+            .map_err(|_| "未能启动内置仿真")?
     }
 
     fn load(

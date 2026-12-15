@@ -11,6 +11,11 @@ mod registry;
 mod run;
 mod startup;
 
+/// Playback settings in ticks per second, shared with the workbench
+/// through the generated host contract.
+pub const DEFAULT_CLOCK_FREQUENCY: f64 = 2.0;
+pub const MIN_CLOCK_FREQUENCY: f64 = 0.25;
+
 pub use error::{Code, SimError};
 pub use model::{
     ButtonValue, ClockState, Command, ComponentState, Control, EndReason, EndedInfo, Frame,

@@ -1,3 +1,4 @@
+import { DEFAULT_CLOCK_FREQUENCY } from "../generated/clock";
 import { createStore } from "zustand/vanilla";
 import type { Peripheral } from "../generated/Peripheral";
 import type { CheckEngine } from "../generated/CheckEngine";
@@ -146,7 +147,7 @@ function savedEngine(): CheckEngine {
 export function createSimulationStore() {
   return createStore<SimulationState>()((set) => ({
     ...initialRun(),
-    frequency: 2,
+    frequency: DEFAULT_CLOCK_FREQUENCY,
     engineChoice: savedEngine(),
     chooseEngine(engineChoice) {
       try {
