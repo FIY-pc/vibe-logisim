@@ -1385,6 +1385,7 @@ export function createSimulationActions(stores: Stores) {
         ...initialRun(),
         ended: refresh ? { ...ended, refreshing: true } : ended,
       });
+      if (ended.reasonCode === "failed" && ended.message) toast(ended.message);
       return;
     }
     if (

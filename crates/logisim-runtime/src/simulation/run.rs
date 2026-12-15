@@ -470,13 +470,27 @@ impl Run {
     ) -> bool {
         let detail = detail.or_else(|| cause.as_ref().and_then(|c| c.detail().map(str::to_owned)));
         let info = self.info();
+        // A stateful run can fail between commands or during an input.
+        // Both the final event and any pending request need the same recovery
+        // instructions. Keep raw runtime diagnostics out of the message.
+        let clock_failure = cause
+            .as_ref()
+            .filter(|e| {
+                reason == EndReason::Failed
+                    && info.engine == Some(LiveEngine::Rust)
+                    && e.code == Code::ClockFailure
+            })
+            .cloned();
         let ended = Ended {
             info: EndedInfo {
                 run_id: info.run_id,
                 document_id: info.document_id,
                 root_circuit: info.root_circuit,
                 reason_code: reason,
-                message: reason.message().map(str::to_owned),
+                message: clock_failure
+                    .as_ref()
+                    .map(|e| e.message.clone())
+                    .or_else(|| reason.message().map(str::to_owned)),
                 at: now_ms(),
                 detail,
             },
@@ -487,9 +501,11 @@ impl Run {
         }
         // From here on the reader hands no frame on: it looks at `ended` under this lock.
         let waiting = std::mem::take(&mut self.lock().waiting);
-        let error = SimError::new(match reason {
-            EndReason::Unresponsive => Code::Unresponsive,
-            _ => Code::SessionEnded,
+        let error = clock_failure.unwrap_or_else(|| {
+            SimError::new(match reason {
+                EndReason::Unresponsive => Code::Unresponsive,
+                _ => Code::SessionEnded,
+            })
         });
         for waiter in waiting {
             let _ = waiter.reply.send(Err(error.clone()));
@@ -1288,6 +1304,23 @@ pub(crate) mod tests {
         let error = timeout(WAIT, refused).await.unwrap().unwrap().unwrap_err();
         assert_eq!(error.code, Code::InputNotOperable);
         assert!(run.ended().is_none());
+    }
+
+    #[tokio::test]
+    async fn clock_failure_explains_recovery_on_the_request_and_final_event() {
+        let (run, mut fake, _) = spawn(Deadlines::default());
+        run.lock().info.engine = Some(LiveEngine::Rust);
+        let command = input(&run, "1");
+        fake.command().await;
+        let cause = SimError::new(Code::ClockFailure)
+            .with_message("Restart with the original runtime")
+            .with_detail("internal diagnostic");
+        assert!(run.end(EndReason::Failed, Some(cause.clone()), None));
+        let error = timeout(WAIT, command).await.unwrap().unwrap().unwrap_err();
+        assert_eq!(error.message, cause.message);
+        let info = &run.ended().unwrap().info;
+        assert_eq!(info.message.as_deref(), Some(cause.message.as_str()));
+        assert!(!serde_json::to_string(info).unwrap().contains("diagnostic"));
     }
 
     #[tokio::test]

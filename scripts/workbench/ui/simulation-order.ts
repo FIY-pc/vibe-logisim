@@ -397,6 +397,21 @@ export async function verifySimulationOrder() {
     assert.equal(await sim.setInput(shown(), pin, "0"), true);
     assert.deepEqual(log, ["start first", "start first", "input first"]);
     assert.equal(stores.simulation.getState().error, "");
+    // A free-running clock can fail without a pending command to report it.
+    const running = simulation.getState().run!;
+    const failure = {
+      runId: running.runId,
+      documentId: running.documentId,
+      rootCircuit: running.rootCircuit,
+      reasonCode: "failed" as const,
+      message: "Restart with the original runtime",
+      at: running.startedAt + 1,
+    };
+    sim.onEvent({ kind: "ended", ended: { ...failure, runId: "stale" } });
+    assert.notEqual(notices.getState().notice, failure.message);
+    sim.onEvent({ kind: "ended", ended: failure });
+    assert.equal(simulation.getState().run, null);
+    assert.equal(notices.getState().notice, failure.message);
     console.log(
       "PASS: delayed starts, rapid clicks, held buttons and retries keep their own simulation target",
     );
