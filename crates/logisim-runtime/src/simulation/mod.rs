@@ -1,6 +1,7 @@
 //! One interactive run owned by a [`SimulationRegistry`]. Automatic starts
 //! may preflight a private snapshot on an idle editor worker. Live commands
 //! and frames never wait on editor or isolated verification work.
+mod clocked;
 mod error;
 mod inputs;
 mod model;

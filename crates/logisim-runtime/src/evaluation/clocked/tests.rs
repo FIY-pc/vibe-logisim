@@ -39,6 +39,8 @@ fn explicit_register_file_has_two_reads_and_a_hardwired_zero() {
     assert!(Clocked::compile(&revision, "main", None).is_err());
     assert!(Clocked::compile(&revision, "main", Some("jar#other.jar#Bank")).is_err());
     let mut run = Clocked::compile(&revision, "main", Some("jar#bank.jar#Bank")).unwrap();
+    assert!(run.supports_workspace(1));
+    assert!(!run.supports_workspace(2));
     let word = |run: &Clocked, i| run.register(&[], "c300_180", i).unwrap().number().unwrap();
     let read = |run: &Clocked, i| run.port(&[], "c300_180", i).unwrap().number().unwrap();
     run.set("c180_270", 1).unwrap();
@@ -155,6 +157,8 @@ fn read_rom_through_splitter_and_a_covered_branch_preserves_the_source() {
     let revision = source(&body);
     let mut run = Clocked::compile(&revision, "main", None).unwrap();
     run.set("c100_60", 8).unwrap();
+    assert_eq!(run.memory(&[], "c300_100", 2), Some(0x12));
+    assert!(run.ram_size(&[], "c300_100").is_none());
     assert_eq!(run.port(&[], "c300_100", 0).unwrap().number(), Some(0x12));
     run.set("c100_60", 10).unwrap();
     assert_eq!(run.port(&[], "c300_100", 0).unwrap().number(), Some(0x34));

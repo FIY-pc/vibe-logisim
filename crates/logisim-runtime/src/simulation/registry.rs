@@ -764,7 +764,24 @@ impl SimulationRegistry {
             Start::Refresh { pins, .. } => Some(pins),
             _ => None,
         };
+        let clocked = match (&self.1, &runtime, &before) {
+            (Choice::Auto(native), Some(_), Some(deps)) if !manual => {
+                super::clocked::Session::prepare(
+                    native,
+                    &revision,
+                    deps,
+                    circuit,
+                    &view.circuits,
+                    frequency,
+                    restore,
+                )
+                .await
+            }
+            _ => None,
+        };
+        let stateful = clocked.is_some();
         let inputs = match (&self.1, &runtime) {
+            _ if stateful => None,
             (_, None) => {
                 if manual {
                     return Err(SimError::new(Code::RuntimeUnavailable)
@@ -799,7 +816,13 @@ impl SimulationRegistry {
             }
             _ => None,
         };
-        let (backend, engine) = if let Some((session, first)) = inputs {
+        let (backend, engine) = if let Some(mut session) = clocked {
+            let first = session.frame(&view.circuits);
+            (
+                Backend::Clocked(Box::new((session, first))),
+                Some(LiveEngine::Rust),
+            )
+        } else if let Some((session, first)) = inputs {
             let resume = runtime.map(|runtime| Resume {
                 registry: Arc::downgrade(&self.0),
                 revision: revision.clone(),
@@ -856,7 +879,7 @@ impl SimulationRegistry {
         }
         let after = fingerprint(&revision).await;
         let loaded = before.filter(|deps| Some(deps) == after.as_ref());
-        if loaded.is_none() && matches!(mode, Start::Refresh { .. }) {
+        if loaded.is_none() && (stateful || matches!(mode, Start::Refresh { .. })) {
             self.0.lock().refreshable = None;
             run.end(EndReason::DependenciesChanged, None, None);
             return Err(Code::SessionEnded.into());

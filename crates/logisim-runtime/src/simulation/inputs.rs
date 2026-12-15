@@ -5,7 +5,7 @@
 mod builtin;
 mod eligibility;
 mod instances;
-mod playback;
+pub(super) mod playback;
 mod prediction;
 mod samples;
 mod waveform;

@@ -65,6 +65,10 @@ impl Native {
         {
             return Err("外部库需要原版仿真".into());
         }
+        self.pinned_runtime(revision)
+    }
+
+    pub(crate) fn pinned_runtime(&mut self, revision: &Revision) -> Result<String> {
         let (runtime, _) = self
             .facts()
             .runtime_for_version(revision.source_version().as_deref())?;

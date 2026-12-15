@@ -15,7 +15,7 @@ pub(crate) fn color(level: &str) -> &'static str {
     }
 }
 
-fn text_width(text: &str) -> i32 {
+pub(crate) fn text_width(text: &str) -> i32 {
     text.chars()
         .map(|c| match c {
             'i' | 'j' | 'l' | 'J' => 3,

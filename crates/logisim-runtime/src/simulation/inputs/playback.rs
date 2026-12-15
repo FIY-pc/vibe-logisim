@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 const FRAME: Duration = Duration::from_millis(16);
 const MAX_LAG: Duration = Duration::from_millis(100);
 
-pub(super) struct Playback {
+pub(in crate::simulation) struct Playback {
     interval: Duration,
     next: Instant,
     sample: Instant,

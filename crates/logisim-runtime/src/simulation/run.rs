@@ -65,6 +65,7 @@ impl Default for Deadlines {
 /// The process side of a run.
 pub(super) enum Backend {
     Java(Box<Io>),
+    Clocked(Box<(super::clocked::Session, RawFrame)>),
     Inputs(Box<(Inputs, RawFrame, Option<Resume>)>),
 }
 
@@ -403,6 +404,11 @@ impl Run {
         let weak = Arc::downgrade(&run);
         match backend {
             Backend::Java(io) => serve(weak.clone(), *io, queue, killed, exit, None, 0),
+            Backend::Clocked(session) => {
+                let (session, first) = *session;
+                run.frame(first);
+                tokio::spawn(simulate(weak.clone(), session, queue, killed, exit));
+            }
             Backend::Inputs(session) => {
                 let (inputs, first, resume) = *session;
                 run.frame(first);
@@ -758,6 +764,58 @@ impl Drop for Run {
     fn drop(&mut self) {
         self.kill();
     }
+}
+
+// Process commands and elapsed oscillator edges on a single ordered queue.
+// A command failure leaves the live machine intact. A solver failure cannot
+// be handed off without a complete snapshot of internal state.
+async fn simulate(
+    run: Weak<Run>,
+    mut session: super::clocked::Session,
+    mut queue: mpsc::UnboundedReceiver<Request>,
+    mut killed: oneshot::Receiver<()>,
+    exit: watch::Sender<bool>,
+) {
+    loop {
+        let deadline = session.deadline();
+        let request = tokio::select! {
+            biased;
+            _ = &mut killed => break,
+            item = queue.recv() => match item {Some(item)=>Some(item),None=>break},
+            _ = async {match deadline {
+                Some(at)=>tokio::time::sleep_until(at.into()).await,
+                None=>std::future::pending().await,
+            }} => None,
+        };
+        let Some(current) = run.upgrade() else { break };
+        if current.ended().is_some() {
+            break;
+        }
+        match session.advance(request.is_some()) {
+            Ok(true) => current.frame(session.frame(current.circuits())),
+            Ok(false) => {}
+            Err(error) => {
+                current.end(EndReason::Failed, Some(error), None);
+                break;
+            }
+        }
+        if let Some(request) = request {
+            match session.apply(&request.action, current.circuits()) {
+                Ok(()) => {
+                    current.frame(session.frame(current.circuits()));
+                    current.acknowledge(Ok(session.sequence));
+                }
+                Err(e) if e.code == Code::ClockFailure => {
+                    current.end(EndReason::Failed, Some(e), None);
+                    break;
+                }
+                Err(e) => {
+                    current.acknowledge(Err(e));
+                }
+            }
+        }
+    }
+    exit.send_replace(true);
 }
 
 /// The same ordered queue crosses the one-way handover to Java. Restore

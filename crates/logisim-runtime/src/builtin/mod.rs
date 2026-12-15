@@ -16,7 +16,7 @@ use logisim_core::{Component, Facing, Gate, GateSize, Kind, Point as Offset};
 use std::collections::BTreeMap;
 use vibe_circuit_document::Circuit;
 
-pub(crate) use graphics::color;
+pub(crate) use graphics::{color, text_width};
 pub(crate) use hierarchy::Design;
 pub(crate) use nets::{Nets, Terminals};
 
@@ -293,7 +293,7 @@ pub(crate) struct Sheet {
 }
 
 pub(crate) struct Part {
-    legacy: bool,
+    pub(crate) legacy: bool,
     pub spec: Component,
     pub child_pins: Vec<String>,
     pub attrs: Attrs,

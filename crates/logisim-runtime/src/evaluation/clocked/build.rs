@@ -144,11 +144,37 @@ impl Builder {
             .map(|(&net, &bits)| (net, self.bus(bits)))
             .collect();
         let root = path.is_empty();
-        let mut view = Instance::default();
+        let bus = |n: &u32| nets.get(n).copied().unwrap_or(usize::MAX);
+        let mut view = Instance {
+            name: name.into(),
+            wires: sheet
+                .nets
+                .paint
+                .iter()
+                .map(|&(line, n)| (line, bus(&n)))
+                .collect(),
+            dots: sheet
+                .nets
+                .dots
+                .iter()
+                .map(|(&point, n)| (point, bus(n)))
+                .collect(),
+            ..Instance::default()
+        };
         for (key, device) in &sheet.devices {
             let mut ports: Vec<_> = sheet.nets.ports[key].iter().map(|n| nets[n]).collect();
             match device {
                 Device::Instance { name, pins } => {
+                    if root {
+                        let mut ports = Vec::with_capacity(pins.len());
+                        for (pin, _, width) in pins {
+                            let Some(Device::Part(c)) = sheets[name].devices.get(pin) else {
+                                return Err("子电路引脚未绑定".into());
+                            };
+                            ports.push((c.label.clone(), *width, !c.output));
+                        }
+                        self.index.displays.insert(key.clone(), ports);
+                    }
                     let binding = pins
                         .iter()
                         .zip(&ports)
@@ -184,12 +210,45 @@ impl Builder {
                     }
                     Kind::Ram => {
                         let id = self.ram(*c.clone(), &ports)?;
-                        view.rams.insert(key.clone(), (id, c.memory.address_bits));
+                        view.rams
+                            .insert(key.clone(), (id, c.memory.address_bits, c.bits));
                         // Data, address, select, load, clear, clock, store, input.
                         ports = [0, 1, 3, 7, 6, 4, 5, 2].map(|i| ports[i]).into();
                     }
                     _ => {
                         let id = self.add(*c.clone(), &ports)?;
+                        match c.kind {
+                            Kind::Rom => {
+                                // ROM is immutable. The solver keeps only mutable RAM
+                                // in memory_contents, so share the parsed ROM image.
+                                view.roms.insert(
+                                    key.clone(),
+                                    (c.memory.contents.clone(), c.memory.address_bits),
+                                );
+                            }
+                            Kind::Clock => {
+                                view.clocks.insert(key.clone(), id);
+                            }
+                            Kind::Button => {
+                                view.buttons.insert(key.clone(), id);
+                            }
+                            _ => {}
+                        }
+                        if root {
+                            let instrument = match c.kind {
+                                Kind::Pin if c.output => Some("Output"),
+                                Kind::Pin => Some("Input"),
+                                Kind::Button => Some("Button"),
+                                Kind::Led => Some("LED"),
+                                Kind::Probe => Some("Probe"),
+                                Kind::Counter => Some("Counter"),
+                                Kind::HexDisplay => Some("Hex"),
+                                _ => None,
+                            };
+                            if let Some(kind) = instrument {
+                                self.index.instruments.insert(key.clone(), kind);
+                            }
+                        }
                         if root && (c.kind == Kind::Button || (c.kind == Kind::Pin && !c.output)) {
                             self.index.inputs.insert(key.clone(), (id, c.bits));
                         }
