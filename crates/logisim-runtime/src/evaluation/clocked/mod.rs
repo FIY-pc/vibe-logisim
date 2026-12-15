@@ -45,6 +45,7 @@ struct Index {
     views: BTreeMap<Vec<String>, Instance>,
     inputs: BTreeMap<String, (Id, u8)>,
     probes: BTreeMap<usize, Id>,
+    bank_writes: Vec<[usize; 3]>,
 }
 
 /// A fresh run owns its inputs, registers and memory. No Java process,
@@ -77,6 +78,9 @@ impl Clocked {
         let sheets = design::load(source, root, register_file_library)?;
         let mut builder = build::Builder::default();
         builder.instantiate(&sheets, root, &mut vec![], BTreeMap::new())?;
+        if !builder.index.bank_writes.is_empty() && !builder.clocks.dedicated() {
+            return Err("时钟与其他信号共用路径，需要原版传播".into());
+        }
         let mut simulator = Simulator::default();
         simulator.synchronize(&builder.circuit);
         let mut run = Self {
@@ -102,6 +106,19 @@ impl Clocked {
         self.simulator
             .settle_compiled()
             .map_err(|e| e.to_string())?;
+        // An indeterminate decoder select could enable every word. A
+        // register would retain its old value on undefined data. Neither
+        // matches the external bank, so never advance past such a write.
+        let value = |bus| self.bus_value(bus).and_then(|v| v.number());
+        for &[enable, address, data] in &self.index.bank_writes {
+            match value(enable) {
+                Some(0) => continue,
+                Some(1) if value(address).is_some_and(|a| a == 0 || value(data).is_some()) => {
+                    continue;
+                }
+                _ => return Err("寄存器堆写入信号不确定，需要原版传播".into()),
+            }
+        }
         Ok(())
     }
 

@@ -45,7 +45,11 @@ fn bank(source: &Revision, snapshot: &LibrarySnapshot) -> Option<String> {
 }
 
 fn failure(detail: String) -> SimError {
-    SimError::new(Code::ClockFailure).with_detail(detail)
+    SimError::new(Code::ClockFailure)
+        .with_message(
+            "内置引擎无法继续计算，仿真已停止。可在「仿真 → 仿真设置」选择原版并重新启动。",
+        )
+        .with_detail(detail)
 }
 
 fn compatibility() -> SimError {

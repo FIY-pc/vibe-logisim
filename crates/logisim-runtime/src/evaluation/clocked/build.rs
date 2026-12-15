@@ -3,7 +3,7 @@
 use super::{Device, Index, Instance, design::Sheet};
 use crate::Result;
 use logisim_core::{Circuit, Component, Gate, Id, Kind, Plexer, Point};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(super) struct Builder {
@@ -12,8 +12,67 @@ pub(super) struct Builder {
     widths: Vec<u8>,
     parts: usize,
     instances: usize,
+    pub clocks: ClockTree,
 }
 type Bus = usize;
+
+// A stable-edge solver may see the new enable or data before the edge,
+// whereas the original simulator can sample the old value. Accept only
+// dedicated clock nets, including those passed through instance pins.
+#[derive(Default)]
+pub(super) struct ClockTree {
+    sources: BTreeSet<Bus>,
+    links: BTreeMap<Bus, Vec<Bus>>,
+    clocks: BTreeSet<Bus>,
+    other: BTreeSet<Bus>,
+}
+
+impl ClockTree {
+    fn observe(&mut self, device: &Device, ports: &[Bus], root: bool) {
+        let clock = match device {
+            Device::Bank => Some(4),
+            Device::Instance { .. } => return,
+            Device::Part(c) => match c.kind {
+                Kind::Clock => {
+                    self.sources.insert(ports[0]);
+                    return;
+                }
+                Kind::Pin if !root || c.output => return,
+                Kind::Tunnel
+                | Kind::Probe
+                | Kind::Text
+                | Kind::Led
+                | Kind::HexDisplay
+                | Kind::DotMatrix => return,
+                Kind::Register | Kind::Counter => Some(2),
+                Kind::Ram => Some(4),
+                _ => None,
+            },
+            Device::WideOr(..) => None,
+        };
+        for (i, &bus) in ports.iter().enumerate() {
+            if Some(i) == clock {
+                self.clocks.insert(bus);
+            } else {
+                self.other.insert(bus);
+            }
+        }
+    }
+
+    pub fn dedicated(mut self) -> bool {
+        let mut queue: Vec<_> = self.sources.iter().copied().collect();
+        while let Some(bus) = queue.pop() {
+            if let Some(next) = self.links.get(&bus) {
+                for &pin in next {
+                    if self.sources.insert(pin) {
+                        queue.push(pin);
+                    }
+                }
+            }
+        }
+        self.clocks.is_subset(&self.sources) && self.sources.is_disjoint(&self.other)
+    }
+}
 
 fn component(kind: Kind, bits: u8) -> Component {
     let mut c = Component::new(kind, Point::ZERO);
@@ -91,6 +150,7 @@ impl Builder {
         let [data, a, b, we, clk, write, ra, rb] = *ports else {
             return Err("寄存器堆端口数不匹配".into());
         };
+        self.index.bank_writes.push([we, write, data]);
         let zero = self.bus(1);
         let word = self.bus(32);
         let mut constant = component(Kind::Constant, 1);
@@ -163,6 +223,7 @@ impl Builder {
         };
         for (key, device) in &sheet.devices {
             let mut ports: Vec<_> = sheet.nets.ports[key].iter().map(|n| nets[n]).collect();
+            self.clocks.observe(device, &ports, root);
             match device {
                 Device::Instance { name, pins } => {
                     if root {
@@ -198,6 +259,11 @@ impl Builder {
                         } else {
                             [inner, outer]
                         };
+                        self.clocks
+                            .links
+                            .entry(buses[1])
+                            .or_default()
+                            .push(buses[0]);
                         self.add(component(Kind::Gate(Gate::Buffer), c.bits), &buses)?;
                     }
                     Kind::DotMatrix => {

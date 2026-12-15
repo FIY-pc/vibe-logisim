@@ -260,3 +260,45 @@ fn medium_bus_gate_preserves_all_eight_input_contacts() {
         Some(0x8888_8888)
     );
 }
+
+#[test]
+fn reject_ambiguous_bank_writes_and_clock_dependent_data() {
+    let compile = |data: bool, address: bool, enable: &str| {
+        let mut body = format!(
+            r#"<comp lib="b" name="RegisterFile" loc="(300,180)"><a name="trigger" val="rising"/></comp>
+            <comp lib="w" name="Clock" loc="(140,260)"/>{enable}"#
+        );
+        if data {
+            body.push_str(&pin(140, 170, 32));
+        }
+        if address {
+            body.push_str(&pin(210, 270, 5));
+        }
+        Clocked::with_inputs(
+            &source(&body),
+            "main",
+            Some("jar#bank.jar#Bank"),
+            &if address {
+                BTreeMap::from([("c210_270".to_owned(), "00001".to_owned())])
+            } else {
+                BTreeMap::new()
+            },
+        )
+    };
+    let high =
+        r#"<comp lib="w" name="Constant" loc="(180,270)"><a name="value" val="0x1"/></comp>"#;
+    assert!(compile(true, true, high).is_ok());
+    assert!(compile(false, true, high).is_err());
+    assert!(compile(true, false, high).is_err());
+    let feedback = r#"<comp lib="g" name="NOT Gate" loc="(180,270)"><a name="size" val="20"/></comp>
+        <wire from="(140,260)" to="(160,260)"/><wire from="(160,260)" to="(160,270)"/>"#;
+    assert!(compile(true, true, feedback).is_err());
+    // A disabled bank can legitimately have floating data. Guard it again
+    // on later stimuli, before the first edge could overwrite any word.
+    let mut disabled = compile(false, true, &pin(180, 270, 1)).unwrap();
+    assert!(disabled.set("c180_270", 1).is_err());
+    assert_eq!(
+        disabled.register(&[], "c300_180", 1).unwrap().number(),
+        Some(0)
+    );
+}
