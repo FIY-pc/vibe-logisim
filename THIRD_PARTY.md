@@ -18,7 +18,7 @@
 | Logisim-ITA 2.16.2.2                      | 电路加载、绘制与仿真，GPL-3.0                                 | `native/Logisim-ITA.jar` 与 `third-party/logisim/source.tar.gz` |
 | HUST 2020 版 Logisim（2.15.0.2）          | 加载与仿真由 2.15 版保存的电路，原样附带                      | `native/logisim-ita-cn-20200118.exe`                            |
 
-本发行版对 `pptx-react-viewer` 4.64.0 应用只读预览性能补丁，关闭翻页时不需要的撤销快照；完整修改保存在源码仓库的 `patches/pptx-react-viewer+4.64.0.patch`。
+本发行版对 `pptx-react-viewer` 5.14.1 应用只读预览性能补丁，关闭翻页时不需要的撤销快照；完整修改保存在源码仓库的 `patches/pptx-react-viewer+5.14.1.patch`。
 
 上表中的路径相对于应用的 `workbench` 资源目录。Windows 便携包将其放在 `resources/workbench`；安装程序使用系统应用资源目录。第三方 Node 依赖的版本和许可证信息分别列于 `third-party/node/packages.json` 与 `third-party/frontend/packages.json`。
 
