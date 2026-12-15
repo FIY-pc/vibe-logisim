@@ -149,6 +149,22 @@ impl Revision {
             .map(|v| v.into_owned())
             .filter(|v| !v.is_empty())
     }
+    /// Original appearance markup, when present. Electrical readers need
+    /// the anchor and each port's binding to a pin in this same revision.
+    pub fn circuit_appearance(&self, name: &str) -> Result<Option<&str>> {
+        let tree = &self.source.tree;
+        let circuit = tree
+            .named(tree.root(), "circuit")
+            .find(|&c| tree.get(c, "name") == name)
+            .ok_or_else(|| crate::Error::InvalidDocument("找不到电路".into()))?;
+        let mut appearances = tree.named(circuit, "appear");
+        let first = appearances.next();
+        if appearances.next().is_some() {
+            return Err(crate::Error::InvalidDocument("子电路外观重复".into()));
+        }
+        Ok(first.map(|node| tree.source(node)))
+    }
+
     /// Read local references without constructing the geometry of each sheet.
     pub fn circuit_headers(&self) -> Vec<CircuitHeader> {
         let tree = &self.source.tree;

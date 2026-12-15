@@ -1,6 +1,15 @@
 # logisim-runtime
 
-The Java side of the product, driven from Rust: the real Logisim runtime loads the file, says which pins exist and where, what is electrically connected, records how each kind of component draws itself and how a running circuit looks frame by frame, renders pictures for the AI, and runs the simulation. Nothing in Rust or TypeScript re-implements Logisim semantics; when a question is "what would Logisim do", it is answered here by asking Logisim.
+This crate provides built-in Rust simulation and a compatibility bridge. The Java worker asks the original runtime to load, inspect, render and simulate a project. Rust can also evaluate a supported circuit directly from a document revision.
+
+## Isolated clocked circuits
+
+`evaluation::clocked::Clocked::compile(&revision, root, register_file_library)` builds a fresh in-memory run from a 2.15 definition and its reachable local instances. This opt-in library API leaves the workbench engine selection unchanged. It uses the document's wires, port bindings, splitter maps and embedded ROMs. The circuit is compiled and settled by logisim-sim with simultaneous sampling of storage. Use it for stable clock edges. Delay-dependent behavior, transient hazards and floating control inputs require separate checks against the original runtime.
+
+- Pass `None` for built-in parts. The optional exact library descriptor binds an external `RegisterFile` to a two-read, one-write, rising-edge 32 × 32 bank with word zero tied low. Verify the layout, behavior and library identity before providing this descriptor. The runner never opens a JAR.
+- `set(id, value)` changes a root input pin or button. `tick()` advances one clock tick. Both settle before returning. Two ticks make a cycle for an oscillator with one tick high and one low.
+- `port(path, id, index)` reads a resolved value in original terminal order. `register(path, id, index)` reads a bank word and `memory(path, id, address)` reads committed RAM. Paths contain placed component IDs, starting with an empty path for the root.
+- The supported subset includes east-facing local instances with classic or explicitly bound symbols, splitters with explicit bit assignments, logic and arithmetic, multiplexers, registers, legacy wrapping counters, ROM and separate-bus RAM. Unsupported devices and unresolved widths fail compilation. There is no automatic handover. Discard a failed run and start a new one to switch engines or revisions.
 
 ## Owns
 

@@ -1,5 +1,6 @@
 //! Compile a separate electrical model from a checked native snapshot.
 //! Isolated checks and interactive input sessions never share stimuli.
+pub mod clocked;
 mod hierarchy;
 mod interactive;
 pub(crate) use interactive::{InputCircuit, InputLayout};

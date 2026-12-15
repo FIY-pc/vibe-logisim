@@ -1,0 +1,213 @@
+//! Flatten into a private electrical circuit. Physical contacts have already
+//! been resolved, so no document wire is reinterpreted by another importer.
+use super::{Device, Index, Instance, design::Sheet};
+use crate::Result;
+use logisim_core::{Circuit, Component, Gate, Id, Kind, Plexer, Point};
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+pub(super) struct Builder {
+    pub circuit: Circuit,
+    pub index: Index,
+    widths: Vec<u8>,
+    parts: usize,
+    instances: usize,
+}
+type Bus = usize;
+
+fn component(kind: Kind, bits: u8) -> Component {
+    let mut c = Component::new(kind, Point::ZERO);
+    c.bits = bits;
+    c
+}
+
+impl Builder {
+    fn bus(&mut self, width: u8) -> Bus {
+        let id = self.widths.len();
+        self.widths.push(width);
+        id
+    }
+
+    // Each component occupies a separate strip. Only matching private
+    // tunnel IDs conduct, including where a splitter joins selected bits.
+    fn add(&mut self, mut c: Component, buses: &[Bus]) -> Result<Id> {
+        if self.circuit.components.len() > 131072 {
+            return Err("展开后的电路过大".into());
+        }
+        c.position = Point::new((self.circuit.components.len() as i32 + 1) * 1024, 0);
+        let offsets = c.ports();
+        if offsets.len() != buses.len() {
+            return Err(format!("{:?} 端口数不匹配", c.kind));
+        }
+        for (i, (at, &bus)) in offsets.into_iter().zip(buses).enumerate() {
+            let width = self.widths[bus];
+            if c.port_width(i).is_some_and(|n| n != width) {
+                return Err(format!("{:?} 端口 {i} 位宽不匹配", c.kind));
+            }
+            let mut link = Component::new(Kind::Tunnel, at);
+            link.bits = width;
+            link.label = format!("b{bus}");
+            let id = self.circuit.add_component(link);
+            self.index.probes.entry(bus).or_insert(id);
+        }
+        Ok(self.circuit.add_component(c))
+    }
+
+    // Separate data ports in this file format still have an independent
+    // read enable. The core's separate RAM always exposes the read word.
+    fn ram(&mut self, c: Component, ports: &[Bus]) -> Result<Id> {
+        let raw = self.bus(c.bits);
+        self.add(
+            component(Kind::ControlledBuffer, c.bits),
+            &[ports[0], raw, ports[7]],
+        )?;
+        let mut memory = ports[..7].to_vec();
+        memory[0] = raw;
+        self.add(c, &memory)
+    }
+
+    fn wide_or(&mut self, bits: u8, ports: &[Bus]) -> Result<()> {
+        let mut inputs = ports[1..].to_vec();
+        while inputs.len() > 1 {
+            let n = inputs.len().min(Gate::MAX_INPUTS.into());
+            let mut gate = component(Kind::Gate(Gate::Or), bits);
+            gate.gate_options.inputs = n as u8;
+            let out = if n == inputs.len() {
+                ports[0]
+            } else {
+                self.bus(bits)
+            };
+            let mut terminals = vec![out];
+            terminals.extend(inputs.drain(..n));
+            self.add(gate, &terminals)?;
+            inputs.push(out);
+        }
+        Ok(())
+    }
+
+    // Two asynchronous reads, one edge-triggered write, immutable word 0.
+    // This adapter is built out of ordinary simulated storage and logic.
+    fn bank(&mut self, ports: &[Bus]) -> Result<Vec<Id>> {
+        let [data, a, b, we, clk, write, ra, rb] = *ports else {
+            return Err("寄存器堆端口数不匹配".into());
+        };
+        let zero = self.bus(1);
+        let word = self.bus(32);
+        let mut constant = component(Kind::Constant, 1);
+        constant.constant = 0;
+        self.add(constant.clone(), &[zero])?;
+        constant.bits = 32;
+        let mut ids = vec![self.add(constant, &[word])?];
+        let mut decoder = component(Kind::Plexer(Plexer::Decoder), 1);
+        decoder.plexing.select_bits = 5;
+        decoder.plexing.enable = true;
+        decoder.plexing.disabled_zero = true;
+        let enables: Vec<_> = (0..32).map(|_| self.bus(1)).collect();
+        let mut select = vec![write, we];
+        select.extend(&enables);
+        self.add(decoder, &select)?;
+        let mut words = vec![word];
+        for &enable in &enables[1..] {
+            let output = self.bus(32);
+            let mut reg = component(Kind::Register, 32);
+            reg.sequential.select_high = false;
+            ids.push(self.add(reg, &[output, data, clk, enable, zero, zero, zero])?);
+            words.push(output);
+        }
+        for (output, read) in [(a, ra), (b, rb)] {
+            let mut mux = component(Kind::Plexer(Plexer::Multiplexer), 32);
+            mux.plexing.select_bits = 5;
+            let mut inputs = vec![output, read];
+            inputs.extend(&words);
+            self.add(mux, &inputs)?;
+        }
+        Ok(ids)
+    }
+
+    pub(super) fn instantiate(
+        &mut self,
+        sheets: &BTreeMap<String, Sheet>,
+        name: &str,
+        path: &mut Vec<String>,
+        mut parent: BTreeMap<String, Bus>,
+    ) -> Result<()> {
+        let sheet = &sheets[name];
+        self.instances += 1;
+        self.parts += sheet.devices.len();
+        if self.instances > 1024 || self.parts > 8192 || path.len() > 32 {
+            return Err("子电路递归或规模过大".into());
+        }
+        let nets: BTreeMap<_, _> = sheet
+            .nets
+            .widths
+            .iter()
+            .map(|(&net, &bits)| (net, self.bus(bits)))
+            .collect();
+        let root = path.is_empty();
+        let mut view = Instance::default();
+        for (key, device) in &sheet.devices {
+            let mut ports: Vec<_> = sheet.nets.ports[key].iter().map(|n| nets[n]).collect();
+            match device {
+                Device::Instance { name, pins } => {
+                    let binding = pins
+                        .iter()
+                        .zip(&ports)
+                        .map(|((pin, _, _), &bus)| (pin.clone(), bus))
+                        .collect();
+                    path.push(key.clone());
+                    self.instantiate(sheets, name, path, binding)?;
+                    path.pop();
+                }
+                Device::WideOr(bits, _) => self.wide_or(*bits, &ports)?,
+                Device::Bank => {
+                    view.banks.insert(key.clone(), self.bank(&ports)?);
+                }
+                Device::Part(c) => match c.kind {
+                    Kind::Tunnel | Kind::Text => {}
+                    Kind::Pin if !root => {
+                        let outer = parent.remove(key).ok_or("子电路引脚未绑定")?;
+                        let inner = ports[0];
+                        let buses = if c.output {
+                            [outer, inner]
+                        } else {
+                            [inner, outer]
+                        };
+                        self.add(component(Kind::Gate(Gate::Buffer), c.bits), &buses)?;
+                    }
+                    Kind::Ram => {
+                        let id = self.ram(*c.clone(), &ports)?;
+                        view.rams.insert(key.clone(), (id, c.memory.address_bits));
+                        // Data, address, select, load, clear, clock, store, input.
+                        ports = [0, 1, 3, 7, 6, 4, 5, 2].map(|i| ports[i]).into();
+                    }
+                    _ => {
+                        let id = self.add(*c.clone(), &ports)?;
+                        if root && (c.kind == Kind::Button || (c.kind == Kind::Pin && !c.output)) {
+                            self.index.inputs.insert(key.clone(), (id, c.bits));
+                        }
+                        // Keep observations in file-runtime terminal order.
+                        match c.kind {
+                            Kind::Register => ports[3..].rotate_right(1),
+                            Kind::Counter => ports[3..8].rotate_right(1),
+                            Kind::Arithmetic(logisim_core::Arithmetic::Comparator) => {
+                                ports[..4].rotate_left(1)
+                            }
+                            Kind::Arithmetic(_) => ports[..3].rotate_left(1),
+                            Kind::Plexer(_) => {
+                                ports[..2].swap(0, 1);
+                                ports.rotate_left(2);
+                            }
+                            _ => {}
+                        }
+                    }
+                },
+            }
+            view.ports.insert(key.clone(), ports);
+        }
+        if !parent.is_empty() {
+            return Err("子电路端口与定义不同".into());
+        }
+        self.index.views.insert(path.clone(), view);
+        Ok(())
+    }
+}

@@ -18,7 +18,7 @@ use vibe_circuit_document::Circuit;
 
 pub(crate) use graphics::color;
 pub(crate) use hierarchy::Design;
-pub(crate) use nets::Nets;
+pub(crate) use nets::{Nets, Terminals};
 
 type Attrs = BTreeMap<String, String>;
 

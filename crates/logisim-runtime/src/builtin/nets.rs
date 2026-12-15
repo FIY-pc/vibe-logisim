@@ -102,7 +102,34 @@ impl Sheet {
     }
 
     pub fn nets(&self) -> Result<Nets> {
-        let wires = &self.circuit.wires;
+        Nets::resolve(&self.circuit, |c| {
+            let part = &self.parts[&c.id];
+            Ok(Terminals {
+                tunnel: (part.spec.kind == Kind::Tunnel).then_some(part.spec.label.as_str()),
+                ports: part
+                    .at(c.location)?
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, p)| (p, Some(part.width(i))))
+                    .collect(),
+            })
+        })
+    }
+}
+
+/// Geometry and declared bus widths, independent of the drawing backend.
+/// A probe can observe a bundle without imposing a width on it.
+pub(crate) struct Terminals<'a> {
+    pub tunnel: Option<&'a str>,
+    pub ports: Vec<(At, Option<u8>)>,
+}
+
+impl Nets {
+    pub(crate) fn resolve<'a>(
+        circuit: &vibe_circuit_document::Circuit,
+        terminals: impl Fn(&vibe_circuit_document::Component) -> Result<Terminals<'a>>,
+    ) -> Result<Self> {
+        let wires = &circuit.wires;
         let mut sets = Sets::default();
         let mut points: BTreeMap<At, Contact> = BTreeMap::new();
         let mut segments = Vec::new();
@@ -128,16 +155,20 @@ impl Sheet {
 
         let mut by_component = BTreeMap::new();
         let mut tunnels = BTreeMap::new();
-        for c in &self.circuit.components {
-            let part = &self.parts[&c.id];
+        let mut declared = Vec::new();
+        for c in &circuit.components {
+            let part = terminals(c)?;
             let mut nodes = vec![];
-            for (i, p) in part.at(c.location)?.into_iter().enumerate() {
+            for (i, (p, width)) in part.ports.into_iter().enumerate() {
                 points.entry(p).or_default().pins.push((c.id.clone(), i));
                 let node = sets.insert();
-                if part.spec.kind == Kind::Tunnel {
+                if let Some(width) = width {
+                    declared.push((node, width));
+                }
+                if let Some(label) = part.tunnel {
                     // CircuitWires uses Java String.trim(): non-ASCII spaces are
                     // part of the electrical name, even at the edges.
-                    let label = part.spec.label.trim_matches(|c| c <= ' ');
+                    let label = label.trim_matches(|c| c <= ' ');
                     if !label.is_empty()
                         && let Some(other) = tunnels.insert(label, node)
                     {
@@ -226,13 +257,10 @@ impl Sheet {
             .collect();
         let mut net = |i| sets.find(i) as u32;
         let mut widths = BTreeMap::new();
-        for (id, nodes) in &by_component {
-            for (index, &node) in nodes.iter().enumerate() {
-                let width = self.parts[id].width(index);
-                let previous = widths.entry(net(node)).or_insert(width);
-                if *previous != width {
-                    *previous = 0;
-                }
+        for (node, width) in declared {
+            let previous = widths.entry(net(node)).or_insert(width);
+            if *previous != width {
+                *previous = 0;
             }
         }
         Ok(Nets {
