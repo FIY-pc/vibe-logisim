@@ -150,12 +150,16 @@ impl Context {
         ) else {
             return Ok(unavailable());
         };
-        if frame.instance_path != self.view.instance || frame.circuit != self.view.circuit {
+        // External views have no separate root selector for nested instances.
+        if (frame.root_circuit.is_some() && !frame.instance_path.is_empty())
+            || frame.instance_path != self.view.instance
+            || frame.circuit != self.view.circuit
+        {
             return Ok(unavailable());
         }
         let clock = frame.clock;
         Ok(json!({
-            "snapshot":query.snapshot, "available":true, "root":run.root_circuit,"startedAt":run.started_at,
+            "snapshot":query.snapshot, "available":true, "root":frame.root_circuit.unwrap_or(run.root_circuit),"startedAt":run.started_at,
             "circuit":frame.circuit,"instance":frame.instance_path,"at":frame.at,
             "commandSequence":frame.command_sequence,
             "clock":{"ticks":clock.ticks,"running":clock.running,"frequency":clock.frequency,

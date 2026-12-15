@@ -6,10 +6,9 @@ import {
   navigatePage,
   otherPage,
   pairPages,
-  rootOf,
+  simulationPath,
   restorePages,
   renamedPages,
-  uniqueInstance,
   type CircuitPages,
 } from "./circuitPages";
 import { resolvePath, standalone, type CircuitPath } from "./circuitPath";
@@ -32,7 +31,7 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
 
   const showPages = (view: View, pages: CircuitPages) => {
     if (!view.doc || documents.getState().active !== view.doc.id) return;
-    stores.files.getState().showCircuit();
+    stores.files.getState().showCircuit(pages.focus);
     const same = activePage(editor.getState().pages) === activePage(pages);
     if (!same) editor.getState().navigation.next();
     editor.getState().setCircuitSearch("");
@@ -57,12 +56,15 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
         ? run.rootCircuit
         : undefined;
     const paired = pairPages(view.doc, pages, root);
-    // An unconnected definition (e.g. one of two identical chips) has
-    // no known live values. Keep the running side and its controls in
-    // focus until an instance is selected or the user activates the sheet.
-    if (root && paired.right && rootOf(activePage(paired)) !== root) {
+    // Keep a live sheet active while the other pane waits for the user
+    // to disambiguate two occurrences of the same definition.
+    if (
+      root &&
+      paired.right &&
+      !simulationPath(view.doc, root, activePage(paired))
+    ) {
       const opposite = paired.focus === "left" ? "right" : "left";
-      if (rootOf(paired[opposite]!.shown) === root)
+      if (simulationPath(view.doc, root, paired[opposite]!.shown))
         return showPages(view, { ...paired, focus: opposite });
     }
     showPages(view, paired);
@@ -79,14 +81,15 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
       ...(pages.right?.tabs ?? []),
     ].find((t) => t?.circuitName === name);
     if (existing) return existing;
-    const linked =
+    const path = standalone(name);
+    if (!view.doc) return path;
+    const root =
       run &&
-      view.doc &&
       run.documentId === view.doc.id &&
       run.revision === view.doc.revision
-        ? uniqueInstance(view.doc, run.rootCircuit, name)
-        : undefined;
-    return linked ?? standalone(name);
+        ? run.rootCircuit
+        : view.doc.main;
+    return simulationPath(view.doc, root, path) ?? path;
   };
   const browseCircuit = (view: View, name: string, beside = false) => {
     const path = circuitPath(view, name);
@@ -114,9 +117,8 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
     return true;
   };
 
-  /** Selecting a definition explicitly leaves its enclosing instances. */
   const switchCircuit = (view: View, name: string) =>
-    showPath(view, standalone(name));
+    showPath(view, circuitPath(view, name));
 
   /** The circuit hierarchy exists even before the run supplies a frame. */
   const enterCircuit = (
@@ -151,10 +153,7 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
     if (!doc || documents.getState().active !== doc.id) return;
     const parts = doc.circuits.find((c) => c.name === name)?.components;
     if (parts) id = mouseIndex(doc, parts).byId.get(id)?.x.id ?? id;
-    showPath(view, {
-      circuitName: name,
-      ancestors: view.circuit?.name === name ? view.ancestors : [],
-    });
+    showPath(view, circuitPath(view, name));
     editor
       .getState()
       .setSelected({ scope: `${doc.id}:${doc.revision}:${name}`, ids: [id] });
@@ -194,7 +193,11 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
     documents.getState().setActive(runDoc.id);
     showPath(
       { ...view, doc: runDoc },
-      resolvePath(runDoc, run.rootCircuit, frame?.instancePath ?? []),
+      resolvePath(
+        runDoc,
+        frame?.rootCircuit ?? run.rootCircuit,
+        frame?.instancePath ?? [],
+      ),
     );
     void command({ op: "activate", id: runDoc.id }).catch(onError);
   };

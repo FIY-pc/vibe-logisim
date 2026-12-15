@@ -1,4 +1,11 @@
-import { useSelection, useView, useSettings, useShell } from "../app/hooks";
+import { panelRoot } from "../simulation/store";
+import {
+  useSimulation,
+  useSelection,
+  useView,
+  useSettings,
+  useShell,
+} from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 import { MenuItem, MenuSeparator } from "../shared/Menu";
 import { selectedOutputs } from "./logicEntry";
@@ -11,6 +18,7 @@ export function CanvasCommands({ insert }: { insert: () => void }) {
   const view = useView();
   const { doc, circuit } = view;
   const ids = useSelection();
+  const panel = useSimulation((state) => panelRoot(state, view));
   const shortcuts = useSettings((s) => s.labels);
   const busy = useShell((s) => !!s.pending);
   if (!doc || !circuit) return null;
@@ -38,9 +46,10 @@ export function CanvasCommands({ insert }: { insert: () => void }) {
       ? circuit.components.find((c) => c.id === ids[0])
       : undefined;
   const eligible = uniqueParts(circuit.components);
-  const instruments = view.instance.length
-    ? []
-    : eligible.filter((p) => ids.includes(p.id) && isInstrument(doc, p));
+  const instruments =
+    circuit.name !== panel || view.instance.length
+      ? []
+      : eligible.filter((p) => ids.includes(p.id) && isInstrument(doc, p));
   const labels = selectedOutputs(doc, circuit, ids);
   const names =
     labels.length > 2 ? `${labels.length} 个输出` : labels.join("、");
@@ -83,6 +92,7 @@ export function CanvasCommands({ insert }: { insert: () => void }) {
       )}
       {part &&
         !view.instance.length &&
+        circuit.name === panel &&
         eligible.includes(part) &&
         isDevice(doc, part) && (
           <MenuItem

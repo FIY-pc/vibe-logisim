@@ -23,4 +23,4 @@ instancePath: Array<string>,
 /**
  * The number of commands the runtime had taken.
  */
-commandSequence: number, clock: ClockState, components: { [key in string]: LiveComponent }, memory?: MemoryPage, trace?: TraceDelta, paint: PaintEvent, timing: Timing, mirror?: MirrorFrame, };
+commandSequence: number, clock: ClockState, components: { [key in string]: LiveComponent }, memory?: MemoryPage, trace?: TraceDelta, paint: PaintEvent, timing: Timing, mirror?: MirrorFrame, rootCircuit?: string, };

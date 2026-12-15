@@ -47,8 +47,11 @@ function targetAt(
     const { left, right, top, height } = strip.getBoundingClientRect();
     let gap = left,
       index = 0;
-    for (const tab of strip.children) {
+    // Files can appear on either side of this group. Only circuit tabs
+    // count towards the insertion index within the group.
+    for (const tab of strip.querySelectorAll(":scope > .circuit-tab")) {
       const rect = tab.getBoundingClientRect();
+      if (!index) gap = rect.left;
       if (x < rect.left + rect.width / 2) break;
       gap = rect.right;
       index++;

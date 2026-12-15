@@ -147,15 +147,32 @@ try {
   const mirror = async (
     instancePath: string[] | null,
     runId = run.mirror().run!.runId,
+    rootCircuit?: string,
   ) => {
     const { commandSequence } = await command<{ commandSequence: number }>({
       op: "simulationMirror",
       runId,
+      rootCircuit,
+      instancePath,
+    });
+    return (await run.settled(commandSequence)).frame!;
+  };
+  const showRoot = async (rootCircuit: string, instancePath: string[] = []) => {
+    const { commandSequence } = await command<{ commandSequence: number }>({
+      op: "simulationNavigate",
+      runId: run.mirror().run!.runId,
+      rootCircuit,
       instancePath,
     });
     return (await run.settled(commandSequence)).frame!;
   };
   const beforeLateOperations = run.mirror().frame!.commandSequence;
+  // Multiple actual instances cannot be turned into a disconnected input target.
+  await assert.rejects(showRoot("bank"), { code: "NOT_SUBCIRCUIT" });
+  await assert.rejects(mirror([], main.runId, "bank"), {
+    code: "NOT_SUBCIRCUIT",
+  });
+  await assert.rejects(showRoot("missing"), { code: "UNKNOWN_CIRCUIT" });
   await assert.rejects(mirror([], active.runId));
   await assert.rejects(
     command({
@@ -708,6 +725,150 @@ try {
   assert.equal(await readFile(firstPath, "utf8"), source);
   assert.equal(await readFile(secondPath, "utf8"), source);
   for (const version of ["2.16.2.2", "2.15.0.2.exe"]) {
+    // Identical coordinates in two disconnected circuits, with independent
+    // stimuli and counters. A second camera must never double the clock.
+    const counter = `<comp lib="0" name="Pin" loc="(100,160)"/>
+<comp name="leaf" loc="(450,200)"/>
+<comp lib="1" name="Counter" loc="(300,200)"><a name="width" val="2"/><a name="max" val="0x3"/></comp>
+<comp lib="0" name="Clock" loc="(280,220)"/>`;
+    const clocks = `<project source="${version}" version="1.0"><lib desc="#Wiring" name="0"/><lib desc="#Memory" name="1"/><main name="main"/><options/><mappings/><toolbar/>
+<circuit name="main">${counter}</circuit>
+<circuit name="aux">${counter}</circuit>
+<circuit name="peer">${counter}</circuit>
+<circuit name="leaf"><comp lib="0" name="Pin" loc="(100,160)"/></circuit></project>`;
+    const clocksPath = path.join(directory, `clocks-${version}.circ`);
+    await writeFile(clocksPath, clocks);
+    const pair = await command<Document>({ op: "open", path: clocksPath });
+    const session = await run.start(pair, "main", 8);
+    const other = () => mirror([], session.runId, "aux");
+    const count = "c300_200";
+    const aux = (await other()).mirror!;
+    assert.equal(aux.rootCircuit, "aux");
+    assert.equal(aux.components[count].ports[0], "00");
+    await assert.rejects(replay(pair, true, { circuit: "aux" }));
+    await run.act({ kind: "input", componentId: input, bits: "0" });
+    await bind([input]);
+    await run.act({ kind: "tick" });
+    assert.equal(clock().ticks, 1);
+    assert.equal(run.bits(count), "01");
+    assert.equal(run.mirror().frame!.mirror!.components[count].ports[0], "01");
+    assert.equal((await showRoot("aux")).rootCircuit, "aux");
+    await run.act({ kind: "input", componentId: input, bits: "1" });
+    assert.equal(run.bits(input), "1");
+    assert.equal(panel().pins[input].bits, "0");
+    await assert.rejects(replay(pair, false));
+    assert.equal(run.bits(input), "1");
+    for (const value of [false, true]) {
+      const applied = await replay(pair, value, { circuit: "aux" });
+      assert.equal(applied.runId, session.runId);
+      await run.settled(applied.commandSequence);
+      assert.equal(run.bits(input), value ? "1" : "0");
+      assert.equal(panel().pins[input].bits, "0");
+    }
+    await run.act({ kind: "tick" });
+    await run.act({ kind: "tick" });
+    assert.equal(clock().ticks, 3);
+    assert.equal(run.bits(count), "10");
+    assert.equal(run.mirror().frame!.mirror!.components[count].ports[0], "10");
+
+    const prepare = (rootCircuit?: string) =>
+      command<{ token: string }>({
+        op: "observationPrepare",
+        run: session,
+        rootCircuit,
+        circuit: "aux",
+        instancePath: [],
+      });
+    await assert.rejects(prepare());
+    const { token } = await prepare("aux");
+    const kept = await command<{ rootCircuit: string }>({
+      op: "observationCapture",
+      title: "Aux",
+      token,
+    });
+    assert.equal(kept.rootCircuit, "aux");
+    const nested = await showRoot("aux", ["c450_200"]);
+    assert.equal(nested.circuit, "leaf");
+    assert.equal(nested.rootCircuit, "aux");
+    await assert.rejects(
+      run.act({ kind: "input", componentId: input, bits: "1" }),
+      { code: "PARENT_INPUT" },
+    );
+    await assert.rejects(replay(pair, false, { circuit: "aux" }));
+    await showRoot("aux");
+
+    // Interleave real ticks between both halves of a focus swap. The two
+    // cameras can point at main momentarily, whichever request arrives first.
+    const advance = async () => {
+      await run.act({ kind: "tick" });
+      await run.act({ kind: "tick" });
+    };
+    await mirror([]);
+    await run.navigate([]);
+    await advance();
+    assert.equal((await other()).mirror!.components[count].ports[0], "11");
+    await mirror([]);
+    await advance();
+    await showRoot("aux");
+    assert.equal(run.bits(count), "00");
+    await mirror(null);
+    await run.navigate([]);
+    assert.equal(run.mirror().frame!.rootCircuit, undefined);
+    assert.equal(run.bits(input), "0");
+    assert.equal(run.bits(count), "00");
+    await advance();
+    assert.equal(run.bits(count), "01");
+    await showRoot("aux");
+    assert.equal(run.bits(input), "1");
+    assert.equal(
+      run.bits(count),
+      "00",
+      "Detached circuit retained its last state",
+    );
+    assert.equal((await mirror([])).mirror!.components[input].ports[0], "0");
+    await run.act({ kind: "reset" });
+    assert.equal(clock().ticks, 0);
+    assert.equal(run.bits(count), "00");
+    assert.notEqual(run.bits(input), "1");
+    assert.equal(run.mirror().frame!.mirror!.components[count].ports[0], "00");
+
+    // Both panes can be disconnected from the launch root. A manual
+    // propagation step and the following settle must leave all three in sync.
+    const peer = () => mirror([], session.runId, "peer");
+    await peer();
+    await run.act({ kind: "toggle-propagation" });
+    await run.act({ kind: "tick" });
+    assert.equal(clock().pending, true);
+    await run.act({ kind: "step" });
+    await run.act({ kind: "toggle-propagation" });
+    assert.equal(clock().ticks, 1);
+    assert.equal(run.bits(count), "01");
+    assert.equal((await peer()).mirror!.components[count].ports[0], "01");
+    assert.equal((await mirror([])).mirror!.components[count].ports[0], "01");
+    await run.act({ kind: "play" });
+    await run.until((m) => (m.frame?.clock.ticks ?? 0) >= 3, "shared clock");
+    await run.act({ kind: "pause" });
+    const counted = (Math.ceil(clock().ticks / 2) % 4)
+      .toString(2)
+      .padStart(2, "0");
+    assert.equal(run.bits(count), counted);
+    assert.equal(
+      (await mirror([])).mirror!.components[count].ports[0],
+      counted,
+    );
+    assert(sameRun(run.mirror().run, session));
+    assert.equal(run.mirror().run!.rootCircuit, "main");
+    await run.stop();
+    await run.ended();
+    assert.equal(
+      (await command<Document>({ op: "read", id: pair.id })).revision,
+      pair.revision,
+    );
+    assert.equal(await readFile(clocksPath, "utf8"), clocks);
+    console.log(
+      `PASS: ${version} independent circuits share ticks and retain distinct inputs, panel and observation roots.`,
+    );
+
     const xml = `<project source="${version}" version="1.0"><lib desc="#Wiring" name="0"/><lib desc="#Memory" name="1"/><main name="main"/><options/><mappings/><toolbar/>
 <circuit name="main">
 <comp lib="0" name="Pin" loc="(100,100)"><a name="width" val="4"/></comp>

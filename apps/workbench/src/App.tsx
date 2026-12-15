@@ -57,8 +57,7 @@ export function App() {
   );
 }
 
-/** Short-lived messages: over the canvas just above its toolbar, or at the
- * bottom of the start page. */
+/** Short-lived messages sit at the bottom of the canvas or the start page. */
 function Toasts() {
   return (
     <div className="toasts">
@@ -115,7 +114,6 @@ function Shell() {
       <UploadInput />
       <DocumentWorkspace>
         <Titlebar feedback={feedback} />
-        {!reading && doc && circuit && <WorkbenchTools placement={placement} />}
         <WorkspacePanels
           layout={layout}
           railAvailable={Boolean(doc || folder)}
@@ -128,6 +126,7 @@ function Shell() {
               {doc && circuit ? (
                 <>
                   <SourceNotices />
+                  {!reading && <WorkbenchTools placement={placement} />}
                   <div className="canvas-surface">
                     <div className="canvas-bottom">
                       <Toasts />

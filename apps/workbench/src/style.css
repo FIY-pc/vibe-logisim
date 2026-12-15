@@ -1,4 +1,5 @@
 .app {
+  --tools-height: calc(var(--control-height) + 2 * var(--space-1) + 1px);
   height: 100dvh;
   display: flex;
   flex-direction: column;
@@ -35,12 +36,19 @@
 }
 .titlebar {
   flex: none;
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
   height: calc(var(--control-height) + var(--space-4));
   padding: 0 var(--space-3);
+  gap: var(--space-2);
+}
+.title-document {
+  display: flex;
+  align-items: center;
+  min-width: 0;
   gap: var(--space-2);
 }
 .main-menus {
@@ -51,7 +59,7 @@
   padding-inline-end: var(--space-2);
 }
 .main-menus .ui-button.rt-variant-ghost {
-  padding-inline: var(--space-2);
+  --button-padding-inline: 11px;
   gap: var(--space-1);
 }
 .main-menus button > svg {
@@ -67,6 +75,8 @@
   white-space: nowrap;
 }
 .file-title {
+  container: file-title / inline-size;
+  flex: 1;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -75,13 +85,18 @@
   min-width: 0;
 }
 .file-title > .file-name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   flex: 0 1 auto;
-  display: block;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  --button-padding-inline: var(--space-1);
   color: var(--text);
+  font-weight: 500;
+}
+.file-title .file-name > svg {
+  flex: none;
+  color: var(--muted);
 }
 .file-title .file-name span {
   display: block;
@@ -108,36 +123,55 @@
   background: var(--muted);
   border-radius: 50%;
 }
+@container file-title (max-width: 180px) {
+  .file-title .file-mode {
+    display: none;
+  }
+}
+@container file-title (max-width: 125px) {
+  .file-title .file-name > svg {
+    display: none;
+  }
+}
 .title-actions {
+  grid-column: 3;
+  container: title-actions / inline-size;
   display: flex;
   align-items: center;
-  margin-left: auto;
-  flex-shrink: 0;
+  justify-content: flex-end;
+  min-width: 0;
   gap: var(--space-1);
 }
 .app[data-workspace="empty"] :is(.workspace-rail, .review-toggle) {
   display: none;
 }
-@media (max-width: 1040px) {
+@container title-actions (max-width: 500px) {
+  .title-actions .update-trigger > span,
+  .title-actions .external-trigger[data-phase="closed"] > span {
+    display: none;
+  }
+}
+@container title-actions (max-width: 450px) {
+  .title-actions .external-trigger > span,
   .review-toggle > span {
     display: none;
   }
 }
-@media (max-width: 890px) {
+@media (max-width: 1010px) {
   .main-menus button > svg {
     display: none;
   }
   .titlebar {
-    padding-inline: 8px;
-    gap: 6px;
-  }
-  .title-actions {
-    gap: 3px;
-  }
-  .titlebar .title-actions .ui-button {
     padding-inline: var(--space-2);
   }
+  .titlebar .title-actions .ui-button {
+    --button-padding-inline: var(--space-2);
+  }
+  .main-menus .ui-button.rt-variant-ghost {
+    --button-padding-inline: var(--space-1);
+  }
   .titlebar,
+  .title-document,
   .file-title,
   .title-actions {
     gap: var(--space-1);
@@ -1230,9 +1264,7 @@
   .observation-list {
     width: 160px;
   }
-} /* Toasts sit over the canvas just above its toolbar (editor-controls.css),
- * so they cover neither the toolbar nor the error bar; on the start page, at
- * its bottom. */
+}
 .toasts {
   display: grid;
   justify-items: center;

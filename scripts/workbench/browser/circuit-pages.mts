@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { Locator, Page } from "playwright";
+import type { Locator, Page, Request } from "playwright";
 import type { DocumentView } from "../../../apps/workbench/src/generated/DocumentView.ts";
 import { editorControls } from "./controls.mts";
 
@@ -281,6 +281,59 @@ export async function verifyCircuitPages(
   await commit(() => key("Control+z"), "undo");
   await commit(() => key("Control+z"), "undo");
   assert.equal((await read()).revision, edited.revision);
+  // This child belongs to a second assembly disconnected from main.
+  // Starting here and moving either camera must keep a single clock.
+  const starts: string[] = [];
+  const paths: [string, string[]][] = [];
+  const record = (req: Request) => {
+    if (!req.url().endsWith("/api/command") || req.method() !== "POST") return;
+    const body = req.postDataJSON();
+    if (body.op === "simulationStart") starts.push(body.circuit);
+    if (body.op === "simulationNavigate" || body.op === "simulationMirror")
+      if (body.instancePath)
+        paths.push([body.rootCircuit ?? "main", body.instancePath]);
+  };
+  page.on("request", record);
+  try {
+    await row("Counter").click();
+    await single("Counter");
+    await button("启动仿真").click();
+    const tick = async (n: number) => {
+      await button("时钟一步").click();
+      await page
+        .locator(".titlebar .clock-ticks")
+        .getByText("T" + n, { exact: true })
+        .waitFor();
+    };
+    await tick(1);
+    await dragOver(row("main"), canvas("Counter"), 0.9);
+    await page.mouse.up();
+    await active("main");
+    await tick(2);
+    await counter.click();
+    await tick(3);
+    assert.deepEqual(starts, ["main"]);
+    assert.deepEqual(paths[0], ["Wrapper", ["c300_100"]]);
+    assert(paths.some(([root, path]) => root === "main" && !path.length));
+    assert.equal(
+      await page.getByRole("toolbar", { name: "仿真控制" }).count(),
+      1,
+    );
+    assert.equal(
+      await page.locator(".workbench-tools .simulation-tools").count(),
+      0,
+    );
+    await button("仿真").click();
+    await page.getByRole("menuitem", { name: "结束本次仿真" }).click();
+    await button("启动仿真").waitFor();
+    await button("关闭标签页 main").click();
+    assert.equal((await read()).revision, edited.revision);
+  } finally {
+    page.off("request", record);
+  }
+  console.log(
+    "A child-first start, a detached assembly and switching panes keep one clock",
+  );
   console.log(
     "Circuit clicks navigate, drags arrange tabs and panes, and views retain zoom and share undo",
   );

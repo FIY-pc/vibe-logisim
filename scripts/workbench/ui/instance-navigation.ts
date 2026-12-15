@@ -13,6 +13,7 @@ import {
   restorePages,
   pageKey,
   uniqueInstance,
+  simulationPath,
 } from "../../../apps/workbench/src/editor/circuitPages";
 import { standalone } from "../../../apps/workbench/src/editor/circuitPath";
 import { mirrorFrame } from "../../../apps/workbench/src/simulation/actions";
@@ -74,6 +75,26 @@ export async function verifyInstanceNavigation(doc: Document) {
   // Drill into the only leaf, return, then place it beside the parent.
   // A parent change must also recover the valid view without reviving
   // a camera discarded by Fit or borrowing one from a different path.
+  const connected = {
+    ...a,
+    circuits: [
+      sheet("root", instance("processor", "part")),
+      sheet("part", pin),
+      sheet("spare", instance("other", "part"), instance("unit", "standalone")),
+      sheet("standalone", pin),
+    ],
+  };
+  const part = onePage("part");
+  const linked = restorePages(connected, part);
+  assert.deepEqual(activePage(linked).ancestors, [
+    { circuit: "root", id: "processor" },
+  ]);
+  assert.equal(activePage(linked).viewport, activePage(part).viewport);
+  assert.deepEqual(
+    simulationPath(connected, "root", standalone("standalone"))?.ancestors,
+    [{ circuit: "spare", id: "unit" }],
+  );
+  assert.equal(simulationPath(a, "root", standalone("leaf")), undefined);
   const parent = onePage("cell");
   const parentCamera = activePage(parent).viewport;
   parentCamera.current = { x: 20, y: 30, scale: 1.3 };
@@ -325,6 +346,7 @@ export async function verifyInstanceNavigation(doc: Document) {
     await sim.run(shown(), "start");
     assert(notices.getState().decision);
     await notices.getState().decision!.actions[0].run();
+    notices.getState().setDecision(null);
     assert.equal(starts.at(-1), "Beta:root");
     assert(live(simulation.getState(), shown()));
     // Retargeting an existing id, including while in another file,
@@ -427,6 +449,17 @@ export async function verifyInstanceNavigation(doc: Document) {
       [],
       "a definition alone does not guess its live instance",
     );
+    nav.browseCircuit(shown(), "cell");
+    await flush();
+    assert(!live(simulation.getState(), shown()));
+    assert(simulationStatus(simulation.getState(), shown()).current);
+    assert(
+      await sim.run(shown(), "tick"),
+      "the clock still works while choosing an instance",
+    );
+    await sim.poke(shown(), pin, { x: 10, y: 10 });
+    assert.match(notices.getState().notice, /多个实例/);
+    assert(!notices.getState().decision);
     const choices = instancesIn(b, "root", "cell", 3);
     assert.equal(choices.length, 2);
     assert.equal(
@@ -500,6 +533,10 @@ export async function verifyInstanceNavigation(doc: Document) {
     assert.equal(updated?.paint.wires.get("10,20,30,40")?.[4], "green");
     assert.equal(mirrorFrame(updated, undefined), null);
     assert.equal(mirrorFrame(null, delta), null);
+    assert.equal(
+      mirrorFrame(updated, { ...delta, rootCircuit: "different" }),
+      null,
+    );
     assert.equal(
       mirrorFrame(updated, { ...delta, instancePath: ["right"] }),
       null,

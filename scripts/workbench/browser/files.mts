@@ -181,17 +181,23 @@ async function verifyReadingLayout(
   await canvas.waitFor();
   await resource("文件").click();
   const top = (await canvas.boundingBox())!.y;
-  const documents = page.locator(".titlebar .document-tabs");
+  assert.equal(await page.locator(".titlebar .document-tabs").count(), 0);
+  const documents = page.locator(".circuit-tabs.document-tabs");
   const sheets = page.locator('.circuit-tab [role="tab"]');
   assert.deepEqual(await sheets.allTextContents(), ["Part"]);
+  const fileOrder = () =>
+    documents
+      .getByRole("tab")
+      .evaluateAll((tabs) => tabs.map((tab) => tab.getAttribute("title")));
+  const before = await fileOrder();
   await entry("notes.circ").click();
   await page.locator('.canvas[data-circuit="main"]').waitFor();
   assert.deepEqual(await sheets.allTextContents(), ["main"]);
+  assert.match((await sheets.getAttribute("title"))!, /notes[.]circ$/);
+  assert.deepEqual(await fileOrder(), before);
   assert.equal(
-    await documents
-      .getByRole("tab", { name: /notes\.circ|board\.circ/ })
-      .count(),
-    2,
+    await documents.getByRole("tab", { name: /notes[.]circ/ }).count(),
+    0,
   );
   await documents.getByRole("tab", { name: /board\.circ/ }).click();
   await canvas.waitFor();
@@ -206,7 +212,7 @@ async function verifyReadingLayout(
   await slide.waitFor();
   assert(await toolbar.isHidden(), "Reading alone hides circuit tools");
   assert(await canvas.isHidden());
-  await documents.getByRole("tab", { name: /board\.circ/ }).click();
+  await documents.getByRole("tab", { name: "Part", exact: true }).click();
   await canvas.waitFor();
   assert(await slide.isHidden());
   assert.equal((await canvas.boundingBox())!.y, top);
@@ -240,28 +246,29 @@ async function verifyReadingLayout(
     assert(Math.abs(tabs.width - drawing.width) <= 2);
     for (const row of [title, tools, tabs])
       assert(row.overflow <= 1, JSON.stringify(row));
-    assert(Math.abs(tools.width - size.width) <= 1);
+    assert(Math.abs(tools.width - drawing.width) <= 2);
     assert(Math.abs(title.bottom - tools.top) <= 2);
     assert(Math.abs(tools.bottom - tabs.top) <= 2);
     assert(Math.abs(tabs.bottom - drawing.y) <= 2);
     assert((await bar(page.locator(".editor-toolbar"))).overflow <= 1);
     if (size !== wide) {
-      const picker = page.getByRole("button", {
-        name: "切换文件",
-        exact: true,
-      });
-      await picker.click();
-      await page
-        .getByRole("menuitem", { name: "notes.pdf", exact: true })
-        .click();
+      const chooseMaterial = async (name: string) => {
+        const strip = page.locator(".reader-tab-bar");
+        const picker = strip.getByRole("button", {
+          name: "切换文件",
+          exact: true,
+        });
+        if (await picker.isVisible()) {
+          await picker.click();
+          await page.getByRole("menuitem", { name, exact: true }).click();
+        } else await strip.getByRole("tab", { name, exact: true }).click();
+      };
+      await chooseMaterial("notes.pdf");
       await page
         .getByRole("button", { name: "框选引用", disabled: false })
         .waitFor();
       assert.equal((await canvas.boundingBox())!.y, top);
-      await picker.click();
-      await page
-        .getByRole("menuitem", { name: "slides.pptx", exact: true })
-        .click();
+      await chooseMaterial("slides.pptx");
       await slide.waitFor();
       assert.equal((await canvas.boundingBox())!.y, top);
     }

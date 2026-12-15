@@ -17,6 +17,7 @@
 .circuit-page:focus {
   outline: none;
 }
+.reader-tab-bar,
 .circuit-tab-bar {
   display: flex;
   align-items: center;
@@ -31,19 +32,14 @@
   background: var(--surface-subtle);
   gap: var(--space-1);
 }
-.circuit-tabs {
-  display: flex;
-  flex: 1;
-  min-width: 116px;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
-}
 .circuit-tab-bar::-webkit-scrollbar,
-.circuit-tabs::-webkit-scrollbar {
+.reader-tab-bar::-webkit-scrollbar {
   display: none;
 }
-.circuit-tab {
+.circuit-page[hidden] {
+  display: none;
+}
+.document-tab {
   display: flex;
   align-items: center;
   position: relative;
@@ -53,7 +49,7 @@
   border-right: 1px solid var(--border);
   padding-right: var(--space-1);
 }
-.circuit-tab [role="tab"] {
+.document-tab [role="tab"] {
   flex: 1;
   background: transparent;
   color: var(--muted);
@@ -63,22 +59,22 @@
   min-width: 0;
   outline-offset: -3px;
 }
-.circuit-tab [role="tab"] span {
+.document-tab-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.circuit-tab:hover {
+.document-tab:hover {
   background: var(--hover);
 }
-.circuit-tab:has([aria-selected="true"]) {
+.document-tab:has([aria-selected="true"]) {
   background: var(--surface);
 }
-.circuit-tab [aria-selected="true"] {
+.document-tab [aria-selected="true"] {
   color: var(--text);
   font-weight: 500;
 }
-.circuit-tab:has([aria-selected="true"])::after {
+.document-tab:has([aria-selected="true"])::after {
   content: "";
   position: absolute;
   inset: 0 0 auto;
@@ -86,11 +82,13 @@
   background: var(--border);
   pointer-events: none;
 }
-.circuit-pane[data-active="true"]
-  .circuit-tab:has([aria-selected="true"])::after {
+:is(.circuit-pane, .reader-pane)[data-active="true"]
+  .document-tab:has([aria-selected="true"])::after {
   background: var(--accent);
 }
-.circuit-pane[data-active="true"] .circuit-tab [aria-selected="true"] {
+:is(.circuit-pane, .reader-pane)[data-active="true"]
+  .document-tab
+  [aria-selected="true"] {
   color: var(--accent);
 }
 .circuit-pane[data-single="true"] .circuit-tab {
@@ -101,7 +99,7 @@
 .circuit-pane[data-single="true"] .circuit-tab::after {
   display: none;
 }
-.circuit-pane[data-single="true"] .circuit-tab [aria-selected="true"] {
+.circuit-pane[data-single="true"] .document-tab [aria-selected="true"] {
   color: var(--text);
   cursor: default;
 }
@@ -109,6 +107,7 @@
   flex: none;
   width: var(--control-height);
 }
+.reader-tab-bar > button,
 .circuit-tab-bar > button {
   flex: none;
 }

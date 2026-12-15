@@ -273,6 +273,10 @@ pub struct MirrorFrame {
     pub instance_path: Vec<String>,
     pub components: BTreeMap<String, LiveComponent>,
     pub paint: PaintEvent,
+    // Set only when the pane shows a different root from the one that started the run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub root_circuit: Option<String>,
 }
 
 /// One frame of the run. A `full` frame carries the whole state of the shown
@@ -306,6 +310,10 @@ pub struct FrameEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub mirror: Option<MirrorFrame>,
+    // Set only when the pane shows a different root from the one that started the run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub root_circuit: Option<String>,
 }
 
 /// The run's newest state in Logisim's long form, as a kept observation stores it.
@@ -327,6 +335,10 @@ pub struct Frame {
     /// Milliseconds since the Unix epoch.
     #[ts(type = "number")]
     pub at: u64,
+    // Set only when the pane shows a different root from the one that started the run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub root_circuit: Option<String>,
 }
 
 impl Frame {

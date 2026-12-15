@@ -289,7 +289,7 @@ impl Host {
                 .map(|path| path.to_string_lossy().into_owned()),
             revision: view.revision,
             circuit,
-            root_circuit: run.root_circuit,
+            root_circuit: frame.root_circuit.clone().unwrap_or(run.root_circuit),
             instance_path: frame.instance_path.clone(),
             created_at,
             title,

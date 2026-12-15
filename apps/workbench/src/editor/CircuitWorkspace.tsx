@@ -16,6 +16,12 @@ import {
 import { useEditor, useSettings, useSimulation, useView } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 import { Menu, MenuItem } from "../shared/Menu";
+import {
+  DocumentStrip,
+  ReaderContent,
+  ReaderSplit,
+  useDocumentTabs,
+} from "../workspace/DocumentWorkspace";
 import { InstancePath } from "../simulation/InstanceBar";
 import type { ZoomRequest } from "./Canvas";
 import { IconButton } from "../design/ui";
@@ -25,11 +31,12 @@ import {
   activePage,
   chooseInstance,
   closePage,
-  instancesIn,
   mergePages,
   navigatePage,
   pageKey,
   rootOf,
+  simulationInstances,
+  simulationPath,
   type CircuitPage,
   type PageGroup,
   type Side,
@@ -52,16 +59,19 @@ function InstancePicker({ page }: { page: CircuitPage }) {
   const { doc } = view;
   const run = useSimulation((state) => state.run);
   const pages = useEditor((state) => state.pages);
+  const root =
+    doc && run && doc.id === run.documentId && doc.revision === run.revision
+      ? run.rootCircuit
+      : doc?.main;
   const paths = useMemo(
     () =>
-      doc &&
-      run &&
-      doc.id === run.documentId &&
-      doc.revision === run.revision &&
-      rootOf(page) !== run.rootCircuit
-        ? instancesIn(doc, run.rootCircuit, page.circuitName, 33)
+      doc && root && !simulationPath(doc, root, page)
+        ? simulationInstances(doc, root, rootOf(page), 33).map((prefix) => ({
+            circuitName: page.circuitName,
+            ancestors: [...prefix.ancestors, ...page.ancestors],
+          }))
         : [],
-    [doc, run, page],
+    [doc, root, page],
   );
   if (!paths.length || !doc) return null;
   return (
@@ -166,13 +176,17 @@ function CircuitPane({
   const { navigation } = actions;
   const view = useView();
   const pages = useEditor((state) => state.pages);
-  const active = side === pages.focus;
+  const documents = useDocumentTabs(side);
+  const { reading, readerValue, materialFocus } = documents;
+  const active = !reading && side === pages.focus;
   const drag = useCircuitDrag(view, pages);
   const { tabs, shown } = group;
-  const single = !pages.right && tabs.length === 1;
+  const lastSheet = !pages.right && tabs.length === 1;
+  const single = lastSheet && !documents.multiple;
+  const value = reading && readerValue ? readerValue : tabId(shown);
   const [zoom, setZoom] = useState(1);
   const [zoomRequest, requestZoom] = useState<ZoomRequest>();
-  const strip = useRef<HTMLDivElement>(null);
+  const pane = useRef<HTMLDivElement>(null);
   const labels = useMemo(() => {
     const paths = new Map(
       [...pages.left.tabs, ...(pages.right?.tabs ?? [])].map((page) => [
@@ -209,9 +223,15 @@ function CircuitPane({
     const current = stores.editor.getState().pages;
     if (activePage(current) !== page)
       navigation.showPages(view, navigatePage(current, page));
+    else if (stores.files.getState().editorFocus !== "circuit")
+      stores.files.getState().showCircuit(side);
   };
-  const close = (page: CircuitPage) =>
-    navigation.showPages(view, closePage(pages, page));
+  const close = (page: CircuitPage) => {
+    if (lastSheet) {
+      if (!documents.pending && view.doc)
+        actions.workspace.requestClose(view.doc);
+    } else navigation.showPages(view, closePage(pages, page));
+  };
   const selectCanvas = (target: EventTarget) => {
     // The very first pointer press must edit the correct sheet. Do not
     // activate on hover or wheel: each view can be zoomed independently.
@@ -224,65 +244,66 @@ function CircuitPane({
         if (place) setPlace(place);
       });
   };
+  // When a document is displayed over the other drawing, the drawing
+  // tools follow this panel across splitter and workspace resizes.
   useLayoutEffect(() => {
-    const list = strip.current;
-    if (!list) return;
-    const reveal = () =>
-      list
-        .querySelector('[aria-selected="true"]')
-        ?.parentElement?.scrollIntoView?.({
-          block: "nearest",
-          inline: "nearest",
-        });
-    reveal();
-    if (typeof ResizeObserver === "undefined") return;
-    const resize = new ResizeObserver(reveal);
-    resize.observe(list);
-    return () => resize.disconnect();
-  }, [shown]);
+    const current = pane.current;
+    const editor = current?.closest<HTMLElement>(".editor");
+    if (side !== "right" || !current || !editor) return;
+    const measure = () =>
+      editor.style.setProperty(
+        "--drawing-width",
+        current.getBoundingClientRect().width + "px",
+      );
+    measure();
+    const resize = new ResizeObserver(measure);
+    resize.observe(current);
+    return () => {
+      resize.disconnect();
+      editor.style.removeProperty("--drawing-width");
+    };
+  }, [side]);
+  const sheets = tabs.map((page) => ({
+    key: tabId(page),
+    name: labels.get(page)!.label,
+    title: labels.get(page)!.title,
+    activate: () => choose(page),
+  }));
   return (
     <Tabs.Root
+      ref={pane}
       className="circuit-pane"
       data-side={side}
-      data-active={active}
+      data-active={reading ? materialFocus : active && !materialFocus}
+      data-material={reading}
       data-single={single}
-      value={tabId(shown)}
-      onValueChange={(key) => {
-        const page = tabs.find((t) => tabId(t) === key);
-        if (page) choose(page);
-      }}
+      value={value}
+      onValueChange={(key) =>
+        [...sheets, ...documents.tabs]
+          .find((tab) => tab.key === key)
+          ?.activate()
+      }
     >
-      <header
-        className="circuit-tab-bar"
-        onWheel={(event) => {
-          if (event.deltaX || event.ctrlKey || event.metaKey) return;
-          const list = strip.current;
-          if (list?.contains(event.target as Node)) {
-            const before = list.scrollLeft;
-            list.scrollLeft += event.deltaY;
-            if (before !== list.scrollLeft) return;
-          }
-          // An exceptionally narrow split may also need to reveal its controls.
-          event.currentTarget.scrollLeft += event.deltaY;
-        }}
-      >
-        <Tabs.List
-          className="circuit-tabs"
-          aria-label={
+      <header className="circuit-tab-bar">
+        <DocumentStrip
+          label={
             pages.right
               ? side === "left"
-                ? "左侧电路"
-                : "右侧电路"
-              : "已打开的电路"
+                ? "左侧标签页"
+                : "右侧标签页"
+              : "打开的文档"
           }
-          ref={strip}
+          active={value}
+          sheets={sheets}
+          sheetIndex={documents.sheetIndex}
+          files={documents.tabs}
         >
           {tabs.map((page) => {
             const key = tabId(page);
             const { label, title } = labels.get(page)!;
             return (
               <div
-                className="circuit-tab"
+                className="circuit-tab document-tab"
                 key={key}
                 onAuxClick={(e) => {
                   if (!single && e.button === 1) {
@@ -293,6 +314,7 @@ function CircuitPane({
               >
                 <Tabs.Trigger
                   value={key}
+                  title={view.doc?.path || view.doc?.name}
                   data-tip={
                     page.ancestors.length
                       ? `${title}\n修改「${page.circuitName}」会影响它的所有实例`
@@ -306,14 +328,19 @@ function CircuitPane({
                     }
                   }}
                 >
-                  <span>{label}</span>
+                  <span className="document-tab-name">{label}</span>
                 </Tabs.Trigger>
-                {page === shown && page.ancestors.length > 0 && (
+                {!reading && page === shown && page.ancestors.length > 0 && (
                   <InstancePath page={page} side={side} label={label} />
                 )}
                 {!single && (
                   <IconButton
-                    aria-label={`关闭标签页 ${label}`}
+                    aria-label={
+                      lastSheet
+                        ? `关闭文档 ${view.doc?.name}`
+                        : `关闭标签页 ${label}`
+                    }
+                    disabled={lastSheet && documents.pending}
                     data-tip="关闭标签页"
                     onClick={() => close(page)}
                   >
@@ -323,54 +350,66 @@ function CircuitPane({
               </div>
             );
           })}
-        </Tabs.List>
-        <InstancePicker page={shown} />
-        <ZoomMenu
-          label={labels.get(shown)!.label}
-          active={active}
-          zoom={zoom}
-          request={requestZoom}
-        />
-        {single ? null : !pages.right ? (
-          <IconButton
-            aria-label="并排显示"
-            data-tip="在右侧显示当前电路"
-            onClick={() => navigation.openBeside(view, shown)}
-          >
-            <Columns2 size={15} />
-          </IconButton>
-        ) : side === "left" ? (
-          <IconButton
-            aria-label="交换左右电路"
-            data-tip="交换左右电路"
-            onClick={() => {
-              if (pages.right)
-                navigation.showPages(view, {
-                  ...pages,
-                  left: pages.right,
-                  right: pages.left,
-                  focus: active ? "right" : "left",
-                });
-            }}
-          >
-            <ArrowLeftRight size={15} />
-          </IconButton>
-        ) : (
-          <IconButton
-            aria-label="合并标签页"
-            data-tip="合并标签页"
-            onClick={() => navigation.showPages(view, mergePages(pages))}
-          >
-            <Square size={15} />
-          </IconButton>
+        </DocumentStrip>
+        {!reading && (
+          <>
+            <InstancePicker page={shown} />
+            <ZoomMenu
+              label={labels.get(shown)!.label}
+              active={active}
+              zoom={zoom}
+              request={requestZoom}
+            />
+            {lastSheet ? null : !pages.right ? (
+              <IconButton
+                aria-label="并排显示"
+                data-tip="在右侧显示当前电路"
+                onClick={() => navigation.openBeside(view, shown)}
+              >
+                <Columns2 size={15} />
+              </IconButton>
+            ) : side === "left" ? (
+              <IconButton
+                aria-label="交换左右电路"
+                data-tip="交换左右电路"
+                onClick={() => {
+                  if (pages.right)
+                    navigation.showPages(view, {
+                      ...pages,
+                      left: pages.right,
+                      right: pages.left,
+                      focus: active ? "right" : "left",
+                    });
+                }}
+              >
+                <ArrowLeftRight size={15} />
+              </IconButton>
+            ) : (
+              <IconButton
+                aria-label="合并标签页"
+                data-tip="合并标签页"
+                onClick={() => navigation.showPages(view, mergePages(pages))}
+              >
+                <Square size={15} />
+              </IconButton>
+            )}
+          </>
         )}
+        {!pages.right && readerValue && <ReaderSplit split={false} />}
       </header>
+      {readerValue && <ReaderContent value={readerValue} visible={reading} />}
       <Tabs.Content
         tabIndex={-1}
         className="circuit-page"
         value={tabId(shown)}
-        onPointerDownCapture={(e) => selectCanvas(e.target)}
-        onFocusCapture={(e) => selectCanvas(e.target)}
+        onPointerDownCapture={(e) => {
+          stores.files.getState().setEditorFocus("circuit");
+          selectCanvas(e.target);
+        }}
+        onFocusCapture={(e) => {
+          stores.files.getState().setEditorFocus("circuit");
+          selectCanvas(e.target);
+        }}
       >
         <PaneCanvas
           key={pageKey(shown)}
@@ -393,11 +432,11 @@ export function CircuitWorkspace({ placement }: { placement: PlacementState }) {
   if (!pages.right) return left;
   return (
     <Group className="circuit-panes" id="circuit-panes">
-      <Panel id="left-circuit" defaultSize="50%" minSize="20%">
+      <Panel id="left-circuit" defaultSize="50%" minSize={215}>
         {left}
       </Panel>
       <Separator className="panel-resizer" aria-label="调整两侧电路宽度" />
-      <Panel id="right-circuit" defaultSize="50%" minSize="20%">
+      <Panel id="right-circuit" defaultSize="50%" minSize={215}>
         <CircuitPane group={pages.right} side="right" placement={placement} />
       </Panel>
     </Group>

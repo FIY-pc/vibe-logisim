@@ -189,10 +189,19 @@ export function instancesIn(
   name: string,
   limit: number,
 ): CircuitPath[] {
-  if (root === name) return [standalone(root)];
+  return pathsFrom(doc, [root], name, limit);
+}
+
+function pathsFrom(
+  doc: Document,
+  roots: string[],
+  name: string,
+  limit: number,
+): CircuitPath[] {
+  if (roots.includes(name)) return [standalone(name)];
   const sheets = new Map(doc.circuits.map((c) => [c.name, c]));
   const paths = new Map<string, CircuitPath[]>();
-  const queue: CircuitPath[] = [standalone(root)];
+  const queue = roots.map(standalone);
   for (const parent of queue) {
     const circuit = sheets.get(parent.circuitName);
     if (!circuit) continue;
@@ -228,6 +237,57 @@ export function uniqueInstance(doc: Document, root: string, name: string) {
   return paths.length === 1 ? paths[0] : undefined;
 }
 
+/** Prefer the machine driving the artwork. For a disconnected assembly
+ * find its own top-level sheets before treating a part as a new machine.
+ * Opening the part first must not create a separate copy of its state. */
+export function simulationInstances(
+  doc: Document,
+  root: string,
+  name: string,
+  limit: number,
+) {
+  const linked = instancesIn(doc, root, name, limit);
+  if (linked.length) return linked;
+  const roots = new Set(doc.circuits.map((c) => c.name));
+  roots.delete(root);
+  for (const sheet of doc.circuits)
+    for (const component of sheet.components)
+      if (!component.library) roots.delete(component.name);
+  return pathsFrom(doc, [...roots], name, limit);
+}
+
+// Resolving a definition is also needed on each live frame. A new document
+// snapshot invalidates both unique and ambiguous paths.
+const prefixes = new WeakMap<Document, Map<string, CircuitPath[]>>();
+
+/** Retain an explicit path, prefix it for a unique occurrence, and leave a
+ * disconnected graph independent. Never guess among multiple occurrences. */
+export function simulationPath(
+  doc: Document,
+  root: string,
+  path: CircuitPath,
+): CircuitPath | undefined {
+  const name = rootOf(path);
+  if (root === name) return path;
+  let cache = prefixes.get(doc);
+  if (!cache) {
+    cache = new Map();
+    prefixes.set(doc, cache);
+  }
+  const key = JSON.stringify([root, name]);
+  let choices = cache.get(key);
+  if (!choices) {
+    choices = simulationInstances(doc, root, name, 2);
+    cache.set(key, choices);
+  }
+  if (choices.length > 1) return;
+  if (!choices[0]?.ancestors.length) return path;
+  return {
+    circuitName: path.circuitName,
+    ancestors: [...choices[0].ancestors, ...path.ancestors],
+  };
+}
+
 export function chooseInstance(
   pages: CircuitPages,
   tab: CircuitPage,
@@ -251,9 +311,8 @@ export function pairPages(
   if (!pages.right) return pages;
   const { left, right } = pages;
   if (rootOf(left.shown) === rootOf(right.shown)) return pages;
-  const roots = runRoot
-    ? [runRoot]
-    : [...new Set([rootOf(left.shown), rootOf(right.shown), doc.main])];
+  const primary = runRoot ?? doc.main;
+  const roots = new Set([primary, rootOf(left.shown), rootOf(right.shown)]);
   for (const root of roots) {
     const resolve = (page: CircuitPage) =>
       rootOf(page) === root
@@ -286,11 +345,37 @@ export function restorePages(doc: Document, pages: CircuitPages): CircuitPages {
     if (page !== active && restorePath(doc, page) !== page)
       result = closePage(result, page);
   }
-  if (resolved === active) return result;
-  // Keep the affected slot, unless its valid parent already has a tab.
-  return locatePage(result, resolved)
-    ? navigatePage(closePage(result, active), resolved)
-    : replaceShown(result, result.focus, resolved, "recover");
+  if (resolved !== active) {
+    // Keep the affected slot, unless its valid parent already has a tab.
+    result = locatePage(result, resolved)
+      ? navigatePage(closePage(result, active), resolved)
+      : replaceShown(result, result.focus, resolved, "recover");
+  }
+  // An edit can install a previously disconnected sheet into the machine.
+  // Rebind every open occurrence, including inactive tabs, without discarding
+  // a saved viewport or creating a second tab for an already open instance.
+  for (const tab of [...result.left.tabs, ...(result.right?.tabs ?? [])]) {
+    const linked = simulationPath(doc, doc.main, tab);
+    if (!linked || linked === tab) continue;
+    if (locatePage(result, linked)) {
+      const focused = activePage(result) === tab;
+      result = closePage(result, tab);
+      if (focused) result = navigatePage(result, linked);
+      continue;
+    }
+    const found = locatePage(result, tab);
+    if (!found) continue;
+    const { side, group } = found;
+    const page = { ...tab, ...linked };
+    result = {
+      ...result,
+      [side]: {
+        tabs: group.tabs.map((t) => (t === tab ? page : t)),
+        shown: group.shown === tab ? page : group.shown,
+      },
+    };
+  }
+  return result;
 }
 
 export function pageFields(pages: CircuitPages) {

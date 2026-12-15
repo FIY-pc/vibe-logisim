@@ -66,7 +66,7 @@ export function SimulationMenuRegion() {
         }}
         onReturnToSimulation={
           run &&
-          !status.live &&
+          !status.current &&
           docs.some(
             (item) =>
               item.id === run.documentId && item.revision === run.revision,

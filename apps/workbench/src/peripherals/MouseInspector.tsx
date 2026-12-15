@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { PanelsTopLeft } from "lucide-react";
 import { useWorkbench } from "../app/provider";
-import { useView } from "../app/hooks";
+import { panelRoot } from "../simulation/store";
+import { useSimulation, useView } from "../app/hooks";
 import { Button, TextField } from "../design/ui";
 import { Select } from "../shared/Select";
 import type { Component, Edit } from "../shared/types";
@@ -20,6 +21,7 @@ export function MouseInspector({
 }) {
   const view = useView();
   const { doc, circuit } = view;
+  const panel = useSimulation((state) => panelRoot(state, view));
   const { actions } = useWorkbench();
   const [screen, setScreen] = useState("");
   const [error, setError] = useState("");
@@ -185,7 +187,7 @@ export function MouseInspector({
             {error}
           </p>
         )}
-        {!view.instance.length && (
+        {circuit.name === panel && !view.instance.length && (
           <Button
             variant="soft"
             disabled={missing}

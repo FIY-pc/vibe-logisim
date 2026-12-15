@@ -4,6 +4,8 @@ import type { FeedbackController } from "./Feedback";
 import { UpdatePopover } from "./UpdatePopover";
 import { ExternalConnection } from "../external/ExternalConnection";
 import { useWorkspaceLayout } from "./WorkspaceLayout";
+import { InstanceStatus } from "../simulation/InstanceBar";
+import { SimulationTransportRegion } from "../simulation/SimulationTransportRegion";
 import { SimulationMenuRegion } from "../simulation/SimulationMenuRegion";
 import { CircuitActions } from "../editor/CircuitActions";
 import { brandIcon, brandName } from "../../brand";
@@ -33,20 +35,28 @@ export function Titlebar({ feedback }: { feedback: FeedbackController }) {
   };
   return (
     <header className="titlebar">
-      <img
-        className="brand"
-        src={brandIcon}
-        width="22"
-        height="22"
-        alt={brandName}
-        draggable={false}
-      />
-      <nav className="main-menus" aria-label="主菜单">
-        <FileMenu />
-        {!reading && <CircuitActions />}
-        {!reading && <SimulationMenuRegion />}
-      </nav>
-      <FileTitle />
+      <div className="title-document">
+        <img
+          className="brand"
+          src={brandIcon}
+          width="22"
+          height="22"
+          alt={brandName}
+          draggable={false}
+        />
+        <nav className="main-menus" aria-label="主菜单">
+          <FileMenu />
+          {!reading && <CircuitActions />}
+          {!reading && <SimulationMenuRegion />}
+        </nav>
+        <FileTitle />
+      </div>
+      {doc && circuit && !reading && (
+        <div className="simulation-tools">
+          <InstanceStatus />
+          <SimulationTransportRegion />
+        </div>
+      )}
       <div className="title-actions">
         <UpdatePopover feedback={feedback} />
         <Settings feedback={feedback} />

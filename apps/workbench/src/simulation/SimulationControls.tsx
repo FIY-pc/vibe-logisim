@@ -16,7 +16,6 @@ import {
   MenuLabel,
   MenuSeparator,
 } from "../shared/Menu";
-import type { Tool } from "../shared/types";
 import type { RunAction } from "./actions";
 import type { SimulationStatus } from "./store";
 import { DialogFrame, DialogBody, DialogFooter } from "../shared/Dialog";
@@ -63,7 +62,6 @@ export function SimulationMenu({
   const active = status.current;
   const running = status.running;
   const automatic = status.automatic;
-  const rootCircuit = status.circuit ?? null;
   useEffect(() => {
     setOpen(false);
     setSettings(false);
@@ -87,7 +85,6 @@ export function SimulationMenu({
       ? "正在更新仿真…"
       : "尚未开始"
     : `${running ? "时钟运行" : "时钟暂停"}${automatic ? "" : " · 自动传播已暂停"} · ${status.ticks || 0} tick`;
-  const runCircuit = rootCircuit || circuitName || "尚未打开电路";
   return (
     <>
       <Menu
@@ -107,10 +104,7 @@ export function SimulationMenu({
           </>
         }
       >
-        <MenuLabel>
-          <strong>{runCircuit}</strong>
-          <span>{state}</span>
-        </MenuLabel>
+        <MenuLabel>{circuitName ? state : "尚未打开电路"}</MenuLabel>
         {onReturnToSimulation && (
           <MenuItem onSelect={onReturnToSimulation}>返回运行电路</MenuItem>
         )}
@@ -290,43 +284,30 @@ export function SimulationTransport({
   disabled,
   shortcuts,
   run,
-  tool,
   startFrequency,
-}: SimulationProps & { tool: Tool; startFrequency?: number }) {
+}: SimulationProps & { startFrequency?: number }) {
   const active = status.current;
-  if (active && !status.live)
+  if (!active && !status.refreshing)
     return (
-      <span className="muted" role="status">
-        正在读取实例…
-      </span>
-    );
-  if (!active && !status.refreshing && tool !== "poke")
-    return (
-      <button
-        type="button"
+      <Button
+        variant="soft"
         className="static-state"
-        aria-label={`未仿真，启动 ${status.circuit}`}
         disabled={disabled}
-        {...tip(
-          `当前只显示电路结构，图上数值未经仿真。\n从 ${status.circuit} 启动仿真`,
-        )}
         onClick={() => run("start")}
       >
-        <Play size={13} aria-hidden />
-        未仿真
-      </button>
+        <Play aria-hidden />
+        启动仿真
+      </Button>
     );
   const running = status.running;
   const automatic = status.automatic;
   const text = status.refreshing
     ? "正在更新仿真…"
-    : !active
-      ? "未仿真"
-      : !automatic
-        ? "传播已暂停"
-        : running
-          ? "时钟运行"
-          : "时钟暂停";
+    : !automatic
+      ? "传播已暂停"
+      : running
+        ? "时钟运行"
+        : "时钟暂停";
   const dispatch = (action: RunAction) => run(action);
   return (
     <div
@@ -335,11 +316,6 @@ export function SimulationTransport({
       aria-label="仿真控制"
       data-running={running}
     >
-      {active && (
-        <span className="clock-root" data-tip={status.circuit}>
-          {status.circuit}
-        </span>
-      )}
       <output role="status" aria-live="polite">
         {text}
       </output>

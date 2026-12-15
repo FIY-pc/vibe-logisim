@@ -154,6 +154,7 @@ impl TraceRing {
 #[derive(Default)]
 struct LatestMirror {
     circuit: String,
+    root_circuit: Option<String>,
     instance_path: Vec<String>,
     components: BTreeMap<String, LiveComponent>,
     picture: Picture,
@@ -164,6 +165,7 @@ impl LatestMirror {
         if raw.full {
             self.components.clear();
             self.circuit.clone_from(&raw.circuit);
+            self.root_circuit.clone_from(&raw.root_circuit);
             self.instance_path.clone_from(&raw.instance_path);
         }
         let components: BTreeMap<_, _> = raw.components.into_iter().collect();
@@ -176,6 +178,7 @@ impl LatestMirror {
         MirrorFrame {
             full: raw.full,
             circuit: raw.circuit,
+            root_circuit: raw.root_circuit,
             instance_path: raw.instance_path,
             components,
             paint,
@@ -186,6 +189,7 @@ impl LatestMirror {
         MirrorFrame {
             full: true,
             circuit: self.circuit.clone(),
+            root_circuit: self.root_circuit.clone(),
             instance_path: self.instance_path.clone(),
             components: self.components.clone(),
             paint: self.picture.event(),
@@ -200,6 +204,7 @@ struct Latest {
     peripheral: super::model::Peripheral,
     mirror: Option<LatestMirror>,
     circuit: String,
+    root_circuit: Option<String>,
     instance_path: Vec<String>,
     command_sequence: u64,
     clock: Option<ClockState>,
@@ -216,6 +221,7 @@ impl Latest {
         let frame = Frame {
             command_sequence: self.command_sequence,
             circuit: self.circuit.clone(),
+            root_circuit: self.root_circuit.clone(),
             instance_path: self.instance_path.clone(),
             clock: self.clock.clone()?,
             components: self
@@ -249,6 +255,7 @@ impl Latest {
             self.trace.update(trace);
         }
         self.circuit.clone_from(&raw.circuit);
+        self.root_circuit.clone_from(&raw.root_circuit);
         self.instance_path.clone_from(&raw.instance_path);
         self.peripheral.clone_from(&raw.peripheral);
         let mirror = match raw.mirror {
@@ -273,6 +280,7 @@ impl Latest {
             mirror,
             full: raw.full,
             circuit: raw.circuit,
+            root_circuit: raw.root_circuit,
             instance_path: raw.instance_path,
             command_sequence: raw.command_sequence,
             clock: raw.clock,
@@ -291,6 +299,7 @@ impl Latest {
             mirror: self.mirror.as_ref().map(LatestMirror::whole),
             full: true,
             circuit: self.circuit.clone(),
+            root_circuit: self.root_circuit.clone(),
             instance_path: self.instance_path.clone(),
             command_sequence: self.command_sequence,
             clock: clock.clone(),
@@ -608,6 +617,7 @@ impl Run {
         let mut frame = Frame {
             command_sequence: latest.command_sequence,
             circuit: latest.circuit.clone(),
+            root_circuit: latest.root_circuit.clone(),
             instance_path: latest.instance_path.clone(),
             clock: latest.clock.clone()?,
             components: Vec::new(),
@@ -644,11 +654,19 @@ impl Run {
         Some((state.info.clone(), frame, trace))
     }
 
+    /// The Java session rechecks the root when applying a complete input vector.
+    pub(crate) fn shows_standalone(&self, circuit: &str) -> bool {
+        let state = self.lock();
+        let latest = &state.latest;
+        latest.instance_path.is_empty() && latest.root_circuit.as_deref() == Some(circuit)
+    }
+
     /// Freeze the readings and the picture under the same lock. The renderer
     /// can finish at its own pace while the live clock and event stream run.
     pub(crate) fn prepare_picture(
         &self,
         expected: &RunInfo,
+        root: &str,
         circuit: &str,
         path: &[String],
         token: String,
@@ -656,6 +674,11 @@ impl Run {
         let mut state = self.lock();
         let latest = &state.latest;
         if &state.info != expected
+            || latest
+                .root_circuit
+                .as_deref()
+                .unwrap_or(&state.info.root_circuit)
+                != root
             || latest.circuit != circuit
             || latest.instance_path != path
             || self.ended.get().is_some()
@@ -982,15 +1005,15 @@ pub(crate) mod tests {
         sequence(&run, 1).await;
         let expected = run.info();
         assert!(
-            run.prepare_picture(&expected, "other", &[], "bad".into())
+            run.prepare_picture(&expected, "main", "other", &[], "bad".into())
                 .is_none()
         );
         assert!(
-            run.prepare_picture(&expected, "main", &["c".into()], "bad".into())
+            run.prepare_picture(&expected, "main", "main", &["c".into()], "bad".into())
                 .is_none()
         );
         let picture = run
-            .prepare_picture(&expected, "main", &[], "first".into())
+            .prepare_picture(&expected, "main", "main", &[], "first".into())
             .unwrap();
         assert!(picture.wires.contains_key("#00d200"));
         // Same tick, a later input. The token still names the original values.
@@ -1005,9 +1028,9 @@ pub(crate) mod tests {
         assert_eq!(kept.command_sequence, 1);
         assert!(run.take_picture("first").is_none());
         // A later tick can arrive with the same command sequence.
-        run.prepare_picture(&expected, "main", &[], "old".into())
+        run.prepare_picture(&expected, "main", "main", &[], "old".into())
             .unwrap();
-        run.prepare_picture(&expected, "main", &[], "new".into())
+        run.prepare_picture(&expected, "main", "main", &[], "new".into())
             .unwrap();
         assert!(run.take_picture("old").is_none());
         let line = frame_line(false, 2).replace("ticks=\"7\"", "ticks=\"8\"");
@@ -1015,11 +1038,11 @@ pub(crate) mod tests {
         assert!(fake.line(&frame_line(false, 3)).await);
         sequence(&run, 3).await;
         assert_eq!(run.take_picture("new").unwrap().1.clock.ticks, 7);
-        run.prepare_picture(&expected, "main", &[], "expired".into())
+        run.prepare_picture(&expected, "main", "main", &[], "expired".into())
             .unwrap();
         run.lock().prepared.as_mut().unwrap().at -= Duration::from_secs(31);
         assert!(run.take_picture("expired").is_none());
-        run.prepare_picture(&expected, "main", &[], "before-view".into())
+        run.prepare_picture(&expected, "main", "main", &[], "before-view".into())
             .unwrap();
         assert!(fake.line(&frame_line(true, 4)).await);
         sequence(&run, 4).await;

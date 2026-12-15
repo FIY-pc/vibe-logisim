@@ -1,5 +1,5 @@
 import type { MirrorFrame } from "../generated/MirrorFrame";
-import { otherPage, rootOf } from "../editor/circuitPages";
+import { otherPage, rootOf, simulationPath } from "../editor/circuitPages";
 import type { Command } from "../generated/Command";
 import type { MemoryPage } from "../generated/MemoryPage";
 import type { ObservationRecord } from "../generated/ObservationRecord";
@@ -18,6 +18,8 @@ import { sourceStatusOf } from "../workspace/documents";
 import {
   live,
   ofView,
+  resolvedView,
+  panelRoot,
   initialRun,
   samePath,
   type LivePaint,
@@ -132,11 +134,14 @@ export function mirrorFrame(
   next?: MirrorFrame,
 ): MirrorView | null {
   if (!next) return null;
-  const { circuit, instancePath, components, full, paint } = next;
-  if (full)
-    return { circuit, instancePath, components, paint: painted(null, paint) };
+  const { circuit, rootCircuit, instancePath, components, full, paint } = next;
+  const address = rootCircuit
+    ? { rootCircuit, circuit, instancePath }
+    : { circuit, instancePath };
+  if (full) return { ...address, components, paint: painted(null, paint) };
   if (
     !previous ||
+    previous.rootCircuit !== rootCircuit ||
     previous.circuit !== circuit ||
     !samePath(previous.instancePath, instancePath)
   )
@@ -145,8 +150,7 @@ export function mirrorFrame(
   const changed = Object.keys(components).length;
   if (!changed && picture === previous.paint) return previous;
   return {
-    circuit,
-    instancePath,
+    ...address,
     paint: picture,
     components: changed
       ? { ...previous.components, ...components }
@@ -270,7 +274,8 @@ export function createSimulationActions(stores: Stores) {
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
   let stopping: string | undefined;
   const sameRoot = (view: View, owner: RunInfo) =>
-    view.doc?.id === owner.documentId && view.root === owner.rootCircuit;
+    view.doc?.id === owner.documentId &&
+    view.doc.circuits.some((c) => c.name === owner.rootCircuit);
   // Until the reply supplies a run ID, only the cancelled request can
   // announce a run for this scope. Its stop precedes any subsequent start.
   let cancelled: { scope: string; runId?: string } | null = null;
@@ -318,8 +323,60 @@ export function createSimulationActions(stores: Stores) {
 
   // A start can answer before its run event or its first picture. Never
   // address a child until the host has actually reached its instance.
-  const ready = (view: View, owner: RunInfo): Promise<boolean> => {
-    const check = () => sameRun(live(state(), view)?.run ?? null, owner);
+  const atOrigin = (
+    frame: NonNullable<SimulationState["frame"]>,
+    owner: RunInfo,
+  ) =>
+    (frame.rootCircuit ?? owner.rootCircuit) === owner.rootCircuit &&
+    !frame.instancePath.length;
+  const mirrorTarget = () => {
+    const page = otherPage(editor.getState().pages);
+    if (!page || stores.files.getState().readerMode === "pane") return null;
+    const { run } = state();
+    const view = currentView(stores);
+    const { doc } = view;
+    if (!run || run.documentId !== doc?.id || run.revision !== doc.revision)
+      return null;
+    const path = simulationPath(doc, run.rootCircuit, page);
+    if (!path) return null;
+    const root = rootOf(path);
+    if (
+      root === run.rootCircuit &&
+      !path.ancestors.length &&
+      !resolvedView(view, run)
+    )
+      return null;
+    return {
+      ...(root !== run.rootCircuit ? { rootCircuit: root } : {}),
+      instancePath: path.ancestors.map((step) => step.id),
+    };
+  };
+  // Opening an independent sheet and immediately ticking must include that
+  // sheet, even if the host has not yet acknowledged the new second pane.
+  const clockReady = (view: View, owner: RunInfo) => {
+    const { run, frame, mirror, navigating } = state();
+    if (!sameRun(run, owner) || !frame || navigating || !stillHere(view))
+      return false;
+    if (
+      resolvedView(view, owner) ? !live(state(), view) : !atOrigin(frame, owner)
+    )
+      return false;
+    const target = mirrorTarget();
+    return (
+      !target?.rootCircuit ||
+      (mirror?.rootCircuit === target.rootCircuit &&
+        samePath(mirror.instancePath, target.instancePath))
+    );
+  };
+  const ready = (
+    view: View,
+    owner: RunInfo,
+    clock = false,
+  ): Promise<boolean> => {
+    const check = () =>
+      clock
+        ? clockReady(view, owner)
+        : sameRun(live(state(), view)?.run ?? null, owner);
     if (!stillHere(view)) return Promise.resolve(false);
     if (check()) return Promise.resolve(true);
     return new Promise((resolve) => {
@@ -339,7 +396,7 @@ export function createSimulationActions(stores: Stores) {
         if (check()) return finish(true);
         if (sameRun(state().run, owner)) seen = true;
       };
-      const stops = [simulation, documents, editor].map((store) =>
+      const stops = [simulation, documents, editor, stores.files].map((store) =>
         store.subscribe(inspect),
       );
       const timeout = setTimeout(() => {
@@ -357,10 +414,11 @@ export function createSimulationActions(stores: Stores) {
     view: View,
     replace?: RunInfo,
   ): Promise<RunInfo | null> | null => {
-    const { doc, root } = view;
-    if (!doc || !root || !stillHere(view)) return null;
-    const scope = runKey(doc.id, doc.revision, root);
+    const { doc } = view;
+    if (!doc || !view.root || !stillHere(view)) return null;
     if (refresh && !sameRoot(view, refresh.previous)) cancelRefresh();
+    const root = refresh?.previous.rootCircuit ?? doc.main;
+    const scope = runKey(doc.id, doc.revision, root);
     if (starting) {
       if (starting.scope === scope) return starting.done;
       toast("另一电路正在启动，请稍后再试。");
@@ -436,10 +494,10 @@ export function createSimulationActions(stores: Stores) {
     const id = view.doc.id;
     const opening = documents.getState().opening(id);
     const navigation = editor.getState().navigation.current;
-    const target = `${view.doc.name} · ${view.root}`;
+    const target = view.doc.name;
     notices.getState().setDecision({
       title: `切换仿真到「${target}」？`,
-      message: `将结束「${owner.documentName} · ${owner.rootCircuit}」的仿真。当前输入、波形和 RAM 内容会清空，已留存的观察不受影响。${input ? "启动后请重新操作输入。" : ""}`,
+      message: `将结束「${owner.documentName}」的仿真。当前输入、波形和 RAM 内容会清空，已留存的观察不受影响。${input ? "启动后请重新操作输入。" : ""}`,
       actions: [
         {
           label: action === "toggle-clock" ? "切换并运行时钟" : "结束并切换",
@@ -486,7 +544,7 @@ export function createSimulationActions(stores: Stores) {
     if (!target) return false;
     return ordered(async () => {
       const owner = await target;
-      if (!owner || !(await ready(view, owner))) return false;
+      if (!owner || !(await ready(view, owner, true))) return false;
       if (action === "start") return true;
       // A fresh start already enables propagation. A refresh preserves
       // its previous setting, so the user's toggle must still be sent.
@@ -494,11 +552,14 @@ export function createSimulationActions(stores: Stores) {
       // The host refuses panel writes once automatic propagation stops.
       if (action === "step" || action === "toggle-propagation")
         await cancelPointer(owner);
-      const accepted = (await sendHere(view, { kind: action }, owner)) !== null;
+      const accepted =
+        (await send({ kind: action }, owner, false, () =>
+          clockReady(view, owner),
+        )) !== null;
       if (
         accepted &&
         action === "reset" &&
-        view.instance.length &&
+        (view.instance.length || view.root !== owner.rootCircuit) &&
         sameRun(state().run, owner)
       )
         stimuli?.clear();
@@ -664,6 +725,10 @@ export function createSimulationActions(stores: Stores) {
       askToReplace(view, "start", true);
       return null;
     }
+    if (!resolvedView(view, state().run)) {
+      toast("此电路有多个实例，请先在图名旁选择一个实例。");
+      return null;
+    }
     const target = ensureRun(view);
     if (!target) return null;
     const marker = beginInput(component.id);
@@ -741,6 +806,7 @@ export function createSimulationActions(stores: Stores) {
             return (
               sameRun(run, pressed) &&
               !!frame &&
+              (frame.rootCircuit ?? run?.rootCircuit) === record.view.root &&
               frame.circuit === record.view.circuit?.name &&
               samePath(frame.instancePath, record.view.instance)
             );
@@ -782,6 +848,14 @@ export function createSimulationActions(stores: Stores) {
     const assertCurrent = () => {
       if (!current()) throw new Error("当前文件或电路已变化，请重新核对。");
     };
+    if (!resolvedView(view, state().run))
+      throw new Error("此电路有多个实例，无法直接设置输入。");
+    if (!state().run && circuit.name !== doc.main) {
+      if (!(await run(view, "start")))
+        throw new Error("无法启动当前文件的仿真。");
+      assertCurrent();
+      if (!live(state(), view)) throw new Error("当前仿真已变化，请重新核对。");
+    }
     const owner = state().run;
     const result = await request<AssignmentReceipt>(
       {
@@ -1060,6 +1134,7 @@ export function createSimulationActions(stores: Stores) {
         const snapshot = await command<{ token: string; paint: PaintEvent }>({
           op: "observationPrepare",
           run,
+          ...(frame.rootCircuit ? { rootCircuit: frame.rootCircuit } : {}),
           circuit: frame.circuit,
           instancePath: frame.instancePath,
         });
@@ -1094,18 +1169,24 @@ export function createSimulationActions(stores: Stores) {
       (starting &&
         view.doc &&
         view.root &&
-        starting.scope === runKey(view.doc.id, view.doc.revision, view.root))
+        starting.scope ===
+          runKey(
+            view.doc.id,
+            view.doc.revision,
+            refresh?.previous.rootCircuit ?? view.doc.main,
+          ))
     ) {
       const target = ensureRun(view);
       const configured = await ordered(async () => {
         const owner = await target;
         return (
           !!owner &&
-          (await ready(view, owner)) &&
-          (await sendHere(
-            view,
+          (await ready(view, owner, true)) &&
+          (await send(
             { kind: "configure", frequency: value },
             owner,
+            false,
+            () => clockReady(view, owner),
           )) !== null
         );
       });
@@ -1227,6 +1308,7 @@ export function createSimulationActions(stores: Stores) {
       peripheral: event.peripheral,
       frame: {
         circuit: event.circuit,
+        rootCircuit: event.rootCircuit,
         instancePath: event.instancePath,
         commandSequence: event.commandSequence,
         clock: event.clock,
@@ -1275,7 +1357,11 @@ export function createSimulationActions(stores: Stores) {
       const target = moving.view;
       moving = null;
       patch({ navigating: false });
-      if (sameView(view, target) && !live(state(), view)) {
+      if (
+        sameView(view, target) &&
+        !live(state(), view) &&
+        resolvedView(view, run)
+      ) {
         toast("实例未能切换，请返回上层后重试。");
         return;
       }
@@ -1288,10 +1374,14 @@ export function createSimulationActions(stores: Stores) {
     if (
       adopt &&
       (view.circuit.name !== frame.circuit ||
-        view.root !== run.rootCircuit ||
+        view.root !== (frame.rootCircuit ?? run.rootCircuit) ||
         !samePath(view.instance, frame.instancePath))
     ) {
-      const path = resolvePath(view.doc, run.rootCircuit, frame.instancePath);
+      const path = resolvePath(
+        view.doc,
+        frame.rootCircuit ?? run.rootCircuit,
+        frame.instancePath,
+      );
       if (
         path.circuitName === frame.circuit &&
         path.ancestors.length === frame.instancePath.length
@@ -1301,6 +1391,10 @@ export function createSimulationActions(stores: Stores) {
     }
     if (live(state(), view) || !ofView(state(), view)) return;
     release();
+    // While a repeated definition awaits selection, move the input camera
+    // off the previously shown graph. Only the machine and visible peer tick.
+    const resolved = resolvedView(view, run);
+    if (!resolved && atOrigin(frame, run)) return;
     const target: Moving = { run, view };
     moving = target;
     patch({ navigating: true });
@@ -1308,7 +1402,10 @@ export function createSimulationActions(stores: Stores) {
       {
         op: "simulationNavigate",
         runId: run.runId,
-        instancePath: view.instance,
+        ...(resolved && view.root !== run.rootCircuit
+          ? { rootCircuit: view.root }
+          : {}),
+        instancePath: resolved ? view.instance : [],
       },
       false,
       () => sameRun(state().run, run) && stillHere(view),
@@ -1397,6 +1494,7 @@ export function createSimulationActions(stores: Stores) {
           view.root,
           run,
           frame?.circuit,
+          frame?.rootCircuit,
           frame?.instancePath.join("/"),
           frame?.commandSequence,
         ] as const;
@@ -1406,40 +1504,22 @@ export function createSimulationActions(stores: Stores) {
     // Subscribe only the other visible page, never hidden tabs. Follow
     // the active path with normal navigation, preserving its input checks.
     let subscribed: string | undefined;
-    const mirrorTarget = () => {
-      const page = otherPage(editor.getState().pages);
-      if (!page) return null;
-      const { run, frame } = state();
-      const { doc, root } = currentView(stores);
-      if (
-        !run ||
-        run.documentId !== doc?.id ||
-        run.revision !== doc.revision ||
-        rootOf(page) !== run.rootCircuit
-      )
-        return null;
-      const ids = page.ancestors.map((step) => step.id);
-      if (
-        root !== run.rootCircuit &&
-        frame &&
-        samePath(frame.instancePath, ids)
-      )
-        return null;
-      return JSON.stringify(ids);
+    const mirrorKey = () => {
+      const target = mirrorTarget();
+      return target && JSON.stringify(target);
     };
     const watchMirror = reaction(
-      [simulation, documents, editor],
-      () => [state().run?.runId, mirrorTarget()] as const,
+      [simulation, documents, editor, stores.files],
+      () => [state().run?.runId, mirrorKey()] as const,
       ([runId, key]) => {
         if (!runId || (!key && subscribed !== runId)) return;
         subscribed = key ? runId : undefined;
-        const valid = () =>
-          state().run?.runId === runId && mirrorTarget() === key;
+        const valid = () => state().run?.runId === runId && mirrorKey() === key;
         void request(
           {
             op: "simulationMirror",
             runId,
-            instancePath: key ? JSON.parse(key) : null,
+            ...(key ? JSON.parse(key) : { instancePath: null }),
           },
           () => !valid(),
           valid,
@@ -1510,12 +1590,18 @@ export function createSimulationActions(stores: Stores) {
     panelCommand,
     openPanel(view: View, display?: string, add?: string[]) {
       if (!view.doc || !view.root || !stillHere(view)) return;
+      const root = panelRoot(state(), view);
+      if (
+        !root ||
+        ((display || add) && (view.root !== root || view.instance.length))
+      )
+        return;
       shell.setState({
         right: "peripherals",
         panelRequest: {
           documentId: view.doc.id,
           revision: view.doc.revision,
-          root: view.root,
+          root,
           display,
           add,
         },
@@ -1524,7 +1610,13 @@ export function createSimulationActions(stores: Stores) {
     },
     watched,
     watchPanel: (view: View, keys: string[]) => {
-      if (watched().length || view.instance.length || !stillHere(view)) return;
+      if (
+        watched().length ||
+        view.instance.length ||
+        view.root !== panelRoot(state(), view) ||
+        !stillHere(view)
+      )
+        return;
       return sendTrace(view, [...new Set(keys)].slice(0, WATCH_LIMIT));
     },
     toggleWatch,

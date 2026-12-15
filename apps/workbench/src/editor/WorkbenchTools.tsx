@@ -1,24 +1,17 @@
 import { useWorkbench } from "../app/provider";
 import { EditorToolbarRegion } from "./EditorToolbarRegion";
-import { useWorkspaceLayout } from "../shell/WorkspaceLayout";
 import type { PlacementState } from "./usePlacement";
 import { useView, useSelection, useShell } from "../app/hooks";
-import { InstanceStatus } from "../simulation/InstanceBar";
-import { SimulationTransportRegion } from "../simulation/SimulationTransportRegion";
 import { Button } from "../design/ui";
 import { SlidersHorizontal } from "lucide-react";
 import { showExplorer } from "../shell/store";
 import { PartWarning, differentPinout, pinoutWarning } from "./PartWarning";
 import { PlacementControls } from "./PlacementControls";
 
-/** Editing and simulation share one command row across all visible panes. */
+/** The editing tools belong to the visible circuit panes. */
 export function WorkbenchTools({ placement }: { placement: PlacementState }) {
   const { doc, circuit } = useView();
   const { stores } = useWorkbench();
-  const layout = useWorkspaceLayout();
-  const drawerClock = useShell(
-    (s) => s.drawer === "review" && s.right === "peripherals" && !!s.panelClock,
-  );
   const focusCircuit = () => stores.files.getState().setEditorFocus("circuit");
   const reveal = useShell((state) => state.revealInspector);
   const needsInspector = useShell(
@@ -38,7 +31,6 @@ export function WorkbenchTools({ placement }: { placement: PlacementState }) {
     <>
       <div
         className="workbench-tools"
-        inert={layout.narrow && (layout.showExplorer || layout.showRight)}
         onPointerDownCapture={focusCircuit}
         onFocusCapture={focusCircuit}
       >
@@ -52,7 +44,7 @@ export function WorkbenchTools({ placement }: { placement: PlacementState }) {
             color="gray"
             onClick={reveal}
             aria-label={warning ? "查看属性 · " + pinoutWarning : "查看属性"}
-            className={warning ? "pinout-warning" : undefined}
+            className={warning ? "pinout-warning" : "tool-inspector"}
             data-tip={warning ? pinoutWarning : undefined}
           >
             <SlidersHorizontal aria-hidden />
@@ -61,14 +53,10 @@ export function WorkbenchTools({ placement }: { placement: PlacementState }) {
                 7402 输出脚<small> · 2.15 与 2.16 不同</small>
               </span>
             ) : (
-              "属性"
+              <span>属性</span>
             )}
           </Button>
         )}
-        <div className="simulation-tools">
-          <InstanceStatus />
-          {!drawerClock && <SimulationTransportRegion />}
-        </div>
       </div>
       {needsInspector && placement.tool && (
         <PartWarning doc={doc} part={placement.tool} />

@@ -26,10 +26,12 @@ export interface FilesState {
   preview: PreviewFile | null;
   readers: PreviewFile[];
   editorFocus: "circuit" | "material";
-  readerMode: "single" | "split";
+  /** A reader can replace the drawing, share its left pane, or have a
+   * dedicated split. Keyboard focus can change without hiding either side. */
+  readerMode: "single" | "pane" | "split";
   readerShare: number;
   closeReader(key: string): void;
-  showCircuit(): void;
+  showCircuit(side?: "left" | "right"): void;
   setEditorFocus(focus: "circuit" | "material"): void;
   setReaderMode(mode: "single" | "split"): void;
   setReaderShare(share: number): void;
@@ -57,7 +59,7 @@ export const readingOnly = (state: FilesState) =>
   state.editorFocus === "material" &&
   state.readerMode === "single";
 
-export function createFilesStore() {
+export function createFilesStore(hasSecondPane = () => false) {
   return createStore<FilesState>()((set, get) => ({
     visit: createCounter(),
     folder: null,
@@ -71,9 +73,14 @@ export function createFilesStore() {
     editorFocus: "circuit",
     readerMode: "single",
     readerShare: 50,
-    showCircuit: () => {
+    showCircuit: (side) => {
       get().visit.next();
-      set({ editorFocus: "circuit" });
+      set((state) => ({
+        editorFocus: "circuit",
+        ...(state.readerMode === "pane" && side !== "right"
+          ? { readerMode: "single" as const }
+          : {}),
+      }));
     },
     setEditorFocus: (editorFocus) => {
       if (editorFocus !== get().editorFocus) get().visit.next();
@@ -94,7 +101,16 @@ export function createFilesStore() {
           : {}),
       });
     },
-    setReaderMode: (readerMode) => set({ readerMode }),
+    setReaderMode: (mode) =>
+      set((state) => ({
+        readerMode:
+          mode === "single" &&
+          state.preview &&
+          state.editorFocus === "material" &&
+          hasSecondPane()
+            ? "pane"
+            : mode,
+      })),
     setReaderShare: (share) =>
       set({ readerShare: Math.max(25, Math.min(75, share)) }),
     infoTarget: null,
@@ -139,7 +155,17 @@ export function createFilesStore() {
       );
       const { page: _page, region: _region, ...tab } = preview;
       readers.splice(index < 0 ? readers.length : index, 0, tab);
-      set({ preview, readers, editorFocus: "material" });
+      set({
+        preview,
+        readers,
+        editorFocus: "material",
+        readerMode:
+          get().readerMode === "split"
+            ? "split"
+            : hasSecondPane()
+              ? "pane"
+              : "single",
+      });
     },
     setInfoTarget: field(set, "infoTarget"),
     setFolderPrompt: field(set, "folderPrompt"),

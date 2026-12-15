@@ -76,7 +76,7 @@ export function InstanceStatus() {
   const state = useSimulationState();
   const { run } = state;
   if (!view.doc || !run || ofView(state, view)) return null;
-  const origin = `${run.documentName} · ${run.rootCircuit}`;
+  const origin = run.documentName;
   return (
     <Button
       variant="ghost"
@@ -87,9 +87,7 @@ export function InstanceStatus() {
       onClick={() => actions.navigation.returnToSimulation(view)}
     >
       <CornerUpLeft aria-hidden />
-      <span>
-        返回仿真 {view.doc.id === run.documentId ? run.rootCircuit : origin}
-      </span>
+      <span>返回仿真 {origin}</span>
     </Button>
   );
 }

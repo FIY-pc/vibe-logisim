@@ -20,9 +20,17 @@ import javax.xml.transform.dom.DOMSource;
 import javax.xml.transform.stream.StreamResult;
 import org.w3c.dom.*;
 
-/** A single native root instance, retained across bounded stdin commands. */
+/** One document session and clock, retained across bounded stdin commands. */
 public final class CircuitSession {
+    private final LogisimFile file;
+    // The launching root owns the panel. Disconnected circuits get their
+    // own state on first display, retained until reset without their own clocks.
     private final Circuit circuit;
+    private final Map<Circuit, CircuitState> roots = new IdentityHashMap<>();
+    private final Set<CircuitState> active = new LinkedHashSet<>();
+    // A manual poke can mark a component dirty before any event is
+    // scheduled. Keep that fact even when the view is temporarily detached.
+    private final Set<CircuitState> dirty = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Project project;
     private CircuitState state;
     private final CircuitSessionView view;
@@ -52,6 +60,7 @@ public final class CircuitSession {
     private Camera mirror;
 
     private CircuitSession(LogisimFile file, Element init) {
+        this.file = file;
         circuit = file.getCircuit(init.getAttribute("circuit"));
         if (circuit == null) throw new SessionError("UNKNOWN_CIRCUIT", "Unknown circuit");
         project = new Project(file);
@@ -80,10 +89,13 @@ public final class CircuitSession {
 
     private void reset(Element init) {
         cancelFrameStep();
-        // This session drives its own root. Neither the project's initial
-        // state nor a previous run should keep receiving invalidations.
-        CircuitWorkbench.releaseState(state == null ? project.getCircuitState() : state);
+        // Detach invalidation listeners, including states currently offscreen.
+        if (state == null) CircuitWorkbench.releaseState(project.getCircuitState());
+        for (CircuitState root : roots.values()) CircuitWorkbench.releaseState(root);
+        roots.clear();
+        dirty.clear();
         state = new CircuitState(project, circuit);
+        roots.put(circuit, state);
         primary.symbols = null;
         if (mirror != null) mirror.symbols = null;
         ticks = 0;
@@ -98,7 +110,10 @@ public final class CircuitSession {
             }
         }
         state.getPropagator().propagate();
-        pending = false; held.clear(); failure = null; failureCode = null;
+        held.clear(); failure = null; failureCode = null;
+        roots.computeIfAbsent(view.root, this::createRoot);
+        if (mirror != null) roots.computeIfAbsent(mirror.view.root, this::createRoot);
+        refreshActive();
         rateStart = System.nanoTime(); rateTicks = 0; actualFrequency = 0;
         if (peripheral != null) {
             peripheral.reset();
@@ -106,8 +121,78 @@ public final class CircuitSession {
         }
     }
 
+    private CircuitState createRoot(Circuit target) {
+        CircuitState root = new CircuitState(project, target);
+        try {
+            root.getPropagator().propagate();
+            return root;
+        } catch (RuntimeException | LinkageError error) {
+            CircuitWorkbench.releaseState(root);
+            throw error;
+        }
+    }
+
+    private CircuitState shown(CircuitSessionView pane) {
+        return pane.resolve(roots.get(pane.root));
+    }
+
+    private boolean oscillating() {
+        for (CircuitState root : active) if (root.getPropagator().isOscillating()) return true;
+        return false;
+    }
+
+    private void refreshActive() {
+        // Two cameras can show the same root, even through distinct paths.
+        active.clear();
+        active.add(state);
+        active.add(roots.get(view.root));
+        if (mirror != null) active.add(roots.get(mirror.view.root));
+        pending = false;
+        for (CircuitState root : active) {
+            boolean changed = dirty.contains(root) || StudioPropagation.pending(root);
+            if (automatic && changed) {
+                root.getPropagator().propagate();
+                dirty.remove(root);
+                changed = StudioPropagation.pending(root);
+            }
+            pending |= changed;
+        }
+        if (oscillating()) running = false;
+    }
+
+    private void navigate(Element request, boolean secondary) {
+        Circuit target = request.hasAttribute("rootCircuit")
+            ? file.getCircuit(request.getAttribute("rootCircuit")) : circuit;
+        if (target == null) throw new SessionError("UNKNOWN_CIRCUIT", "Unknown circuit");
+        CircuitState root = roots.get(target);
+        boolean created = root == null;
+        if (created) root = createRoot(target);
+        try {
+            if (secondary) mirror = new Camera(view.mirror(request, root));
+            else {
+                view.navigate(request, root, this::release);
+                trace.clear();
+                memoryRequest = null;
+            }
+        } catch (RuntimeException | LinkageError error) {
+            if (created) CircuitWorkbench.releaseState(root);
+            throw error;
+        }
+        if (created) roots.put(target, root);
+        // Swapping pane focus sends view and mirror separately, in either
+        // order. The exact same instance in both slots is the intermediate
+        // address. Keep both roots ticking until the other slot moves.
+        if (mirror == null || mirror.view.root != view.root || !mirror.view.ids.equals(view.ids))
+            refreshActive();
+    }
+
+    private void dropMirror() {
+        mirror = null;
+        refreshActive();
+    }
+
     private boolean stable() {
-        return !pending && failure == null && !state.getPropagator().isOscillating();
+        return !pending && failure == null && !oscillating();
     }
 
     private void capturePeripheral() {
@@ -116,9 +201,9 @@ public final class CircuitSession {
 
     private void play() {
         cancelFrameStep();
-        if (state.getPropagator().isOscillating()) throw new SessionError("OSCILLATING", "Circuit is oscillating; reset or edit it first");
+        if (oscillating()) throw new SessionError("OSCILLATING", "Circuit is oscillating; reset or edit it first");
         automatic = true; settle();
-        running = !state.getPropagator().isOscillating();
+        running = !oscillating();
         nextTick = System.nanoTime() + (long)(1e9 / frequency);
         rateStart = System.nanoTime(); rateTicks = 0; actualFrequency = 0;
     }
@@ -142,17 +227,26 @@ public final class CircuitSession {
     }
 
     private void settle() {
-        pending = true;
-        if (automatic) {
-            state.getPropagator().propagate(); pending = StudioPropagation.pending(state);
-            if (state.getPropagator().isOscillating()) running = false;
-            capturePeripheral();
+        if (!automatic) {
+            dirty.add(roots.get(view.root));
+            pending = true;
+            return;
         }
+        pending = false;
+        for (CircuitState root : active) {
+            root.getPropagator().propagate();
+            dirty.remove(root);
+            pending |= StudioPropagation.pending(root);
+        }
+        if (oscillating()) running = false;
+        capturePeripheral();
     }
 
     private void tick() {
-        state.getPropagator().tick(); ticks++; rateTicks++; settle();
-        trace.capture(view.resolve(state), ticks, "tick"); version++;
+        for (CircuitState root : active) root.getPropagator().tick();
+        if (!automatic) dirty.addAll(active);
+        ticks++; rateTicks++; settle();
+        trace.capture(shown(view), ticks, "tick"); version++;
         if (ticksLeft > 0 && --ticksLeft == 0) {
             limitReached = true;
             running = false;
@@ -177,7 +271,9 @@ public final class CircuitSession {
     // Validate the entire assignment in the same session lock as a poke.
     // Never drive a displayed child instance or show an intermediate vector.
     private void inputVector(Element request, CircuitState local) {
-        if (local != state) throw new SessionError("PARENT_INPUT", "Not the root instance");
+        if (view.nested()) throw new SessionError("PARENT_INPUT", "Not the root instance");
+        if (!view.root.getName().equals(request.getAttribute("circuit")))
+            throw new SessionError("INPUT_NOT_OPERABLE", "The shown circuit changed");
         if (running || !automatic) throw new SessionError("INPUT_NOT_OPERABLE", "Pause the clock and enable propagation");
         Map<Component, Value> values = new LinkedHashMap<>();
         NodeList pins = request.getElementsByTagName("pin");
@@ -210,18 +306,18 @@ public final class CircuitSession {
         if (op.equals("mirror") || op.equals("mirror-stop")) {
             // The second pane never takes control of the clock or the shown
             // instance. In particular it must not release a button or clear a trace.
-            mirror = op.equals("mirror") ? new Camera(view.mirror(request, state)) : null;
+            if (op.equals("mirror")) navigate(request, true); else dropMirror();
             version++;
             return;
         }
-        if (op.equals("view")) { view.navigate(request, state, this::release); trace.clear(); memoryRequest = null; version++; return; }
+        if (op.equals("view")) { navigate(request, false); version++; return; }
         Map<String, Component> components = view.components;
-        CircuitState local = view.resolve(state);
+        CircuitState local = shown(view);
         if (op.equals("trace")) {
             trace.configure(request.getAttribute("signals"), components);
             trace.capture(local, ticks, "start");
         } else if (op.equals("trace-stop")) trace.stop();
-        else if (op.equals("reset")) { peripheralGeneration++; reset(null); trace.reset(); trace.capture(view.resolve(state), ticks, "reset"); }
+        else if (op.equals("reset")) { peripheralGeneration++; reset(null); trace.reset(); trace.capture(shown(view), ticks, "reset"); }
         else if (op.equals("tick")) {
             cancelFrameStep(); running = false; tick();
         } else if (op.equals("play")) play();
@@ -234,7 +330,12 @@ public final class CircuitSession {
             if (request.hasAttribute("automatic")) setAutomatic(request.getAttribute("automatic").equals("true"));
         } else if (op.equals("step")) {
             running = false; automatic = false;
-            StudioPropagation.step(state); pending = StudioPropagation.pending(state);
+            pending = false;
+            for (CircuitState root : active) {
+                StudioPropagation.step(root);
+                dirty.remove(root);
+                pending |= StudioPropagation.pending(root);
+            }
             capturePeripheral();
         } else if (op.equals("peripheral") || op.equals("drive") || op.equals("pin-pulse") || op.equals("next-frame")) {
             if (peripheralGeneration != Long.parseLong(request.getAttribute("generation")))
@@ -310,7 +411,7 @@ public final class CircuitSession {
         } else if (!op.equals("sample")) throw new IllegalArgumentException("Unknown command");
         if (!running && ticksLeft > 0) cancelFrameStep();
         if (Arrays.asList("poke", "input", "inputs", "step", "memory-write").contains(op))
-            trace.capture(view.resolve(state), ticks, op);
+            trace.capture(shown(view), ticks, op);
         version++;
     }
 
@@ -323,7 +424,7 @@ public final class CircuitSession {
         root.setAttribute("pending", String.valueOf(pending));
         root.setAttribute("frequency", String.valueOf(frequency));
         root.setAttribute("actualFrequency", String.valueOf(actualFrequency));
-        root.setAttribute("oscillating", String.valueOf(state.getPropagator().isOscillating()));
+        root.setAttribute("oscillating", String.valueOf(oscillating()));
         if (failure != null) root.setAttribute("failure", failure);
         if (failureCode != null) root.setAttribute("failureCode", failureCode);
     }
@@ -351,6 +452,7 @@ public final class CircuitSession {
             boolean full = view.generation != sentGeneration;
             if (full) { sentGeneration = view.generation; sent.clear(); symbols = null; }
             root.setAttribute("full", String.valueOf(full));
+            if (view.root != circuit) root.setAttribute("rootCircuit", view.root.getName());
             for (String id : view.ids) {
                 Element instance = result.createElement("instance");
                 instance.setAttribute("id", id);
@@ -405,7 +507,7 @@ public final class CircuitSession {
             panel.setAttribute("limitReached", Boolean.toString(limitReached));
             root.appendChild(panel);
         } else root.setAttribute("peripheralGeneration", Long.toString(peripheralGeneration));
-        CircuitState local = view.resolve(state);
+        CircuitState local = shown(view);
         CircuitPaint.Recorded recorded = primary.capture(root, local);
         if (memoryRequest != null) root.appendChild(StudioMemory.page(view.components.get(memoryRequest.getAttribute("componentId")), local, memoryRequest, result));
         Element waveform = trace.element(result, root.getAttribute("full").equals("true"));
@@ -501,10 +603,10 @@ public final class CircuitSession {
                             try {
                                 pane = result.createElement("mirror");
                                 pane.setAttribute("circuit", second.view.circuit.getName());
-                                extra = second.capture(pane, second.view.resolve(state));
+                                extra = second.capture(pane, shown(second.view));
                             } catch (RuntimeException | LinkageError error) {
                                 // A disappearing substate must not end the interactive run.
-                                mirror = null;
+                                dropMirror();
                             }
                         }
                         captured = System.nanoTime();
@@ -516,7 +618,7 @@ public final class CircuitSession {
                             second.encode(pane, extra);
                             result.getDocumentElement().appendChild(pane);
                         } catch (RuntimeException | LinkageError error) {
-                            synchronized (this) { if (mirror == second) mirror = null; }
+                            synchronized (this) { if (mirror == second) dropMirror(); }
                         }
                     }
                     String xml = xml(result), root = "<frame";
@@ -525,7 +627,7 @@ public final class CircuitSession {
                     if (pane != null && pane.getParentNode() != null && xml.length() > 5_000_000
                             && xml.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 15_999_800) {
                         result.getDocumentElement().removeChild(pane);
-                        synchronized (this) { if (mirror == second) mirror = null; }
+                        synchronized (this) { if (mirror == second) dropMirror(); }
                         xml = xml(result);
                     }
                     // The timing covers the serialization, so it joins the root tag afterwards.

@@ -3,7 +3,7 @@ import { ArrowRight, LoaderCircle, PanelRightClose } from "lucide-react";
 import { useEditor, useSettings, useSimulation, useView } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 import { currentView } from "../app/view";
-import { live, ofView } from "../simulation/store";
+import { live, ofView, resolvedView } from "../simulation/store";
 import { Button } from "../design/ui";
 import type { EditResult } from "../generated/EditResult";
 import type { LogicComparison } from "../generated/LogicComparison";
@@ -128,7 +128,9 @@ function LogicDialog({
   const view = useView();
   const { doc, circuit } = view;
   const replayHint = useSimulation((state) => {
-    if (view.instance.length) return "请先单独打开此电路";
+    if (view.instance.length) return "此实例的输入由上层电路提供";
+    if (!resolvedView(view, state.run))
+      return "此电路有多个实例，无法直接设置输入";
     if (!state.run) return "";
     if (!ofView(state, view) || state.run.documentPath !== doc?.path)
       return "请先停止其他仿真";

@@ -1,9 +1,7 @@
-import { Button } from "../design/ui";
 import type { RunAction } from "./actions";
 import { SimulationTransport } from "./SimulationControls";
 import { simulationStatus } from "./store";
 import {
-  useEditor,
   useNotices,
   useSettings,
   useShell,
@@ -12,13 +10,12 @@ import {
 } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 
-/** Run, step and reset controls over the canvas. */
+/** Window-wide run, step and reset controls. */
 export function SimulationTransportRegion() {
   const { actions, stores } = useWorkbench();
   const view = useView();
   const { doc, circuit } = view;
   const state = useSimulationState();
-  const tool = useEditor((editor) => editor.tool);
   const pending = useShell((shell) => shell.pending);
   const panel = useShell((shell) => shell.panelClock);
   const shortcuts = useSettings((settings) => settings.labels);
@@ -39,19 +36,12 @@ export function SimulationTransportRegion() {
     if ((await simulation.run(view, action)) && starting)
       artwork?.focusKeys?.();
   };
-  if (status.current && !status.live && state.frame && !state.navigating)
-    return (
-      <Button variant="soft" onClick={simulation.retryNavigation}>
-        重试进入实例
-      </Button>
-    );
   return (
     <SimulationTransport
       status={status}
       shortcuts={shortcuts}
       run={(action) => void dispatch(action).catch(onError)}
       startFrequency={speed}
-      tool={tool}
       disabled={Boolean(pending || artwork?.busy)}
     />
   );

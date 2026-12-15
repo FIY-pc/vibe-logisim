@@ -127,18 +127,20 @@ Java error texts are user-facing and the host passes them through unchanged, for
 
 A run is one `CircuitSession` process. Its first input line is the start element (`<session name directory circuit frequency?>` holding `<component id factory x y/>` for each component of the root circuit) and, after a tab, the revision's bytes, both base64; the verification process takes each check's revision the same way. Nothing is written to disk for either. The process holds the circuit state; nothing above it keeps another copy. Commands are one element per line: `toggle-clock`, `play`, `pause`, `tick`, `reset`, `toggle-propagation`, `step`, `configure {frequency?, automatic?}`, `poke`, `input`, `button`, `pulse`, `trace`, `trace-stop`, `memory`, `memory-write`, and `view` to show an instance (`<instance id factory x y/>` for each step of the path, `<component id factory x y/>` for each component of the shown circuit). The process reads them on one thread and answers each with an `<ack>` in the same order, carrying `commandSequence` (how many commands it has taken) or `error`/`code`/`message`; `run.rs` pairs acks with the waiting commands by order. Toggles read the process's own state, so a burst of them never acts on an old frame.
 
-`mirror` takes the same instance path and component list as `view`. It observes one more existing instance under the same lock without changing the interactive view, held inputs, trace, memory page, peripherals or clock. An invalid request keeps the previous view. `mirror-stop` detaches the extra view.
+`mirror` takes the same instance path and component list as `view`. It observes a second instance under the same lock without changing the interactive view, held inputs, trace, memory page, peripherals or clock. An invalid request keeps the previous view. `mirror-stop` detaches the extra view.
+
+Both commands accept an optional `rootCircuit` in the loaded document. By default the path starts at the launch root. A circuit reachable from there must use its actual instance path. For a disconnected root, the session creates a native state on first display and retains it until reset. Each tick advances the launch root and each additional root currently visible exactly once. Hidden additional roots retain their last state. During a focus swap the two addresses briefly coincide. Both previous roots continue ticking until the addresses differ again or the mirror detaches. All views share the run's tick count, play, pause, reset and propagation controls. Peripherals stay bound to the launch root. A complete `inputs` assignment names the displayed root in `circuit` and is rejected if the interactive view has moved to another root or a child.
 
 Frames come from another thread whenever the state changed, at most every 16 ms, recorded under the session lock and encoded outside it:
 
 ```text
-<frame captureMs encodeMs circuit commandSequence ticks running automatic pending frequency actualFrequency oscillating [failure failureCode] full>
+<frame captureMs encodeMs circuit [rootCircuit] commandSequence ticks running automatic pending frequency actualFrequency oscillating [failure failureCode] full>
   <instance id/>…                                       the shown instance, from the root
   <component id [control] [input]>bits|bits…</component>…   components whose values changed; all of them when full
   [<memory componentId offset count …><word value/>…</memory>]  the RAM page asked for with `memory`
   [<trace id recording total dropped full>…</trace>]        only when the waveform changed: new samples, all kept ones when full
   <paint>{"wires": [[x1, y1, x2, y2, color], …], "dots": [[x, y, color], …], "components": {id: [op, …], …}}</paint>   what changed in the picture; all of it when full
-  [<mirror circuit full><instance …/>…<component …>…</component>…<paint>…</paint></mirror>]
+  [<mirror circuit [rootCircuit] full><instance …/>…<component …>…</component>…<paint>…</paint></mirror>]
 </frame>
 ```
 

@@ -19,6 +19,7 @@ use vibe_circuit_document::Component;
 pub(crate) struct RawMirror {
     pub full: bool,
     pub circuit: String,
+    pub root_circuit: Option<String>,
     pub instance_path: Vec<String>,
     pub components: Vec<(String, LiveComponent)>,
     pub paint: RawPaint,
@@ -30,6 +31,7 @@ pub(crate) struct RawFrame {
     pub mirror: Option<RawMirror>,
     pub full: bool,
     pub circuit: String,
+    pub root_circuit: Option<String>,
     pub instance_path: Vec<String>,
     pub command_sequence: u64,
     pub clock: ClockState,
@@ -154,6 +156,7 @@ pub(crate) fn parse(line: &str) -> Result<Line, String> {
                 },
                 full: attrs.flag("full")?,
                 circuit: attrs.text("circuit")?.into(),
+                root_circuit: attrs.get("rootCircuit").map(str::to_owned),
                 instance_path: Vec::new(),
                 command_sequence: attrs.number("commandSequence")?,
                 clock: attrs.clock()?,
@@ -294,6 +297,7 @@ fn parts(reader: &mut Reader<&[u8]>, mut frame: RawFrame) -> Result<RawFrame, St
                 frame.mirror = Some(RawMirror {
                     full: attrs.flag("full")?,
                     circuit: attrs.text("circuit")?.into(),
+                    root_circuit: attrs.get("rootCircuit").map(str::to_owned),
                     instance_path: Vec::new(),
                     components: Vec::new(),
                     paint: RawPaint::default(),
@@ -533,6 +537,7 @@ pub(crate) fn init_document(
 /// Shows a subcircuit instance: `instances` is the path from the root, and
 /// `components` the components of the instance's circuit.
 pub(crate) fn view_line(
+    root: Option<&str>,
     circuit: &str,
     instances: &[&Component],
     components: &[Component],
@@ -546,14 +551,16 @@ pub(crate) fn view_line(
         children.push(located("component", component)?);
     }
     let tag = if mirror { "mirror" } else { "view" };
-    Ok(Element::new(tag)
-        .attr("circuit", circuit)?
-        .children(&children, tag)
-        + "\n")
+    let mut element = Element::new(tag).attr("circuit", circuit)?;
+    if let Some(root) = root {
+        element = element.attr("rootCircuit", root)?;
+    }
+    Ok(element.children(&children, tag) + "\n")
 }
 
 /// All root input pins in one assignment. No intermediate row is visible.
 pub(crate) fn input_vector(
+    circuit: &str,
     pins: &std::collections::BTreeMap<String, bool>,
 ) -> Result<String, SimError> {
     if !(1..=10).contains(&pins.len()) {
@@ -568,7 +575,10 @@ pub(crate) fn input_vector(
                 .empty())
         })
         .collect::<Result<Vec<_>, SimError>>()?;
-    Ok(Element::new("inputs").children(&children, "inputs") + "\n")
+    Ok(Element::new("inputs")
+        .attr("circuit", circuit)?
+        .children(&children, "inputs")
+        + "\n")
 }
 
 /// One command line.

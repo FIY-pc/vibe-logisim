@@ -6,6 +6,14 @@ import { WorkbenchProvider } from "../../../apps/workbench/src/app/provider";
 import { resetReview } from "../../../apps/workbench/src/app/router";
 import { handleShortcuts } from "../../../apps/workbench/src/app/keyboard";
 import { readingOnly } from "../../../apps/workbench/src/workspace/filesStore";
+import { useView } from "../../../apps/workbench/src/app/hooks";
+import { CircuitWorkspace } from "../../../apps/workbench/src/editor/CircuitWorkspace";
+import { usePlacement } from "../../../apps/workbench/src/editor/usePlacement";
+import {
+  onePage,
+  placePage,
+} from "../../../apps/workbench/src/editor/circuitPages";
+import { standalone } from "../../../apps/workbench/src/editor/circuitPath";
 import { FileTitle } from "../../../apps/workbench/src/workspace/FileTitle";
 import { FileMenu } from "../../../apps/workbench/src/workspace/FileMenu";
 import { openMenu } from "./workbench";
@@ -13,6 +21,18 @@ import {
   DocumentWorkspace,
   DocumentPanes,
 } from "../../../apps/workbench/src/workspace/DocumentWorkspace";
+
+function Drawing() {
+  const { doc, circuit } = useView();
+  const placement = usePlacement(doc, circuit, null);
+  return doc && circuit ? (
+    <main className="editor">
+      <div className="canvas-surface">
+        <CircuitWorkspace placement={placement} />
+      </div>
+    </main>
+  ) : null;
+}
 
 export async function verifyDocumentWorkspace() {
   const node = document.createElement("div");
@@ -86,7 +106,7 @@ export async function verifyDocumentWorkspace() {
             <FileTitle />
             <FileMenu />
             <DocumentPanes>
-              <main>circuit content</main>
+              <Drawing />
             </DocumentPanes>
           </DocumentWorkspace>
         </WorkbenchProvider>,
@@ -121,7 +141,8 @@ export async function verifyDocumentWorkspace() {
       node.querySelector(
         '.document-tabs [aria-selected="true"] .document-tab-name',
       )?.textContent,
-      "logic.circ",
+      "ALU",
+      "the current document is represented by its active sheet",
     );
     await choose("notes.md");
     assert.equal(tab("notes.md").getAttribute("aria-selected"), "true");
@@ -141,10 +162,22 @@ export async function verifyDocumentWorkspace() {
     );
     await choose("notes.md");
     const otherDoc = { ...doc, id: "other-document", name: "other.circ" };
-    await act(async () => {
-      stores.documents.getState().setDocs([doc, otherDoc]);
-      stores.documents.getState().setActive(otherDoc.id);
-    });
+    const names = () =>
+      [...node.querySelectorAll(".document-tab-name")].map(
+        (tab) => tab.textContent,
+      );
+    await act(async () => stores.documents.getState().setDocs([doc, otherDoc]));
+    assert.deepEqual(names(), ["ALU", "other.circ", "notes.md"]);
+    await choose("other.circ");
+    assert.deepEqual(names(), ["logic.circ", "main", "notes.md"]);
+    assert(
+      document.activeElement === tab("other.circ"),
+      "keyboard focus follows the file's selected sheet",
+    );
+    await choose("logic.circ");
+    assert.deepEqual(names(), ["ALU", "other.circ", "notes.md"]);
+    await choose("notes.md");
+    await act(async () => stores.documents.getState().setActive(otherDoc.id));
     await act(async () => {
       const quote = [
         ...node.querySelectorAll<HTMLButtonElement>("button"),
@@ -230,11 +263,53 @@ export async function verifyDocumentWorkspace() {
     await act(async () => stores.notices.getState().setDecision(null));
     await click("关闭文档 notes.md");
     assert.equal(stores.files.getState().readerMode, "single");
+    assert.equal(node.querySelectorAll(".document-tab").length, 1);
+    assert.equal(node.querySelector(".file-title [role=tab]"), null);
+    const paired = placePage(onePage("ALU"), standalone("main"), {
+      side: "right",
+    });
+    await act(async () => {
+      stores.editor.getState().setPages({ ...paired, focus: "left" });
+      stores.shell.getState().setRight("changes");
+      stores.shell.getState().setSide("review", true);
+      stores.files.getState().setPreview(material);
+    });
+    assert.equal(stores.files.getState().readerMode, "pane");
     assert.equal(
-      node.querySelector(".document-header"),
-      null,
-      "one circuit does not duplicate its file heading",
+      stores.shell.getState().visible.review,
+      true,
+      "the visible drawing keeps its inspector",
     );
+    assert.equal(
+      stores.editor.getState().circuitName,
+      "main",
+      "commands target the uncovered drawing",
+    );
+    assert.equal(node.querySelectorAll(".canvas").length, 1);
+    assert(
+      node.querySelector('.circuit-pane[data-side="left"] .document-reader'),
+    );
+    const rightCanvas = node.querySelector(
+      '.circuit-pane[data-side="right"] .canvas',
+    );
+    assert(rightCanvas);
+    await act(async () =>
+      rightCanvas.dispatchEvent(
+        new PointerEvent("pointerdown", { bubbles: true }),
+      ),
+    );
+    assert.equal(stores.files.getState().editorFocus, "circuit");
+    assert.equal(stores.files.getState().readerMode, "pane");
+    await choose("logic.circ");
+    assert.equal(stores.editor.getState().circuitName, "ALU");
+    assert.equal(stores.files.getState().readerMode, "single");
+    assert.equal(node.querySelectorAll(".canvas").length, 2);
+    assert(
+      node.querySelector('.circuit-pane[data-side="right"] .canvas') ===
+        rightCanvas,
+    );
+    await click("关闭文档 notes.md");
+    await act(async () => stores.editor.getState().setPages(onePage("ALU")));
     // A tab follows its original material, including when it is hidden.
     const movedPath = "renamed.txt";
     let content = "first";
@@ -314,6 +389,11 @@ export async function verifyDocumentWorkspace() {
     });
     assert.equal(stores.files.getState().readers.length, 0);
     await act(async () => {
+      stores.files.getState().setPreview(material);
+      stores.files.getState().setReaderMode("split");
+      stores.files.getState().showCircuit();
+    });
+    await act(async () => {
       stores.shell.setState({
         visible: { rail: true, review: true },
         narrow: true,
@@ -322,6 +402,9 @@ export async function verifyDocumentWorkspace() {
       });
       stores.documents.getState().setDocs([]);
     });
+    assert.equal(readingOnly(stores.files.getState()), true);
+    assert.equal(tab("notes.md").getAttribute("aria-selected"), "true");
+    assert.equal(node.querySelectorAll(".document-tabs").length, 1);
     assert.equal(stores.shell.getState().drawer, null);
     assert.equal(
       stores.shell.getState().visible.review,

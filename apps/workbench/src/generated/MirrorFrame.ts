@@ -6,4 +6,4 @@ import type { PaintEvent } from "./PaintEvent.ts";
  * A read-only second instance sampled at the enclosing frame's clock.
  * Its picture and component deltas have independent baselines.
  */
-export type MirrorFrame = { full: boolean, circuit: string, instancePath: Array<string>, components: { [key in string]: LiveComponent }, paint: PaintEvent, };
+export type MirrorFrame = { full: boolean, circuit: string, instancePath: Array<string>, components: { [key in string]: LiveComponent }, paint: PaintEvent, rootCircuit?: string, };
