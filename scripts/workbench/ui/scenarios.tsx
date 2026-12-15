@@ -643,7 +643,7 @@ const appKey = async (key: string, extra: KeyboardEventInit = {}) =>
     ),
   );
 const brand = document.querySelector<HTMLImageElement>(
-  ".titlebar > img.brand:first-child",
+  ".titlebar img.brand:first-child",
 );
 assert(brand?.alt && brand.src && !brand.draggable);
 assert(!document.querySelector(".titlebar .project-toggle"));
@@ -709,7 +709,9 @@ const goToPage = (isComposing: boolean) =>
   );
 await goToPage(true);
 assert.notEqual(
-  document.querySelector(".breadcrumbs strong")!.textContent,
+  document.querySelector(
+    '.circuit-pane[data-active="true"] .circuit-tab [role="tab"][aria-selected="true"] span',
+  )!.textContent,
   "ancestor",
 );
 await goToPage(false);
@@ -738,7 +740,9 @@ Object.defineProperty(window, "innerWidth", {
 });
 await act(async () => window.dispatchEvent(new Event("resize")));
 assert.equal(
-  document.querySelector(".breadcrumbs strong")!.textContent,
+  document.querySelector(
+    '.circuit-pane[data-active="true"] .circuit-tab [role="tab"][aria-selected="true"] span',
+  )!.textContent,
   "ancestor",
 );
 await appKey("f", { ctrlKey: true });
@@ -783,9 +787,13 @@ await settle();
 assert.ok(
   calls
     .slice(beforeClock)
-    .some((c) => c.op === "simulationStart" && c.circuit === "ancestor"),
+    .some(
+      (c) => c.op === "simulationStart" && c.circuit === doc(c.documentId).main,
+    ),
 );
-console.log("PASS: the clock shortcut starts a run of the shown circuit");
+console.log(
+  "PASS: the clock shortcut starts the same machine from a different sheet",
+);
 
 await act(async () => root.unmount());
 root = createRoot(document.getElementById("root")!);

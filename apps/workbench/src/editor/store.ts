@@ -1,3 +1,9 @@
+import {
+  type CircuitPages,
+  navigatePage,
+  onePage,
+  pageFields,
+} from "./circuitPages";
 import { createRef, type ReactNode, type RefObject } from "react";
 import { createStore } from "zustand/vanilla";
 import type { ConnectionFocus } from "./connectivity";
@@ -52,6 +58,8 @@ export interface LogicTarget {
 }
 
 export interface EditorState extends CircuitPath {
+  pages: CircuitPages;
+  setPages(pages: CircuitPages): void;
   tool: Tool;
   /** The catalog tool being placed. */
   place: CatalogTool | null;
@@ -62,10 +70,6 @@ export interface EditorState extends CircuitPath {
   selected: Selected;
   /** Changes whenever the canvas should fit its content. */
   fitToken: number;
-  /** The canvas zoom, as the canvas reports it. */
-  zoom: number;
-  /** Zoom steps requested from the toolbar. */
-  zoomRequest: { token: number; factor: number };
   /** Canvas commands requested outside the canvas. */
   duplicateRequest: number;
   deleteRequest: { token: number; ids: string[] };
@@ -112,8 +116,6 @@ export interface EditorState extends CircuitPath {
   setSearch(search: Update<string>): void;
   setSelected(selected: Update<Selected>): void;
   requestFit(): void;
-  setZoom(zoom: Update<number>): void;
-  requestZoom(factor: number): void;
   requestDuplicate(): void;
   requestDelete(ids: string[]): void;
   setCanvasObservation(
@@ -142,15 +144,13 @@ function savedGrid() {
 
 export function createEditorStore() {
   return createStore<EditorState>()((set) => ({
-    ...standalone("main"),
+    ...pageFields(onePage("main")),
     tool: "select",
     place: null,
     catalog: [],
     search: "",
     selected: { scope: "", ids: [] },
     fitToken: 0,
-    zoom: 1,
-    zoomRequest: { token: 0, factor: 1 },
     duplicateRequest: 0,
     deleteRequest: { token: 0, ids: [] },
     canvasObservation: { scope: "", focus: null },
@@ -173,24 +173,31 @@ export function createEditorStore() {
     partDrag: { current: null },
     setCircuitName: (name) =>
       set((state) => ({
-        ...standalone(
-          typeof name === "function" ? name(state.circuitName) : name,
+        ...pageFields(
+          navigatePage(
+            state.pages,
+            standalone(
+              typeof name === "function" ? name(state.circuitName) : name,
+            ),
+          ),
         ),
         place: null,
         focusTarget: null,
       })),
-    showPath: (path) => set({ ...path, place: null, focusTarget: null }),
+    showPath: (path) =>
+      set((state) => ({
+        ...pageFields(navigatePage(state.pages, path)),
+        place: null,
+        focusTarget: null,
+      })),
+    setPages: (pages) =>
+      set({ ...pageFields(pages), place: null, focusTarget: null }),
     setTool: field(set, "tool"),
     setPlace: field(set, "place"),
     setCatalog: field(set, "catalog"),
     setSearch: field(set, "search"),
     setSelected: field(set, "selected"),
     requestFit: () => set((state) => ({ fitToken: state.fitToken + 1 })),
-    setZoom: field(set, "zoom"),
-    requestZoom: (factor) =>
-      set((state) => ({
-        zoomRequest: { token: state.zoomRequest.token + 1, factor },
-      })),
     requestDuplicate: () =>
       set((state) => ({ duplicateRequest: state.duplicateRequest + 1 })),
     requestDelete: (ids) =>

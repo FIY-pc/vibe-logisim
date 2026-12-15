@@ -8,6 +8,7 @@ import type { ObservationRecord } from "../generated/ObservationRecord";
 import type { PaintEvent } from "../generated/PaintEvent";
 import type { RunInfo } from "../generated/RunInfo";
 import type { TraceDelta } from "../generated/TraceDelta";
+import { simulationPath } from "../editor/circuitPages";
 import type { View } from "../app/view";
 import { field, type Update } from "../shared/setter";
 
@@ -59,11 +60,21 @@ export interface LivePaint {
 
 /** What the newest frame shows, and the clock as of it. */
 export interface FrameHeader {
+  rootCircuit?: string;
   circuit: string;
   instancePath: string[];
   /** The number of commands the run had taken. */
   commandSequence: number;
   clock: ClockState;
+}
+
+/** Read-only picture of the second visible instance sampled in the same tick. */
+export interface MirrorView {
+  rootCircuit?: string;
+  circuit: string;
+  instancePath: string[];
+  paint: LivePaint;
+  components: Record<string, LiveComponent>;
 }
 
 /** The run as the `simulation` events describe it, which only `onEvent`
@@ -74,6 +85,7 @@ export interface SimulationState {
   /** Navigation accepted by the host may still be waiting on its frame. */
   navigating: boolean;
   frame: FrameHeader | null;
+  mirror: MirrorView | null;
   peripheral: Peripheral | null;
   /** The shown instance's components as of the newest frame, by id. */
   components: Record<string, LiveComponent>;
@@ -106,6 +118,7 @@ export const initialRun = () => ({
   run: null,
   navigating: false,
   frame: null,
+  mirror: null,
   peripheral: null,
   components: {},
   paint: null,
@@ -164,28 +177,57 @@ export function live(
     circuit &&
     run.documentId === doc.id &&
     run.revision === doc.revision &&
-    run.rootCircuit === root &&
+    (frame.rootCircuit ?? run.rootCircuit) === root &&
     frame.circuit === circuit.name &&
     samePath(frame.instancePath, instance)
     ? { run, frame }
     : null;
 }
 
-/** Whether the run is the shown view's: its root circuit, or one of its
- * instances, of the shown document revision. Commands then act on it rather
- * than start another. */
+/** The clock is shared by the open revision. Component input must still
+ * check the exact root and instance with live(). */
 export function ofView(
   { run }: Pick<SimulationState, "run">,
-  { doc, circuit, root }: Shown,
+  { doc, circuit }: Shown,
 ): boolean {
   return Boolean(
     run &&
     doc &&
     circuit &&
     run.documentId === doc.id &&
-    run.revision === doc.revision &&
-    run.rootCircuit === root,
+    run.revision === doc.revision,
   );
+}
+
+/** The artwork remains attached to the same machine across page changes. */
+export function panelRoot(state: Pick<SimulationState, "run">, view: Shown) {
+  return ofView(state, view) ? state.run?.rootCircuit : view.doc?.main;
+}
+
+export function resolvedView(view: View, run: RunInfo | null) {
+  const { doc, circuit, ancestors } = view;
+  const root = panelRoot({ run }, view);
+  return !!(
+    doc &&
+    circuit &&
+    root &&
+    simulationPath(doc, root, { circuitName: circuit.name, ancestors })
+  );
+}
+
+/** A mirror never grants permission to send commands or change the main view. */
+export function mirrored(
+  state: Pick<SimulationState, "run" | "mirror">,
+  view: Shown,
+) {
+  const { mirror } = state;
+  return mirror &&
+    ofView(state, view) &&
+    (mirror.rootCircuit ?? state.run?.rootCircuit) === view.root &&
+    mirror.circuit === view.circuit?.name &&
+    samePath(mirror.instancePath, view.instance)
+    ? mirror
+    : null;
 }
 
 /** What the simulation controls show for the shown view. */
@@ -220,8 +262,7 @@ export function simulationStatus(
     !run &&
     view.doc &&
     ended?.reasonCode === "revision-changed" &&
-    ended.documentId === view.doc.id &&
-    ended.rootCircuit === view.root,
+    ended.documentId === view.doc.id,
   );
   return {
     exists: Boolean(run),
@@ -231,7 +272,7 @@ export function simulationStatus(
     automatic: clock?.automatic !== false,
     ticks: clock?.ticks,
     frequency: run ? clock?.frequency : undefined,
-    circuit: view.root,
+    circuit: current ? run?.rootCircuit : view.doc?.main,
     stale,
     refreshing: stale && !!ended?.refreshing,
   };

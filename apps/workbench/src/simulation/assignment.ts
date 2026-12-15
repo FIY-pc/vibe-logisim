@@ -33,7 +33,7 @@ export function observeAssignment(
       if (frame.commandSequence < receipt.commandSequence) return;
       if (
         run.documentPath !== view.doc?.path ||
-        run.rootCircuit !== view.circuit?.name ||
+        (frame.rootCircuit ?? run.rootCircuit) !== view.circuit?.name ||
         frame.commandSequence !== receipt.commandSequence ||
         Object.entries(pins).some(
           ([id, high]) => state.components[id]?.input !== (high ? "1" : "0"),

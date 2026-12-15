@@ -1,5 +1,7 @@
+import { createContext, useContext } from "react";
+import type { View } from "../app/view";
 import { useView, useSimulation } from "../app/hooks";
-import { live } from "../simulation/store";
+import { live, mirrored } from "../simulation/store";
 import type { Component, Point } from "../shared/types";
 import {
   type PictureDevice,
@@ -10,14 +12,16 @@ import {
   initialPicture,
 } from "./picture";
 
+export const PictureView = createContext<View | null>(null);
 export function usePictureInputs(id: string) {
-  const view = useView();
+  const active = useView();
+  const view = useContext(PictureView) ?? active;
   return useSimulation((s) =>
-    live(s, view) &&
     !s.frame?.clock.pending &&
     !s.frame?.clock.oscillating &&
     !s.frame?.clock.failure
-      ? s.components[id]?.axes
+      ? (live(s, view) ? s.components : mirrored(s, view)?.components)?.[id]
+          ?.axes
       : undefined,
   );
 }

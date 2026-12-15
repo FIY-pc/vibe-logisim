@@ -31,7 +31,7 @@
   gap: 4px;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
-  min-height: var(--section-height);
+  min-height: calc(var(--space-7) + 1px);
   padding: var(--space-1) var(--space-2);
 }
 .reader-actions button {
@@ -128,11 +128,21 @@
   text-align: center;
 }
 .presentation-reader {
+  container: slides / inline-size;
   display: flex;
   flex: 1;
   flex-direction: column;
   min-height: 0;
   min-width: 0;
+}
+@container slides (max-width: 405px) {
+  .reader-actions .ui-button > span {
+    display: none;
+  }
+  .reader-actions {
+    gap: 0;
+    padding-inline: var(--space-1);
+  }
 }
 .presentation-page {
   width: 4.5rem;

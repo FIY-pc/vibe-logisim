@@ -211,15 +211,46 @@ fn frequency_in_range(frequency: f64) -> Result<(), SimError> {
     }
 }
 
-/// The line that shows the instance at `instance_path`, component ids from
-/// the run's root circuit; an empty path is the root.
-fn view_line(run: &Run, instance_path: &[String]) -> Result<String, SimError> {
+/// Component ids resolve from the requested root or, by default, the launch root.
+fn view_line(
+    run: &Run,
+    root: Option<&str>,
+    instance_path: &[String],
+    mirror: bool,
+) -> Result<String, SimError> {
     if instance_path.len() > MAX_DEPTH {
         return Err(Code::PathTooDeep.into());
     }
     let circuits = run.circuits();
     let definition = |name: &str| circuits.iter().find(|circuit| circuit.name == name);
-    let mut circuit = definition(&run.info().root_circuit).ok_or(Code::UnknownCircuit)?;
+    let info = run.info();
+    let alternate = root.filter(|&name| name != info.root_circuit);
+    let root = alternate.unwrap_or(&info.root_circuit);
+    let mut circuit = definition(root).ok_or(Code::UnknownCircuit)?;
+    // A wired child always refers to real instance state. An alternate root
+    // must not bypass parent-driven inputs, even with an ambiguous path.
+    if alternate.is_some() {
+        let definitions: BTreeMap<_, _> = circuits.iter().map(|c| (c.name.as_str(), c)).collect();
+        let mut pending = vec![info.root_circuit.as_str()];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(name) = pending.pop() {
+            if name == root {
+                return Err(SimError::new(Code::NotSubcircuit)
+                    .with_message("请通过实际的子电路实例查看这张图。"));
+            }
+            if seen.insert(name)
+                && let Some(parent) = definitions.get(name)
+            {
+                pending.extend(
+                    parent
+                        .components
+                        .iter()
+                        .filter(|part| part.library.is_none())
+                        .map(|part| part.name.as_str()),
+                );
+            }
+        }
+    }
     let mut instances = Vec::with_capacity(instance_path.len());
     for id in instance_path {
         let instance = circuit
@@ -234,7 +265,13 @@ fn view_line(run: &Run, instance_path: &[String]) -> Result<String, SimError> {
             .ok_or(Code::NotSubcircuit)?;
         instances.push(instance);
     }
-    protocol::view_line(&circuit.name, &instances, &circuit.components)
+    protocol::view_line(
+        alternate,
+        &circuit.name,
+        &instances,
+        &circuit.components,
+        mirror,
+    )
 }
 
 /// Owns the run. Clones share it.
@@ -375,7 +412,7 @@ impl SimulationRegistry {
         pins: &std::collections::BTreeMap<String, bool>,
         frequency: Option<f64>,
     ) -> Result<(RunInfo, u64), SimError> {
-        let line = protocol::input_vector(pins)?;
+        let line = protocol::input_vector(circuit, pins)?;
         let definition = document
             .view
             .circuits
@@ -479,7 +516,7 @@ impl SimulationRegistry {
                 if info.document_id != view.id
                     || info.revision != view.revision
                     || info.document_path != view.path
-                    || info.root_circuit != circuit
+                    || (info.root_circuit != circuit && !current.shows_standalone(circuit))
                 {
                     return Err(SimError::new(Code::InputNotOperable)
                         .with_message("另一电路正在仿真。请先停止它，再重现这组输入。"));
@@ -706,17 +743,34 @@ impl SimulationRegistry {
     /// runtime releases held buttons, clears the waveform and the shown memory
     /// page, and its next frame is full. Returns the command sequence after it.
     pub async fn navigate(&self, instance_path: Vec<String>) -> Result<u64, SimError> {
-        self.navigate_for(None, instance_path).await
+        self.navigate_for(None, None, instance_path).await
     }
 
     /// Do not navigate a replacement using a path from the previous run.
     pub async fn navigate_for(
         &self,
         id: Option<&str>,
+        root: Option<&str>,
         instance_path: Vec<String>,
     ) -> Result<u64, SimError> {
         let run = self.target(id).ok_or(Code::SessionEnded)?;
-        let line = view_line(&run, &instance_path)?;
+        let line = view_line(&run, root, &instance_path, false)?;
+        run.send(line).await
+    }
+
+    /// A second view reads the existing instance without moving the interactive
+    /// one. Only the run that owns the requested path may answer.
+    pub async fn mirror_for(
+        &self,
+        id: &str,
+        root: Option<&str>,
+        instance_path: Option<Vec<String>>,
+    ) -> Result<u64, SimError> {
+        let run = self.target(Some(id)).ok_or(Code::SessionEnded)?;
+        let line = match instance_path {
+            Some(path) => view_line(&run, root, &path, true)?,
+            None => "<mirror-stop/>\n".to_owned(),
+        };
         run.send(line).await
     }
 
@@ -859,12 +913,13 @@ impl SimulationRegistry {
     pub fn prepare_picture(
         &self,
         expected: &RunInfo,
+        root: &str,
         circuit: &str,
         path: &[String],
         token: String,
     ) -> Option<PaintEvent> {
         self.current()?
-            .prepare_picture(expected, circuit, path, token)
+            .prepare_picture(expected, root, circuit, path, token)
     }
 
     pub fn take_picture(&self, token: &str) -> Option<(RunInfo, Frame, TraceDelta)> {
@@ -1286,7 +1341,7 @@ mod tests {
         let original = started(&next(&mut events).await).clone();
         let first = frame(&next(&mut events).await).clone();
         h.registry
-            .prepare_picture(&original, "main", &[], "before-move".into())
+            .prepare_picture(&original, "main", "main", &[], "before-move".into())
             .unwrap();
         let path = h.document.path.clone().unwrap();
         let copy = path.with_file_name("copy.circ");
@@ -1301,11 +1356,11 @@ mod tests {
         assert!(h.registry.take_picture("before-move").is_none());
         assert!(
             h.registry
-                .prepare_picture(&original, "main", &[], "stale".into())
+                .prepare_picture(&original, "main", "main", &[], "stale".into())
                 .is_none()
         );
         h.registry
-            .prepare_picture(&moved, "main", &[], "after-move".into())
+            .prepare_picture(&moved, "main", "main", &[], "after-move".into())
             .unwrap();
         assert_eq!(h.registry.take_picture("after-move").unwrap().0, moved);
         assert_eq!(h.registry.run(), Some(moved.clone()));
@@ -1482,7 +1537,11 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(rejected.code, Code::SessionEnded);
-        let rejected = h.registry.navigate_for(old, vec![]).await.unwrap_err();
+        let rejected = h
+            .registry
+            .navigate_for(old, None, vec![])
+            .await
+            .unwrap_err();
         assert_eq!(rejected.code, Code::SessionEnded);
         assert!(!h.registry.stop_for(old));
         let registry = h.registry.clone();

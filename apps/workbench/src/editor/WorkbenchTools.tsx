@@ -1,21 +1,18 @@
 import { useWorkbench } from "../app/provider";
-import { PanelsTopLeft } from "lucide-react";
+import { EditorToolbarRegion } from "./EditorToolbarRegion";
 import type { PlacementState } from "./usePlacement";
 import { useView, useSelection, useShell } from "../app/hooks";
-import { InstanceStatus, InstancePath } from "../simulation/InstanceBar";
-import { SimulationTransportRegion } from "../simulation/SimulationTransportRegion";
 import { Button } from "../design/ui";
 import { SlidersHorizontal } from "lucide-react";
 import { showExplorer } from "../shell/store";
 import { PartWarning, differentPinout, pinoutWarning } from "./PartWarning";
 import { PlacementControls } from "./PlacementControls";
 
-/** The bar above the canvas: where the shown circuit is, its commands, the
- * component being placed and the simulation instance shown. */
-export function Breadcrumbs({ placement }: { placement: PlacementState }) {
-  const view = useView();
-  const { doc, circuit } = view;
-  const { actions } = useWorkbench();
+/** The editing tools belong to the visible circuit panes. */
+export function WorkbenchTools({ placement }: { placement: PlacementState }) {
+  const { doc, circuit } = useView();
+  const { stores } = useWorkbench();
+  const focusCircuit = () => stores.files.getState().setEditorFocus("circuit");
   const reveal = useShell((state) => state.revealInspector);
   const needsInspector = useShell(
     (state) => !showExplorer(state) || state.layout.inspectorCollapsed,
@@ -32,34 +29,22 @@ export function Breadcrumbs({ placement }: { placement: PlacementState }) {
     );
   return (
     <>
-      <div className="breadcrumbs">
-        <InstancePath />
-        <InstanceStatus />
-        <span className="breadcrumbs-spacer" />
-        {placement.tool ? (
-          <PlacementControls placement={placement} />
-        ) : (
-          <>
-            <Button
-              variant="ghost"
-              color="gray"
-              data-tip="在作品视图中排列和操作外设"
-              aria-label="作品视图"
-              onClick={() => actions.simulation.openPanel(view)}
-            >
-              <PanelsTopLeft size={15} />
-              作品
-            </Button>
-            <SimulationTransportRegion />
-          </>
-        )}
+      <div
+        className="workbench-tools"
+        onPointerDownCapture={focusCircuit}
+        onFocusCapture={focusCircuit}
+      >
+        <div className="editing-tools">
+          <EditorToolbarRegion />
+        </div>
+        {placement.tool && <PlacementControls placement={placement} />}
         {needsInspector && (placement.tool || selection.length > 0) && (
           <Button
             variant="ghost"
             color="gray"
             onClick={reveal}
             aria-label={warning ? "查看属性 · " + pinoutWarning : "查看属性"}
-            className={warning ? "pinout-warning" : undefined}
+            className={warning ? "pinout-warning" : "tool-inspector"}
             data-tip={warning ? pinoutWarning : undefined}
           >
             <SlidersHorizontal aria-hidden />
@@ -68,7 +53,7 @@ export function Breadcrumbs({ placement }: { placement: PlacementState }) {
                 7402 输出脚<small> · 2.15 与 2.16 不同</small>
               </span>
             ) : (
-              "属性"
+              <span>属性</span>
             )}
           </Button>
         )}

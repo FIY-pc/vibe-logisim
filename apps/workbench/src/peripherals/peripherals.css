@@ -37,12 +37,15 @@
   flex: 1;
 }
 .panel-root {
-  color: var(--muted);
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--border);
+  gap: var(--space-1);
+  white-space: nowrap;
 }
-.panel-clock small {
-  margin-left: auto;
+.panel-root > span {
+  margin-inline-end: auto;
+}
+.panel-root .ui-button {
+  padding-inline: var(--space-2);
+  gap: var(--space-1);
 }
 .panel-setup,
 .panel-inputs,

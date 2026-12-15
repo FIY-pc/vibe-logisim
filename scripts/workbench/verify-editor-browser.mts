@@ -15,6 +15,7 @@ import type { DocumentRequest } from "../../apps/workbench/src/generated/Documen
 import { verifyMouse } from "./browser/mouse.mts";
 import { verifyFiles } from "./browser/files.mts";
 import { verifyLogic } from "./browser/logic.mts";
+import { verifyCircuitPages, exampleSheets } from "./browser/circuit-pages.mts";
 import { verifyEditor } from "./browser/editor.mts";
 
 const root = path.resolve(import.meta.dirname, "../..");
@@ -70,7 +71,7 @@ try {
     });
   });
   const command = async (
-    request: Extract<DocumentRequest, { op: "new" | "read" }>,
+    request: Extract<DocumentRequest, { op: "new" | "read" | "import" }>,
   ): Promise<DocumentView> => {
     const response = await fetch(url + "/api/command", {
       method: "POST",
@@ -97,10 +98,11 @@ try {
     channel: process.env.BROWSER_CHANNEL || "chrome",
     executablePath: process.env.BROWSER_PATH,
   });
-  const page = await browser.newPage({
+  const context = await browser.newContext({
     viewport: { width: 1366, height: 768 },
     reducedMotion: "no-preference",
   });
+  const page = await context.newPage();
   page.setDefaultTimeout(7000);
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -112,6 +114,13 @@ try {
   await verifyLogic(page, read);
   await page.reload();
   await verifyEditor(page, read);
+  const sheets = await command({
+    op: "import",
+    name: "views.circ",
+    xml: exampleSheets,
+  });
+  await page.reload();
+  await verifyCircuitPages(page, () => command({ op: "read", id: sheets.id }));
   await verifyFiles(page, path.join(state, "project"));
   const mouse = await command({ op: "new", name: "mouse.circ" });
   await page.reload();

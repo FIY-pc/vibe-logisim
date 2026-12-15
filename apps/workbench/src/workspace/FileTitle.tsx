@@ -1,5 +1,5 @@
 import { Button, IconButton } from "../design/ui";
-import { Save } from "lucide-react";
+import { CircuitBoard, FileText, Save } from "lucide-react";
 import { requiresCopy } from "./documents";
 import {
   useDocuments,
@@ -30,7 +30,8 @@ export function FileTitle() {
     return (
       <div className="file-title">
         <span className="file-name" data-tip={reader.path || reader.name}>
-          {reader.name}
+          <FileText size={16} aria-hidden />
+          <span>{reader.name}</span>
         </span>
         <span className="file-mode">
           {reader.snapshot ? "资料快照" : "只读资料"}
@@ -60,10 +61,11 @@ export function FileTitle() {
         variant="ghost"
         color="gray"
         className="file-name"
-        data-tip={`文件信息
+        data-tip={`文件信息 · ${status}
 ${doc.path || doc.name}`}
         onClick={() => setInfoTarget(doc.id)}
       >
+        <CircuitBoard size={16} aria-hidden />
         <span>{doc.name}</span>
       </Button>
       {doc.dirty && (

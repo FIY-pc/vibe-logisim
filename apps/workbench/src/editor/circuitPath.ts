@@ -58,3 +58,32 @@ export function restorePath(doc: Document, saved: CircuitPath): CircuitPath {
     ? saved
     : resolved;
 }
+
+/** Address repeated instances by their unique label or position. */
+export function instanceLevels(
+  doc: Document,
+  { circuitName, ancestors }: CircuitPath,
+) {
+  return [...ancestors.map((a) => a.circuit), circuitName].map((name, i) => {
+    const via = ancestors[i - 1];
+    if (!via) return { text: name, detail: name };
+    const siblings =
+      doc.circuits
+        .find((c) => c.name === via.circuit)
+        ?.components.filter((c) => !c.library && c.name === name) ?? [];
+    const part = siblings.find((c) => c.id === via.id);
+    if (!part) return { text: name, detail: name };
+    const label = part.attributes.label?.trim();
+    const at = `(${part.location.x}, ${part.location.y})`;
+    const unique =
+      label &&
+      !siblings.some((c) => c !== part && c.attributes.label?.trim() === label);
+    const text =
+      unique && label !== name
+        ? `${name} · ${label}`
+        : siblings.length > 1
+          ? `${name} ${at}`
+          : name;
+    return { text, detail: `${text} · 位于 ${via.circuit} ${at}` };
+  });
+}

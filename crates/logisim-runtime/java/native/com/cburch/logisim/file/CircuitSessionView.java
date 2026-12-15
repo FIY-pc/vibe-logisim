@@ -8,7 +8,7 @@ import org.w3c.dom.*;
 
 /** A view resolves existing substates of one root; it never creates or clones state. */
 final class CircuitSessionView {
-    final Circuit root;
+    Circuit root;
     Circuit circuit;
     Map<String, Component> components;
     /** Counts the instances shown; a frame of a new one carries everything. */
@@ -17,9 +17,20 @@ final class CircuitSessionView {
     List<String> ids = new ArrayList<>();
     private List<Component> path = new ArrayList<>();
 
-    CircuitSessionView(Circuit root, Element init) {
+    private CircuitSessionView(Circuit root) {
         this.root = root; circuit = root;
+    }
+
+    CircuitSessionView(Circuit root, Element init) {
+        this(root);
         components = bind(circuit, init);
+    }
+
+    /** Bind a separate view only if the requested instance already exists. */
+    CircuitSessionView mirror(Element request, CircuitState rootState) {
+        CircuitSessionView next = new CircuitSessionView(root);
+        next.navigate(request, rootState, () -> {});
+        return next;
     }
 
     private static Location location(Element item) {
@@ -74,7 +85,7 @@ final class CircuitSessionView {
 
     /** Switches to the requested instance; {@code beforeSwitch} runs only after the target is valid. */
     void navigate(Element request, CircuitState rootState, Runnable beforeSwitch) {
-        Circuit target = root;
+        Circuit target = rootState.getCircuit();
         List<Component> next = new ArrayList<>();
         List<String> nextIds = new ArrayList<>();
         NodeList nodes = request.getElementsByTagName("instance");
@@ -88,6 +99,7 @@ final class CircuitSessionView {
         Map<String, Component> mapped = bind(target, request);
         resolve(rootState, next);
         beforeSwitch.run();
+        root = rootState.getCircuit();
         path = next; ids = nextIds; circuit = target; components = mapped; generation++;
     }
 

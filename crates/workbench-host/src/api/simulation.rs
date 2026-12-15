@@ -9,7 +9,7 @@ use vibe_logisim_runtime::simulation::{Command, MemoryPage, MemoryStorage, RunDo
 /// The interactive run and the frames kept from it.
 ///
 /// There is at most one run. The window drives it with `simulationStart`, `simulationRefresh`,
-/// `simulationCommand`, `simulationNavigate` and `simulationStop`, all
+/// `simulationCommand`, `simulationNavigate`, `simulationMirror` and `simulationStop`, all
 /// addressed to a specific `runId` (or the current run when omitted).
 /// Follow the run through `simulation` events:
 /// every subscription starts with the run's whole state (`run`, then a full
@@ -83,7 +83,21 @@ pub enum SimulationRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         run_id: Option<String>,
+        // Omit to use the run's original root. Other roots share its clock.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        root_circuit: Option<String>,
         instance_path: Vec<String>,
+    },
+    /// Read a second instance in the same frame as the interactive view.
+    /// [] selects the root. null stops mirroring. Returns {commandSequence}.
+    SimulationMirror {
+        run_id: String,
+        // Omit to use the run's original root. Other roots share its clock.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        root_circuit: Option<String>,
+        instance_path: Option<Vec<String>>,
     },
     /// Ends the run. Returns `{"stopped": false}` when no run matched.
     SimulationStop {
@@ -146,6 +160,10 @@ pub enum SimulationRequest {
     ObservationPrepare {
         run: RunInfo,
         circuit: String,
+        // Omit to use the run's original root. Other roots share its clock.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        root_circuit: Option<String>,
         instance_path: Vec<String>,
     },
     /// Keeps the prepared readings or, without a token, the newest frame
@@ -193,6 +211,7 @@ impl SimulationRequest {
         "simulationInputs",
         "simulationCommand",
         "simulationNavigate",
+        "simulationMirror",
         "simulationStop",
         "memory",
         "memoryWrite",
@@ -211,7 +230,8 @@ impl SimulationRequest {
             | Self::SimulationRefresh { .. }
             | Self::SimulationInputs { .. }
             | Self::SimulationCommand { .. }
-            | Self::SimulationNavigate { .. } => Meta::new(Read).stage(Stage::Simulation),
+            | Self::SimulationNavigate { .. }
+            | Self::SimulationMirror { .. } => Meta::new(Read).stage(Stage::Simulation),
             Self::SimulationStop { .. } => Meta::new(Read),
             Self::ObservationList { .. }
             | Self::ObservationGet { .. }
@@ -305,11 +325,23 @@ impl Host {
             }
             SimulationRequest::SimulationNavigate {
                 run_id,
+                root_circuit,
                 instance_path,
             } => {
                 let sequence = self
                     .simulation
-                    .navigate_for(run_id.as_deref(), instance_path)
+                    .navigate_for(run_id.as_deref(), root_circuit.as_deref(), instance_path)
+                    .await?;
+                value(json!({"commandSequence": sequence}))
+            }
+            SimulationRequest::SimulationMirror {
+                run_id,
+                root_circuit,
+                instance_path,
+            } => {
+                let sequence = self
+                    .simulation
+                    .mirror_for(&run_id, root_circuit.as_deref(), instance_path)
                     .await?;
                 value(json!({"commandSequence": sequence}))
             }
@@ -358,12 +390,19 @@ impl Host {
             SimulationRequest::ObservationPrepare {
                 run,
                 circuit,
+                root_circuit,
                 instance_path,
             } => {
                 let token = uuid::Uuid::new_v4().to_string();
                 let paint = self
                     .simulation
-                    .prepare_picture(&run, &circuit, &instance_path, token.clone())
+                    .prepare_picture(
+                        &run,
+                        root_circuit.as_deref().unwrap_or(&run.root_circuit),
+                        &circuit,
+                        &instance_path,
+                        token.clone(),
+                    )
                     .ok_or("仿真实例已切换，请重新留存。")?;
                 Ok(json!({"token":token,"paint":paint}))
             }

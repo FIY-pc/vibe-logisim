@@ -1,3 +1,16 @@
+import {
+  activePage,
+  closePage,
+  placePage,
+  type PagePlacement,
+  navigatePage,
+  otherPage,
+  pairPages,
+  simulationPath,
+  restorePages,
+  renamedPages,
+  type CircuitPages,
+} from "./circuitPages";
 import { resolvePath, standalone, type CircuitPath } from "./circuitPath";
 import { command } from "../shared/transport";
 import type { Document } from "../shared/types";
@@ -16,22 +29,104 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
   const { documents, editor, notices, shell, simulation } = stores;
   const onError = (error: unknown) => notices.getState().onError(error);
 
-  const showPath = (view: View, path: CircuitPath) => {
+  const showPages = (view: View, pages: CircuitPages) => {
     if (!view.doc || documents.getState().active !== view.doc.id) return;
-    stores.files.getState().showCircuit();
-    editor.getState().navigation.next();
+    stores.files.getState().showCircuit(pages.focus);
+    const same = activePage(editor.getState().pages) === activePage(pages);
+    if (!same) editor.getState().navigation.next();
     editor.getState().setCircuitSearch("");
     shell.getState().closeDrawers();
-    editor.getState().showPath(path);
-    editing.select(view, []);
+    if (same) editor.setState({ pages });
+    else {
+      editor.getState().setPages(pages);
+      editing.select(view, []);
+    }
   };
 
-  /** Selecting a definition explicitly leaves its enclosing instances. */
+  const showPath = (view: View, path: CircuitPath) =>
+    showPages(view, navigatePage(editor.getState().pages, path));
+
+  const pair = (view: View, pages: CircuitPages) => {
+    const { run } = simulation.getState();
+    if (!view.doc) return;
+    const root =
+      run &&
+      run.documentId === view.doc.id &&
+      run.revision === view.doc.revision
+        ? run.rootCircuit
+        : undefined;
+    const paired = pairPages(view.doc, pages, root);
+    // Keep a live sheet active while the other pane waits for the user
+    // to disambiguate two occurrences of the same definition.
+    if (
+      root &&
+      paired.right &&
+      !simulationPath(view.doc, root, activePage(paired))
+    ) {
+      const opposite = paired.focus === "left" ? "right" : "left";
+      if (simulationPath(view.doc, root, paired[opposite]!.shown))
+        return showPages(view, { ...paired, focus: opposite });
+    }
+    showPages(view, paired);
+  };
+  const circuitPath = (view: View, name: string) => {
+    const { pages } = editor.getState();
+    const { run } = simulation.getState();
+    // The list names a definition. Prefer a visible occurrence over a
+    // hidden tab when several instances share that name.
+    const existing = [
+      activePage(pages),
+      otherPage(pages),
+      ...pages.left.tabs,
+      ...(pages.right?.tabs ?? []),
+    ].find((t) => t?.circuitName === name);
+    if (existing) return existing;
+    const path = standalone(name);
+    if (!view.doc) return path;
+    const root =
+      run &&
+      run.documentId === view.doc.id &&
+      run.revision === view.doc.revision
+        ? run.rootCircuit
+        : view.doc.main;
+    return simulationPath(view.doc, root, path) ?? path;
+  };
+  const browseCircuit = (view: View, name: string, beside = false) => {
+    const path = circuitPath(view, name);
+    if (beside) openBeside(view, path);
+    else showPath(view, path);
+  };
+  const placeCircuit = (
+    view: View,
+    path: CircuitPath,
+    placement: PagePlacement,
+  ) => {
+    pair(view, placePage(editor.getState().pages, path, placement));
+  };
+  const openBeside = (view: View, path: CircuitPath) => {
+    const { pages } = editor.getState();
+    placeCircuit(view, path, {
+      side: pages.focus === "left" ? "right" : "left",
+    });
+  };
+  const closeCurrentPage = (view: View) => {
+    const { pages } = editor.getState();
+    const next = closePage(pages, activePage(pages));
+    if (next === pages) return false;
+    showPages(view, next);
+    return true;
+  };
+
   const switchCircuit = (view: View, name: string) =>
-    showPath(view, standalone(name));
+    showPath(view, circuitPath(view, name));
 
   /** The circuit hierarchy exists even before the run supplies a frame. */
-  const enterCircuit = (view: View, name: string, id: string) => {
+  const enterCircuit = (
+    view: View,
+    name: string,
+    id: string,
+    beside = false,
+  ) => {
     const { doc, circuit, root } = view;
     if (!doc || !circuit || !root) return;
     const path = resolvePath(doc, root, [...view.instance, id]);
@@ -39,7 +134,7 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
       path.circuitName === name &&
       path.ancestors.length === view.instance.length + 1
     )
-      showPath(view, path);
+      (beside ? openBeside : showPath)(view, path);
     else onError("此实例已变化，无法进入。请重新选择。");
   };
   const leaveInstance = (view: View, level = view.ancestors.length - 1) => {
@@ -58,10 +153,7 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
     if (!doc || documents.getState().active !== doc.id) return;
     const parts = doc.circuits.find((c) => c.name === name)?.components;
     if (parts) id = mouseIndex(doc, parts).byId.get(id)?.x.id ?? id;
-    showPath(view, {
-      circuitName: name,
-      ancestors: view.circuit?.name === name ? view.ancestors : [],
-    });
+    showPath(view, circuitPath(view, name));
     editor
       .getState()
       .setSelected({ scope: `${doc.id}:${doc.revision}:${name}`, ids: [id] });
@@ -101,7 +193,11 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
     documents.getState().setActive(runDoc.id);
     showPath(
       { ...view, doc: runDoc },
-      resolvePath(runDoc, run.rootCircuit, frame?.instancePath ?? []),
+      resolvePath(
+        runDoc,
+        frame?.rootCircuit ?? run.rootCircuit,
+        frame?.instancePath ?? [],
+      ),
     );
     void command({ op: "activate", id: runDoc.id }).catch(onError);
   };
@@ -116,7 +212,7 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
 
   /** Renames the shown circuit and keeps showing it. */
   const renameCircuit = async (view: View, name: string) => {
-    const { navigation } = editor.getState();
+    const { navigation, pages } = editor.getState();
     const origin = navigation.current;
     await editing.edit(view, { kind: "renameCircuit", name });
     if (origin !== navigation.current) return;
@@ -124,12 +220,14 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
       .getState()
       .docs.find((doc) => doc.id === view.doc?.id);
     if (!changed) return;
-    const path = resolvePath(
-      changed,
-      view.ancestors[0]?.circuit ?? name,
-      view.instance,
-    );
-    if (path.circuitName === name) showPath(view, path);
+    if (!view.circuit || !changed.circuits.some((c) => c.name === name)) return;
+    // A host broadcast can beat the edit receipt and temporarily drop
+    // the old name. Restore the original layout only for this navigation.
+    if (editor.getState().circuitName !== name)
+      showPages(
+        view,
+        restorePages(changed, renamedPages(pages, view.circuit.name, name)),
+      );
   };
 
   /** Asks to delete the shown circuit, then shows another circuit. */
@@ -142,22 +240,21 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
       actions: [
         {
           label: "删除",
-          run: async () => {
-            const { navigation } = editor.getState();
-            const origin = navigation.current;
-            await editing.edit(view, { kind: "deleteCircuit" });
-            if (origin !== navigation.current) return;
-            switchCircuit(
-              view,
-              doc.circuits.find((x) => x.name !== circuit.name)!.name,
-            );
-          },
+          // Applying the revision already restores the other tabs. A second
+          // navigation here could replace a surviving page with the first sheet.
+          run: () => editing.edit(view, { kind: "deleteCircuit" }),
         },
       ],
     });
   };
 
   return {
+    showPages,
+    browseCircuit,
+    circuitPath,
+    placeCircuit,
+    openBeside,
+    closeCurrentPage,
     switchCircuit,
     enterCircuit,
     leaveInstance,

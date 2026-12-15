@@ -10,9 +10,6 @@ import {
   Undo2,
   Redo2,
   Trash2,
-  Maximize,
-  Minus,
-  Plus,
   Grid2X2,
 } from "lucide-react";
 import type { CatalogTool, Tool } from "../shared/types";
@@ -30,7 +27,6 @@ interface Props {
   canUndo: boolean;
   canRedo: boolean;
   hasSelection: boolean;
-  zoom: number;
   showGrid: boolean;
   parts: CatalogTool[];
   dragTarget?: PartDrag;
@@ -40,8 +36,6 @@ interface Props {
   onHistory: (op: "undo" | "redo") => void;
   onDuplicate: () => void;
   onDelete: () => void;
-  onFit: () => void;
-  onZoom: (factor: number) => void;
   onToggleGrid: () => void;
 }
 const actionButton = (
@@ -70,7 +64,6 @@ export function EditorToolbar({
   canUndo,
   canRedo,
   hasSelection,
-  zoom,
   showGrid,
   parts,
   dragTarget,
@@ -80,8 +73,6 @@ export function EditorToolbar({
   onHistory,
   onDuplicate,
   onDelete,
-  onFit,
-  onZoom,
   onToggleGrid,
 }: Props) {
   const partButton = usePartButton(dragTarget);
@@ -193,35 +184,6 @@ export function EditorToolbar({
         )}
       </div>
       <div className="canvas-tool-actions" role="group" aria-label="画布视图">
-        {actionButton(
-          "缩小",
-          "缩小",
-          undefined,
-          <Minus size={16} />,
-          () => onZoom(1 / 1.2),
-          zoom <= 0.05,
-        )}
-        <output className="canvas-zoom" aria-label="缩放比例">
-          {Math.round(zoom * 100)}%
-        </output>
-        {actionButton(
-          "放大",
-          "放大",
-          undefined,
-          <Plus size={16} />,
-          () => onZoom(1.2),
-          zoom >= 8,
-        )}
-        <Button
-          variant="ghost"
-          color="gray"
-          aria-label="适合窗口"
-          {...tip("适合窗口", shortcuts.fit)}
-          onClick={onFit}
-        >
-          <Maximize size={16} aria-hidden="true" />
-          <span>适合</span>
-        </Button>
         <IconButton
           aria-label="网格"
           aria-pressed={showGrid}

@@ -124,7 +124,8 @@ export function handleShortcuts(stores: Stores, actions: Actions): () => void {
     }
     if (key === "Mod+W" && doc) {
       e.preventDefault();
-      workspace.requestClose(doc);
+      if (!actions.navigation.closeCurrentPage(view))
+        workspace.requestClose(doc);
     }
     if (redo) {
       e.preventDefault();

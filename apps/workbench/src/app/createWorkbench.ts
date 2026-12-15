@@ -56,8 +56,8 @@ export interface Workbench {
 
 export function createWorkbench(): Workbench {
   const notices = createNoticesStore();
-  const files = createFilesStore();
   const editor = createEditorStore();
+  const files = createFilesStore(() => !!editor.getState().pages.right);
   const stores: Stores = {
     notices,
     settings: createSettingsStore(),

@@ -97,7 +97,7 @@ function useDrawerFocus(
         last.contains(document.activeElement)
       )
         root
-          .querySelector<HTMLElement>(".canvas")
+          .querySelector<HTMLElement>(".canvas:not([data-background])")
           ?.focus({ preventScroll: true });
     }
   }, [drawer, group, reviewTab]);

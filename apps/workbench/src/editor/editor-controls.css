@@ -24,17 +24,40 @@
 .canvas-bottom > * {
   pointer-events: auto;
 }
+.workbench-tools {
+  container: tools / inline-size;
+  height: var(--tools-height);
+  overflow-x: auto;
+  scrollbar-width: none;
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: var(--space-1);
+  padding-inline-end: var(--space-1);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: var(--font-size-2);
+  white-space: nowrap;
+}
+.editing-tools {
+  container-type: inline-size;
+  flex: 1;
+  min-width: 0;
+}
+.workbench-tools::-webkit-scrollbar,
+.editor-toolbar.canvas-tools::-webkit-scrollbar {
+  display: none;
+}
 .editor-toolbar.canvas-tools {
   display: flex;
   align-items: center;
   flex: none;
   gap: var(--space-2);
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
   padding: var(--space-1) var(--space-3);
   white-space: nowrap;
   overflow-x: auto;
-  scrollbar-width: thin;
+  scrollbar-width: none;
 }
 .canvas-tools > div {
   display: flex;
@@ -46,11 +69,13 @@
   border-left: 1px solid var(--border);
   padding-inline-start: var(--space-2);
 }
-.canvas-tools > div:last-child {
+.canvas-tools .canvas-tool-actions:last-child {
+  border-left: 0;
+  padding-inline-start: 0;
   margin-inline-start: auto;
 }
 .canvas-tools .ui-button.rt-variant-ghost {
-  padding-inline: var(--space-2);
+  --button-padding-inline: var(--space-2);
   gap: var(--space-1);
 }
 .canvas-tools .quick-pin.ui-button svg {
@@ -58,7 +83,7 @@
   height: 22px;
 }
 .canvas-tools .quick-gate.ui-button.rt-variant-ghost {
-  padding-inline: var(--space-1);
+  --button-padding-inline: var(--space-1);
   min-width: var(--control-height);
 }
 .canvas-tools .quick-gate.ui-button img {
@@ -101,59 +126,99 @@
 .copy-hint strong {
   color: var(--accent);
 }
-.canvas-zoom {
-  text-align: center;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-  font-size: var(--font-size-1);
-  min-width: var(--control-height);
-}
-@container (max-width: 1190px) {
-  .canvas-tools kbd,
-  .canvas-tool-actions > button span {
+/* Use the width left for drawing tools after placement and properties.
+   Keep the selected mode readable in a narrow split with a document. */
+@container (max-width: 1030px) {
+  .canvas-tools kbd {
     display: none;
   }
   .canvas-tools > div {
     gap: 0;
   }
 }
-@container (max-width: 970px) {
-  .canvas-tools .canvas-tool-modes span,
-  .canvas-tools .browse-parts span {
-    display: none;
-  }
-  .canvas-tools .ui-button.rt-variant-ghost {
-    padding-inline: var(--space-2);
-  }
-}
-@container (max-width: 870px) {
+@container (max-width: 900px) {
   .canvas-tools .quick-gate.ui-button {
     display: none;
   }
   .editor-toolbar.canvas-tools {
-    padding-inline: var(--space-2);
+    padding-inline: 6px;
+    gap: 10px;
+  }
+  .canvas-tools .ui-button.rt-variant-ghost {
+    --button-padding-inline: 7px;
+    gap: 5px;
+  }
+}
+@container (max-width: 675px) {
+  .canvas-tools .ui-button.rt-variant-ghost {
+    --button-padding-inline: var(--space-1);
+    min-width: var(--control-height);
+  }
+  .editor-toolbar.canvas-tools {
+    padding-inline: var(--space-1);
     gap: var(--space-1);
   }
   .canvas-tools > div + div {
     padding-inline-start: var(--space-1);
   }
 }
-@container (max-width: 685px) {
+@container (max-width: 620px) {
   .canvas-tools .quick-pin span {
     display: none;
   }
 }
-@container (max-width: 600px) {
+@container (max-width: 560px) {
+  .canvas-tools .canvas-tool-modes [aria-pressed="false"] span,
+  .canvas-tools .browse-parts span {
+    display: none;
+  }
+}
+@container (max-width: 460px) {
+  .canvas-tools .quick-pin.ui-button {
+    display: none;
+  }
+}
+@container (max-width: 400px) {
+  .canvas-tools .canvas-tool-actions > :nth-child(n + 3) {
+    display: none;
+  }
+}
+@container (max-width: 330px) {
+  .canvas-tools .canvas-tool-modes span {
+    display: none;
+  }
+}
+@container (max-width: 296px) {
+  .canvas-tools .canvas-tool-actions:not(:last-child) {
+    display: none;
+  }
+}
+@container (max-width: 220px) {
   .editor-toolbar.canvas-tools {
-    flex-wrap: wrap;
-    justify-content: center;
+    padding-inline: 0;
+    gap: 0;
   }
-  .canvas-tools > div:last-child {
-    margin: 0;
+}
+/* In a narrow pane the placement tools take over until the part is
+   placed or cancelled. Rotation, repeat and cancel stay together. */
+@container tools (max-width: 480px) {
+  .workbench-tools:has(.placing) .editing-tools {
+    display: none;
   }
-  .canvas-tools > div:nth-child(3) {
-    border: 0;
-    padding: 0;
+  .workbench-tools .placing.ui-button {
+    flex-shrink: 1;
+    min-width: var(--control-height);
+    --button-padding-inline: var(--space-1);
+  }
+  .workbench-tools .placement-repeat {
+    margin-inline-end: auto;
+  }
+  .workbench-tools .tool-inspector {
+    --button-padding-inline: var(--space-2);
+  }
+  .workbench-tools .tool-inspector > span,
+  .workbench-tools .pinout-warning small {
+    display: none;
   }
 }
 .simulation-menu-trigger > svg {
@@ -162,67 +227,49 @@
 .simulation-menu-trigger.running {
   color: var(--accent);
 }
-.circuit-path {
+.simulation-tools {
   display: flex;
   align-items: center;
-  min-width: 0;
   gap: var(--space-1);
+  font-size: var(--font-size-2);
   white-space: nowrap;
 }
-.circuit-path > svg {
-  flex: none;
-}
-.circuit-path > .ui-button.rt-variant-ghost {
-  min-width: 0;
-  max-width: 13em;
-  padding-inline: var(--space-1);
-  margin: 0;
-}
-.circuit-path .ui-button span,
 .return-simulation span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
-.circuit-path strong {
-  padding-inline: 2px;
-  max-width: 23em;
-}
-.shared-definition {
-  font-size: var(--font-size-1);
-  margin-inline-start: var(--space-1);
-  color: var(--muted);
-}
-.breadcrumbs .return-simulation {
+.simulation-tools .return-simulation {
   min-width: 0;
-  max-width: 28%;
+  max-width: min(20vw, 18em);
   color: var(--accent);
 }
-.breadcrumbs .static-state {
-  color: var(--muted);
-  font-size: var(--font-size-2);
-  padding-inline: var(--space-2);
-  white-space: nowrap;
-}
-@container (max-width:720px) {
-  .shared-definition span {
+@media (max-width: 1040px) {
+  .return-simulation span {
     display: none;
-  }
-  .circuit-path .ui-button.rt-variant-ghost {
-    max-width: 7.5em;
   }
 }
 .runtime-transport {
   display: flex;
   align-items: center;
-  gap: var(--space-1);
+  gap: 3px;
+  padding-inline: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3);
+  color: var(--muted);
 }
 .runtime-transport output {
-  padding: 0 8px;
-  color: var(--muted);
-  white-space: nowrap;
-  font-size: var(--font-size-2);
+  color: var(--text);
+  padding-inline: 6px 3px;
+}
+.runtime-transport button:first-of-type {
+  color: var(--accent);
+}
+.clock-ticks {
+  font-variant-numeric: tabular-nums;
+  min-width: 3ch;
+  margin-inline: 5px;
+  font-size: 13px;
 }
 .runtime-transport .spinner {
   margin-left: 7px;

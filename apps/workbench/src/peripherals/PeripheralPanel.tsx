@@ -1,17 +1,21 @@
 import { mouseIndex, type MouseGroup } from "./mouse";
 import { isPictureDevice, pictureData } from "./picture";
 import type { MouseControl } from "./MouseSurface";
-import { useEffect, useRef, useState, useMemo } from "react";
+import {
+  useLayoutEffect,
+  useEffect,
+  useRef,
+  useState,
+  useMemo,
+  type ReactNode,
+} from "react";
 import {
   LocateFixed,
   ArrowLeft,
   ArrowRight,
   ArrowUp,
   ArrowDown,
-  Pause,
-  Play,
   StepForward,
-  RotateCcw,
   Settings2,
 } from "lucide-react";
 import { useView, useSimulation, useShell, useSelection } from "../app/hooks";
@@ -24,7 +28,7 @@ import { Artwork } from "./Artwork";
 import { Button, IconButton } from "../design/ui";
 import { Setup } from "./PanelSetup";
 import { Switches, Screen, Readouts } from "./Instruments";
-import { ofView } from "../simulation/store";
+import { ofView, panelRoot } from "../simulation/store";
 import type { Document } from "../shared/types";
 import type { Peripheral } from "../generated/Peripheral";
 import {
@@ -41,30 +45,40 @@ import { parseProfile, matches, type Profile } from "./profile";
 import "./peripherals.css";
 
 export function PeripheralPanel() {
-  const { doc, root } = useView();
+  const view = useView();
+  const { doc } = view;
+  const run = useSimulation((s) => s.run);
+  const root = panelRoot({ run }, view);
+  return doc && root ? (
+    <Board
+      key={JSON.stringify([doc.id, doc.path, doc.revision, doc.dirty, root])}
+      doc={doc}
+      root={root}
+    />
+  ) : (
+    <BoardLayout>
+      <div className="quiet-empty">打开电路后，在这里操作输入和查看输出。</div>
+    </BoardLayout>
+  );
+}
+
+function BoardLayout({
+  children,
+  actions,
+}: {
+  children: ReactNode;
+  actions?: ReactNode;
+}) {
   return (
     <>
-      <div className="trace-heading">
-        作品视图
+      <div className="trace-heading panel-root">
+        <span>作品视图</span>
+        {actions}
         <ReviewClose />
       </div>
-      {doc && root ? (
-        <Board
-          key={JSON.stringify([
-            doc.id,
-            doc.path,
-            doc.revision,
-            doc.dirty,
-            root,
-          ])}
-          doc={doc}
-          root={root}
-        />
-      ) : (
-        <div className="quiet-empty">
-          打开电路后，在这里操作输入和查看输出。
-        </div>
-      )}
+      <section className="peripherals" aria-label="外设">
+        {children}
+      </section>
     </>
   );
 }
@@ -130,6 +144,14 @@ function Board({ doc, root }: { doc: Document; root: string }) {
   const [focused, setFocused] = useState(false);
   const ticket = useRef(0);
   const device = devices.find((d) => d.id === binding.display);
+  const deviceName = device?.attributes.label || device?.name;
+  const repeatedName =
+    device &&
+    devices.some(
+      (other) =>
+        other.id !== device.id &&
+        (other.attributes.label || other.name) === deviceName,
+    );
   const active =
     profile && device?.name === profile.device ? profile : undefined;
   const connected = !!(
@@ -195,7 +217,7 @@ function Board({ doc, root }: { doc: Document; root: string }) {
     const now = currentView(stores);
     return (
       now.doc === doc &&
-      now.root === root &&
+      panelRoot(stores.simulation.getState(), now) === root &&
       stores.documents.getState().opening(doc.id) === opening
     );
   }
@@ -609,68 +631,76 @@ function Board({ doc, root }: { doc: Document; root: string }) {
     )
       controls.current?.focus({ preventScroll: true });
   };
-  const toggleClock = async () => {
-    if (
-      !running &&
-      verified?.frequency &&
-      frame?.clock.frequency === 2 &&
-      !(await sim.changeFrequency(view, verified.frequency))
-    )
-      return;
-    if ((await sim.run(view, "toggle-clock")) && !running && hot)
-      controls.current?.focus({ preventScroll: true });
-  };
-  return (
-    <section className="peripherals" aria-label="外设">
-      <div className="panel-row panel-root">
-        <span data-tip={root}>{root}</span>
-        {source && connected && projected.length > 0 && !editing && (
-          <Button
-            variant="ghost"
-            color="gray"
-            disabled={busy}
-            data-tip="把排版保存到电路旁的 .view.json"
-            onClick={async () => {
-              if (!here()) return;
-              setBusy(true);
-              setError("");
-              try {
-                remember(doc, root, source, {
-                  ...binding,
-                  layout: binding.layout ?? { positions: {} },
-                });
-                if (doc.dirty || !doc.path) {
-                  const saved = await workspace.saveDocument(doc);
-                  if (!saved && here() && !doc.path && !desktop())
-                    setError("请在桌面端保存，或从「文件 → 导出工程」打包。");
-                } else {
-                  const key = await saveArtwork(doc);
-                  if (here() && key) {
-                    setSource({ ...source, artworkKey: key });
-                    markSaved(true);
-                  }
+  const speed = verified?.frequency;
+  const clockRun = connected && !editing ? run?.runId : undefined;
+  useLayoutEffect(() => {
+    if (!clockRun) return;
+    const panelClock = {
+      runId: clockRun,
+      frequency: speed,
+      focusKeys: hot
+        ? () => controls.current?.focus({ preventScroll: true })
+        : undefined,
+      busy,
+    };
+    stores.shell.setState({ panelClock });
+    return () => {
+      if (stores.shell.getState().panelClock === panelClock)
+        stores.shell.setState({ panelClock: undefined });
+    };
+  }, [stores, clockRun, speed, hot, busy]);
+  const actions = (
+    <>
+      {source && connected && projected.length > 0 && !editing && (
+        <Button
+          variant="ghost"
+          color="gray"
+          disabled={busy}
+          data-tip="把排版保存到电路旁的 .view.json"
+          onClick={async () => {
+            if (!here()) return;
+            setBusy(true);
+            setError("");
+            try {
+              remember(doc, root, source, {
+                ...binding,
+                layout: binding.layout ?? { positions: {} },
+              });
+              if (doc.dirty || !doc.path) {
+                const saved = await workspace.saveDocument(doc);
+                if (!saved && here() && !doc.path && !desktop())
+                  setError("请在桌面端保存，或从「文件 → 导出工程」打包。");
+              } else {
+                const key = await saveArtwork(doc);
+                if (here() && key) {
+                  setSource({ ...source, artworkKey: key });
+                  markSaved(true);
                 }
-              } catch (e) {
-                problem(e);
-              } finally {
-                setBusy(false);
               }
-            }}
-          >
-            {savedView ? "已保存" : "保存作品"}
-          </Button>
-        )}
-        {source && (!editing || connected) && (
-          <Button
-            variant="ghost"
-            color="gray"
-            onClick={() => setEditing(!editing)}
-          >
-            <Settings2 size={15} />
-            {editing ? "收起设置" : "选择外设"}
-          </Button>
-        )}
-      </div>
+            } catch (e) {
+              problem(e);
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          {savedView ? "已保存" : "保存作品"}
+        </Button>
+      )}
+      {source && (!editing || connected) && (
+        <Button
+          variant="ghost"
+          color="gray"
+          onClick={() => setEditing(!editing)}
+        >
+          <Settings2 size={15} />
+          {editing ? "收起设置" : "选择外设"}
+        </Button>
+      )}
+    </>
+  );
+  return (
+    <BoardLayout actions={actions}>
       {parts.length !== eligible.length && (
         <p role="status">同名元件重叠，请先在电路中将它们分开。</p>
       )}
@@ -721,21 +751,14 @@ function Board({ doc, root }: { doc: Document; root: string }) {
         <>
           {device && (
             <div className="panel-row panel-device">
-              <strong data-tip={device ? caption(device) : root}>
-                {device?.attributes.label || device?.name || "引脚"}
-              </strong>
-              {device && !canStepFrame && (
+              <strong data-tip={caption(device)}>{deviceName}</strong>
+              {repeatedName && (
                 <small>
                   ({device.location.x}, {device.location.y})
                 </small>
               )}
               {binding.commit && panel.committed && panel.captured != null && (
                 <small>提交 T{panel.captured}</small>
-              )}
-              {canStepFrame && (
-                <small>
-                  {running ? "运行" : "暂停"} T{frame.clock.ticks}
-                </small>
               )}
               {pointer && (
                 <Button
@@ -796,54 +819,16 @@ function Board({ doc, root }: { doc: Document; root: string }) {
               })}
             </div>
           )}
-          {(device ||
-            running ||
-            parts.some((c) => c.name === "Clock" || isDevice(doc, c))) && (
-            <div className="panel-row panel-clock">
-              <Button
-                variant={running ? "soft" : "solid"}
-                disabled={busy}
-                onClick={() => void toggleClock()}
-              >
-                {running ? <Pause size={14} /> : <Play size={14} />}{" "}
-                {running ? "暂停" : "运行时钟"}
-                {!running && verified?.frequency && frame.clock.frequency === 2
-                  ? " · " + verified.frequency + " tick/s"
-                  : ""}
-              </Button>
-              {canStepFrame ? (
-                <Button
-                  variant="soft"
-                  color="gray"
-                  disabled={busy || running || !ready}
-                  data-tip="快进到下一次画面更新并暂停，最多 1024 tick"
-                  onClick={() => void nextFrame()}
-                >
-                  <StepForward size={16} /> 下一帧
-                </Button>
-              ) : (
-                <IconButton
-                  aria-label="时钟一步"
-                  data-tip="时钟一步"
-                  disabled={running}
-                  onClick={() => void sim.run(view, "tick")}
-                >
-                  <StepForward size={16} />
-                </IconButton>
-              )}
-              <IconButton
-                aria-label="复位仿真"
-                data-tip="复位仿真"
-                onClick={() => void sim.run(view, "reset")}
-              >
-                <RotateCcw size={16} />
-              </IconButton>
-              {!canStepFrame && (
-                <small>
-                  {running ? "运行" : "暂停"} T{frame.clock.ticks}
-                </small>
-              )}
-            </div>
+          {canStepFrame && (
+            <Button
+              variant="soft"
+              color="gray"
+              disabled={busy || running || !ready}
+              data-tip="快进到下一次画面更新并暂停，最多 1024 tick"
+              onClick={() => void nextFrame()}
+            >
+              <StepForward size={16} /> 下一帧
+            </Button>
           )}
           {panel.limitReached && (
             <p role="status">
@@ -974,7 +959,8 @@ function Board({ doc, root }: { doc: Document; root: string }) {
               disabled={!ready || busy}
             />
           )}
-          {!view.instance.length &&
+          {view.root === root &&
+            !view.instance.length &&
             watched.length > 0 &&
             !trace?.signals.length && (
               <Button
@@ -993,6 +979,6 @@ function Board({ doc, root }: { doc: Document; root: string }) {
           )}
         </>
       )}
-    </section>
+    </BoardLayout>
   );
 }

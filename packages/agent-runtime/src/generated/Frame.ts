@@ -19,4 +19,4 @@ instancePath: Array<string>, clock: ClockState, components: Array<ComponentState
 /**
  * Milliseconds since the Unix epoch.
  */
-at: number, };
+at: number, rootCircuit?: string, };

@@ -16,7 +16,7 @@ import type { PlacementState } from "./usePlacement";
 
 type Pointer = Pick<PointerEvent, "clientX" | "clientY" | "pointerId">;
 export type PartDrag = RefObject<
-  ((part: CatalogTool, event: Pointer) => void) | null
+  ((part: CatalogTool, event: Pointer, released?: boolean) => void) | null
 >;
 
 /** Pointer capture routes events to the owner even over a panel or outside
@@ -127,12 +127,40 @@ export function usePartDrop({
     start?.(part);
     return part;
   };
-  useImperativeHandle(source, () => (tool, event) => {
+  useImperativeHandle(source, () => (tool, event, released = false) => {
     if (!canvas.current || !start) return;
+    if (released) {
+      const spot = inside(event);
+      if (spot) {
+        cursor(spot);
+        setDrop({ tool: begin(tool), point: spot, revision });
+      } else cancel();
+      return;
+    }
     canvas.current.setPointerCapture(event.pointerId);
     drag.current = { tool: begin(tool), pointerId: event.pointerId, revision };
     cursor(inside(event));
   });
+  // Pointer capture remains with the starting canvas even across the
+  // splitter. Hand off only a palette gesture, never a moving selection.
+  const routeToOtherPane = (e: Pointer, released = false) => {
+    const current = canvas.current;
+    const gesture = drag.current;
+    if (!current || !gesture || !source) return false;
+    const target = current.ownerDocument
+      .elementFromPoint(e.clientX, e.clientY)
+      ?.closest<HTMLElement>(".canvas[data-background]");
+    if (!target || !current.closest(".circuit-panes")?.contains(target))
+      return false;
+    drag.current = null;
+    cursor(null);
+    // The receiving pane installs its own placement queue synchronously
+    // on focus, using its own camera, circuit and template.
+    target.focus({ preventScroll: true });
+    if (!source.current || target.hasAttribute("data-background")) cancel();
+    else source.current(gesture.tool, e, released);
+    return true;
+  };
   const abort = () => {
     if (!drag.current) return;
     drag.current = null;
@@ -176,13 +204,16 @@ export function usePartDrop({
     },
     move(e: Pointer) {
       if (!drag.current || e.pointerId !== drag.current.pointerId) return false;
-      cursor(inside(e));
+      const spot = inside(e);
+      if (!spot && routeToOtherPane(e)) return true;
+      cursor(spot);
       return true;
     },
     release(e: Pointer) {
       const gesture = drag.current;
       if (!gesture || e.pointerId !== gesture.pointerId) return false;
       const location = inside(e);
+      if (!location && routeToOtherPane(e, true)) return true;
       if (!location) abort();
       else {
         drag.current = null;

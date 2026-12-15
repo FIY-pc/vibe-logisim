@@ -16,11 +16,22 @@ use quick_xml::{
 use std::{borrow::Cow, fmt::Write as _, str::FromStr};
 use vibe_circuit_document::Component;
 
+pub(crate) struct RawMirror {
+    pub full: bool,
+    pub circuit: String,
+    pub root_circuit: Option<String>,
+    pub instance_path: Vec<String>,
+    pub components: Vec<(String, LiveComponent)>,
+    pub paint: RawPaint,
+}
+
 /// One frame as the runtime sent it.
 pub(crate) struct RawFrame {
     pub peripheral: Peripheral,
+    pub mirror: Option<RawMirror>,
     pub full: bool,
     pub circuit: String,
+    pub root_circuit: Option<String>,
     pub instance_path: Vec<String>,
     pub command_sequence: u64,
     pub clock: ClockState,
@@ -134,6 +145,7 @@ pub(crate) fn parse(line: &str) -> Result<Line, String> {
         ))),
         "frame" if !empty => {
             let frame = RawFrame {
+                mirror: None,
                 peripheral: Peripheral {
                     generation: attrs
                         .get("peripheralGeneration")
@@ -144,6 +156,7 @@ pub(crate) fn parse(line: &str) -> Result<Line, String> {
                 },
                 full: attrs.flag("full")?,
                 circuit: attrs.text("circuit")?.into(),
+                root_circuit: attrs.get("rootCircuit").map(str::to_owned),
                 instance_path: Vec::new(),
                 command_sequence: attrs.number("commandSequence")?,
                 clock: attrs.clock()?,
@@ -165,6 +178,7 @@ pub(crate) fn parse(line: &str) -> Result<Line, String> {
 /// Where the parser is inside a frame.
 enum Open {
     Frame,
+    Mirror,
     Component {
         id: String,
         live: LiveComponent,
@@ -193,13 +207,22 @@ impl Open {
 }
 
 /// Closes an element of a frame.
-fn close(frame: &mut RawFrame, open: Open) -> Result<(), String> {
+fn close(frame: &mut RawFrame, open: Open, parent: Option<&Open>) -> Result<(), String> {
     match open {
         Open::Component { id, mut live, text } => {
             if !text.is_empty() {
                 live.ports = text.split('|').map(str::to_owned).collect();
             }
-            frame.components.push((id, live));
+            if matches!(parent, Some(Open::Mirror)) {
+                frame
+                    .mirror
+                    .as_mut()
+                    .ok_or("orphan mirror component")?
+                    .components
+                    .push((id, live));
+            } else {
+                frame.components.push((id, live));
+            }
         }
         Open::Memory(page) => frame.memory = Some(page),
         Open::Sample { mut sample, text } => {
@@ -210,7 +233,11 @@ fn close(frame: &mut RawFrame, open: Open) -> Result<(), String> {
             }
             trace.samples.push(sample);
         }
+        Open::Paint(text) if matches!(parent, Some(Open::Mirror)) => {
+            frame.mirror.as_mut().ok_or("orphan mirror paint")?.paint = RawPaint::parse(&text)?;
+        }
         Open::Paint(text) => frame.paint = RawPaint::parse(&text)?,
+        Open::Mirror => {}
         Open::Frame | Open::Trace | Open::Peripheral | Open::Other => {}
     }
     Ok(())
@@ -219,6 +246,7 @@ fn close(frame: &mut RawFrame, open: Open) -> Result<(), String> {
 fn parts(reader: &mut Reader<&[u8]>, mut frame: RawFrame) -> Result<RawFrame, String> {
     let mut stack = vec![Open::Frame];
     let mut painted = false;
+    let mut mirrored = false;
     loop {
         let (element, empty) = match reader.read_event().map_err(|e| e.to_string())? {
             Event::Start(element) => (element, false),
@@ -226,7 +254,7 @@ fn parts(reader: &mut Reader<&[u8]>, mut frame: RawFrame) -> Result<RawFrame, St
             Event::End(_) => match stack.pop() {
                 Some(Open::Frame) | None => break,
                 Some(open) => {
-                    close(&mut frame, open)?;
+                    close(&mut frame, open, stack.last())?;
                     continue;
                 }
             },
@@ -262,6 +290,29 @@ fn parts(reader: &mut Reader<&[u8]>, mut frame: RawFrame) -> Result<RawFrame, St
         };
         let attrs = Attrs::of(&element)?;
         let open = match (stack.last_mut(), element.name().0) {
+            (Some(Open::Frame), "mirror") => {
+                if frame.mirror.is_some() {
+                    return Err("duplicate mirror".into());
+                }
+                frame.mirror = Some(RawMirror {
+                    full: attrs.flag("full")?,
+                    circuit: attrs.text("circuit")?.into(),
+                    root_circuit: attrs.get("rootCircuit").map(str::to_owned),
+                    instance_path: Vec::new(),
+                    components: Vec::new(),
+                    paint: RawPaint::default(),
+                });
+                Open::Mirror
+            }
+            (Some(Open::Mirror), "instance") => {
+                frame
+                    .mirror
+                    .as_mut()
+                    .ok_or("orphan mirror path")?
+                    .instance_path
+                    .push(attrs.text("id")?.into());
+                Open::Other
+            }
             (Some(Open::Frame), "instance") => {
                 frame.instance_path.push(attrs.text("id")?.into());
                 Open::Other
@@ -297,7 +348,7 @@ fn parts(reader: &mut Reader<&[u8]>, mut frame: RawFrame) -> Result<RawFrame, St
                 );
                 Open::Other
             }
-            (Some(Open::Frame), "component") => Open::Component {
+            (Some(Open::Frame | Open::Mirror), "component") => Open::Component {
                 id: attrs.text("id")?.into(),
                 live: LiveComponent {
                     axes: attrs.get("axisX").zip(attrs.get("axisY")).map(|(x, y)| {
@@ -367,6 +418,10 @@ fn parts(reader: &mut Reader<&[u8]>, mut frame: RawFrame) -> Result<RawFrame, St
                 },
                 text: String::new(),
             },
+            (Some(Open::Mirror), "paint") => {
+                mirrored = true;
+                Open::Paint(String::new())
+            }
             (Some(Open::Frame), "paint") => {
                 painted = true;
                 Open::Paint(String::new())
@@ -374,12 +429,12 @@ fn parts(reader: &mut Reader<&[u8]>, mut frame: RawFrame) -> Result<RawFrame, St
             _ => Open::Other,
         };
         if empty {
-            close(&mut frame, open)?;
+            close(&mut frame, open, stack.last())?;
         } else {
             stack.push(open);
         }
     }
-    if !painted {
+    if !painted || (frame.mirror.is_some() && !mirrored) {
         return Err("frame without paint".into());
     }
     Ok(frame)
@@ -482,9 +537,11 @@ pub(crate) fn init_document(
 /// Shows a subcircuit instance: `instances` is the path from the root, and
 /// `components` the components of the instance's circuit.
 pub(crate) fn view_line(
+    root: Option<&str>,
     circuit: &str,
     instances: &[&Component],
     components: &[Component],
+    mirror: bool,
 ) -> Result<String, SimError> {
     let mut children = instances
         .iter()
@@ -493,14 +550,17 @@ pub(crate) fn view_line(
     for component in components {
         children.push(located("component", component)?);
     }
-    Ok(Element::new("view")
-        .attr("circuit", circuit)?
-        .children(&children, "view")
-        + "\n")
+    let tag = if mirror { "mirror" } else { "view" };
+    let mut element = Element::new(tag).attr("circuit", circuit)?;
+    if let Some(root) = root {
+        element = element.attr("rootCircuit", root)?;
+    }
+    Ok(element.children(&children, tag) + "\n")
 }
 
 /// All root input pins in one assignment. No intermediate row is visible.
 pub(crate) fn input_vector(
+    circuit: &str,
     pins: &std::collections::BTreeMap<String, bool>,
 ) -> Result<String, SimError> {
     if !(1..=10).contains(&pins.len()) {
@@ -515,7 +575,10 @@ pub(crate) fn input_vector(
                 .empty())
         })
         .collect::<Result<Vec<_>, SimError>>()?;
-    Ok(Element::new("inputs").children(&children, "inputs") + "\n")
+    Ok(Element::new("inputs")
+        .attr("circuit", circuit)?
+        .children(&children, "inputs")
+        + "\n")
 }
 
 /// One command line.

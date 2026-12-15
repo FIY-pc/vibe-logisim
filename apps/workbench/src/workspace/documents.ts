@@ -10,10 +10,13 @@ import { applyDocumentChange } from "../shared/document-change";
 import { command } from "../shared/transport";
 import type { Document } from "../shared/types";
 import {
-  standalone,
-  restorePath,
-  type CircuitPath,
-} from "../editor/circuitPath";
+  activePage,
+  onePage,
+  pageFields,
+  renamedPages,
+  restorePages,
+  type CircuitPages,
+} from "../editor/circuitPages";
 import type { EditorState } from "../editor/store";
 import { recordWidthErrors } from "../editor/symbols";
 import type { FilesState } from "./filesStore";
@@ -113,16 +116,20 @@ export function createDocumentsStore({
   let readCount = 0;
   // This is window state, not a file edit. Closing a document forgets it,
   // even if reopening the same file gives it the same id.
-  const locations = new Map<string, CircuitPath>();
+  const locations = new Map<string, CircuitPages>();
+  // Undo/redo returns revisions, not names. Follow an exact rename in
+  // both directions without guessing identity from similar sheets.
+  const renames = new Map<string, Map<string, [string, string]>>();
   const tools = new Map<string, EditorState["tool"]>();
   const openings = new Map<string, symbol>();
-  const recover = (doc: Document, saved: CircuitPath) => {
-    const path = restorePath(doc, saved);
-    if (path !== saved && saved.ancestors.length)
+  const recover = (doc: Document, saved: CircuitPages) => {
+    const pages = restorePages(doc, saved);
+    const path = activePage(pages);
+    if (path !== activePage(saved) && activePage(saved).ancestors.length)
       notices
         .getState()
         .setNotice(`原实例路径已变化，已回到「${path.circuitName}」。`);
-    return path;
+    return pages;
   };
   return createStore<DocumentsState>()((set, get) => ({
     docs: [],
@@ -149,6 +156,7 @@ export function createDocumentsStore({
         if (doc) transferBindings(previous, doc);
         if (!doc) {
           locations.delete(previous.id);
+          renames.delete(previous.id);
           tools.delete(previous.id);
           openings.delete(previous.id);
         }
@@ -177,10 +185,9 @@ export function createDocumentsStore({
       }));
       const doc = next.find((d) => d.id === get().active);
       if (doc) {
-        const { circuitName, ancestors } = editor.getState();
-        const current = { circuitName, ancestors };
-        const path = recover(doc, current);
-        if (path !== current) editor.getState().showPath(path);
+        const current = editor.getState().pages;
+        const pages = recover(doc, current);
+        if (pages !== current) editor.getState().setPages(pages);
       }
       // A failed read of a revision says nothing about the next one.
       notices.getState().dropOutdatedError(next);
@@ -202,9 +209,9 @@ export function createDocumentsStore({
       epoch++;
       if (get().active !== id) {
         const { docs, active } = get();
-        const { circuitName, ancestors, navigation } = editor.getState();
+        const { pages, navigation } = editor.getState();
         if (active && docs.some((d) => d.id === active)) {
-          locations.set(active, { circuitName, ancestors });
+          locations.set(active, pages);
           tools.set(active, editor.getState().tool);
         }
         const doc = docs.find((d) => d.id === id);
@@ -213,9 +220,9 @@ export function createDocumentsStore({
         const saved = doc && locations.get(doc.id);
         navigation.next();
         editor.setState({
-          ...(doc && saved
-            ? recover(doc, saved)
-            : standalone(doc?.main ?? "main")),
+          ...pageFields(
+            doc && saved ? recover(doc, saved) : onePage(doc?.main ?? "main"),
+          ),
           selected: { scope: "", ids: [] },
           focusTarget: null,
           tool: (id && tools.get(id)) || "select",
@@ -291,6 +298,30 @@ export function createDocumentsStore({
         return;
       }
       if (gesture) transferBindings(current, next, gesture);
+      const key = JSON.stringify([change.base, change.revision]);
+      if (
+        gesture?.edit.kind === "renameCircuit" &&
+        change.base !== change.revision
+      ) {
+        const history =
+          renames.get(change.id) ?? new Map<string, [string, string]>();
+        history.set(key, [gesture.circuit, gesture.edit.name]);
+        history.set(JSON.stringify([change.revision, change.base]), [
+          gesture.edit.name,
+          gesture.circuit,
+        ]);
+        renames.set(change.id, history);
+      }
+      const rename = renames.get(change.id)?.get(key);
+      if (rename && current.revision === change.base) {
+        const saved = locations.get(current.id);
+        if (current.id === get().active)
+          editor
+            .getState()
+            .setPages(renamedPages(editor.getState().pages, ...rename));
+        else if (saved)
+          locations.set(current.id, renamedPages(saved, ...rename));
+      }
       // The new view holds the change's circuit objects.
       recordWidthErrors(change.circuits, change.widthErrors);
       get().setDocs((previous) =>

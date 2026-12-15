@@ -1,0 +1,202 @@
+.circuit-panes,
+.circuit-pane,
+.circuit-page {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.circuit-pane,
+.circuit-page {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+.circuit-pane {
+  container: circuit-pane / inline-size;
+}
+.circuit-page:focus {
+  outline: none;
+}
+.reader-tab-bar,
+.circuit-tab-bar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-width: 0;
+  height: calc(var(--space-7) + 1px);
+  padding-right: var(--space-1);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-subtle);
+  gap: var(--space-1);
+}
+.circuit-tab-bar::-webkit-scrollbar,
+.reader-tab-bar::-webkit-scrollbar {
+  display: none;
+}
+.circuit-page[hidden] {
+  display: none;
+}
+.document-tab {
+  display: flex;
+  align-items: center;
+  position: relative;
+  height: var(--space-7);
+  flex: none;
+  max-width: min(220px, 100%);
+  border-right: 1px solid var(--border);
+  padding-right: var(--space-1);
+}
+.document-tab [role="tab"] {
+  flex: 1;
+  background: transparent;
+  color: var(--muted);
+  padding-inline: var(--space-3) var(--space-1);
+  height: 100%;
+  border-radius: 0;
+  min-width: 0;
+  outline-offset: -3px;
+}
+.document-tab-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.document-tab:hover {
+  background: var(--hover);
+}
+.document-tab:has([aria-selected="true"]) {
+  background: var(--surface);
+}
+.document-tab [aria-selected="true"] {
+  color: var(--text);
+  font-weight: 500;
+}
+.document-tab:has([aria-selected="true"])::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 2px;
+  background: var(--border);
+  pointer-events: none;
+}
+:is(.circuit-pane, .reader-pane)[data-active="true"]
+  .document-tab:has([aria-selected="true"])::after {
+  background: var(--accent);
+}
+:is(.circuit-pane, .reader-pane)[data-active="true"]
+  .document-tab
+  [aria-selected="true"] {
+  color: var(--accent);
+}
+.circuit-pane[data-single="true"] .circuit-tab {
+  max-width: 100%;
+  border-right: 0;
+  background: transparent;
+}
+.circuit-pane[data-single="true"] .circuit-tab::after {
+  display: none;
+}
+.circuit-pane[data-single="true"] .document-tab [aria-selected="true"] {
+  color: var(--text);
+  cursor: default;
+}
+.circuit-tab .circuit-path-menu {
+  flex: none;
+  width: var(--control-height);
+}
+.reader-tab-bar > button,
+.circuit-tab-bar > button {
+  flex: none;
+}
+.circuit-zoom {
+  font-variant-numeric: tabular-nums;
+  gap: var(--space-1);
+}
+.circuit-instance-picker > svg:first-child {
+  display: none;
+}
+@container circuit-pane (max-width: 380px) {
+  .circuit-instance-picker span,
+  .circuit-instance-picker > svg:last-child {
+    display: none;
+  }
+  .circuit-instance-picker > svg:first-child {
+    display: block;
+  }
+  .circuit-instance-picker {
+    width: var(--control-height);
+  }
+}
+@container circuit-pane (max-width: 285px) {
+  .circuit-zoom svg {
+    display: none;
+  }
+  .circuit-tab-bar {
+    gap: 0;
+  }
+}
+.circuit-row > button.circuit-open-beside {
+  flex: none;
+  opacity: 0;
+  color: var(--muted);
+}
+.circuit-row:is(:hover, :focus-within) > button.circuit-open-beside {
+  opacity: 1;
+}
+
+.circuit-panes
+  > .panel-resizer:not(
+    :is(:hover, :focus-visible, [data-separator="active"])
+  )::after {
+  width: 1px;
+  background: var(--border);
+}
+
+.circuit-row [data-circuit-drag],
+.circuit-tab [data-circuit-drag] {
+  cursor: grab;
+  touch-action: pan-y;
+}
+.circuit-tab [data-circuit-drag]:active,
+.circuit-row [data-circuit-drag]:active {
+  cursor: grabbing;
+}
+.circuit-drag {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 50;
+}
+.circuit-drop-region {
+  position: absolute;
+  border: 2px solid var(--accent);
+  background: var(--selection-fill);
+  border-radius: var(--radius-2);
+}
+.circuit-drag-label {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--layer-shadow);
+  white-space: nowrap;
+  max-width: min(320px, 45vw);
+}
+.circuit-drag-label svg,
+.circuit-drag-label strong {
+  flex: none;
+  color: var(--accent);
+  font-weight: 500;
+}
+.circuit-drag-label span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
