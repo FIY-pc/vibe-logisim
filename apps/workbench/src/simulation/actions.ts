@@ -158,6 +158,9 @@ export function mirrorFrame(
   };
 }
 
+const EDIT_PAUSE_MS = 250;
+const QUICK_EDIT_PAUSE_MS = 100;
+
 /** Drives the run through the host and follows it by its events: `onEvent`
  * is the only writer of run state, requests only report failures. There is
  * one run; requests go out one at a time in the order they were made, so a
@@ -165,6 +168,10 @@ export function mirrorFrame(
 export function createSimulationActions(stores: Stores) {
   const { documents, editor, notices, shell, simulation } = stores;
   const state = () => simulation.getState();
+  const engine = () =>
+    documents.getState().compatibilityIssue
+      ? ("auto" as const)
+      : state().engineChoice;
   const patch = (change: Partial<SimulationState>) =>
     simulation.setState(change);
   const onError = (error: unknown) => notices.getState().onError(error);
@@ -258,14 +265,17 @@ export function createSimulationActions(stores: Stores) {
     return send(change, owner, false, valid);
   };
   let starting: {
+    requestedAt: number;
     documentId: string;
     scope: string;
     done: Promise<RunInfo | null>;
   } | null = null;
 
   let stimuli: ReturnType<typeof rootStimuli> | null = null;
+  let quickRefreshAfter = Infinity;
   let refresh: {
     previous: RunInfo;
+    delay: number;
     generation: number;
     automatic: boolean;
     frequency: number;
@@ -317,8 +327,11 @@ export function createSimulationActions(stores: Stores) {
       const target = currentView(stores);
       if (refresh !== job) return;
       if (!sameView(view, target) || !canRun(target)) return scheduleRefresh();
+      // A second edit may invalidate this attempt before a run arrives.
+      // In that case coalesce the remaining changes at the usual pace.
+      job.delay = EDIT_PAUSE_MS;
       void run(target, "start").catch(onError);
-    }, 250);
+    }, job.delay);
   };
 
   // A start can answer before its run event or its first picture. Never
@@ -368,6 +381,10 @@ export function createSimulationActions(stores: Stores) {
         samePath(mirror.instancePath, target.instancePath))
     );
   };
+  // A refused view will never send its frame. Release the controls queue
+  // immediately while keeping the original run and the host's explanation.
+  let rejectedView: (() => boolean) | undefined;
+  let rejectedMirror: (() => boolean) | undefined;
   const ready = (
     view: View,
     owner: RunInfo,
@@ -394,7 +411,11 @@ export function createSimulationActions(stores: Stores) {
         )
           return finish(false);
         if (check()) return finish(true);
-        if (sameRun(state().run, owner)) seen = true;
+        if (sameRun(state().run, owner)) {
+          seen = true;
+          if (rejectedView?.() || (clock && rejectedMirror?.()))
+            return finish(false);
+        }
       };
       const stops = [simulation, documents, editor, stores.files].map((store) =>
         store.subscribe(inspect),
@@ -409,6 +430,35 @@ export function createSimulationActions(stores: Stores) {
       }, PAGE_TIMEOUT);
       inspect();
     });
+  };
+  // The menu can give the original runtime a head start. This is only a
+  // hint. A real start never waits for its reply or depends on its success.
+  const prepareStart = () => {
+    const view = currentView(stores);
+    const { doc } = view;
+    if (
+      !doc ||
+      !view.root ||
+      starting ||
+      refresh ||
+      state().run ||
+      !canRun(view)
+    )
+      return;
+    const hint = {
+      op: "simulationPrepare" as const,
+      documentId: doc.id,
+      revision: doc.revision,
+      circuit: doc.main,
+      engine: engine(),
+    };
+    const sent = command({ ...hint, active: true }).catch(() => {});
+    return () => {
+      // Selecting a command also dismisses the menu. In that case the
+      // start itself takes or discards the pending process.
+      if (starting || state().run) return;
+      void sent.then(() => command({ ...hint, active: false })).catch(() => {});
+    };
   };
   const ensureRun = (
     view: View,
@@ -433,6 +483,7 @@ export function createSimulationActions(stores: Stores) {
       documentId: doc.id,
       revision: doc.revision,
       circuit: root,
+      engine: engine(),
     };
     const current = () =>
       opened === documents.getState().opening(doc.id) &&
@@ -464,7 +515,12 @@ export function createSimulationActions(stores: Stores) {
       }
       return owner;
     });
-    starting = { documentId: doc.id, scope, done };
+    starting = {
+      requestedAt: performance.now(),
+      documentId: doc.id,
+      scope,
+      done,
+    };
     return done;
   };
   /** Ends only the run the action was made against. */
@@ -1213,7 +1269,8 @@ export function createSimulationActions(stores: Stores) {
         if (
           run.documentName !== event.run.documentName ||
           run.documentPath !== event.run.documentPath ||
-          run.revision !== event.run.revision
+          run.revision !== event.run.revision ||
+          run.engine !== event.run.engine
         ) {
           if (adopting === run) adopting = event.run;
           patch({ run: event.run });
@@ -1221,6 +1278,14 @@ export function createSimulationActions(stores: Stores) {
         return;
       }
       const mine = starting?.scope === keyOf(event.run);
+      // Only shorten the next wait for a fast, locally observed start.
+      // Editing again just after a refresh gets the full pause, so a burst
+      // of wire segments doesn't start a new simulation for each segment.
+      const now = performance.now();
+      quickRefreshAfter =
+        mine && starting && now - starting.requestedAt < EDIT_PAUSE_MS
+          ? now + EDIT_PAUSE_MS
+          : Infinity;
       if (mine) starting = null;
       acknowledged = 0;
       adopting = mine ? null : event.run;
@@ -1267,6 +1332,13 @@ export function createSimulationActions(stores: Stores) {
       ) {
         refresh = {
           previous: run,
+          delay:
+            run.engine === "rust" &&
+            engine() === "auto" &&
+            clock.automatic &&
+            performance.now() >= quickRefreshAfter
+              ? QUICK_EDIT_PAUSE_MS
+              : EDIT_PAUSE_MS,
           generation: 0,
           automatic: clock.automatic,
           frequency: clock.frequency,
@@ -1346,6 +1418,7 @@ export function createSimulationActions(stores: Stores) {
     const view = currentView(stores);
     const current = state();
     const { run, frame } = current;
+    if (rejectedView && !rejectedView()) rejectedView = undefined;
     if (moving && !sameRun(run, moving.run)) moving = null;
     if (moving) {
       if (
@@ -1396,6 +1469,8 @@ export function createSimulationActions(stores: Stores) {
     const resolved = resolvedView(view, run);
     if (!resolved && atOrigin(frame, run)) return;
     const target: Moving = { run, view };
+    const valid = () => sameRun(state().run, run) && stillHere(view);
+    rejectedView = undefined;
     moving = target;
     patch({ navigating: true });
     void request<{ commandSequence: number }>(
@@ -1408,10 +1483,11 @@ export function createSimulationActions(stores: Stores) {
         instancePath: resolved ? view.instance : [],
       },
       false,
-      () => sameRun(state().run, run) && stillHere(view),
+      valid,
     ).then((result) => {
       if (moving !== target) return;
       if (!result) {
+        if (valid()) rejectedView = valid;
         moving = null;
         patch({ navigating: false });
         if (!stillHere(view)) follow();
@@ -1512,6 +1588,7 @@ export function createSimulationActions(stores: Stores) {
       [simulation, documents, editor, stores.files],
       () => [state().run?.runId, mirrorKey()] as const,
       ([runId, key]) => {
+        rejectedMirror = undefined;
         if (!runId || (!key && subscribed !== runId)) return;
         subscribed = key ? runId : undefined;
         const valid = () => state().run?.runId === runId && mirrorKey() === key;
@@ -1523,7 +1600,12 @@ export function createSimulationActions(stores: Stores) {
           },
           () => !valid(),
           valid,
-        );
+        ).then((result) => {
+          if (result === null && valid() && mirrorTarget()?.rootCircuit) {
+            rejectedMirror = valid;
+            patch({ mirror: null });
+          }
+        });
       },
     );
     // A hidden bank must never reopen in a different instance that shares
@@ -1580,6 +1662,7 @@ export function createSimulationActions(stores: Stores) {
 
   return {
     run,
+    prepareStart,
     retryNavigation: follow,
     stop,
     poke,

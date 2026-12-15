@@ -18,7 +18,7 @@ use ts_rs::TS;
 /// A color as `0xRRGGBBAA`.
 type Rgba = u32;
 
-fn rgba(text: &str) -> Result<Rgba, String> {
+pub(super) fn rgba(text: &str) -> Result<Rgba, String> {
     let hex = text.strip_prefix('#').ok_or("invalid paint color")?;
     let value = u32::from_str_radix(hex, 16).map_err(|_| "invalid paint color")?;
     match hex.len() {
@@ -36,9 +36,10 @@ fn hex(color: Rgba) -> String {
     }
 }
 
-/// All components with the exact same local drawing in this frame.
-#[derive(Debug, Deserialize)]
-pub(crate) struct Drawing(pub Vec<String>, Vec<Box<RawValue>>);
+/// A drawing can span thousands of disconnected regions. Share its
+/// recorded ops even when the component ids are split across those regions.
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct Drawing(pub Vec<String>, pub(super) Arc<Vec<Box<RawValue>>>);
 
 fn drawings(json: Option<&RawValue>) -> Result<Vec<Drawing>, String> {
     let Some(json) = json else {
@@ -51,7 +52,7 @@ fn drawings(json: Option<&RawValue>) -> Result<Vec<Drawing>, String> {
         let old: HashMap<String, Vec<Box<RawValue>>> =
             serde_json::from_str(text).map_err(invalid)?;
         old.into_iter()
-            .map(|(id, ops)| Drawing(vec![id], ops))
+            .map(|(id, ops)| Drawing(vec![id], Arc::new(ops)))
             .collect()
     } else {
         serde_json::from_str::<Vec<Drawing>>(text).map_err(invalid)?
@@ -99,7 +100,7 @@ impl Serialize for Op {
 }
 
 /// A frame's paint as the runtime sent it.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct RawPaint {
     pub wires: Vec<([i32; 4], Rgba)>,
     pub dots: Vec<([i32; 2], Rgba)>,
@@ -107,6 +108,61 @@ pub(crate) struct RawPaint {
 }
 
 impl RawPaint {
+    pub(super) fn same_geometry(&self, other: &Self) -> bool {
+        self.wires
+            .iter()
+            .map(|v| v.0)
+            .eq(other.wires.iter().map(|v| v.0))
+            && self
+                .dots
+                .iter()
+                .map(|v| v.0)
+                .eq(other.dots.iter().map(|v| v.0))
+    }
+
+    /// Complete native drawings with fixed wire and junction geometry.
+    /// A component returning to a previous look reuses the run dictionary.
+    pub(super) fn changes_from(&self, previous: &Self) -> Self {
+        let before: HashMap<_, _> = previous
+            .components
+            .iter()
+            .flat_map(|Drawing(ids, ops)| ids.iter().map(move |id| (id, ops)))
+            .collect();
+        let mut components = Vec::new();
+        for Drawing(ids, ops) in &self.components {
+            let changed: Vec<_> = ids
+                .iter()
+                .filter(|id| {
+                    !before.get(*id).is_some_and(|prior| {
+                        prior
+                            .iter()
+                            .map(|op| op.get())
+                            .eq(ops.iter().map(|op| op.get()))
+                    })
+                })
+                .cloned()
+                .collect();
+            if !changed.is_empty() {
+                components.push(Drawing(changed, ops.clone()));
+            }
+        }
+        Self {
+            wires: self
+                .wires
+                .iter()
+                .zip(&previous.wires)
+                .filter_map(|(a, b)| (a != b).then_some(*a))
+                .collect(),
+            dots: self
+                .dots
+                .iter()
+                .zip(&previous.dots)
+                .filter_map(|(a, b)| (a != b).then_some(*a))
+                .collect(),
+            components,
+        }
+    }
+
     /// Parses the JSON of a `<paint>` element.
     pub(crate) fn parse(text: &str) -> Result<Self, String> {
         #[derive(Deserialize)]
@@ -173,7 +229,10 @@ impl Picture {
             event.dots.entry(hex(color)).or_default().extend(key);
         }
         for Drawing(ids, items) in raw.components {
-            let numbers = items.into_iter().map(|op| self.op_number(op)).collect();
+            let numbers = Arc::unwrap_or_clone(items)
+                .into_iter()
+                .map(|op| self.op_number(op))
+                .collect();
             let number = self.list_number(numbers);
             for id in ids {
                 self.components.insert(id.clone(), number);

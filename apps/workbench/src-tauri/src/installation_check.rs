@@ -168,14 +168,21 @@ async fn run(host: &Host, check: &Check, report: &mut Value) -> Result<(), Strin
     report["documentId"] = doc["id"].clone();
     report["revision"] = doc["revision"].clone();
     report["stage"] = json!("simulation");
-    let simulation = request(host, json!({"op":"simulate","id":doc["id"],"revision":doc["revision"],"circuit":"main","vectors":[
+    // A full installation must still exercise its bundled compatibility runtime.
+    let engine = if status["runtime"]["available"] == true {
+        "compatibility"
+    } else {
+        "auto"
+    };
+    let simulation = request(host, json!({"op":"simulate","engine":engine,"id":doc["id"],"revision":doc["revision"],"circuit":"main","vectors":[
         {"inputs":{"input":0},"expected":{"output":1}},
         {"inputs":{"input":1},"expected":{"output":0}}
     ]})).await?;
     if simulation["passed"] != 2 || simulation["failed"] != 0 {
-        return Err(format!("Installed Java simulation failed: {simulation}"));
+        return Err(format!("Installed circuit simulation failed: {simulation}"));
     }
     report["nativeSimulation"] = json!(true);
+    report["simulationEngine"] = simulation["engine"].clone();
     report["stage"] = json!("runtime");
     // The sidecar answers `status` once its runner is up; without a model
     // service it reports `auth-required`, which still proves the bundled

@@ -23,7 +23,7 @@ public final class Peripheral {
     private final Map<String, EndData> ports = new LinkedHashMap<>();
     private final Map<String, Component> pins = new LinkedHashMap<>();
     private final Map<String, Value> image = new LinkedHashMap<>();
-    private int captured;
+    private long captured;
     private boolean committed;
 
     private static SessionError invalid() {
@@ -176,7 +176,7 @@ public final class Peripheral {
     }
 
     /** Check a single commit word at each stable propagation. Never reconstruct a frame from deltas. */
-    public boolean capture(CircuitState state, int ticks) {
+    public boolean capture(CircuitState state, long ticks) {
         if (commit.isEmpty()) return false;
         Value value = state.getValue(ports.get(commit).getLocation());
         if (!value.isFullyDefined()) { reset(); return false; }
@@ -195,14 +195,14 @@ public final class Peripheral {
         return value.getWidth() == 0 ? "-" : value.toDisplayString(2).replace(" ", "");
     }
 
-    public Element sample(Document doc, CircuitState state, int ticks, boolean stable, long generation) {
+    public Element sample(Document doc, CircuitState state, long ticks, boolean stable, long generation) {
         Element result = doc.createElement("peripheral");
         result.setAttribute("generation", Long.toString(generation));
         result.setAttribute("display", display);
         result.setAttribute("committed", Boolean.toString(committed));
         result.setAttribute("commit", commit);
         if (stable && (commit.isEmpty() || !image.isEmpty()))
-            result.setAttribute("captured", Integer.toString(commit.isEmpty() ? ticks : captured));
+            result.setAttribute("captured", Long.toString(commit.isEmpty() ? ticks : captured));
         for (Map.Entry<String, EndData> entry : ports.entrySet()) {
             EndData end = entry.getValue();
             Element port = doc.createElement("port");

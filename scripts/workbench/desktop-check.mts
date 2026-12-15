@@ -10,6 +10,7 @@ export type DesktopReport = {
   resources: string;
   frontend: boolean;
   nativeSimulation: boolean;
+  simulationEngine?: "rust" | "compatibility";
   builtinRuntime: boolean;
   recovered: boolean;
   documentId: string;
@@ -202,6 +203,11 @@ export async function checkDesktop(options: {
     version: report.version,
     frontend: report.frontend === true,
     nativeSimulation: report.nativeSimulation === true,
+    simulationEngine:
+      report.simulationEngine === "rust" ||
+      report.simulationEngine === "compatibility"
+        ? report.simulationEngine
+        : undefined,
     builtinRuntime: report.builtinRuntime === true,
     recovered: report.recovered === true,
     stage: [
@@ -228,7 +234,7 @@ export async function checkDesktop(options: {
   assert.equal(
     report.nativeSimulation,
     true,
-    "Bundled Java must evaluate both NOT vectors",
+    "Installed simulator must evaluate both NOT vectors",
   );
   assert.equal(
     report.builtinRuntime,

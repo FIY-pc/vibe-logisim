@@ -75,6 +75,20 @@ public final class CircuitWorker {
         String phases=WorkerTiming.take();
         protocol.println(status+"\t"+payload+(phases.isEmpty()?"":"\t"+phases));
     }
+
+    private static Thread prepareFonts() {
+        Thread fonts = new Thread(() -> {
+            try {
+                java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().getAvailableFontFamilyNames();
+            } catch (Exception | LinkageError ignored) {
+                // Leave font resolution to the ordinary drawing path.
+            }
+        }, "editor-fonts");
+        fonts.setDaemon(true);
+        fonts.start();
+        return fonts;
+    }
+
     public static void main(String[] args) throws Exception {
         PrintStream protocol=System.out;System.setOut(System.err);
         try {
@@ -114,7 +128,27 @@ public final class CircuitWorker {
                         reply(protocol,"ok",new byte[0]);
                         continue;
                     }
-                    LoadedProject loaded=worker.project(request,text);
+                    if(operation.getTagName().equals("input-pictures")) {
+                        // Never run on a held project. Its listeners, state and
+                        // revision cache belong to the editor.
+                        LoadedProject fresh=new LoadedProject(request.getAttribute("document"),
+                            request.getAttribute("revision"),child(request,"load"),text);
+                        if(!fresh.messages.isEmpty())throw new IllegalArgumentException("加载工程时有兼容性提示");
+                        reply(protocol,"ok",CircuitSession.inputPictures(fresh,child(operation,"session"),
+                            operation.getElementsByTagName("view"),args[1],factory.newDocumentBuilder()));
+                        continue;
+                    }
+                    Thread fonts = "true".equals(request.getAttribute("prepareFonts")) ? prepareFonts() : null;
+                    LoadedProject loaded;
+                    try {
+                        loaded = worker.project(request, text);
+                    } finally {
+                        // Finish before any symbol or label metrics are recorded.
+                        if (fonts != null) {
+                            fonts.join();
+                            WorkerTiming.mark("fonts");
+                        }
+                    }
                     if(loaded==null){reply(protocol,"reload",new byte[0]);continue;}
                     String kind=operation.getTagName();byte[] response;
                     if(kind.equals("observe")) {

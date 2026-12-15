@@ -12,6 +12,11 @@ import {
 import { createReadStream } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
+import {
+  packageCache as cache,
+  releaseStem,
+  standalone,
+} from "./package-layout.mts";
 import { verifyJavaRelocation } from "./verify-java.mts";
 const root = path.resolve(import.meta.dirname, "../..");
 const windows = process.platform === "win32";
@@ -48,8 +53,8 @@ async function run(command: string, args: string[], cwd = root) {
     );
   });
 }
-const cache = path.join(root, ".workbench-cache"),
-  product = path.join(cache, "product");
+const product = path.join(cache, "product");
+const stem = releaseStem(version, target);
 if (baseline) {
   // The current package must be built and checked first in this same CI job.
   // Only its version changes; reuse the already verified runtimes and frontend.
@@ -60,12 +65,14 @@ if (baseline) {
     throw new Error(
       "Build the current Windows package before its upgrade baseline",
     );
-  await access(
-    path.join(cache, "release", `vibe-logisim-${version}-${target}-setup.exe`),
-  );
+  await access(path.join(cache, "release", `${stem}-setup.exe`));
 } else {
-  await run(process.execPath, ["scripts/workbench/prepare-product.mts"]);
-  await verifyJavaRelocation(path.join(product, "runtimes/java"));
+  await run(process.execPath, [
+    "scripts/workbench/prepare-product.mts",
+    ...(standalone ? ["--standalone"] : []),
+  ]);
+  if (!standalone)
+    await verifyJavaRelocation(path.join(product, "runtimes/java"));
 }
 const config = path.join(cache, "tauri-package.json");
 await writeFile(
@@ -142,6 +149,9 @@ if (baseline) {
   console.log("Windows upgrade baseline ready.");
   process.exit(0);
 }
+const runtimeNote = standalone
+  ? "Node.js and the built-in circuit engine are included. To add original Logisim support, close the app and extract the matching compatibility pack into resources/workbench before restarting."
+  : "Node.js and Java are included.";
 const portable = path.join(cache, `Vibe-Logisim-${target}`);
 if (mac) {
   // Keep the actual application bundle intact, including its signature and modes.
@@ -186,7 +196,7 @@ if (mac) {
     );
     await writeFile(
       path.join(portable, "README.txt"),
-      "Run start.cmd. Microsoft Edge WebView2 is required. Node.js and Java are included.\r\n",
+      `Run start.cmd. Microsoft Edge WebView2 is required. ${runtimeNote}\r\n`,
     );
     await run(tar, [
       "-a",
@@ -204,7 +214,7 @@ if (mac) {
     await chmod(path.join(portable, "start.sh"), 0o755);
     await writeFile(
       path.join(portable, "README.txt"),
-      "Run ./start.sh. Linux requires WebKitGTK 4.1 and GTK 3. Node.js and Java are included.\n",
+      `Run ./start.sh. Linux requires WebKitGTK 4.1 and GTK 3. ${runtimeNote}\n`,
     );
     await run(tar, [
       "-czf",
@@ -220,7 +230,7 @@ const release = path.join(cache, "release");
 await rm(release, { recursive: true, force: true });
 await mkdir(release, { recursive: true });
 const extension = windows || mac ? "zip" : "tar.gz";
-const archive = `vibe-logisim-${version}-${target}.${extension}`;
+const archive = `${stem}.${extension}`;
 await cp(
   path.join(cache, `Vibe-Logisim-${target}.${extension}`),
   path.join(release, archive),
@@ -237,7 +247,7 @@ const installerFiles = (await readdir(installers)).filter(
 );
 if (installerFiles.length !== 1)
   throw new Error("Expected one installer for the current version");
-const installer = `vibe-logisim-${version}-${target}${mac ? ".dmg" : windows ? "-setup.exe" : ".deb"}`;
+const installer = `${stem}${mac ? ".dmg" : windows ? "-setup.exe" : ".deb"}`;
 await cp(
   path.join(installers, installerFiles[0]),
   path.join(release, installer),
@@ -254,5 +264,5 @@ await writeFile(
   sums.join("\n") + "\n",
 );
 console.log(
-  "Desktop packages ready in target/release/bundle and .workbench-cache/release.",
+  `Desktop packages ready in target/release/bundle and ${path.relative(root, release)}.`,
 );

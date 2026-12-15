@@ -544,9 +544,6 @@ impl Host {
     /// Ends the run when its document closed or moved to another revision. Runs
     /// after every request, so no path can leave a run of a document that changed.
     async fn reconcile(&self) {
-        if self.simulation.run().is_none() {
-            return;
-        }
         self.simulation.reconcile_workspace().await;
     }
     async fn revision(&self, id: &str) -> Option<String> {

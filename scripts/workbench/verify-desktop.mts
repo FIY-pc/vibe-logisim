@@ -1,5 +1,14 @@
 /** Launch the actual desktop from its archive, outside the checkout. */
-import { mkdtemp, mkdir, readFile } from "node:fs/promises";
+import assert from "node:assert/strict";
+import { packageCache, releaseStem, standalone } from "./package-layout.mts";
+import {
+  mkdtemp,
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { checkDesktop, cleanupDesktop, run } from "./desktop-check.mts";
@@ -21,30 +30,13 @@ if (deb && process.platform !== "linux")
 if (dmg && !mac) throw new Error("DMG installation checks require macOS");
 const target = `${process.platform}-${process.arch}`;
 const extension = deb ? "deb" : dmg ? "dmg" : null;
-const reportName = `desktop-${target}${extension ? "-" + extension : ""}`;
-const base = `Vibe-Logisim-${target}`;
-const directory = await mkdtemp(
-  path.join(tmpdir(), "Vibe desktop 安装 check "),
-);
-let failure: unknown;
-try {
-  const archive = path.join(
-    root,
-    ".workbench-cache",
-    `${base}.${windows || mac ? "zip" : "tar.gz"}`,
+const withPack = process.argv.includes("--compatibility-pack");
+if (withPack && (!standalone || mac || deb || dmg))
+  throw new Error(
+    "Use a standalone Windows or Linux portable package with --compatibility-pack",
   );
-  const installer = async () => {
-    return path.join(
-      root,
-      ".workbench-cache/release",
-      `vibe-logisim-${version}-${target}.${extension}`,
-    );
-  };
-  if (deb) {
-    // Exercise Tauri's usr/bin -> usr/lib lookup with the packaged tree.
-    // Extraction needs no root access and runs no maintainer scripts.
-    await run("dpkg-deb", ["-x", await installer(), directory]);
-  } else if (windows) {
+async function extract(archive: string, directory: string) {
+  if (windows) {
     // Windows tar's narrow-character path handling loses the Unicode test
     // directory. .NET receives the original paths through Unicode environment
     // variables; neither path is interpolated into PowerShell source.
@@ -67,6 +59,32 @@ try {
         },
       },
     );
+  } else {
+    await run("tar", ["-xf", archive, "-C", directory]);
+  }
+}
+const reportName = `desktop-${target}${extension ? "-" + extension : ""}`;
+const base = `Vibe-Logisim-${target}`;
+const directory = await mkdtemp(
+  path.join(tmpdir(), "Vibe desktop 安装 check "),
+);
+let failure: unknown;
+try {
+  const archive = path.join(
+    packageCache,
+    `${base}.${windows || mac ? "zip" : "tar.gz"}`,
+  );
+  const installer = async () => {
+    return path.join(
+      packageCache,
+      "release",
+      `${releaseStem(version, target)}.${extension}`,
+    );
+  };
+  if (deb) {
+    // Exercise Tauri's usr/bin -> usr/lib lookup with the packaged tree.
+    // Extraction needs no root access and runs no maintainer scripts.
+    await run("dpkg-deb", ["-x", await installer(), directory]);
   } else if (dmg) {
     const mount = path.join(directory, "mounted-image");
     await mkdir(mount);
@@ -89,7 +107,7 @@ try {
   } else if (mac) {
     await run("/usr/bin/ditto", ["-x", "-k", archive, directory]);
   } else {
-    await run("tar", ["-xf", archive, "-C", directory]);
+    await extract(archive, directory);
   }
   const layout = deb
     ? {
@@ -114,7 +132,7 @@ try {
   const app = path.join(directory, layout.folder);
   if (mac)
     await run("/usr/bin/codesign", ["--verify", "--deep", "--strict", app]);
-  const reports = path.join(root, ".workbench-cache/checks");
+  const reports = path.join(packageCache, "checks");
   await mkdir(reports, { recursive: true });
   const options = {
     binary: path.join(app, layout.binary),
@@ -123,15 +141,71 @@ try {
     state: path.join(directory, "isolated-state"),
     report: path.join(reports, `${reportName}-first.json`),
   };
+  const manifest = JSON.parse(
+    await readFile(path.join(options.resources, "product.json"), "utf8"),
+  );
+  assert.equal(manifest.standalone === true, standalone);
+  if (standalone) {
+    const files = await readdir(options.resources, { recursive: true });
+    assert(
+      !files.some((file) =>
+        /^(?:native|runtimes[\\/]java)(?:[\\/]|$)|\.(?:jar|class)$/i.test(file),
+      ),
+      "Standalone package contains Java resources",
+    );
+  }
   const previous = await checkDesktop(options);
-  await checkDesktop({
+  const restarted = await checkDesktop({
     ...options,
     previous,
     report: path.join(reports, `${reportName}-restart.json`),
   });
+  for (const check of [previous, restarted])
+    assert.equal(check.simulationEngine, standalone ? "rust" : "compatibility");
   console.log(
-    `${deb ? "Debian package" : dmg ? "DMG-installed" : "Archived"} desktop passed: mounted frontend and IPC, bundled Java simulation, bundled Node startup, and draft recovery after restart. No system runtime PATH.`,
+    `${deb ? "Debian package" : dmg ? "DMG-installed" : "Archived"} desktop passed: mounted frontend and IPC, ${standalone ? "built-in" : "bundled Java"} simulation, bundled Node startup, and draft recovery after restart. No system runtime PATH.`,
   );
+  if (withPack) {
+    assert.equal(manifest.compatibilityPack, 1);
+    const pack = path.join(
+      root,
+      ".workbench-cache/compatibility/release",
+      `vibe-logisim-${version}-${target}-compatibility.${windows ? "zip" : "tar.gz"}`,
+    );
+    const dir = path.join(options.resources, "compatibility");
+    const launch = async (
+      stage: string,
+      expected: "rust" | "compatibility",
+    ) => {
+      const report = await checkDesktop({
+        ...options,
+        previous: restarted,
+        report: path.join(reports, `${reportName}-${stage}.json`),
+      });
+      assert.equal(report.simulationEngine, expected, stage);
+    };
+    await extract(pack, options.resources);
+    await launch("installed", "compatibility");
+    // Keep the same draft and empty system PATH for all transitions.
+    const index = path.join(dir, "compatibility.json");
+    const text = await readFile(index, "utf8");
+    await writeFile(
+      index,
+      JSON.stringify({ ...JSON.parse(text), version: "0.0.0" }),
+    );
+    await launch("mismatched", "rust");
+    await writeFile(index, text);
+    const legacy = path.join(dir, "native/logisim-ita-cn-20200118.exe");
+    await rename(legacy, legacy + ".disabled");
+    await launch("incomplete", "rust");
+    await rename(legacy + ".disabled", legacy);
+    await launch("repaired", "compatibility");
+    await rename(dir, path.join(directory, "removed"));
+    await launch("removed", "rust");
+    console.log(
+      "Verified the same desktop and draft across pack installation, mismatch, partial removal, repair and removal.",
+    );
+  }
 } catch (error) {
   failure = error;
   throw error;

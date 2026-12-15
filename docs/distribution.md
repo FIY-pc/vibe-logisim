@@ -1,6 +1,6 @@
 # 分发构建
 
-Windows x64 提供当前用户 NSIS 安装程序与便携 zip；Linux x64 提供 Debian 安装包与便携 tar.gz；macOS Apple Silicon / Intel 提供 DMG 和包含 `.app` 的 ZIP。包内包含 Node.js、裁剪 Java、Logisim-ITA、已编译桥接和内置 AI 运行时。人工编辑和仿真不需要模型服务。
+Windows x64 提供当前用户 NSIS 安装程序与便携 zip；Linux x64 提供 Debian 安装包与便携 tar.gz；macOS Apple Silicon / Intel 提供 DMG 和包含 `.app` 的 ZIP。默认包包含 Node.js、裁剪 Java、Logisim-ITA、已编译桥接和内置 AI 运行时。人工编辑和仿真不需要模型服务。
 
 ## 构建与产物
 
@@ -33,6 +33,39 @@ macOS 目标为 13.5 及以上（与内置 Node.js 24 的最低系统版本一�
 正式签名可通过 `APPLE_SIGNING_IDENTITY` 指定已导入当前钥匙串的 Developer ID 证书；应用与所有内置运行时使用同一身份。公证使用 Tauri 的 Apple 公证环境配置。发布正式 macOS 安装包前，应完成 Developer ID 签名、公证，并在下载后的应用上验证 Gatekeeper。
 
 macOS 的 AI 命令使用 `/bin/bash --noprofile --norc`，优先使用包内 Node/Java，不继承模型凭据或 shell 配置。与 Windows 一样，这不是文件系统沙箱；命令拥有当前用户的文件权限。取消、超时和正常退出会结束命令进程组，命令不得自行脱离进程组成为后台服务。系统 HTTP/HTTPS 代理通过 `scutil --proxy` 读取，支持排除列表；PAC/WPAD 和纯 SOCKS 配置会给出不支持的提示。
+
+## 独立构建
+
+只需基本逻辑编辑与仿真时，可单独构建内置引擎版。构建会跳过 JDK、Logisim 和 Java 桥，保留 Node.js、材料阅读器和相应的许可文件。两个版本共用下载缓存。独立构建的资源、归档与检查结果放在 `.workbench-cache/standalone/` 下，`release/` 中的文件名带 `-standalone`。Tauri 的中间产物共用，请依次构建。
+
+```sh
+npm run package:desktop -- --standalone
+npm run test:desktop -- --standalone
+# Linux 另查 Debian 包的实际资源查找和重开
+npm run test:desktop -- --standalone --deb
+```
+
+`product.json` 中的 `standalone: true` 让桌面端忽略其他安装遗留的 Logisim 路径。这个版本可以用一位引脚、基本逻辑门、常量、电源、地、隧道和顶层时钟搭图，保存为普通 `.circ`，进行交互仿真、向量检查和波形采样。同一文件内可以放置和旋转使用默认外观的子电路，并在仿真中进入不同实例查看内部信号。需要其他元件、自定义外观、子电路内部时钟、外部库或手动传播时，可以使用完整版，也可按下方步骤为便携版加装兼容包。`test:product` 检查的是默认包。
+
+包含兼容运行时的包在构建时分别生成 2.15 和 2.16 的元件目录。`product.json` 中的 `builtinEditor: true` 启用内置编辑与自动仿真。能独立读取的一位逻辑图使用 Rust 进行编辑、查线、绘图和运算。选择原版仿真、使用超出支持范围的元件或加载外部库时，应用可调用配套的 Java 运行时。切换仿真设置对后续运行生效。自定义 JAR 和缺少标记的开发环境继续使用原有的兼容读取路径。
+
+### 为轻量便携版加装原版 Logisim
+
+Windows x64 和 Linux x64 便携版支持独立兼容包。加装包包含裁剪的 Java、2.15 和 2.16 运行文件、桥接、目录、源码和许可。包内有可执行文件，使用与应用同一可信来源、相同版本和平台的归档，先核对 SHA-256。
+
+1. 关闭应用。把兼容包解压到便携版的 `resources/workbench/`，检查 `resources/workbench/compatibility/compatibility.json` 存在。更换版本前先移走旧的 `compatibility` 文件夹。
+2. 重启后，仿真设置会出现“自动”和“原版”。保持“自动”时，支持的电路仍走内置引擎。需要原版时可直接在此切换。
+3. 卸除时先关闭应用，再移走 `compatibility` 文件夹。工作区和工程文件保留。缺包、版本不匹配或关键文件缺失时仍能启动内置引擎。应用不从工程目录搜索运行时。
+
+在目标平台上生成兼容包并用同一份草稿检查加装、错版、缺文件、修复和卸除。生成的归档和校验文件位于 `.workbench-cache/compatibility/release/`。验证需要先构建轻量便携版。
+
+```sh
+npm run package:desktop -- --standalone
+npm run package:compatibility
+npm run test:desktop -- --standalone --compatibility-pack
+```
+
+此方式只针对便携版。macOS 的签名应用和系统安装目录使用原有分发方式。
 
 ## 资源与状态
 

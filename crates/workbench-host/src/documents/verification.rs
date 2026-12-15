@@ -6,8 +6,8 @@ pub use vibe_logisim_runtime::evaluation::{InputEvent, TraceWatch};
 use vibe_logisim_runtime::xml;
 use xmltree::{Element, XMLNode};
 
-/// Explicit selection for an isolated check. Existing callers and logic
-/// previews continue to use the compatibility verifier by default.
+/// Explicit selection for an isolated check. Without a compatible JAR an
+/// omitted choice can use the built-in model. Explicit original stays strict.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum CheckEngine {
@@ -145,6 +145,7 @@ impl Host {
         snapshot: &vibe_circuit_document::Revision,
         circuit: &str,
         vectors: &[TestVector],
+        watches: &[TraceWatch],
     ) -> std::result::Result<(Value, Vec<Row>), String> {
         let evaluation = self
             .native
@@ -153,14 +154,15 @@ impl Host {
             .evaluation(snapshot, circuit)
             .await?;
         let inputs: Vec<_> = vectors.iter().map(|v| v.inputs.clone()).collect();
+        let watches = watches.to_vec();
         tokio::task::spawn_blocking(move || {
             let rows = evaluation
-                .vectors(inputs.iter())?
+                .vectors_with_signals(inputs.iter(), &watches)?
                 .into_iter()
-                .map(|outputs| Row {
-                    outputs: json!(outputs),
+                .map(|row| Row {
+                    outputs: json!(row.outputs),
                     oscillating: false,
-                    signals: None,
+                    signals: (!watches.is_empty()).then(|| json!(row.signals)),
                 })
                 .collect();
             Ok((json!(evaluation.runtime), rows))
@@ -199,13 +201,23 @@ impl Host {
                 return Err("预期输出必须使用输出引脚的标签".into());
             }
         }
-        let attempt = if matches!(engine, Some(CheckEngine::Auto)) && watches.is_empty() {
-            Some(self.accelerated_rows(&snapshot, circuit, &vectors).await)
+        let builtin = !matches!(engine, Some(CheckEngine::Compatibility))
+            && !self.simulation.compatibility_available(&snapshot);
+        let attempt = if builtin || matches!(engine, Some(CheckEngine::Auto)) && watches.is_empty()
+        {
+            if !watches.is_empty() {
+                watch_nodes(&selected, watches)?;
+            }
+            Some(
+                self.accelerated_rows(&snapshot, circuit, &vectors, watches)
+                    .await,
+            )
         } else {
             None
         };
         let (runtime, returned, used, fallback) = match attempt {
             Some(Ok((runtime, rows))) => (runtime, rows, "rust", None),
+            Some(Err(error)) if builtin => return Err(error.into()),
             other => {
                 let mut rows = vectors
                     .iter()
@@ -277,7 +289,7 @@ impl Host {
             "isolated":true, "passed":passed, "failed":failed, "unchecked":unchecked,
         });
         reply["rows"] = Value::Array(rows);
-        if engine.is_some() {
+        if engine.is_some() || builtin {
             reply["engine"] = json!(used);
             if let Some(reason) = fallback {
                 reply["fallbackReason"] = json!(reason);
@@ -291,15 +303,20 @@ impl Host {
         selected: &vibe_circuit_document::Circuit,
         plan: &TracePlan,
     ) -> std::result::Result<(Value, Vec<Value>), String> {
-        if plan.program.is_some() || plan.reset.is_some() || !plan.buttons.is_empty() {
-            return Err("按钮和程序刺激需要原版仿真".into());
+        if plan.reset.is_some() || !plan.buttons.is_empty() {
+            return Err("按钮刺激需要原版仿真".into());
         }
-        for watch in &plan.watches {
+        for target in plan
+            .watches
+            .iter()
+            .map(|w| &w.component)
+            .chain(plan.program.iter().map(|(target, _)| target))
+        {
             let component = selected
                 .components
                 .iter()
-                .find(|c| c.id == watch.component)
-                .ok_or("观察元件已改变")?;
+                .find(|c| &c.id == target)
+                .ok_or("时序检查元件已改变")?;
             if selected.components.iter().any(|other| {
                 other.id != component.id
                     && other.name == component.name
@@ -314,15 +331,24 @@ impl Host {
             .await
             .evaluation(snapshot, &selected.name)
             .await?;
-        let (ticks, inputs, watches, events) = (
+        let (ticks, inputs, watches, events, program) = (
             plan.ticks,
             plan.inputs.clone(),
             plan.watches.clone(),
             plan.events.clone(),
+            plan.program.clone(),
         );
         tokio::task::spawn_blocking(move || {
             let samples = evaluation
-                .trace(ticks, &inputs, &watches, &events)?
+                .trace(
+                    ticks,
+                    &inputs,
+                    &watches,
+                    &events,
+                    program
+                        .as_ref()
+                        .map(|(target, words)| (target.as_str(), words.as_slice())),
+                )?
                 .into_iter()
                 .map(|sample| json!(sample))
                 .collect();
@@ -443,13 +469,16 @@ impl Host {
                 .collect();
             nodes.push(rom_node);
         }
-        let attempt = if matches!(engine, Some(CheckEngine::Auto)) {
+        let builtin = !matches!(engine, Some(CheckEngine::Compatibility))
+            && !self.simulation.compatibility_available(&snapshot);
+        let attempt = if builtin || matches!(engine, Some(CheckEngine::Auto)) {
             Some(self.accelerated_trace(&snapshot, &selected, &plan).await)
         } else {
             None
         };
         let (runtime, samples, used, fallback) = match attempt {
             Some(Ok((runtime, samples))) => (runtime, samples, "rust", None),
+            Some(Err(error)) if builtin => return Err(error.into()),
             other => {
                 let result = self
                     .simulation
@@ -488,7 +517,7 @@ impl Host {
             "runtime":runtime, "isolated":true, "completed":completed, "requestedTicks":ticks,
         });
         result["samples"] = Value::Array(samples);
-        if engine.is_some() {
+        if engine.is_some() || builtin {
             result["engine"] = json!(used);
             if let Some(reason) = fallback {
                 result["fallbackReason"] = json!(reason);

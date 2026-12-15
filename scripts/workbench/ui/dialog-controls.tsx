@@ -106,6 +106,8 @@ export async function verifyDialogControls() {
     assert.equal(button("应用").type, "button");
 
     let frequency = 0;
+    let engine = "compatibility";
+    let preparing = false;
     await act(async () =>
       root.render(
         <SimulationMenu
@@ -116,8 +118,16 @@ export async function verifyDialogControls() {
           shortcuts={{}}
           run={() => {}}
           frequency={2}
-          onFrequencyChange={async (value) => {
+          engineChoice="compatibility"
+          prepareStart={() => {
+            preparing = true;
+            return () => {
+              preparing = false;
+            };
+          }}
+          onApply={async (value, selected) => {
             frequency = value;
+            engine = selected;
           }}
           capture={async () => {}}
           onObservations={() => {}}
@@ -126,7 +136,9 @@ export async function verifyDialogControls() {
       ),
     );
     await openMenu("仿真");
+    assert(preparing);
     await clickMenuItem("仿真设置…");
+    assert(!preparing);
     const number = document.querySelector<HTMLInputElement>(
       ".simulation-settings input",
     )!;
@@ -134,11 +146,19 @@ export async function verifyDialogControls() {
     assert.equal(number.min, "0.25");
     assert.equal(number.max, "4096");
     assert(number.required);
+    const auto = document.querySelector<HTMLButtonElement>(
+      '.simulation-settings [role="radio"]',
+    )!;
+    assert.match(auto.textContent ?? "", /自动/);
+    assert.equal(auto.getAttribute("aria-checked"), "false");
+    await act(async () => auto.click());
+    assert.equal(engine, "compatibility");
     await type(number, "4.5");
     assert.equal(button("应用").type, "submit");
     assert.equal(button("取消").type, "button");
     await act(async () => button("应用").click());
     assert.equal(frequency, 4.5);
+    assert.equal(engine, "auto");
     assert(!document.querySelector(".simulation-settings"));
 
     await act(async () => root.render(<FeedbackDialog onClose={() => {}} />));

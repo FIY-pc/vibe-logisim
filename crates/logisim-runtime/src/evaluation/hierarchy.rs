@@ -15,17 +15,32 @@ pub(super) struct Element<'a> {
     pub ends: Vec<End>,
 }
 
+pub(super) type PortNets = BTreeMap<String, Vec<Vec<u32>>>;
+
+#[derive(Default)]
+pub(crate) struct Instance {
+    pub name: String,
+    // Input pin id in this view -> port index of this instance in its parent.
+    pub parent_ports: BTreeMap<String, usize>,
+    pub(super) ports: PortNets,
+}
+
 #[derive(Default)]
 pub(super) struct Expanded<'a> {
     pub elements: Vec<Element<'a>>,
     // Native (component id, port index) on the selected sheet. Preserve
     // native order even when logisim-core uses different terminal roles.
-    pub ports: BTreeMap<String, Vec<Vec<u32>>>,
+    pub ports: PortNets,
+    // Only a live run can navigate, so isolated calculations skip this map.
+    pub views: BTreeMap<Vec<String>, Instance>,
+    // Only components on the selected sheet can receive a trace program.
+    pub roms: BTreeMap<String, usize>,
 }
 
 #[derive(Default)]
 struct Expansion<'a> {
     stack: BTreeSet<&'a str>,
+    path: Option<Vec<String>>,
     instances: usize,
     parts: usize,
     bits: usize,
@@ -41,7 +56,14 @@ impl Expanded<'_> {
 
 impl Netlist {
     pub fn expand(&self, root: &str) -> Result<Expanded<'_>> {
-        let mut expansion = Expansion::default();
+        self.expand_views(root, false)
+    }
+
+    pub fn expand_views(&self, root: &str, live: bool) -> Result<Expanded<'_>> {
+        let mut expansion = Expansion {
+            path: live.then(Vec::new),
+            ..Default::default()
+        };
         expansion.instantiate(self, root, BTreeMap::new())?;
         if expansion.result.elements.len() > 8192 {
             return Err("展开后的元件数超出加速范围".into());
@@ -55,7 +77,7 @@ impl<'a> Expansion<'a> {
         &mut self,
         netlist: &'a Netlist,
         name: &str,
-        mut parent: BTreeMap<String, End>,
+        mut parent: BTreeMap<String, (usize, End)>,
     ) -> Result<()> {
         let (name, parts) = netlist.circuits.get_key_value(name).ok_or("找不到子电路")?;
         let root = self.stack.is_empty();
@@ -79,6 +101,10 @@ impl<'a> Expansion<'a> {
                 }
             }
         }
+        let mut view = (!root && self.path.is_some()).then(|| Instance {
+            name: name.clone(),
+            ..Instance::default()
+        });
         let mut nets = BTreeMap::new();
         for part in parts {
             self.bits += part.ends.iter().map(|end| end.bits.len()).sum::<usize>();
@@ -92,21 +118,29 @@ impl<'a> Expansion<'a> {
                     self.next_net
                 });
             }
+            // Record the loaded port order before converting an instance
+            // pin into a directional buffer or reordering a gate.
+            let port_nets = || ends.iter().map(|e| e.bits.clone()).collect();
             if root {
-                self.result.ports.insert(
-                    part.id.clone(),
-                    ends.iter().map(|e| e.bits.clone()).collect(),
-                );
+                self.result.ports.insert(part.id.clone(), port_nets());
+            } else if let Some(view) = &mut view {
+                view.ports.insert(part.id.clone(), port_nets());
             }
             if let Some(child) = &part.child {
                 let mut binding = BTreeMap::new();
-                for mut end in ends {
+                for (index, mut end) in ends.into_iter().enumerate() {
                     let pin = end.pin.take().ok_or("缺少子电路引脚")?;
-                    if binding.insert(pin, end).is_some() {
+                    if binding.insert(pin, (index, end)).is_some() {
                         return Err("子电路引脚重复".into());
                     }
                 }
+                if let Some(path) = &mut self.path {
+                    path.push(part.id.clone());
+                }
                 self.instantiate(netlist, child, binding)?;
+                if let Some(path) = &mut self.path {
+                    path.pop();
+                }
                 continue;
             }
             if part.factory.starts_with(TTL) {
@@ -120,7 +154,7 @@ impl<'a> Expansion<'a> {
             };
             let link = component.kind == Kind::Pin && !root;
             if link {
-                let outer = parent.remove(&part.id).ok_or("未能匹配子电路引脚")?;
+                let (index, outer) = parent.remove(&part.id).ok_or("未能匹配子电路引脚")?;
                 if ends.len() != 1 || ends[0].bits.len() != outer.bits.len() {
                     return Err("子电路引脚位宽不一致".into());
                 }
@@ -133,6 +167,9 @@ impl<'a> Expansion<'a> {
                     if part.attr("pull").is_some_and(|pull| pull != "none") {
                         return Err("子电路输入带上拉或下拉，需要原版初始化".into());
                     }
+                    if let Some(view) = &mut view {
+                        view.parent_ports.insert(part.id.clone(), index);
+                    }
                     ends.push(outer);
                 }
                 let mut link = Component::new(Kind::Gate(Gate::Buffer), position);
@@ -140,6 +177,11 @@ impl<'a> Expansion<'a> {
                 component = link;
             } else {
                 part.order(&component, &mut ends)?;
+            }
+            if root && component.kind == Kind::Rom {
+                self.result
+                    .roms
+                    .insert(part.id.clone(), self.result.elements.len());
             }
             self.result.elements.push(Element {
                 name: &part.name,
@@ -150,6 +192,11 @@ impl<'a> Expansion<'a> {
         }
         if !parent.is_empty() {
             return Err("子电路引脚数量不一致".into());
+        }
+        if let (Some(path), Some(view)) = (&self.path, view)
+            && self.result.views.insert(path.clone(), view).is_some()
+        {
+            return Err("子电路实例路径重复".into());
         }
         self.stack.remove(name.as_str());
         Ok(())

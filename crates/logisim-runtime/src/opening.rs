@@ -14,6 +14,18 @@ use tokio::{
     time::Instant,
 };
 
+// Both course runtimes default to "Sans Serif". Unlike the logical
+// "SansSerif", this name can trigger a system font scan on first use.
+// Overlap that scan with loading only if the visible sheet may need it.
+pub(super) fn prepare_fonts(revision: &super::Revision, operation: &xmltree::Element) -> bool {
+    matches!(operation.name.as_str(), "component-catalog" | "symbols")
+        && operation.attributes.get("circuit").is_some_and(|name| {
+            revision
+                .component_label_fonts(name)
+                .any(|font| font.is_none_or(|f| f.starts_with("Sans Serif ")))
+        })
+}
+
 type Started = (Worker, Option<String>);
 
 impl Worker {
@@ -73,7 +85,7 @@ impl Drop for Opening {
 
 impl Opening {
     fn begin(launcher: &Launcher) -> Option<Self> {
-        let (runtime, classes, hash) = launcher.packaged_editor()?;
+        let (runtime, classes, hash) = launcher.packaged_bridge(runtime::RuntimeKind::Current)?;
         let (claim, mut claimed) = oneshot::channel();
         let launcher = launcher.clone();
         let path = runtime.clone();
@@ -144,7 +156,7 @@ impl Native {
     /// A best-effort hint from the file picker. Does not replace a running
     /// editor, choose a document version, or affect simulation processes.
     pub fn prepare_open(&mut self, active: bool) {
-        if !active {
+        if !active || self.facts().prefer_builtin() {
             self.opening = None;
         } else if self.worker.is_none()
             && self.opening.as_ref().is_none_or(|p| p.ready.is_finished())
@@ -157,6 +169,38 @@ impl Native {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn font_hint_only_for_visible_labels_that_may_need_a_system_lookup() {
+        let xml = br#"<project>
+          <circuit name="plain">
+            <comp name="Pin" loc="(10,10)"><a name="label" val=""/></comp>
+            <comp name="Pin" loc="(10,20)"><a name="label" val="a"/><a name="labelfont" val="SansSerif plain 12"/></comp>
+            <comp name="Pin" loc="(10,30)"><a name="labelfont" val="Dialog plain 12"/><a name="label" val="b"/></comp>
+          </circuit>
+          <circuit name="default"><comp name="Pin" loc="(10,10)"><a name="label" val="a"/></comp></circuit>
+          <circuit name="explicit"><comp name="Pin" loc="(10,10)"><a name="labelfont" val="Sans Serif bold 12"/><a name="label">b</a></comp></circuit>
+        </project>"#;
+        let doc = vibe_circuit_document::Document::from_bytes(
+            "fonts.circ".into(),
+            None,
+            xml.to_vec(),
+            false,
+        )
+        .unwrap();
+        let revision = doc.snapshot();
+        let hint = |operation: &str, name: &str| {
+            let op = crate::xml(operation, &[("circuit", name.into())], vec![]);
+            prepare_fonts(&revision, &op)
+        };
+        for op in ["symbols", "component-catalog"] {
+            assert!(hint(op, "default"));
+            assert!(hint(op, "explicit"));
+            assert!(!hint(op, "plain"));
+            assert!(!hint(op, "missing"));
+        }
+        assert!(!hint("netlist", "default"));
+    }
 
     // A different version or a changed runtime at the same path must drop
     // the unclaimed task, even before the Java handshake completes.

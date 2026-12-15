@@ -1,5 +1,12 @@
+import { createContext, useContext } from "react";
 import { SegmentedControl } from "@radix-ui/themes";
 import type { CheckEngine } from "../generated/CheckEngine";
+
+import type { CompatibilityIssue } from "../workspace/documents";
+
+export const CompatibilityProblem = createContext<
+  CompatibilityIssue | undefined
+>(undefined);
 
 export function CheckEngineChoice({
   value,
@@ -10,6 +17,7 @@ export function CheckEngineChoice({
   onChange: (engine: CheckEngine) => void;
   disabled?: boolean;
 }) {
+  if (useContext(CompatibilityProblem)) return null;
   return (
     <SegmentedControl.Root
       value={value}

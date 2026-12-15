@@ -1,5 +1,6 @@
 import { createStore } from "zustand/vanilla";
 import type { Peripheral } from "../generated/Peripheral";
+import type { CheckEngine } from "../generated/CheckEngine";
 import type { ClockState } from "../generated/ClockState";
 import type { EndedInfo } from "../generated/EndedInfo";
 import type { LiveComponent } from "../generated/LiveComponent";
@@ -101,6 +102,9 @@ export interface SimulationState {
   pending: PendingInput[];
   /** The button held down on the canvas or in the inspector. */
   pressed: string | null;
+  /** Changing this preference never interrupts the active run. */
+  engineChoice: CheckEngine;
+  chooseEngine(engine: CheckEngine): void;
   /** The clock frequency a new run starts with. */
   frequency: number;
   /** The memory component whose panel is open. */
@@ -130,10 +134,28 @@ export const initialRun = () => ({
   pressed: null,
 });
 
+const engineKey = "vibe.simulation.auto";
+function savedEngine(): CheckEngine {
+  try {
+    return localStorage.getItem(engineKey) === "0" ? "compatibility" : "auto";
+  } catch {
+    return "auto";
+  }
+}
+
 export function createSimulationStore() {
   return createStore<SimulationState>()((set) => ({
     ...initialRun(),
     frequency: 2,
+    engineChoice: savedEngine(),
+    chooseEngine(engineChoice) {
+      try {
+        localStorage.setItem(engineKey, engineChoice === "auto" ? "1" : "0");
+      } catch {
+        // Private browsing may only keep this choice in memory.
+      }
+      set({ engineChoice });
+    },
     memory: null,
     lastCapture: null,
     observations: null,

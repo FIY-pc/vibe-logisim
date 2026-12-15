@@ -63,10 +63,12 @@ export function ProjectInfo({
             <dl>
               <dt>电路</dt>
               <dd>{info.circuits}</dd>
-              <dt>Logisim 运行版本</dt>
+              <dt>原版 Logisim</dt>
               <dd>
                 {info.runtimeVersion ||
-                  (info.runtimeAvailable ? "尚未载入" : "不可用")}
+                  (info.runtimeAvailable
+                    ? "尚未载入"
+                    : "未安装 · 使用内置引擎")}
               </dd>
               <dt>内置组件库</dt>
               <dd>{info.builtInLibraries}</dd>

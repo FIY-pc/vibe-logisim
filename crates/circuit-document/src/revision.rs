@@ -5,6 +5,14 @@
 use crate::{Point, Result, Source, Wire, editing::Sheet, splice::Tree};
 use std::{collections::HashMap, path::Path, sync::Arc};
 
+/// File-local hierarchy metadata. Definition order also determines palette order.
+/// Library-qualified components never refer to a local circuit.
+pub struct CircuitHeader {
+    pub name: String,
+    pub children: Vec<String>,
+    pub plain_symbol: bool,
+}
+
 /// One circuit's ids: component ids in file order, wire ends in file order
 /// (wire `k` is `w<k>`).
 #[derive(Clone, Debug)]
@@ -108,6 +116,32 @@ impl Revision {
             })
             .collect()
     }
+    /// A project may replace tool defaults in its library declarations.
+    /// The base Text Tool edits annotations and is not a component factory.
+    pub fn custom_component_tools(&self) -> bool {
+        let tree = &self.source.tree;
+        tree.named(tree.root(), "lib").any(|lib| {
+            tree.children(lib).iter().any(|&n| {
+                tree.get(lib, "desc") != "#Base"
+                    || tree.tag(n) != "tool"
+                    || tree.get(n, "name") != "Text Tool"
+            })
+        })
+    }
+    /// Project options in file order, including duplicate entries.
+    pub fn options(&self) -> Vec<(String, String)> {
+        let tree = &self.source.tree;
+        tree.named(tree.root(), "options")
+            .flat_map(|o| tree.named(o, "a"))
+            .map(|a| {
+                (
+                    tree.get(a, "name").into_owned(),
+                    tree.get(a, "val").into_owned(),
+                )
+            })
+            .collect()
+    }
+
     /// The `source` attribute of the project element (the file's Logisim version).
     pub fn source_version(&self) -> Option<String> {
         let tree = &self.source.tree;
@@ -115,12 +149,99 @@ impl Revision {
             .map(|v| v.into_owned())
             .filter(|v| !v.is_empty())
     }
+    /// Read local references without constructing the geometry of each sheet.
+    pub fn circuit_headers(&self) -> Vec<CircuitHeader> {
+        let tree = &self.source.tree;
+        tree.named(tree.root(), "circuit")
+            .map(|c| CircuitHeader {
+                name: tree.get(c, "name").into_owned(),
+                children: tree
+                    .named(c, "comp")
+                    .filter(|&node| tree.attr(node, "lib").is_none())
+                    .map(|node| tree.get(node, "name").into_owned())
+                    .collect(),
+                plain_symbol: tree.named(c, "appear").next().is_none()
+                    && tree
+                        .named(c, "a")
+                        .all(|a| match tree.get(a, "name").as_ref() {
+                            "clabel" => tree.attr(a, "val").is_some_and(|v| v.is_empty()),
+                            "appearance" => tree.get(a, "val") == "classic",
+                            _ => true,
+                        }),
+            })
+            .collect()
+    }
+
+    /// True when a palette has no other subcircuit to offer or cycle to resolve.
+    pub fn only_circuit(&self, name: &str) -> bool {
+        let tree = &self.source.tree;
+        let mut circuits = tree.named(tree.root(), "circuit");
+        circuits
+            .next()
+            .is_some_and(|id| tree.get(id, "name") == name)
+            && circuits.next().is_none()
+    }
+    /// Resolve a sheet from the immutable bytes used by the caller. In
+    /// particular, do not look a document up again after an async start.
+    pub fn circuit_view(&self, name: &str) -> Result<Option<crate::Circuit>> {
+        let tree = &self.source.tree;
+        tree.named(tree.root(), "circuit")
+            .find(|&c| tree.get(c, "name") == name)
+            .map(|c| Sheet::new(tree, c).map(Sheet::view))
+            .transpose()
+    }
+
+    /// Preview exactly the same segment splitting as a subsequent document
+    /// move. Nothing here edits the source or allocates an undo step.
+    pub fn translated_view(
+        &self,
+        name: &str,
+        ids: &[String],
+        delta: Point,
+        wires: &WireEdit,
+        ports: &[Point],
+    ) -> Result<Option<crate::Circuit>> {
+        let Some((text, _)) =
+            crate::editing::translate(&self.source.tree, name, ids, delta, wires, ports)?
+        else {
+            return self.circuit_view(name);
+        };
+        let next = Self {
+            source: Arc::new(self.source.derive(text.into_bytes())?),
+            ..self.clone()
+        };
+        next.circuit_view(name)
+    }
+
     /// Every circuit's ids, in file order.
     pub fn circuits(&self) -> Result<Vec<CircuitIds>> {
         let tree = &self.source.tree;
         tree.named(tree.root(), "circuit")
             .map(|c| ids(tree, c))
             .collect()
+    }
+    /// Fonts written on components with nonempty labels in this circuit.
+    /// An omitted font leaves the choice to the runtime or library.
+    pub fn component_label_fonts(&self, name: &str) -> impl Iterator<Item = Option<String>> + '_ {
+        let tree = &self.source.tree;
+        let circuit = tree
+            .named(tree.root(), "circuit")
+            .find(|&c| tree.get(c, "name") == name);
+        circuit
+            .into_iter()
+            .flat_map(move |c| tree.named(c, "comp"))
+            .filter_map(move |c| {
+                let mut labeled = false;
+                let mut font = None;
+                for a in tree.named(c, "a") {
+                    match tree.get(a, "name").as_ref() {
+                        "label" => labeled = !tree.property(a).is_empty(),
+                        "labelfont" => font = Some(tree.property(a)),
+                        _ => {}
+                    }
+                }
+                labeled.then_some(font)
+            })
     }
     pub fn circuit(&self, name: &str) -> Result<Option<CircuitIds>> {
         let tree = &self.source.tree;

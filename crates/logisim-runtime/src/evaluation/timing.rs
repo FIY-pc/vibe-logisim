@@ -230,6 +230,7 @@ pub(super) fn check_propagation(
         // Upper bounds on setPort delays in both bundled versions.
         let delay = match part.component.kind {
             _ if part.link => 2,
+            Kind::Rom => 10,
             Kind::Plexer(_) => 3,
             Kind::Arithmetic(Arithmetic::Multiplier | Arithmetic::Divider) => width * (width + 2),
             Kind::Arithmetic(Arithmetic::Shifter) => 3 * width,

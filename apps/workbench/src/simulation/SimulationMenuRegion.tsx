@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { quickParts } from "../editor/palette";
 import { VectorCheck } from "./VectorCheck";
+import { CompatibilityProblem } from "./CheckEngineChoice";
 import { SimulationMenu } from "./SimulationControls";
 import { simulationStatus } from "./store";
 import {
@@ -20,10 +21,12 @@ export function SimulationMenuRegion() {
   const { stores, actions } = useWorkbench();
   const view = useView();
   const { doc, circuit, scope } = view;
+  const issue = useDocuments((state) => state.compatibilityIssue);
   const docs = useDocuments((state) => state.docs);
   const catalog = useEditor((state) => state.catalog);
   const state = useSimulationState();
   const frequency = useSimulation((simulation) => simulation.frequency);
+  const engineChoice = useSimulation((simulation) => simulation.engineChoice);
   const pending = useShell((shell) => shell.pending);
   const shortcuts = useSettings((settings) => settings.labels);
   const onError = useNotices((notices) => notices.onError);
@@ -43,10 +46,11 @@ export function SimulationMenuRegion() {
       };
   }
   return (
-    <>
+    <CompatibilityProblem value={issue}>
       <SimulationMenu
         onPanel={() => simulation.openPanel(view)}
         onCheck={() => setCheck(scope)}
+        prepareStart={simulation.prepareStart}
         contextKey={scope}
         circuitName={circuit.name}
         status={status}
@@ -61,8 +65,15 @@ export function SimulationMenuRegion() {
         onObservations={() =>
           stores.simulation.getState().setObservations({ documentId: doc.id })
         }
-        onFrequencyChange={async (value) => {
-          await simulation.changeFrequency(view, value);
+        engineChoice={engineChoice}
+        activeEngine={run?.engine}
+        onApply={async (value, engine) => {
+          if (
+            value !== (status.frequency ?? frequency) &&
+            !(await simulation.changeFrequency(view, value))
+          )
+            throw new Error("未能更新时钟频率，请检查当前仿真。");
+          if (!issue) stores.simulation.getState().chooseEngine(engine);
         }}
         onReturnToSimulation={
           run &&
@@ -93,6 +104,6 @@ export function SimulationMenuRegion() {
           onClose={() => setCheck(undefined)}
         />
       )}
-    </>
+    </CompatibilityProblem>
   );
 }

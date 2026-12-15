@@ -1,17 +1,19 @@
-//! The run: one CircuitSession process. A writer task feeds its stdin from a
+//! The run: local input propagation or a CircuitSession process. A writer feeds stdin from a
 //! queue, a reader task parses its stdout, lays every frame over the newest
 //! state and hands it to the subscribers, a supervisor owns the process and a
 //! watchdog ends a run that stops responding. State sits behind a std mutex
 //! that is held for microseconds, never across an await.
 use super::{
     error::{Code, SimError},
+    inputs::{Action, Inputs},
     model::{
         ClockState, ComponentState, EndReason, EndedInfo, Frame, FrameEvent, LiveComponent,
-        MemoryPage, MirrorFrame, RunInfo, SimulationEvent, Timing, TraceDelta, TraceSample,
-        TraceSignal,
+        LiveEngine, MemoryPage, MirrorFrame, RunInfo, SimulationEvent, Timing, TraceDelta,
+        TraceSample, TraceSignal,
     },
     paint::{PaintEvent, Picture},
     protocol::{self, Line, RawFrame},
+    registry::Resume,
 };
 use crate::process::{StderrCapture, exit_failure};
 use std::{
@@ -31,7 +33,7 @@ use vibe_circuit_document::Circuit;
 /// as vector ops.
 const LINE_LIMIT: u64 = 16_000_000;
 /// Kept waveform samples, as many as the runtime keeps.
-const SAMPLES: usize = 512;
+pub(super) const SAMPLES: usize = 512;
 
 /// Milliseconds since the Unix epoch.
 pub(crate) fn now_ms() -> u64 {
@@ -61,6 +63,16 @@ impl Default for Deadlines {
 }
 
 /// The process side of a run.
+pub(super) enum Backend {
+    Java(Box<Io>),
+    Inputs(Box<(Inputs, RawFrame, Option<Resume>)>),
+}
+
+struct Request {
+    line: String,
+    action: Action,
+}
+
 pub(crate) struct Io {
     pub input: Box<dyn AsyncWrite + Send + Unpin>,
     pub output: Box<dyn AsyncRead + Send + Unpin>,
@@ -342,7 +354,7 @@ pub(crate) struct Run {
     circuits: Vec<Circuit>,
     deadlines: Deadlines,
     state: Mutex<State>,
-    commands: mpsc::UnboundedSender<String>,
+    commands: mpsc::UnboundedSender<Request>,
     ended: OnceLock<Ended>,
     kill: Mutex<Option<oneshot::Sender<()>>>,
     exited: watch::Receiver<bool>,
@@ -353,10 +365,10 @@ pub(crate) struct Run {
 }
 
 impl Run {
-    pub(crate) fn spawn(
+    pub(super) fn spawn(
         info: RunInfo,
         circuits: Vec<Circuit>,
-        io: Io,
+        backend: Backend,
         deadlines: Deadlines,
         events: Events,
         on_end: OnEnd,
@@ -388,11 +400,15 @@ impl Run {
             events,
             on_end,
         });
-        let eof = Arc::new(Notify::new());
         let weak = Arc::downgrade(&run);
-        tokio::spawn(write(io.input, queue));
-        tokio::spawn(read(weak.clone(), io.output, eof.clone()));
-        tokio::spawn(supervise(weak.clone(), io.process, killed, eof, exit));
+        match backend {
+            Backend::Java(io) => serve(weak.clone(), *io, queue, killed, exit, None, 0),
+            Backend::Inputs(session) => {
+                let (inputs, first, resume) = *session;
+                run.frame(first);
+                tokio::spawn(propagate(weak.clone(), inputs, resume, queue, killed, exit));
+            }
+        }
         tokio::spawn(watchdog(weak, deadlines.tick));
         run
     }
@@ -485,14 +501,19 @@ impl Run {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) async fn send(&self, line: String) -> Result<u64, SimError> {
+        self.send_action(line, Action::Compatibility).await
+    }
+
     /// Sends one line and waits for its acknowledgement: the command sequence
     /// after it, or why the runtime refused it. The process answers lines in
     /// the order they were written, so the waiters queue in that order too.
-    pub(crate) async fn send(&self, line: String) -> Result<u64, SimError> {
+    pub(super) async fn send_action(&self, line: String, action: Action) -> Result<u64, SimError> {
         let (reply, answer) = oneshot::channel();
         {
             let mut state = self.lock();
-            if self.ended.get().is_some() || self.commands.send(line).is_err() {
+            if self.ended.get().is_some() || self.commands.send(Request { line, action }).is_err() {
                 return Err(Code::SessionEnded.into());
             }
             state.waiting.push_back(Waiter {
@@ -647,6 +668,12 @@ impl Run {
         Some((frame, total))
     }
 
+    // Called by the propagation task between frames. No need to clone
+    // component states or drawings when resuming the same waveform.
+    pub(super) fn waveform(&self) -> TraceDelta {
+        self.lock().latest.trace.whole()
+    }
+
     /// The newest state in Logisim's long form and the waveform, for keeping.
     pub(crate) fn record(&self) -> Option<(RunInfo, Frame, TraceDelta)> {
         let state = self.lock();
@@ -733,19 +760,119 @@ impl Drop for Run {
     }
 }
 
+/// The same ordered queue crosses the one-way handover to Java. Restore
+/// the settled root and the selected instance before the pending command.
+async fn propagate(
+    run: Weak<Run>,
+    mut inputs: Inputs,
+    resume: Option<Resume>,
+    mut queue: mpsc::UnboundedReceiver<Request>,
+    mut killed: oneshot::Receiver<()>,
+    exit: watch::Sender<bool>,
+) {
+    loop {
+        let request = tokio::select! {
+            biased;
+            _ = &mut killed => break,
+            item = queue.recv() => match item {Some(item)=>Some(item),None=>break},
+            _ = inputs.wait_tick() => None,
+        };
+        let Some(current) = run.upgrade() else { break };
+        if current.ended().is_some() {
+            break;
+        }
+        if let Ok(elapsed) = inputs.advance() {
+            if let Some(frame) = elapsed {
+                current.frame(frame);
+            }
+            let Some(command) = &request else { continue };
+            if let Some(frame) = inputs.apply(&command.action) {
+                current.frame(frame);
+                current.acknowledge(Ok(inputs.sequence));
+                continue;
+            }
+            if resume.is_none() {
+                current.acknowledge(Err(SimError::new(Code::InputNotOperable)
+                    .with_message("这项操作需要 Logisim 兼容运行时，当前仿真仍然保留。")));
+                continue;
+            }
+        }
+        let Some(resume) = &resume else {
+            current.end(
+                EndReason::Failed,
+                Some(
+                    SimError::new(Code::RuntimeUnavailable)
+                        .with_message("内置仿真无法继续推进时钟。"),
+                ),
+                None,
+            );
+            break;
+        };
+        let io = tokio::select! {
+            biased;
+            _ = &mut killed=>break,
+            result=resume.open(&inputs,&current,request.is_some())=>match result {
+                Ok(io)=>io,
+                Err(error)=>{current.end(EndReason::Failed,Some(error),None);break;}
+            }
+        };
+        {
+            let mut state = current.lock();
+            if current.ended().is_some() {
+                break;
+            }
+            state.info.engine = Some(LiveEngine::Compatibility);
+            if state.announced {
+                let _ = current.events.send(Arc::new(SimulationEvent::Run {
+                    run: state.info.clone(),
+                }));
+            }
+        }
+        serve(run, io, queue, killed, exit, request, inputs.sequence);
+        return;
+    }
+    exit.send_replace(true);
+}
+
+fn serve(
+    run: Weak<Run>,
+    io: Io,
+    queue: mpsc::UnboundedReceiver<Request>,
+    killed: oneshot::Receiver<()>,
+    exit: watch::Sender<bool>,
+    first: Option<Request>,
+    offset: u64,
+) {
+    let eof = Arc::new(Notify::new());
+    tokio::spawn(write(io.input, queue, first));
+    tokio::spawn(read(run.clone(), io.output, eof.clone(), offset));
+    tokio::spawn(supervise(run, io.process, killed, eof, exit));
+}
+
 async fn write(
     mut input: Box<dyn AsyncWrite + Send + Unpin>,
-    mut queue: mpsc::UnboundedReceiver<String>,
+    mut queue: mpsc::UnboundedReceiver<Request>,
+    mut first: Option<Request>,
 ) {
     // A failed write means the process is gone; the supervisor reports that.
-    while let Some(line) = queue.recv().await {
-        if input.write_all(line.as_bytes()).await.is_err() || input.flush().await.is_err() {
+    loop {
+        let pending = match first.take() {
+            Some(item) => Some(item),
+            None => queue.recv().await,
+        };
+        let Some(request) = pending else { return };
+        if input.write_all(request.line.as_bytes()).await.is_err() || input.flush().await.is_err() {
             return;
         }
     }
 }
 
-async fn read(run: Weak<Run>, output: Box<dyn AsyncRead + Send + Unpin>, eof: Arc<Notify>) {
+async fn read(
+    run: Weak<Run>,
+    output: Box<dyn AsyncRead + Send + Unpin>,
+    eof: Arc<Notify>,
+    offset: u64,
+) {
     let mut output = BufReader::with_capacity(1 << 16, output);
     let mut line = Vec::new();
     loop {
@@ -783,13 +910,16 @@ async fn read(run: Weak<Run>, output: Box<dyn AsyncRead + Send + Unpin>, eof: Ar
                 break;
             }
             Ok(Line::Ack(result)) => {
-                if !run.acknowledge(result) {
+                if !run.acknowledge(result.map(|seq| seq.saturating_add(offset))) {
                     let detail = "an acknowledgement without a command".to_owned();
                     run.end(EndReason::Failed, None, Some(detail));
                     break;
                 }
             }
-            Ok(Line::Frame(raw)) => run.frame(*raw),
+            Ok(Line::Frame(mut raw)) => {
+                raw.command_sequence = raw.command_sequence.saturating_add(offset);
+                run.frame(*raw)
+            }
             Ok(Line::FrameError(cause)) => {
                 run.end(EndReason::FrameError, Some(cause), None);
                 break;
@@ -959,13 +1089,21 @@ pub(crate) mod tests {
             revision: "r1".into(),
             root_circuit: "main".into(),
             runtime: RuntimeKind::Current,
+            engine: None,
             started_at: now_ms(),
         };
         let on_end: OnEnd = Box::new(move |_| {
             counted.fetch_add(1, Ordering::SeqCst);
         });
         let events = broadcast::channel(16).0;
-        let run = Run::spawn(info, Vec::new(), io, deadlines, events, on_end);
+        let run = Run::spawn(
+            info,
+            Vec::new(),
+            Backend::Java(Box::new(io)),
+            deadlines,
+            events,
+            on_end,
+        );
         (run, fake, ends)
     }
 

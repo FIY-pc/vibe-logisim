@@ -62,6 +62,9 @@ final class CircuitSessionView {
         NodeList nodes = request.getElementsByTagName("component");
         for (int i = 0; i < nodes.getLength(); i++) {
             Element node = (Element) nodes.item(i);
+            // A restored session can contain a separate child view. Its ids
+            // can be identical to the root's, but never name the same parts.
+            if (node.getParentNode() != request) continue;
             Location loc = location(node);
             Component component = find(at.getOrDefault(loc, Collections.emptyList()), loc, node);
             if (result.put(node.getAttribute("id"), component) != null)

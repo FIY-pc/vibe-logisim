@@ -68,6 +68,7 @@ export async function verifyInstanceNavigation(doc: Document) {
       sheet("root", pin, instance("left", "cell"), instance("right", "cell")),
       sheet("cell", pin, instance("inner", "leaf")),
       sheet("leaf", pin),
+      sheet("aux", pin),
     ],
   });
   const a = file("Alpha"),
@@ -325,10 +326,13 @@ export async function verifyInstanceNavigation(doc: Document) {
     assert(live(simulation.getState(), shown()));
     fail = true;
     nav.leaveInstance(shown(), 0);
+    const refusedTick = sim.run(shown(), "tick");
     await flush();
     assert.equal(live(simulation.getState(), shown()), null);
     assert.equal(simulation.getState().navigating, false);
     assert.match(simulation.getState().error, /unavailable/);
+    assert.equal(await refusedTick, false);
+    assert.match(notices.getState().notice, /unavailable/);
     fail = false;
     early = true;
     sim.retryNavigation();
@@ -439,6 +443,35 @@ export async function verifyInstanceNavigation(doc: Document) {
     sim.onEvent({ kind: "run", run: owner(b, 19) });
     frame("root", [], 0);
     await flush();
+    // Without a compatibility runtime, opening an independent second
+    // circuit may fail. Don't let a queued tick silently run after closing it.
+    const dispatch = (globalThis as any).__command;
+    const delayed = block();
+    (globalThis as any).__command = async (request: any) => {
+      if (request.op === "simulationMirror" && request.rootCircuit === "aux") {
+        await delayed.waiting;
+        throw new Error("independent view unavailable");
+      }
+      if (request.op === "simulationCommand") inputs.push(request.command.kind);
+      return dispatch(request);
+    };
+    const shownBefore = pages();
+    const originalCount = inputs.length;
+    nav.showPages(shown(), {
+      ...placePage(shownBefore, standalone("aux"), { split: "right" }),
+      focus: "left",
+    });
+    const blockedTick = sim.run(shown(), "tick");
+    await flush();
+    delayed.done();
+    assert.equal(await blockedTick, false);
+    assert.match(notices.getState().notice, /independent view unavailable/);
+    nav.showPages(shown(), shownBefore);
+    await flush();
+    assert(await sim.run(shown(), "tick"));
+    assert.deepEqual(inputs.slice(originalCount), ["tick"]);
+    assert.deepEqual(mirrors.splice(0), [null]);
+    (globalThis as any).__command = dispatch;
     nav.browseCircuit(shown(), "cell", true);
     await flush();
     assert.equal(shown().root, "root");

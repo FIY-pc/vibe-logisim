@@ -17,7 +17,14 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createWriteStream, createReadStream } from "node:fs";
 import path from "node:path";
+import { builtinCatalog } from "./builtin-catalog.mts";
+import { verifyJavaRelocation } from "./verify-java.mts";
 import { verifyNodeRelocation } from "./verify-node.mts";
+import {
+  downloads,
+  packageCache as cache,
+  standalone,
+} from "./package-layout.mts";
 import { patchWindowsJava } from "./windows-java-utf8.mts";
 import { retryWindowsFileOperation } from "./windows-file-operation.mts";
 import { signMacosRuntimes } from "./sign-macos.mts";
@@ -30,11 +37,14 @@ const tar = windows
   ? path.join(process.env.SystemRoot || "C:\\Windows", "System32/tar.exe")
   : "tar";
 const executable = (name: string) => name + (windows ? ".exe" : "");
-const cache = path.join(root, ".workbench-cache");
+
 await mkdir(cache, { recursive: true });
 const output = path.join(cache, "product");
-const stage = await mkdtemp(path.join(cache, "product-stage-"));
-const downloads = path.join(cache, "downloads");
+const compatibilityOnly = process.argv.includes("--compatibility-only");
+if (compatibilityOnly && standalone) throw new Error("Choose one package type");
+const work = await mkdtemp(path.join(cache, "product-stage-"));
+const stage = compatibilityOnly ? path.join(work, "compatibility") : work;
+
 await mkdir(downloads, { recursive: true });
 const lock = JSON.parse(
   await readFile(path.join(root, "config/runtime-lock.json"), "utf8"),
@@ -163,12 +173,14 @@ async function copyFrontendNotices(destination: string) {
     JSON.stringify([...packages.values()], null, 2) + "\n",
   );
 }
-try {
-  const [node, java, jar, legacyJar, source] = await Promise.all([
-    acquire(
-      `node-${own.node.version}-${target}.${windows ? "zip" : "tar.xz"}`,
-      own.node[target],
-    ),
+async function unpackArchive(name: string, archive: string) {
+  const dir = path.join(stage, ".build", name);
+  await mkdir(dir, { recursive: true });
+  await run(tar, ["-xf", archive, "--strip-components=1", "-C", dir]);
+}
+
+async function addCompatibility(unpack: string, runtime: string) {
+  const [java, jar, legacyJar, source] = await Promise.all([
     acquire(
       `temurin-21-${target}.${windows ? "zip" : "tar.gz"}`,
       lock.targets[target].artifacts.java,
@@ -177,27 +189,7 @@ try {
     acquire("logisim-ita-cn-20200118.exe", lock.artifacts["logisim-2.15"]),
     acquire("Logisim-source.tar.gz", lock.artifacts["logisim-source.tar.gz"]),
   ]);
-  const unpack = path.join(stage, ".build");
-  await mkdir(unpack);
-  for (const [name, archive] of [
-    ["node", node],
-    ["jdk", java],
-  ]) {
-    const dir = path.join(unpack, name);
-    await mkdir(dir);
-    await run(tar, ["-xf", archive, "--strip-components=1", "-C", dir]);
-  }
-  await run(process.execPath, ["scripts/workbench/bundle-agent.mts", stage]);
-  const runtime = path.join(stage, "runtimes");
-  await mkdir(path.join(runtime, "node"), { recursive: true });
-  await cp(
-    path.join(unpack, windows ? "node/node.exe" : "node/bin/node"),
-    path.join(runtime, "node", executable("node")),
-  );
-  await cp(
-    path.join(unpack, "node/LICENSE"),
-    path.join(runtime, "node/LICENSE"),
-  );
+  await unpackArchive("jdk", java);
   const jdk = path.join(
     unpack,
     "jdk",
@@ -251,17 +243,51 @@ try {
       ...(await files(path.join(native, "src"))),
     ]);
     await mkdir(path.join(native, "classes"), { recursive: true });
+    const digest = lock.artifacts[artifact].sha256;
+    const classes = path.join(native, "classes", `${digest}.jar`);
     await run(path.join(jdk, "bin", executable("jar")), [
       "--create",
       "--file",
-      path.join(native, "classes", `${lock.artifacts[artifact].sha256}.jar`),
+      classes,
       "-C",
       bridgeClasses,
       ".",
     ]);
+    await writeFile(
+      path.join(native, "classes", `${digest}.catalog.xml`),
+      builtinCatalog(
+        path.join(jdk, "bin", executable("java")),
+        classes,
+        runtimeJar,
+        digest,
+        artifact === "logisim-2.15" ? "2.15.0.2.exe" : "2.16.2.2.jar",
+        unpack,
+      ),
+    );
   }
   await mkdir(path.join(stage, "third-party/logisim"), { recursive: true });
   await cp(source, path.join(stage, "third-party/logisim/source.tar.gz"));
+}
+
+async function prepareProduct() {
+  const node = await acquire(
+    `node-${own.node.version}-${target}.${windows ? "zip" : "tar.xz"}`,
+    own.node[target],
+  );
+  const unpack = path.join(stage, ".build");
+  await unpackArchive("node", node);
+  await run(process.execPath, ["scripts/workbench/bundle-agent.mts", stage]);
+  const runtime = path.join(stage, "runtimes");
+  await mkdir(path.join(runtime, "node"), { recursive: true });
+  await cp(
+    path.join(unpack, windows ? "node/node.exe" : "node/bin/node"),
+    path.join(runtime, "node", executable("node")),
+  );
+  await cp(
+    path.join(unpack, "node/LICENSE"),
+    path.join(runtime, "node/LICENSE"),
+  );
+  if (!standalone) await addCompatibility(unpack, runtime);
   for (const component of [
     "logisim-rs",
     "zerocopy",
@@ -285,10 +311,20 @@ try {
         schema: 1,
         platform: target,
         node: own.node.version,
-        java: lock.targets[target].artifacts.java.version,
-        logisim: lock.artifacts["logisim.jar"],
-        logisimLegacy: lock.artifacts["logisim-2.15"],
-        source: lock.artifacts["logisim-source.tar.gz"],
+        ...(standalone
+          ? {
+              standalone: true,
+              ...(process.platform !== "darwin"
+                ? { compatibilityPack: 1 }
+                : {}),
+            }
+          : {
+              builtinEditor: true,
+              java: lock.targets[target].artifacts.java.version,
+              logisim: lock.artifacts["logisim.jar"],
+              logisimLegacy: lock.artifacts["logisim-2.15"],
+              source: lock.artifacts["logisim-source.tar.gz"],
+            }),
       },
       null,
       2,
@@ -296,7 +332,7 @@ try {
   );
   await rm(unpack, { recursive: true });
   await signMacosRuntimes(stage);
-  await verifyNodeRelocation(stage);
+  await verifyNodeRelocation(stage, !standalone);
   // Tauri overwrites its staged resources on rebuild. Vendor notices may be read-only.
   for (const file of await files(stage))
     await chmod(file, (await stat(file)).mode | 0o200);
@@ -311,6 +347,86 @@ try {
   console.log(
     `Product resources: ${(size / 1024 / 1024).toFixed(1)} MiB at ${output}`,
   );
+}
+
+// A single removable directory below the portable application's resources.
+// Build from the same pinned inputs as the full desktop, independent of the
+// last desktop build and without bundling another copy of the host or Node.
+async function prepareCompatibility() {
+  if (target !== "win32-x64" && target !== "linux-x64") {
+    throw new Error(
+      "A separate compatibility pack requires Windows or Linux x64",
+    );
+  }
+  const unpack = path.join(stage, ".build");
+  await addCompatibility(unpack, path.join(stage, "runtimes"));
+  await rm(unpack, { recursive: true });
+  for (const member of [
+    "LICENSE",
+    "THIRD_PARTY.md",
+    "config/runtime-lock.json",
+  ]) {
+    await cp(path.join(root, member), path.join(stage, member));
+  }
+  await verifyJavaRelocation(path.join(stage, "runtimes/java"));
+  const { version } = JSON.parse(
+    await readFile(path.join(root, "package.json"), "utf8"),
+  );
+  const members: Record<string, { size: number; sha256: string }> = {};
+  for (const file of (await files(stage)).sort()) {
+    const name = path.relative(stage, file).split(path.sep).join("/");
+    if (windows && ("compatibility/" + name).length > 140) {
+      throw new Error(
+        "Compatibility pack exceeds Windows extraction budget: " + name,
+      );
+    }
+    members[name] = {
+      size: (await stat(file)).size,
+      sha256: await digest(file),
+    };
+  }
+  await writeFile(
+    path.join(stage, "compatibility.json"),
+    JSON.stringify(
+      {
+        schema: 1,
+        platform: target,
+        version,
+        members,
+      },
+      null,
+      2,
+    ) + "\n",
+  );
+  const base = `vibe-logisim-${version}-${target}-compatibility`;
+  const name = base + (windows ? ".zip" : ".tar.gz");
+  const archive = path.join(work, name);
+  await run(tar, [
+    ...(windows ? ["-a", "-cf"] : ["-czf"]),
+    archive,
+    "-C",
+    work,
+    "compatibility",
+  ]);
+  const sha = await digest(archive);
+  const release = path.join(cache, "compatibility", "release");
+  await mkdir(release, { recursive: true });
+  await retryWindowsFileOperation(() =>
+    rename(archive, path.join(release, name)),
+  );
+  await writeFile(
+    path.join(release, `SHA256SUMS-${target}.txt`),
+    `${sha}  ${name}\n`,
+  );
+  console.log(
+    "Compatibility pack ready at " +
+      path.relative(root, path.join(release, name)),
+  );
+}
+
+try {
+  if (compatibilityOnly) await prepareCompatibility();
+  else await prepareProduct();
 } finally {
-  await rm(stage, { recursive: true, force: true });
+  await rm(work, { recursive: true, force: true });
 }

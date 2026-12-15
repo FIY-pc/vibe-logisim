@@ -7,6 +7,7 @@
  * centre, as Java2D's stroke normalization moves it, so a picture at 100%
  * lands on the same pixels as Logisim's own (docs/rendering.md).
  */
+import type { CanvasRepaint } from "./canvasRepaint";
 import type { Bounds, Circuit, Component, Point } from "../shared/types";
 import {
   fallbackBounds,
@@ -35,7 +36,7 @@ const M = 0,
   C = 3,
   Z = 4;
 type Draw =
-  | { kind: "fill"; path: Path2D; rule: CanvasFillRule }
+  | { kind: "fill"; path: Path2D; rule: CanvasFillRule; points?: number[] }
   | { kind: "stroke"; segments: Segments; index: number }
   | {
       kind: "text";
@@ -413,7 +414,12 @@ function compiled(ops: Op[]): Program {
         else {
           const path = new Path2D();
           path.rect(x, y, w, h);
-          push({ kind: "fill", path, rule: "nonzero" });
+          push({
+            kind: "fill",
+            path,
+            rule: "nonzero",
+            points: [x, y, x + w, y + h],
+          });
         }
         break;
       }
@@ -426,7 +432,12 @@ function compiled(ops: Op[]): Program {
         else {
           const path = new Path2D();
           roundRect(path, x, y, w, h, n(v[5]), n(v[6]));
-          push({ kind: "fill", path, rule: "nonzero" });
+          push({
+            kind: "fill",
+            path,
+            rule: "nonzero",
+            points: [x, y, x + w, y + h],
+          });
         }
         break;
       }
@@ -438,7 +449,12 @@ function compiled(ops: Op[]): Program {
         else {
           const path = new Path2D();
           path.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
-          push({ kind: "fill", path, rule: "nonzero" });
+          push({
+            kind: "fill",
+            path,
+            rule: "nonzero",
+            points: [x, y, x + w, y + h],
+          });
         }
         break;
       }
@@ -450,7 +466,12 @@ function compiled(ops: Op[]): Program {
         else {
           const path = new Path2D();
           pie(path, x, y, w, h, n(v[5]), n(v[6]));
-          push({ kind: "fill", path, rule: "nonzero" });
+          push({
+            kind: "fill",
+            path,
+            rule: "nonzero",
+            points: [x, y, x + w, y + h],
+          });
         }
         break;
       }
@@ -461,7 +482,12 @@ function compiled(ops: Op[]): Program {
         stroke(polyOutline(list(v[1]), true));
         break;
       case "g":
-        push({ kind: "fill", path: poly(list(v[1])), rule: "evenodd" });
+        push({
+          kind: "fill",
+          path: poly(list(v[1])),
+          rule: "evenodd",
+          points: list(v[1]),
+        });
         break;
       case "P":
         stroke(pathOutline(String(v[1])));
@@ -1006,22 +1032,37 @@ export function paintFrame(
   canvas: HTMLCanvasElement,
   frame: Frame,
   dpr: number,
+  canvasRepaint?: CanvasRepaint,
 ) {
   const { view } = frame;
   const width = Math.max(1, Math.round(frame.width * dpr)),
     height = Math.max(1, Math.round(frame.height * dpr));
+  if (canvas.width !== width || canvas.height !== height)
+    canvasRepaint?.reset();
   if (canvas.width !== width) canvas.width = width;
   if (canvas.height !== height) canvas.height = height;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
+  const output = canvas.getContext("2d");
+  if (!output) return;
+  output.setTransform(1, 0, 0, 1, 0, 0);
+  output.globalAlpha = 1;
+  const transform = deviceView(view, dpr);
+  const update = canvasRepaint?.next(output, frame, dpr, transform, compiled);
+  const dirty = update?.kind === "region" ? update : null;
+  const background = update?.kind === "background" ? update : null;
+  const ctx = dirty?.context ?? output;
   let pen = pens.get(ctx);
   if (!pen) pens.set(ctx, (pen = new Pen()));
   pen.reset();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.globalAlpha = 1;
-  ctx.clearRect(0, 0, width, height);
+  if (dirty) {
+    const { x, y, w, h } = dirty;
+    output.clearRect(x, y, w, h);
+    output.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.clearRect(x, y, w, h);
+  } else output.clearRect(0, 0, width, height);
   if (!frame.scene) return;
-  const { k, ox, oy } = deviceView(view, dpr);
+  const { k, ox, oy } = transform;
   const left = view.x - 10,
     top = view.y - 10,
     right = view.x + frame.width / view.scale + 10,
@@ -1065,7 +1106,14 @@ export function paintFrame(
     if (pen.dash !== "") ctx.setLineDash([]);
     pen.dash = "";
     if (pen.alpha !== 1) ctx.globalAlpha = pen.alpha = 1;
-    for (const [color, path] of lines) {
+    // Match the full picture's color order. Native wire iteration order
+    // varies with each load, and a delta may change which color occurs
+    // first. Neither should change the visible stroke at a bare crossing.
+    const paths =
+      live && lines.size > 1
+        ? [...lines].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        : lines;
+    for (const [color, path] of paths) {
       ctx.strokeStyle = pen.stroke = color;
       ctx.stroke(path);
     }
@@ -1087,35 +1135,6 @@ export function paintFrame(
     strokeLines();
   };
   const { scene, hidden, live } = frame;
-  if (live) {
-    const gone = hidden.size ? scene.wires.filter((w) => hidden.has(w.id)) : [];
-    const liveLine = clipLiveWires(gone, line);
-    for (const w of live.wires.values()) liveLine(w[0], w[1], w[2], w[3], w[4]);
-    strokeLines();
-  } else
-    strokeWires(
-      hidden.size ? scene.wires.filter((w) => !hidden.has(w.id)) : scene.wires,
-      0,
-      0,
-    );
-  // Junctions: Logisim's 8-wide dot, one path per color.
-  const fills = new Map<string, Path2D>();
-  const dot = (x: number, y: number, color: string) => {
-    if (x < left || x > right || y < top || y > bottom) return;
-    let path = fills.get(color);
-    if (!path) fills.set(color, (path = new Path2D()));
-    const cx = x * k + ox,
-      cy = y * k + oy;
-    path.moveTo(cx + 4 * k, cy);
-    path.arc(cx, cy, 4 * k, 0, Math.PI * 2);
-  };
-  if (live) for (const d of live.dots.values()) dot(d[0], d[1], d[2]);
-  else for (const d of scene.dots) dot(d.x, d.y, d.error ? ERROR : BLACK);
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  for (const [color, path] of fills) {
-    fillWith(ctx, pen, color, 1);
-    ctx.fill(path);
-  }
   // A component the run drew is its ops in the run's state; the conditions
   // of a kind's picture do not apply to them.
   const drawPart = (part: Part, dx: number, dy: number, copy = false) => {
@@ -1133,24 +1152,75 @@ export function paintFrame(
       frame.accelerateCanvas !== false,
     );
   };
-  for (const part of scene.parts)
-    if (!hidden.has(part.id) && visible(part.ink)) drawPart(part, 0, 0);
-  if (scene.broken.length) {
-    const boxes = new Path2D();
-    for (const { id, bounds: b } of scene.broken)
-      if (!hidden.has(id) && visible(b)) {
-        const x1 = centre(b.x * k + ox),
-          y1 = centre(b.y * k + oy);
-        boxes.rect(
-          x1,
-          y1,
-          centre((b.x + b.width) * k + ox) - x1,
-          centre((b.y + b.height) * k + oy) - y1,
-        );
-      }
+  if (background?.ready) {
+    ctx.drawImage(background.context.canvas, 0, 0);
+  } else {
+    if (live) {
+      const gone = hidden.size
+        ? scene.wires.filter((w) => hidden.has(w.id))
+        : [];
+      const liveLine = clipLiveWires(gone, line);
+      for (const w of live.wires.values())
+        liveLine(w[0], w[1], w[2], w[3], w[4]);
+      strokeLines();
+    } else
+      strokeWires(
+        hidden.size
+          ? scene.wires.filter((w) => !hidden.has(w.id))
+          : scene.wires,
+        0,
+        0,
+      );
+    // Junctions: Logisim's 8-wide dot, one path per color.
+    const fills = new Map<string, Path2D>();
+    const dot = (x: number, y: number, color: string) => {
+      if (x < left || x > right || y < top || y > bottom) return;
+      let path = fills.get(color);
+      if (!path) fills.set(color, (path = new Path2D()));
+      const cx = x * k + ox,
+        cy = y * k + oy;
+      path.moveTo(cx + 4 * k, cy);
+      path.arc(cx, cy, 4 * k, 0, Math.PI * 2);
+    };
+    if (live) for (const d of live.dots.values()) dot(d[0], d[1], d[2]);
+    else for (const d of scene.dots) dot(d.x, d.y, d.error ? ERROR : BLACK);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    strokeWith(ctx, pen, brokenStyle, 1, k);
-    ctx.stroke(boxes);
+    for (const [color, path] of fills) {
+      fillWith(ctx, pen, color, 1);
+      ctx.fill(path);
+    }
+    for (const part of scene.parts)
+      if (
+        (!dirty || dirty.parts.has(part)) &&
+        !hidden.has(part.id) &&
+        visible(part.ink)
+      )
+        drawPart(part, 0, 0);
+    if (scene.broken.length) {
+      const boxes = new Path2D();
+      for (const { id, bounds: b } of scene.broken)
+        if (!hidden.has(id) && visible(b)) {
+          const x1 = centre(b.x * k + ox),
+            y1 = centre(b.y * k + oy);
+          boxes.rect(
+            x1,
+            y1,
+            centre((b.x + b.width) * k + ox) - x1,
+            centre((b.y + b.height) * k + oy) - y1,
+          );
+        }
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      strokeWith(ctx, pen, brokenStyle, 1, k);
+      ctx.stroke(boxes);
+    }
+    if (background) {
+      // Capture the original strokes and text before painting the overlay.
+      // Drawing those glyphs on a detached surface can change their pixels.
+      const copy = background.context;
+      copy.clearRect(0, 0, width, height);
+      copy.drawImage(canvas, 0, 0);
+      background.ready = !copy.isContextLost?.();
+    }
   }
   if (frame.moved) {
     const { delta, parts, wires } = frame.moved;
@@ -1172,6 +1242,12 @@ export function paintFrame(
       frame.accelerateCanvas !== false,
     );
   ctx.restore();
+  if (dirty) {
+    const { x, y, w, h } = dirty;
+    output.imageSmoothingEnabled = false;
+    output.drawImage(ctx.canvas, x, y, w, h, x, y, w, h);
+    output.restore();
+  }
 }
 const brokenStyle: Style = {
   color: "#c0392b",

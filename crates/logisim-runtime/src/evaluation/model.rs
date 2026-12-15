@@ -3,11 +3,11 @@
 //! wires need not match the document's segments one-to-one.
 use super::Result;
 use logisim_core::{
-    Arithmetic, BitSearch, Component, Extension, FlipFlop, Gate, Kind, Parity, Plexer, Point,
-    Shift, Trigger,
+    Arithmetic, BitSearch, Component, Extension, FlipFlop, Gate, Kind, MemoryContents, Parity,
+    Plexer, Point, Shift, Trigger,
 };
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::{cell::OnceCell, collections::BTreeMap};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -15,16 +15,167 @@ pub(super) struct Netlist {
     pub runtime_version: String,
     pub runtime_jar_sha256: String,
     pub circuits: BTreeMap<String, Vec<Part>>,
+    pub input_groups: Option<InputGroups>,
+    #[serde(default)]
+    pub resume_clock: bool,
+    #[serde(default)]
+    pub resume_trace: bool,
+    #[serde(default)]
+    pub resume_reset: bool,
+}
+
+impl Netlist {
+    /// The same terminal ordering as the compatibility loader. Resolve
+    /// factory identity from the library, never from an untrusted name.
+    fn parts(sheet: &crate::builtin::Sheet, nets: &crate::builtin::Nets) -> Result<Vec<Part>> {
+        let mut parts = Vec::with_capacity(sheet.circuit.components.len());
+        for c in &sheet.circuit.components {
+            let p = &sheet.parts[&c.id];
+            let key = match p.spec.kind {
+                Kind::Pin => "wiring.Pin",
+                Kind::Subcircuit(_) => "Subcircuit",
+                Kind::Clock => "wiring.Clock",
+                Kind::Constant => "wiring.Constant",
+                Kind::Power => "wiring.Power",
+                Kind::Ground => "wiring.Ground",
+                Kind::Tunnel => "wiring.Tunnel",
+                Kind::Gate(g) => match g {
+                    Gate::Not => "gates.NotGate",
+                    Gate::Buffer => "gates.Buffer",
+                    Gate::And => "gates.AndGate",
+                    Gate::Or => "gates.OrGate",
+                    Gate::Nand => "gates.NandGate",
+                    Gate::Nor => "gates.NorGate",
+                    Gate::Xor => "gates.XorGate",
+                    Gate::Xnor => "gates.XnorGate",
+                },
+                _ => return Err(format!("{} 需要原版仿真", c.name)),
+            };
+            let [x, y, w, h] = p.bounds();
+            let poke = [
+                c.location.x.checked_add(x).ok_or("元件坐标越界")?,
+                c.location.y.checked_add(y).ok_or("元件坐标越界")?,
+                w,
+                h,
+            ];
+            let ends = nets.ports[&c.id]
+                .iter()
+                .enumerate()
+                .map(|(i, &net)| End {
+                    pin: p.child_pins.get(i).cloned(),
+                    // Keep the low bit as the scheduler's bundle key.
+                    // Electrical propagation sees all bits separately.
+                    bits: (0..u32::from(p.width(i)))
+                        .map(|bit| net * 32 + bit)
+                        .collect(),
+                    direction: p.direction(i).into(),
+                })
+                .collect();
+            parts.push(Part {
+                id: c.id.clone(),
+                child: matches!(p.spec.kind, Kind::Subcircuit(_))
+                    .then(|| p.spec.interface.name.clone()),
+                poke: Some(poke),
+                factory: format!("com.cburch.logisim.std.{key}"),
+                name: c.name.clone(),
+                attrs: p.attrs.clone(),
+                ends,
+                rom: None,
+            });
+        }
+        Ok(parts)
+    }
+
+    pub fn builtin(design: &crate::builtin::Design) -> Result<Self> {
+        let (sheet, nets) = &design.root;
+        let mut circuits = BTreeMap::new();
+        for (s, n) in std::iter::once(&design.root).chain(design.children.values()) {
+            circuits.insert(s.circuit.name.clone(), Self::parts(s, n)?);
+        }
+        let mut groups = InputGroups {
+            components: nets.groups.clone(),
+            wires: vec![],
+            loose: vec![],
+        };
+        let connected: std::collections::BTreeSet<_> = nets.ports.values().flatten().collect();
+        for (w, &net) in sheet.circuit.wires.iter().zip(&nets.wires) {
+            let [x, y, u, v] = [w.from.x, w.from.y, w.to.x, w.to.y];
+            if connected.contains(&net) {
+                groups.wires.push((x, y, u, v, net * 32));
+            } else {
+                groups.loose.push([x, y, u, v]);
+            }
+        }
+        Ok(Self {
+            runtime_version: "logisim-rs".into(),
+            runtime_jar_sha256: String::new(),
+            circuits,
+            input_groups: Some(groups),
+            resume_clock: true,
+            resume_trace: true,
+            resume_reset: true,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct InputGroups {
+    pub components: BTreeMap<String, u32>,
+    pub wires: Vec<(i32, i32, i32, i32, u32)>,
+    #[serde(default)]
+    pub loose: Vec<[i32; 4]>,
 }
 
 #[derive(Deserialize)]
 pub(super) struct Part {
     pub id: String,
     pub child: Option<String>,
+    pub poke: Option<[i32; 4]>,
     pub factory: String,
     pub name: String,
     pub attrs: BTreeMap<String, String>,
     pub ends: Vec<End>,
+    rom: Option<Rom>,
+}
+
+// The worker reads the actual memory model once per definition. All its
+// instances can share the same immutable piecewise constant image.
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct Rom {
+    words: Vec<u32>,
+    #[serde(skip)]
+    image: OnceCell<MemoryContents>,
+}
+
+impl Rom {
+    fn contents(&self, address: u8, data: u8) -> Result<MemoryContents> {
+        if !(2..=16).contains(&address) || self.words.len() != 1 << address {
+            return Err("ROM 容量与地址位宽不匹配".into());
+        }
+        if let Some(image) = self.image.get() {
+            return Ok(image.clone());
+        }
+        let image = memory_image(&self.words, data)?;
+        Ok(self.image.get_or_init(|| image).clone())
+    }
+}
+
+pub(super) fn memory_image(words: &[u32], data: u8) -> Result<MemoryContents> {
+    let mut image = MemoryContents::default();
+    let mut start = 0;
+    for run in words.chunk_by(|a, b| a == b) {
+        let value = run[0];
+        if data < 32 && value >= 1 << data {
+            return Err("ROM 内容超出数据位宽".into());
+        }
+        let end = start + run.len() as u32;
+        if value != 0 {
+            image.fill(start, end, value);
+        }
+        start = end;
+    }
+    Ok(image)
 }
 
 #[derive(Clone, Deserialize)]
@@ -71,6 +222,7 @@ impl Part {
             Some("std.memory.JKFlipFlop") => Kind::FlipFlop(FlipFlop::Jk),
             Some("std.memory.SRFlipFlop") => Kind::FlipFlop(FlipFlop::Sr),
             Some("std.memory.Counter") => Kind::Counter,
+            Some("std.memory.Rom") => Kind::Rom,
             Some("std.memory.Register") => Kind::Register,
             Some("std.wiring.Constant") => Kind::Constant,
             Some("std.wiring.Power") => Kind::Power,
@@ -128,6 +280,22 @@ impl Part {
                 };
                 c.sequential.high_ticks = duration("highDuration")?;
                 c.sequential.low_ticks = duration("lowDuration")?;
+            }
+            Kind::Rom => {
+                if self.width("dataWidth")? != c.bits {
+                    return Err("ROM 数据位宽不匹配".into());
+                }
+                c.memory.address_bits = self.width("addrWidth")?;
+                c.memory.select_high = match self.attr("Select") {
+                    Some("high") => true,
+                    Some("low") => false,
+                    _ => return Err("无法确定 ROM 片选极性".into()),
+                };
+                c.memory.contents = self
+                    .rom
+                    .as_ref()
+                    .ok_or("缺少 ROM 内容")?
+                    .contents(c.memory.address_bits, c.bits)?;
             }
             Kind::Register | Kind::FlipFlop(_) | Kind::Counter => {
                 if kind == Kind::Register {

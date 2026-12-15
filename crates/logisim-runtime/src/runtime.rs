@@ -1,6 +1,8 @@
 //! Runtime resolution and the Java launch plumbing shared by every native
 //! process. Facts are file checks and copies that never wait for a process;
 //! the launcher compiles the bridge once per runtime and builds commands.
+mod pack;
+
 use crate::{Result, process::java_path};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -58,9 +60,20 @@ pub(crate) fn plain_version(text: &str) -> Option<String> {
     .then(|| version.to_owned())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Policy {
+    Compatibility,
+    Automatic,
+    Standalone,
+    Companion,
+    Missing,
+    Incomplete,
+}
+
 struct Facts {
     root: PathBuf,
     runtime: Option<PathBuf>,
+    policy: Policy,
     observed_version: Mutex<Option<String>>,
 }
 
@@ -70,16 +83,78 @@ pub struct RuntimeFacts(Arc<Facts>);
 
 impl RuntimeFacts {
     pub fn new(root: PathBuf, runtime: Option<PathBuf>) -> Self {
+        // A packaged editor must not pick up JARs from a different installation.
+        if runtime.is_none()
+            && let Ok(data) = std::fs::read(root.join("product.json"))
+            && let Ok(product) = serde_json::from_slice::<Value>(&data)
+            && product["schema"] == 1
+        {
+            if product["standalone"] == true {
+                let dir = root.join("compatibility");
+                if product["compatibilityPack"] == 1 {
+                    return if !dir.exists() {
+                        Self::configured(root, None, Policy::Missing)
+                    } else if pack::ready(&dir, &product) {
+                        Self::configured(dir, None, Policy::Companion)
+                    } else {
+                        Self::configured(root, None, Policy::Incomplete)
+                    };
+                }
+                return Self::standalone(root);
+            }
+            if product["builtinEditor"] == true
+                && std::env::var_os("VIBE_LOGISIM_JAR").is_none()
+                && std::env::var_os("VIBE_LOGISIM_LEGACY_JAR").is_none()
+            {
+                return Self::configured(root, None, Policy::Automatic);
+            }
+        }
+        Self::configured(root, runtime, Policy::Compatibility)
+    }
+    /// Built-in-only installations never discover a system JAR, including
+    /// when the parent process exports paths for another installation.
+    pub fn standalone(root: PathBuf) -> Self {
+        Self::configured(root, None, Policy::Standalone)
+    }
+    fn configured(root: PathBuf, runtime: Option<PathBuf>, policy: Policy) -> Self {
         Self(Arc::new(Facts {
             root,
             runtime,
+            policy,
             observed_version: Mutex::new(None),
         }))
+    }
+    pub(crate) fn prefer_builtin(&self) -> bool {
+        self.0.policy != Policy::Compatibility
     }
     pub fn root(&self) -> &Path {
         &self.0.root
     }
+    fn disabled(&self) -> Option<&'static str> {
+        match self.0.policy {
+            Policy::Standalone => Some("当前使用内置引擎。需要原版 Logisim 时，请用完整版打开。"),
+            Policy::Missing => {
+                Some("当前使用内置引擎。便携版可加装同版本 Logisim 兼容包，也可以直接使用完整版。")
+            }
+            Policy::Incomplete => Some(
+                "Logisim 兼容包不完整或版本不匹配，当前使用内置引擎。请重新安装同版本、同平台的兼容包后重启。",
+            ),
+            _ => None,
+        }
+    }
+    fn companion(&self, name: &str) -> Option<PathBuf> {
+        let file = self.0.root.join("native").join(name);
+        file.is_file().then_some(file)
+    }
     pub fn runtime(&self) -> Result<PathBuf> {
+        if let Some(reason) = self.disabled() {
+            return Err(reason.into());
+        }
+        if self.0.policy == Policy::Companion {
+            return self
+                .companion("Logisim-ITA.jar")
+                .ok_or_else(|| "Logisim 兼容包已移除，请重启应用。".into());
+        }
         let candidates = [
             self.0.runtime.clone(),
             std::env::var_os("VIBE_LOGISIM_JAR").map(PathBuf::from),
@@ -96,6 +171,12 @@ impl RuntimeFacts {
             })
     }
     fn legacy_runtime(&self) -> Option<PathBuf> {
+        if self.disabled().is_some() {
+            return None;
+        }
+        if self.0.policy == Policy::Companion {
+            return self.companion(LEGACY_RUNTIME);
+        }
         [
             std::env::var_os("VIBE_LOGISIM_LEGACY_JAR").map(PathBuf::from),
             Some(self.0.root.join("native").join(LEGACY_RUNTIME)),
@@ -114,6 +195,9 @@ impl RuntimeFacts {
     }
     /// `runtime_for` given the file's `source` version.
     pub fn runtime_for_version(&self, version: Option<&str>) -> Result<(PathBuf, RuntimeKind)> {
+        if let Some(reason) = self.disabled() {
+            return Err(reason.into());
+        }
         if self.0.runtime.is_none() && version.is_some_and(|v| v.starts_with("2.15.")) {
             return self
                 .legacy_runtime()
@@ -127,10 +211,22 @@ impl RuntimeFacts {
     }
     pub fn status(&self) -> Value {
         let legacy = self.legacy_runtime().is_some();
-        match self.runtime() {
-            Ok(p) => json!({"available":true,"path":p,"legacyAvailable":legacy}),
-            Err(e) => json!({"available":false,"message":e,"legacyAvailable":legacy}),
+        let builtin = self.prefer_builtin();
+        let mut status = match self.runtime() {
+            Ok(p) => json!({"available":true,"path":p}),
+            Err(message) => json!({"available":false,"message":message}),
+        };
+        status["legacyAvailable"] = legacy.into();
+        status["builtinEditor"] = builtin.into();
+        if let Some(pack) = match self.0.policy {
+            Policy::Missing => Some("missing"),
+            Policy::Incomplete => Some("incomplete"),
+            Policy::Companion => Some("installed"),
+            _ => None,
+        } {
+            status["compatibilityPack"] = pack.into();
         }
+        status
     }
     pub fn observed_version(&self) -> Option<String> {
         self.0
@@ -263,12 +359,17 @@ impl Launcher {
         }
         Ok(classes)
     }
-    /// An open dialog can prepare the packaged editor. Never resolve a
-    /// system JDK, compile sources, or launch a user-supplied runtime here.
-    pub(super) fn packaged_editor(&self) -> Option<(PathBuf, PathBuf, String)> {
+    /// Speculative starts may use only the pinned, packaged runtime and
+    /// prebuilt bridge. Never compile sources or run a custom JDK or jar.
+    pub(super) fn packaged_bridge(&self, kind: RuntimeKind) -> Option<(PathBuf, PathBuf, String)> {
         let root = self.facts().root();
-        let runtime = root.join("native/Logisim-ITA.jar");
-        if self.facts().0.runtime.is_some()
+        let (filename, artifact) = match kind {
+            RuntimeKind::Current => ("Logisim-ITA.jar", "logisim.jar"),
+            RuntimeKind::Legacy => (LEGACY_RUNTIME, "logisim-2.15"),
+        };
+        let runtime = root.join("native").join(filename);
+        if self.facts().disabled().is_some()
+            || self.facts().0.runtime.is_some()
             || std::env::var_os("VIBE_LOGISIM_JAR").is_some()
             || std::env::var_os("VIBE_LOGISIM_LEGACY_JAR").is_some()
             || !self.java_executable("java").is_absolute()
@@ -278,9 +379,7 @@ impl Launcher {
         }
         let lock: Value =
             serde_json::from_str(include_str!("../../../config/runtime-lock.json")).ok()?;
-        let hash = lock["artifacts"]["logisim.jar"]["sha256"]
-            .as_str()?
-            .to_owned();
+        let hash = lock["artifacts"][artifact]["sha256"].as_str()?.to_owned();
         let classes = root.join("native/classes").join(format!("{hash}.jar"));
         classes.is_file().then_some((runtime, classes, hash))
     }
@@ -340,7 +439,7 @@ impl Launcher {
             name.into()
         };
         let bundled = self.facts().root().join("runtimes/java/bin").join(&binary);
-        if bundled.is_file() {
+        if self.facts().0.policy == Policy::Companion || bundled.is_file() {
             java_path(&bundled)
         } else {
             PathBuf::from(binary)
@@ -387,4 +486,79 @@ fn collect_java(path: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn standalone_manifest_ignores_old_compatibility_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("native")).unwrap();
+    for name in ["Logisim-ITA.jar", LEGACY_RUNTIME] {
+        std::fs::write(root.join("native").join(name), b"old").unwrap();
+    }
+    std::fs::write(
+        root.join("product.json"),
+        br#"{"schema":1,"standalone":true}"#,
+    )
+    .unwrap();
+    let facts = RuntimeFacts::new(root.into(), None);
+    assert!(facts.runtime().is_err());
+    assert!(facts.runtime_for_version(Some("2.15.0.2")).is_err());
+    assert_eq!(facts.status()["legacyAvailable"], false);
+    let chosen = root.join("native/Logisim-ITA.jar");
+    let manual = RuntimeFacts::new(root.into(), Some(chosen.clone()));
+    assert_eq!(manual.runtime().unwrap(), chosen);
+}
+
+#[test]
+fn missing_or_mismatched_pack_does_not_enable_leftover_jars() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(
+        root.join("product.json"),
+        br#"{"schema":1,"standalone":true,"platform":"linux-x64","compatibilityPack":1}"#,
+    )
+    .unwrap();
+    for parent in ["native", ".workbench-cache"] {
+        let path = root.join(parent);
+        std::fs::create_dir_all(&path).unwrap();
+        for jar in ["Logisim-ITA.jar", LEGACY_RUNTIME] {
+            std::fs::write(path.join(jar), b"old").unwrap();
+        }
+    }
+    let facts = || RuntimeFacts::new(root.to_owned(), None);
+    let check = |pack: &str| {
+        let runtime = facts();
+        assert!(runtime.prefer_builtin());
+        assert_eq!(runtime.status()["compatibilityPack"], pack);
+        assert!(runtime.runtime().is_err());
+        assert!(runtime.runtime_for_version(Some("2.15.0.2.exe")).is_err());
+        let launcher = Launcher::new(runtime, root.join("state"));
+        assert!(launcher.packaged_bridge(RuntimeKind::Current).is_none());
+    };
+    check("missing");
+    let folder = root.join("compatibility");
+    std::fs::create_dir(&folder).unwrap();
+    check("incomplete");
+    std::fs::write(
+        folder.join("compatibility.json"),
+        br#"{"schema":1,"version":"0.0.0","platform":"linux-x64"}"#,
+    )
+    .unwrap();
+    check("incomplete");
+    std::fs::rename(folder, root.join("disabled")).unwrap();
+    check("missing");
+}
+
+#[test]
+fn unplugging_the_pack_cannot_redirect_the_launcher_to_system_java() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let facts = RuntimeFacts::configured(root.into(), None, Policy::Companion);
+    let launcher = Launcher::new(facts, root.join("state"));
+    let cache = root.join(".workbench-cache");
+    std::fs::create_dir(&cache).unwrap();
+    std::fs::write(cache.join("Logisim-ITA.jar"), b"wrong installation").unwrap();
+    assert!(launcher.facts().runtime().is_err());
+    assert!(launcher.java_executable("java").is_absolute());
 }

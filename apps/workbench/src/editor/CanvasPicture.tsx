@@ -1,21 +1,62 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { paintGrid, type GridBitmap } from "./grid";
+import { CanvasRepaint, minimumParts } from "./canvasRepaint";
 import { onImageLoad, paintFrame, type Frame } from "./paint";
 
 // Keep a slow picture off the React commit path. Eight milliseconds is
 // half of a 60 Hz frame, leaving time for layout and compositing.
 const immediateBudget = 8;
 
-/** Paint committed frames only. Let a light pan, zoom or simulation change
+/** Paint committed frames only. Let a light drag, pan, zoom or simulation change
  * reach the canvas immediately. Coalesce bursts and expensive frames. */
 export function CanvasPicture({ frame }: { frame: Frame }) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const staging = useRef<HTMLCanvasElement>(null);
   const grid = useRef<HTMLCanvasElement>(null);
   const bitmap = useRef<GridBitmap | null>(null);
   const latest = useRef(frame);
   const painted = useRef<Frame | null>(null);
   const scheduled = useRef<number | null>(null);
   const cost = useRef(0);
+  const history = useRef<CanvasRepaint | null>(null);
+  const large =
+    frame.accelerateCanvas && (frame.scene?.parts.length ?? 0) >= minimumParts;
+  useEffect(() => {
+    const layer = staging.current;
+    if (
+      !large ||
+      !layer ||
+      typeof OffscreenCanvas === "undefined" ||
+      typeof Worker === "undefined"
+    )
+      return;
+    let worker: Worker;
+    try {
+      worker = new Worker(new URL("./liveRaster.worker.ts", import.meta.url), {
+        type: "module",
+      });
+    } catch {
+      return;
+    }
+    const stop = () => {
+      window.clearTimeout(timer);
+      worker.terminate();
+    };
+    const timer = window.setTimeout(stop, 2000);
+    worker.onmessage = ({ data }) => {
+      stop();
+      if (data === true) history.current = new CanvasRepaint(layer);
+    };
+    worker.onerror = (event) => {
+      event.preventDefault();
+      stop();
+    };
+    return () => {
+      stop();
+      history.current?.reset();
+      history.current = null;
+    };
+  }, [large]);
   const draw = useCallback(() => {
     if (!canvas.current || painted.current === latest.current) return;
     const start = performance.now();
@@ -32,7 +73,7 @@ export function CanvasPicture({ frame }: { frame: Frame }) {
     ) {
       bitmap.current = paintGrid(grid.current, frame, dpr, bitmap.current);
     }
-    paintFrame(canvas.current, frame, dpr);
+    paintFrame(canvas.current, frame, dpr, history.current ?? undefined);
     cost.current = performance.now() - start;
     painted.current = latest.current;
   }, []);
@@ -56,12 +97,13 @@ export function CanvasPicture({ frame }: { frame: Frame }) {
       frame.scene === previous?.scene &&
       frame.width === previous.width &&
       frame.height === previous.height &&
-      (frame.view !== previous.view || frame.live !== previous.live) &&
-      Boolean(frame.live) === Boolean(previous.live) &&
-      !frame.hidden.size &&
-      !frame.added.length &&
-      !frame.moved &&
-      !frame.ghosts.length
+      (history.current?.canRestore(frame, window.devicePixelRatio || 1) ||
+        ((frame.view !== previous.view || frame.live !== previous.live) &&
+          Boolean(frame.live) === Boolean(previous.live) &&
+          !frame.hidden.size &&
+          !frame.added.length &&
+          !frame.moved &&
+          !frame.ghosts.length))
     )
       draw();
     // The callback coalesces any more changes before the next refresh.
@@ -70,10 +112,18 @@ export function CanvasPicture({ frame }: { frame: Frame }) {
   }, [frame, draw, schedule]);
   useEffect(() => {
     const repaint = () => {
+      history.current?.reset();
       painted.current = null;
       schedule();
     };
     const stop = onImageLoad(repaint);
+    const surface = canvas.current;
+    const restored = () => {
+      repaint();
+      history.current = null;
+    };
+    surface?.addEventListener("contextrestored", restored);
+    document.fonts?.addEventListener("loadingdone", repaint);
     let media: MediaQueryList | null = null;
     const watch = () => {
       media?.removeEventListener("change", changed);
@@ -90,6 +140,8 @@ export function CanvasPicture({ frame }: { frame: Frame }) {
     watch();
     return () => {
       stop();
+      surface?.removeEventListener("contextrestored", restored);
+      document.fonts?.removeEventListener("loadingdone", repaint);
       media?.removeEventListener("change", changed);
       if (scheduled.current !== null) cancelAnimationFrame(scheduled.current);
       scheduled.current = null;
@@ -101,6 +153,13 @@ export function CanvasPicture({ frame }: { frame: Frame }) {
         <canvas ref={grid} className="canvas-grid" aria-hidden="true" />
       )}
       <canvas ref={canvas} className="canvas-picture" aria-hidden="true" />
+      <canvas
+        ref={staging}
+        width={0}
+        height={0}
+        aria-hidden="true"
+        style={{ display: "none" }}
+      />
     </>
   );
 }

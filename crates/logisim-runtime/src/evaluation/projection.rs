@@ -83,7 +83,14 @@ impl<'a> Wiring<'a> {
     }
 }
 
-pub(super) fn compile(expanded: Expanded<'_>) -> Result<Plan> {
+pub(super) enum Mode {
+    Isolated,
+    // Every visible and internal port must match the original simulator
+    // for every input assignment and phase before this plan can be used.
+    Interactive,
+}
+
+pub(super) fn compile(expanded: Expanded<'_>, mode: Mode) -> Result<Plan> {
     let parts = &expanded.elements;
     let mut wiring = Wiring::new(parts);
     let mut inputs = BTreeMap::new();
@@ -93,6 +100,7 @@ pub(super) fn compile(expanded: Expanded<'_>) -> Result<Plan> {
     let mut reads = BTreeMap::<Port, &[u32]>::new();
     let mut logic = BTreeSet::new();
     let mut optional = BTreeSet::new();
+    let mut constants = BTreeMap::new();
     let mut ids = Vec::with_capacity(parts.len());
     for part in parts {
         let component = &part.component;
@@ -102,6 +110,12 @@ pub(super) fn compile(expanded: Expanded<'_>) -> Result<Plan> {
         }
         let id = wiring.circuit.add_component(component.clone());
         ids.push(id);
+        match component.kind {
+            Kind::Constant => constants.insert(id, component.constant),
+            Kind::Power => constants.insert(id, u32::MAX),
+            Kind::Ground => constants.insert(id, 0),
+            _ => None,
+        };
         if component.kind == Kind::Pin {
             if component.label.is_empty() || !names.insert(component.label.clone()) {
                 return Err("引脚需要唯一的标签".into());
@@ -132,16 +146,17 @@ pub(super) fn compile(expanded: Expanded<'_>) -> Result<Plan> {
                     drives.add(net, source);
                 }
             } else if component.kind != Kind::Pin && !component.kind.is_sequential() {
-                if i == 3
-                    && matches!(
-                        component.kind,
-                        Kind::Arithmetic(
-                            Arithmetic::Adder
-                                | Arithmetic::Subtractor
-                                | Arithmetic::Multiplier
-                                | Arithmetic::Divider
-                        )
-                    )
+                if (component.kind == Kind::Rom && i == 2)
+                    || (i == 3
+                        && matches!(
+                            component.kind,
+                            Kind::Arithmetic(
+                                Arithmetic::Adder
+                                    | Arithmetic::Subtractor
+                                    | Arithmetic::Multiplier
+                                    | Arithmetic::Divider
+                            )
+                        ))
                 {
                     optional.insert(port);
                 }
@@ -152,6 +167,7 @@ pub(super) fn compile(expanded: Expanded<'_>) -> Result<Plan> {
     }
 
     let mut disabled = BTreeMap::new();
+    let mut rom_inputs = BTreeSet::new();
     for (part, &id) in parts.iter().zip(&ids) {
         if part.component.kind.is_controlled() {
             // Direction, width and port count have been checked above.
@@ -165,6 +181,24 @@ pub(super) fn compile(expanded: Expanded<'_>) -> Result<Plan> {
                 Bit::Zero
             };
             disabled.insert(id, (*control, off));
+        } else if part.component.kind == Kind::Rom {
+            for net in &part.ends[1].bits {
+                rom_inputs.insert(*drives.single.get(net).ok_or("ROM 地址悬空或有多路驱动")?);
+            }
+            let control = match drives.driver(&part.ends[2].bits[0]) {
+                Driver::Floating => continue, // An unconnected select enables the ROM.
+                Driver::Shared(_) => return Err("ROM 片选有多路驱动".into()),
+                Driver::Single(source) => source,
+            };
+            let high = part.component.memory.select_high;
+            if constants
+                .get(&control.port.0)
+                .is_some_and(|level| ((level >> control.bit) & 1 != 0) == high)
+            {
+                continue;
+            }
+            rom_inputs.insert(control);
+            disabled.insert(id, (control, if high { Bit::Zero } else { Bit::One }));
         }
     }
     // Child boundaries, controls and storage inputs all count as loads.
@@ -178,6 +212,14 @@ pub(super) fn compile(expanded: Expanded<'_>) -> Result<Plan> {
             .filter(|e| e.direction == "input")
             .flat_map(|e| &e.bits)
         {
+            if matches!(mode, Mode::Interactive) {
+                // Bound source expansion before the compiled graph builds
+                // a dependency for each driver at each consumer.
+                if drives.sources(net).len() > 32 {
+                    return Err("同一位上的驱动过多".into());
+                }
+                continue;
+            }
             match drives.driver(net) {
                 Driver::Shared(_) => return Err("多驱动信号接入其他逻辑，需要原版仿真".into()),
                 Driver::Single(source) if disabled.contains_key(&source.port.0) => {
@@ -207,8 +249,8 @@ pub(super) fn compile(expanded: Expanded<'_>) -> Result<Plan> {
             if bits.len() != input.bits.len() {
                 return Err("计算图位宽不同".into());
             }
-            // A completely floating carry/borrow or high operand is
-            // treated as zero by both runtimes. Never fill a partial bus.
+            // A floating carry/borrow or high operand contributes zero.
+            // A floating ROM select leaves it active. Never fill a partial bus.
             if optional.contains(&input.port)
                 && bits.iter().all(|bit| !drives.single.contains_key(bit))
                 && input.bits.iter().all(|bit| bit.sources.is_empty())
@@ -216,8 +258,11 @@ pub(super) fn compile(expanded: Expanded<'_>) -> Result<Plan> {
                 continue;
             }
             for (net, bit) in bits.iter().zip(&input.bits) {
-                let source = drives.single.get(net).ok_or("逻辑输入悬空")?;
-                if bit.sources.as_slice() != [*source] {
+                let sources = drives.sources(net);
+                if sources.is_empty() {
+                    return Err("逻辑输入悬空".into());
+                }
+                if bit.pull != Bit::Unknown || bit.sources.as_slice() != sources {
                     return Err("计算图位连接不同".into());
                 }
             }
@@ -239,6 +284,12 @@ pub(super) fn compile(expanded: Expanded<'_>) -> Result<Plan> {
         ports: expanded.ports,
         drives,
         disabled,
+        rom_inputs: rom_inputs.into_iter().collect(),
+        roms: expanded
+            .roms
+            .into_iter()
+            .map(|(name, i)| (name, ids[i]))
+            .collect(),
         inputs,
         outputs,
     })

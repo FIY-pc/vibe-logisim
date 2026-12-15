@@ -248,7 +248,10 @@ async function checkWithNode(resources: string, script: string) {
     );
   });
 }
-export async function verifyNodeRelocation(resources: string) {
+export async function verifyNodeRelocation(
+  resources: string,
+  includeJava = true,
+) {
   await verifyNodeRuntime(resources, "original Node runtime");
   const directory = await mkdtemp(
     path.join(tmpdir(), "Vibe Node product 电路 check "),
@@ -256,7 +259,7 @@ export async function verifyNodeRelocation(resources: string) {
   try {
     for (const item of [
       "runtimes/node",
-      ...(["win32", "darwin"].includes(process.platform)
+      ...(includeJava && ["win32", "darwin"].includes(process.platform)
         ? ["runtimes/java"]
         : []),
       "packages/agent-runtime",

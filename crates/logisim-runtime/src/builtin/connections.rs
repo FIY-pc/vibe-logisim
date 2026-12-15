@@ -1,0 +1,221 @@
+use super::{Facing, Kind, Nets, Part, Result, Sheet, nets::point};
+use crate::ConnectionSeeds;
+use serde_json::{
+    Value, json,
+    value::{RawValue, to_raw_value},
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+struct Identity {
+    bundle: String,
+    nets: Vec<String>,
+}
+
+impl Identity {
+    fn bits(&self) -> Value {
+        Value::Array(
+            self.nets
+                .iter()
+                .enumerate()
+                .map(|(bit, net)| json!({"bit":bit,"netId":net}))
+                .collect(),
+        )
+    }
+}
+
+// Use the same location-based names as the original observer so a
+// selection can survive unrelated edits and a change of engine.
+fn identities(
+    nets: &Nets,
+    focus: &BTreeSet<u32>,
+    tunnels: &BTreeSet<u32>,
+) -> BTreeMap<u32, Identity> {
+    let mut locations: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+    for (&[x, y], c) in &nets.points {
+        if c.repaired {
+            continue;
+        }
+        let net = if let Some((id, index)) = c.pins.first() {
+            nets.ports[id][*index]
+        } else if let Some(&i) = c.ends.first() {
+            nets.wires[i]
+        } else {
+            continue;
+        };
+        if focus.contains(&net) {
+            locations.entry(net).or_default().push(format!("{x},{y}"));
+        }
+    }
+    let short = |s: &str| vibe_circuit_document::digest(s.as_bytes())[..16].to_owned();
+    locations
+        .into_iter()
+        .map(|(n, mut points)| {
+            points.sort_unstable();
+            let width = nets.widths.get(&n).copied().map_or(-1, i32::from);
+            let bundle = format!("b:{}", short(&format!("{width}:{}", points.join(";"))));
+            let nets = (0..width)
+                .map(|bit| match points.as_slice() {
+                    [location] if !tunnels.contains(&n) => format!("n:p:{location}#{bit}"),
+                    _ => format!("n:{}", short(&format!("{bundle}#{bit}"))),
+                })
+                .collect();
+            (n, Identity { bundle, nets })
+        })
+        .collect()
+}
+
+impl Part {
+    // The unpainted project uses an estimated text box for tunnels.
+    // The canvas instead uses font metrics when drawing a symbol.
+    fn connection_bounds(&self) -> [i32; 4] {
+        if self.spec.kind != Kind::Tunnel {
+            return self.bounds();
+        }
+        let width = (8 + self.spec.label.encode_utf16().count() as i32 * 6).max(18);
+        match self.spec.facing {
+            Facing::East => [-width, -9, width + 1, 18],
+            Facing::West => [0, -9, width, 18],
+            Facing::North => [-(width - 2) / 2, 0, width - 2, 20],
+            Facing::South => [-(width - 2) / 2, -20, width - 2, 21],
+        }
+    }
+}
+
+impl Sheet {
+    pub fn connections(&self, seeds: &ConnectionSeeds) -> Result<Box<RawValue>> {
+        let nets = self.nets()?;
+        let mut full = seeds.components.iter().collect::<BTreeSet<_>>();
+        if let Some((at, radius)) = seeds.point {
+            for (p, c) in &nets.points {
+                if (f64::from(p[0]) - f64::from(at.x)).hypot(f64::from(p[1]) - f64::from(at.y))
+                    <= radius
+                {
+                    full.extend(c.pins.iter().map(|(id, _)| id));
+                }
+            }
+        }
+        let mut focus = BTreeSet::new();
+        for &id in &full {
+            focus.extend(nets.ports.get(id).ok_or("元件不存在")?.iter().copied());
+        }
+        let mut wanted = seeds.wires.iter().collect::<BTreeSet<_>>();
+        for (w, &net) in self.circuit.wires.iter().zip(&nets.wires) {
+            if wanted.remove(&w.id) {
+                focus.insert(net);
+            }
+        }
+        if !wanted.is_empty() {
+            return Err("导线不存在".into());
+        }
+        let tunnels: BTreeSet<_> = self
+            .parts
+            .iter()
+            .filter(|(_, part)| part.spec.kind == Kind::Tunnel)
+            .map(|(id, _)| nets.ports[id][0])
+            .filter(|net| focus.contains(net))
+            .collect();
+        let names = identities(&nets, &focus, &tunnels);
+        if names.len() != focus.len() {
+            return Err("未能确认全部连接点".into());
+        }
+        let mut components = Vec::new();
+        let mut contacts: BTreeMap<u32, Vec<(&str, usize)>> = BTreeMap::new();
+        // Match observer order. Wire IDs remain in document order, while
+        // terminals, bundles and bit nets have their own stable keys.
+        let mut ordered: Vec<_> = self.circuit.components.iter().collect();
+        ordered.sort_by_key(|c| (c.location.y, c.location.x, &c.name));
+        for c in ordered {
+            let part = &self.parts[&c.id];
+            let partial = !full.contains(&c.id);
+            let mut ends = Vec::new();
+            for (index, (&net, at)) in nets.ports[&c.id]
+                .iter()
+                .zip(part.at(c.location)?)
+                .enumerate()
+            {
+                if !focus.contains(&net) {
+                    continue;
+                }
+                contacts.entry(net).or_default().push((&c.id, index));
+                let mut end = json!({"index":index,"location":point(at),"width":part.width(index),"direction":part.direction(index)});
+                if !partial {
+                    end["netBits"] = names[&net].bits();
+                }
+                if let Some(port) = part.spec.interface.ports.get(index)
+                    && !port.label.is_empty()
+                {
+                    end["runtimeTooltip"] = port.label.clone().into();
+                }
+                if part.spec.kind == Kind::Pin {
+                    end["semanticRole"] = if part.spec.output {
+                        "circuitOutput"
+                    } else {
+                        "circuitInput"
+                    }
+                    .into();
+                } else if part.spec.kind == Kind::Tunnel {
+                    end["semanticRole"] = format!("tunnel:{}", part.spec.label).into();
+                } else if !self.legacy
+                    && (c.name.ends_with(" Gate") || part.spec.kind == Kind::Constant)
+                {
+                    end["semanticRole"] = if index == 0 {
+                        "output".into()
+                    } else {
+                        format!("input[{}]", index - 1).into()
+                    };
+                }
+                ends.push(end);
+            }
+            if !partial || !ends.is_empty() {
+                let [x, y, width, height] = part.connection_bounds();
+                let bounds = json!({"x":i64::from(c.location.x)+i64::from(x),"y":i64::from(c.location.y)+i64::from(y),"width":width,"height":height});
+                let mut component = json!({"componentId":c.id,"factoryName":c.name,
+                    "location":c.location,"bounds":bounds,"ends":ends});
+                if partial {
+                    component["partial"] = true.into();
+                }
+                if !part.spec.label.is_empty() {
+                    component["selector"] = json!({"label":&part.spec.label});
+                }
+                components.push(component);
+            }
+        }
+        let mut wires = Vec::new();
+        let mut bundles: BTreeMap<u32, Vec<&str>> = tunnels
+            .into_iter()
+            .filter(|n| nets.widths.get(n) != Some(&0))
+            .map(|net| (net, vec![]))
+            .collect();
+        for (w, &net) in self.circuit.wires.iter().zip(&nets.wires) {
+            if focus.contains(&net) && nets.widths.get(&net) != Some(&0) {
+                bundles.entry(net).or_default().push(&w.id);
+                wires.push(
+                    json!({"wireId":w.id,"bundleId":names[&net].bundle,"from":w.from,"to":w.to}),
+                );
+            }
+        }
+        let mut bundles: Vec<_> = bundles.into_iter().collect();
+        bundles.sort_unstable_by_key(|(net, _)| &names[net].bundle);
+        let bundles: Vec<_> = bundles
+            .into_iter()
+            .map(|(net, ids)| {
+                let width = nets.widths.get(&net);
+                json!({"bundleId":names[&net].bundle,"valid":true,"width":width,"wireIds":ids,
+                "bitNets":if width.is_some(){names[&net].bits()}else{json!([])}})
+            })
+            .collect();
+        let mut bit_nets = BTreeMap::new();
+        for (net, mut ends) in contacts {
+            ends.sort_unstable();
+            for (bit, key) in names[&net].nets.iter().enumerate() {
+                let terminals: Vec<_> = ends
+                    .iter()
+                    .map(|(id, index)| json!({"componentId":id,"endIndex":index,"bit":bit}))
+                    .collect();
+                bit_nets.insert(key, json!({"netId":key,"contacts":terminals}));
+            }
+        }
+        let nets: Vec<_> = bit_nets.into_values().collect();
+        to_raw_value(&json!({"focus":{"components":components,"wires":wires,"wireBundles":bundles,"bitNets":nets}})).map_err(|e|e.to_string())
+    }
+}
