@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { displayFrame } from "./frame.ts";
-import { editFrame } from "./designFrame.ts";
+import { editFrame, initialViews } from "./designFrame.ts";
 import type { DisplayDefinition } from "./definition.ts";
 
 const d: DisplayDefinition = {
@@ -35,10 +35,12 @@ test("An unstarted display and a legitimate all-hidden frame both expose editabl
   const original = JSON.stringify(d);
   for (const A of [null, "0000"]) {
     assert(displayFrame(d, { A }).every((i) => i.hidden));
-    const preview = editFrame(d, { A }, []);
+    const views = new Map(initialViews(d, displayFrame(d, { A })));
+    const preview = editFrame(d, { A }, views);
     assert.equal(preview.stage[0].asset, "card");
-    assert.equal(preview.empty, true);
-    const { stage } = editFrame(d, { A }, ["moving"]);
+    assert.equal(preview.showingSample, true);
+    views.set("moving", { visible: true });
+    const { stage } = editFrame(d, { A }, views);
     assert.deepEqual(
       [stage[1].x, stage[1].y, stage[1].asset],
       [120, 31, "dot"],
@@ -48,19 +50,89 @@ test("An unstarted display and a legitimate all-hidden frame both expose editabl
   assert.equal(JSON.stringify(d), original);
 });
 test("A real input replaces design samples, including deliberate hiding and errors", () => {
-  const shown = editFrame(d, { A: "0001" }, ["moving"]);
+  const values = { A: "0001" };
+  const frame = displayFrame(d, values);
+  const shown = editFrame(d, values, initialViews(d, frame));
   assert.equal(shown.stage[1].x, 15);
-  assert.equal(shown.empty, false);
-  assert.deepEqual(shown.stage, displayFrame(d, { A: "0001" }));
-  const changed = editFrame(d, { A: "0001" }, ["moving"], {
-    id: "moving",
-    key: "card",
-  });
-  assert.equal(changed.stage[1].asset, "card");
-  assert.equal(displayFrame(d, { A: "0001" })[1].asset, "dot");
-  assert(
-    editFrame(d, { A: "0001" }, ["moving"], { id: "moving", key: null })
-      .stage[1].hidden,
-  );
+  assert.equal(shown.showingSample, false);
+  assert.deepEqual(shown.stage, frame);
+  const view = new Map([["moving", { visible: true, number: 0 }]]);
+  assert(editFrame(d, values, view).stage[1].hidden);
+  assert.equal(displayFrame(d, values)[1].asset, "dot");
   assert(displayFrame(d, { A: "xxxx" })[1].issue);
+});
+test("A new readout does not evict the background or reset a chosen picture", () => {
+  const values = { A: "0000" };
+  const view = new Map(initialViews(d, displayFrame(d, values)));
+  const added = structuredClone(d);
+  added.layers.push({
+    kind: "text",
+    id: "readout",
+    x: 120,
+    y: 41,
+    color: "#000000",
+    size: 24,
+    content: [{ read: "A" }],
+  });
+  const obj = added.layers[1];
+  assert(obj.kind === "image" && typeof obj.source !== "string");
+  obj.source.frames[2] = "card";
+  view.set("moving", { visible: true, number: 2 });
+  const { stage } = editFrame(added, values, view);
+  assert.equal(stage[0].asset, "card");
+  assert.equal(stage[1].asset, "card");
+  assert.equal(stage[2].text, "0");
+  view.set("fixed", { visible: false });
+  assert(editFrame(added, values, view).stage[0].hidden);
+  assert.equal(editFrame(added, values, view).stage[1].asset, "card");
+  assert(editFrame(added, values, new Map()).stage[1].hidden);
+});
+test("Hidden sprites with no known coordinates occupy separate illustration slots", () => {
+  const board = structuredClone(d);
+  const item = board.layers[1];
+  assert(item.kind === "image");
+  item.y = "A";
+  for (let i = 0; i < 4; i++) board.layers.push({ ...item, id: "item" + i });
+  const view = new Map(board.layers.map((l) => [l.id, { visible: true }]));
+  const before = JSON.stringify(board);
+  const stage = editFrame(board, { A: "0000" }, view).stage;
+  assert.equal(new Set(stage.slice(1).map((i) => i.x + "," + i.y)).size, 5);
+  view.set("moving", { visible: false });
+  const after = editFrame(board, { A: "0000" }, view).stage;
+  assert.deepEqual(after.slice(2), stage.slice(2));
+  assert.equal(JSON.stringify(board), before);
+  assert(displayFrame(board, { A: "0000" }).every((i) => i.hidden));
+});
+test("An illustration preserves fixed local offsets when its group has no position yet", () => {
+  const base = d.layers[0];
+  assert(base.kind === "image");
+  const definition: DisplayDefinition = {
+    ...d,
+    layers: [
+      {
+        kind: "group",
+        id: "pair",
+        x: "A",
+        y: "A",
+        children: [
+          { ...base, id: "left", x: -10, y: 3 },
+          { ...base, id: "right", x: 10, y: 5 },
+        ],
+      },
+    ],
+  };
+  const frame = displayFrame(definition, { A: null });
+  const preview = editFrame(
+    definition,
+    { A: null },
+    initialViews(definition, frame),
+  );
+  assert.deepEqual(
+    preview.stage.map((i) => [i.x, i.y]),
+    [
+      [110, 53],
+      [130, 55],
+    ],
+  );
+  assert(preview.placed);
 });

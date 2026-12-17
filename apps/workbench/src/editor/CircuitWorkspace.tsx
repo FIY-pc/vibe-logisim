@@ -320,11 +320,7 @@ function CircuitPane({
                 <Tabs.Trigger
                   value={key}
                   title={view.doc?.path || view.doc?.name}
-                  data-tip={
-                    page.ancestors.length
-                      ? `${title}\n修改「${page.circuitName}」会影响它的所有实例`
-                      : title
-                  }
+                  data-tip={title}
                   {...drag(page, () => choose(page), label)}
                   onKeyDown={(e) => {
                     if (!single && e.key === "Delete") {

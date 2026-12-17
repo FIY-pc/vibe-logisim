@@ -11,14 +11,25 @@ literal coordinates. The context menu's translation action offsets formulas too.
 Edge handles resize one dimension. Corner handles preserve image proportions
 by default. Formula-controlled dimensions stay intact.
 
-Pass `hasTicks` when the simulation has advanced. Drawing edits use the
-receiver's current input batch, including any latched values. A blank
-frame opens the layer list. Selecting a hidden object reveals an
-illustration, centring coordinates that cannot be inferred from the layout.
-These previews never change the definition, runtime inputs or circuit display.
+The layer list stays open while inspecting objects. Select a row to edit it,
+Shift-click to extend a range or Ctrl/Cmd-click to add or remove a layer.
+The eye controls visibility in the editor. Picking a thumbnail previews that
+picture on the layer. Use the atlas editor to change the actual mapping.
+
+The editor starts from the receiver's inputs, including latched values.
+Before the first tick, an entirely hidden drawing opens with one illustration.
+Hidden objects with unknown coordinates use separate provisional positions.
+Visibility and picture choices survive selection, drawing edits and undo within
+the editor. They never change the definition, runtime inputs or circuit output.
+Restore the circuit view to clear them. Pass `hasTicks` and `running` so the
+first tick and resuming playback also return to circuit output.
 
 `definition.ts` exports `parseDisplay(text)`, `validateDisplay(value)` and
-`serializeDisplay(definition)`. They throw on invalid input. The headless
+`serializeDisplay(definition)`. They throw on invalid input. When changing
+ports on an already validated drawing, `validateDisplay(next, "inputs")`
+identifies affected layers by their visible names. Source editing uses IDs.
+An item with `waiting` set is missing a sample. Zero is a valid reading,
+and unknown bits and error signals still produce diagnostics. The headless
 `displayFrame(definition, values)` in `frame.ts` resolves the same draw order,
 positions, dimensions and text as the UI. A standalone example is
 

@@ -117,25 +117,82 @@ export function editDisplay(c: Component, next: DisplayDefinition): Edit {
   };
 }
 
+// The native carrier still occupies its full rectangle when placing a new
+// instance, even when its drawing fits in less space on the canvas.
+export const displayCarrierOffset = { x: 0, y: -60 };
+
+function pinLabel(name: string) {
+  const glyphs = Array.from(name);
+  const advance = (s: string) => (s.codePointAt(0)! < 128 ? 6 : 10);
+  let width = glyphs.reduce((w, char) => w + advance(char), 0);
+  if (width <= 60) return { text: name, width };
+  // Keep the suffix so that consecutive numbered pins remain distinct.
+  width += advance("…");
+  while (width > 60) width -= advance(glyphs.splice(-3, 1)[0]);
+  glyphs.splice(-2, 0, "…");
+  return { text: glyphs.join(""), width };
+}
+
 export function displaySymbol(definition: DisplayDefinition = blankDisplay()) {
+  const ports = definition.inputs.map(({ width }, index) => ({
+    index,
+    width,
+    direction: "input",
+    x: 0,
+    y: 20 * index,
+  }));
+  const labels = definition.inputs.map(({ name }) => pinLabel(name));
+
+  // Stay inside the native carrier (220 wide, starting 60 above pin 0).
+  // Hug the actual screen and pins so the selection box matches the outline.
+  const [w, h] = definition.size;
+  const height = Math.max(130, 20 * ports.length - displayCarrierOffset.y);
+  const mid = height / 2 + displayCarrierOffset.y;
+  const inset = 5;
+  const edge = 220 - inset;
+  const maxHeight = Math.min(height - 2 * inset, ((edge - 9) * h) / w);
+  // The pins above and below the screen have an entire row for their names.
+  const left = ports.reduce(
+    (x, { y }, i) =>
+      Math.abs(y - mid) > Math.max(10, maxHeight / 2) + 7
+        ? x
+        : Math.max(x, 9 + labels[i].width + inset),
+    9,
+  );
+  const scale = Math.min((edge - left) / w, (height - 2 * inset) / h);
+  // Leave room for the empty-state hint on tall or very wide displays.
+  const half = Math.max(10, (scale * h) / 2);
+  const width = Math.min(
+    220,
+    Math.ceil(left + Math.max(90, scale * w) + inset),
+  );
+  const top = Math.min(
+    -10,
+    Math.max(displayCarrierOffset.y, Math.floor(mid - half - inset)),
+  );
+  const bottom = Math.max(
+    20 * ports.length - 10,
+    Math.min(height + displayCarrierOffset.y, Math.ceil(mid + half + inset)),
+  );
   const bounds = {
     x: 0,
-    y: -60,
-    width: 220,
-    height: Math.max(130, 60 + 20 * definition.inputs.length),
+    y: top,
+    width,
+    height: bottom - top,
   };
   return {
     bounds,
     ink: bounds,
     fixed: true,
     ops: [],
-    ports: definition.inputs.map(({ width }, index) => ({
-      index,
-      width,
-      direction: "input",
-      x: 0,
-      y: 20 * index,
-    })),
+    ports,
+    labels,
+    screen: {
+      x: (width - inset + left - scale * w) / 2,
+      y: mid - (scale * h) / 2,
+      width: scale * w,
+      height: scale * h,
+    },
   };
 }
 

@@ -85,11 +85,28 @@ export async function verifyDisplay(
   const camera = await surface.getAttribute("viewBox");
   await part.dblclick({ force: true });
   await button("读数").click();
-  await page.getByRole("button", { name: /^Key .*位/ }).click();
+  const port = page.getByRole("button", { name: /^Key .*位/ });
+  assert.doesNotMatch(await port.innerText(), /暂无输入/);
+  await port.click();
   const layers = page.locator(".display-page [data-layer]");
   await layers.waitFor();
   await page.locator('.display-page [aria-label="撤销"]:enabled').waitFor();
   const initial = await revision();
+  const properties = page.locator(".ds-properties");
+  const fontSize = properties.getByRole("textbox", {
+    name: "字号",
+    exact: true,
+  });
+  const result = properties.locator(".ds-result");
+  await fontSize.focus();
+  assert.equal(await result.count(), 0);
+  const objectProperties = button("对象属性");
+  const resting = await objectProperties.boundingBox();
+  await fontSize.fill("2 + 3");
+  assert.match(await result.innerText(), /=\s*5$/);
+  assert.deepEqual(await objectProperties.boundingBox(), resting);
+  await key("Escape");
+  assert.equal(await revision(), initial);
   // Undo while the newest gesture is still being written. The readout
   // must survive, and redo from document history must restore the shape.
   const hold = Promise.withResolvers<void>();
@@ -226,6 +243,16 @@ export async function verifyDisplay(
     {
       ...image,
       name: "Marker",
+      source: {
+        index: 0,
+        frames: { 0: null, 1: image.source, 2: image.source },
+      },
+    },
+    {
+      ...image,
+      id: "other",
+      name: "Other",
+      x: 12,
       source: { index: 0, frames: { 0: null, 1: image.source } },
     },
   ];
@@ -234,8 +261,34 @@ export async function verifyDisplay(
   await picture.waitFor({ state: "hidden" });
   const hidden = await revision();
   await button("编辑画面").click();
+  const art = page.locator(".ds-paper [data-layer] image");
+  await art.waitFor();
+  await button("Other").click();
+  assert.equal(await art.count(), 1);
+  await button("显示 Other").click();
+  assert.equal(await art.count(), 2);
+  await button("Marker").click({ modifiers: ["Shift"] });
+  assert.equal(await page.locator('.ds-pick[aria-pressed="true"]').count(), 2);
+  await button("隐藏 Other").click();
   await button("Marker").click();
-  await page.locator(".display-page [data-layer] image").waitFor();
+  assert.equal(await art.count(), 1);
+  await button("预览图号 2").click();
+  await button("读数").click();
+  await page.getByRole("button", { name: /^Key .*位/ }).click();
+  const readout = page.locator(".ds-paper [data-layer] text");
+  await readout.waitFor();
+  await page.locator('.display-page [aria-label="撤销"]:enabled').waitFor();
+  assert.equal(await art.count(), 1);
+  await key("Control+z");
+  await readout.waitFor({ state: "hidden" });
+  assert.equal(await art.count(), 1);
+  await button("Marker").click();
+  assert.equal(await button("预览图号 2").getAttribute("aria-pressed"), "true");
+  await button("恢复电路画面").click();
+  assert.equal(await art.count(), 0);
+  await button("预览图号 1").click();
+  await art.waitFor();
+  assert.equal(await revision(), hidden);
   assert.equal(await page.locator(".ds-tiles").count(), 0);
   await page.locator(".ds-atlas").click();
   await button("选择图号 0").click();

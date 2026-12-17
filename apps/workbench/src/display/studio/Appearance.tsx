@@ -295,7 +295,6 @@ export function Appearance({
   update,
   pick,
   images,
-  imageNumber,
   openFrames,
   ...context
 }: Props<DisplayObject> & PictureProps) {
@@ -326,7 +325,6 @@ export function Appearance({
               update={update}
               pick={pick}
               images={images}
-              imageNumber={imageNumber}
               openFrames={openFrames}
             />
           ) : (

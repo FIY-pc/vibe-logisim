@@ -1,6 +1,12 @@
 import { useRef, useState } from "react";
 import { Button, TextField } from "../../design/ui";
-import { compile, MissingInput, type Input, type Scalar } from "./formula";
+import {
+  compile,
+  MissingInput,
+  UnavailableInput,
+  type Input,
+  type Scalar,
+} from "./formula";
 import {
   reason,
   type DisplayDefinition,
@@ -33,32 +39,34 @@ export function FormulaField({
   const [active, focus] = useState(false);
   const text = draft ?? String(value);
   const source = text.trim();
+  const literal = /^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(source);
   let missing = "",
-    slices: string[] = [];
-  let error = "",
-    info = "",
-    result = "—",
-    names: string[] = [];
+    error = "",
+    info = "";
+  let result: string | undefined;
+  let names: string[] = [];
+  const operands: string[] = [];
   try {
     const f = compile(source, definition.inputs);
     names = [...new Set(f.refs.map((r) => r.name))];
-    if (active) {
-      for (const ref of f.refs) {
-        const part = source.slice(ref.start, ref.end);
-        if (part === ref.name) continue;
-        try {
-          slices.push(
-            part + " = " + compile(part, definition.inputs).evaluate(values),
-          );
-        } catch {
-          /* full expression reports unavailable bits */
-        }
-      }
-    }
     try {
       result = String(f.evaluate(values));
     } catch (e) {
-      info = reason(e);
+      if (!(e instanceof UnavailableInput)) info = reason(e);
+    }
+    if (active && result !== undefined) {
+      // Inspect the actual operands on demand, including just the bits used.
+      const terms = new Set(f.refs.map((r) => source.slice(r.start, r.end)));
+      for (const term of terms) {
+        if (term === source) continue;
+        try {
+          operands.push(
+            term + " = " + compile(term, definition.inputs).evaluate(values),
+          );
+        } catch {
+          // A conditional expression can skip a branch without a sample.
+        }
+      }
     }
   } catch (e) {
     if (e instanceof MissingInput) missing = e.input;
@@ -74,14 +82,23 @@ export function FormulaField({
     fieldRef.current?.focus();
   }
   return (
-    <div className="ds-formula" data-error={!!error}>
+    <div
+      className="ds-formula"
+      data-error={!!error}
+      data-expression={(!literal && !!source) || undefined}
+    >
       <TextField.Root
         ref={fieldRef}
         aria-label={label}
         value={
-          active || draft !== null || info || showExpression ? text : result
+          active || draft !== null || showExpression ? text : (result ?? text)
         }
-        title={String(value)}
+        title={dynamic ? String(value) : "数值或公式"}
+        placeholder={
+          definition.inputs[0]?.name
+            ? definition.inputs[0].name + " * 2"
+            : "D[0] * 12"
+        }
         variant={dynamic ? "soft" : "surface"}
         aria-invalid={!!error}
         onChange={(e) => edit(e.target.value)}
@@ -101,11 +118,7 @@ export function FormulaField({
           if (error) return;
           edit(null);
           if (draft !== null && source !== String(value))
-            set(
-              /^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(source)
-                ? Number(source)
-                : source,
-            );
+            set(literal ? Number(source) : source);
         }}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing) return;
@@ -123,65 +136,52 @@ export function FormulaField({
         }}
       >
         <TextField.Slot>{label}</TextField.Slot>
-        {!active && dynamic && !error && !info && !showExpression && (
+        {active && !literal && result !== undefined ? (
           <TextField.Slot>
-            <span className="ds-source">{names.join(" · ") || "ƒ"}</span>
+            <output className="ds-result" title={operands.join("\n") || result}>
+              = {result}
+            </output>
           </TextField.Slot>
+        ) : (
+          !active &&
+          dynamic &&
+          !showExpression &&
+          result !== undefined && (
+            <TextField.Slot>
+              <span className="ds-source">{names.join(" · ") || "ƒ"}</span>
+            </TextField.Slot>
+          )
         )}
       </TextField.Root>
-      {error ? (
-        <>
-          {missing ? (
-            <small>先为 {missing} 指定位宽，再应用公式。</small>
-          ) : (
-            <small role="alert">{error}</small>
-          )}
-          {missing && (
-            <div className="ds-row">
-              <TextField.Root
-                aria-label={missing + " 位宽"}
-                placeholder="位宽 1–32"
-                inputMode="numeric"
-                value={width}
-                onChange={(e) => resize(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing) return;
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    add();
-                  }
-                  if (e.key === "Escape") {
-                    e.stopPropagation();
-                    edit(null);
-                    resize("");
-                  }
-                }}
-              />
-              <Button variant="soft" onClick={add} disabled={!validWidth}>
-                添加 {missing}
-              </Button>
-            </div>
-          )}
-        </>
-      ) : active ? (
-        <small className="ds-formula-info">
-          {names
-            .map(
-              (name) =>
-                name +
-                " = " +
-                (Object.hasOwn(values, name) ? (values[name] ?? "—") : "—"),
-            )
-            .join("  ")}
-          {slices.length > 0 && " · " + [...new Set(slices)].join(" · ")}
-          {info
-            ? "  " + info
-            : names.length
-              ? "  → " + result
-              : definition.inputs.length
-                ? "可写公式，如 " + definition.inputs[0].name + " * 2"
-                : "可直接写公式，如 D[0] * 12"}
-        </small>
+      {missing ? (
+        <div className="ds-row">
+          <TextField.Root
+            aria-label={missing + " 位宽"}
+            placeholder="位宽 1–32"
+            inputMode="numeric"
+            value={width}
+            onChange={(e) => resize(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === "Enter") {
+                e.preventDefault();
+                add();
+              }
+              if (e.key === "Escape") {
+                e.stopPropagation();
+                edit(null);
+                resize("");
+              }
+            }}
+          />
+          <Button variant="soft" onClick={add} disabled={!validWidth}>
+            添加 {missing}
+          </Button>
+        </div>
+      ) : error && !(active && !source) ? (
+        <small role="alert">{error}</small>
+      ) : active && info && draft !== null ? (
+        <small role="status">{info}</small>
       ) : null}
     </div>
   );

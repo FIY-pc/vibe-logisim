@@ -6,7 +6,7 @@ import {
 } from "../editor/circuitPages";
 import { ArrowUp, ChevronDown, CornerUpLeft } from "lucide-react";
 import { Button } from "../design/ui";
-import { Menu, MenuItem, MenuLabel, MenuSeparator } from "../shared/Menu";
+import { Menu, MenuItem } from "../shared/Menu";
 import { tip } from "../shared/Tooltips";
 import { ofView } from "./store";
 import { useEditor, useSimulationState, useView } from "../app/hooks";
@@ -45,9 +45,8 @@ export function InstancePath({
       label={`${label} 的路径`}
       trigger={<ChevronDown aria-hidden />}
       align="start"
-      title={`查看路径与上层电路\n${current.detail}`}
+      title={`上层电路\n${current.detail}`}
     >
-      <MenuLabel>{levels.map((level) => level.text).join(" › ")}</MenuLabel>
       {page.ancestors.map((_, offset) => {
         const index = page.ancestors.length - 1 - offset;
         const level = levels[index];
@@ -63,8 +62,6 @@ export function InstancePath({
           </MenuItem>
         );
       })}
-      <MenuSeparator />
-      <MenuLabel>修改「{page.circuitName}」会影响它的所有实例</MenuLabel>
     </Menu>
   );
 }

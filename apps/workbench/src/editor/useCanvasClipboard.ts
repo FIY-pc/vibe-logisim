@@ -1,4 +1,9 @@
-import { displayDefinition, isDisplay, placeDisplay } from "../display/device";
+import {
+  displayCarrierOffset,
+  displayDefinition,
+  isDisplay,
+  placeDisplay,
+} from "../display/device";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { DocumentRevision } from "../shared/notices";
 import { bindingLabel } from "../shared/shortcuts";
@@ -245,7 +250,14 @@ export function useCanvasClipboard({
     if (!preview || placing) return;
     const at = aligned(preview, point, shift);
     const delta = offset(preview, at);
-    if (preview.bounds.x + delta.x < 0 || preview.bounds.y + delta.y < 0) {
+    if (
+      preview.bounds.x + delta.x < 0 ||
+      preview.bounds.y + delta.y < 0 ||
+      preview.components.some(
+        (c) =>
+          isDisplay(c) && c.location.y + delta.y + displayCarrierOffset.y < 0,
+      )
+    ) {
       onError("请将整个副本放在非负坐标区域", doc);
       return;
     }

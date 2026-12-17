@@ -13,9 +13,11 @@ import { pictures } from "./designFrame";
 
 export function Thumbnail({
   layer,
+  asset,
   images,
 }: {
   layer: DisplayLayer;
+  asset?: string;
   images: DisplayProps["images"];
 }) {
   const Icon =
@@ -31,7 +33,10 @@ export function Thumbnail({
               ? Minus
               : Square;
   const keys = layer.kind === "image" ? pictures(layer) : [];
-  const url = keys.length === 1 ? imageURL(keys[0], images) : "";
+  const url =
+    layer.kind === "image"
+      ? imageURL(asset ?? (keys.length === 1 ? keys[0] : undefined), images)
+      : "";
   return (
     <span aria-hidden="true" className="ds-thumb">
       {url ? <img src={url} alt="" /> : keys.length > 1 ? <Images /> : <Icon />}

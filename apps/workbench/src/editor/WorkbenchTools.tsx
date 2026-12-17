@@ -33,11 +33,7 @@ export function WorkbenchTools({ placement }: { placement: PlacementState }) {
         {instanceLevels(doc, page)
           .map((l) => l.text)
           .join(" › ")}
-        {display.mode === "inspect"
-          ? " · 只读"
-          : page.ancestors.length
-            ? " · 修改画面会影响所有实例"
-            : " · 编辑画面"}
+        {display.mode === "inspect" ? " · 只读" : " · 编辑画面"}
       </div>
     );
   }

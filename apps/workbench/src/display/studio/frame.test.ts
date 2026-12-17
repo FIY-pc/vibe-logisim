@@ -110,6 +110,14 @@ test("the same text and accepted batch reconstruct the frame, with no history or
   assert.equal(serializeDisplay(restored), encoded);
 });
 
+test("input edits identify the affected layer while definition edits keep searchable IDs", () => {
+  const d = panel();
+  d.layers[0].name = "Score";
+  d.inputs[0].name = "Total";
+  assert.throws(() => validateDisplay(d, "inputs"), /Score.*Count/);
+  assert.throws(() => validateDisplay(d), /label.*Count/);
+});
+
 test("absent readouts stay unavailable while valid slices show signed values", () => {
   const d = panel();
   d.layers = [
@@ -123,8 +131,12 @@ test("absent readouts stay unavailable while valid slices show signed values", (
       content: [{ read: "Count[3:0]", signed: true, digits: 2 }],
     },
   ];
-  for (const Count of [null, "00001E10", "1111xxxx", "01"])
-    assert.equal(displayFrame(d, { Count })[0].text, "—");
+  for (const Count of [null, "-", "00001E10", "1111xxxx", "01"]) {
+    const item = displayFrame(d, { Count })[0];
+    assert.equal(item.text, "—");
+    assert.equal(item.waiting, Count === null || Count === "-");
+  }
+  assert.equal(displayFrame(d, { Count: "00000000" })[0].text, "00");
   assert.equal(displayFrame(d, { Count: "xxxx1010" })[0].text, "-06");
 });
 

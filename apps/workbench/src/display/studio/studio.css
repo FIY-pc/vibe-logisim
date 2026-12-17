@@ -24,10 +24,10 @@
     flex-wrap: wrap;
     --button-padding-inline: var(--space-2);
   }
-  .display-editor > header strong {
+  .ds-divider {
     border-right: 1px solid var(--border);
-    padding: 0 var(--space-3) 0 var(--space-1);
-    margin-right: var(--space-1);
+    height: var(--control-height);
+    margin-inline: var(--space-1);
   }
   .ds-body {
     flex: 1;
@@ -64,13 +64,36 @@
     stroke-dasharray: 4 3;
   }
   .ds-body > aside {
-    width: 268px;
-    padding: var(--space-3);
-    overflow: auto;
+    width: 276px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
     border-left: 1px solid var(--border);
     overflow-wrap: anywhere;
   }
-  .ds-body > aside,
+  .ds-layer-panel {
+    display: flex;
+    min-height: 0;
+    flex-direction: column;
+    padding: var(--space-2);
+  }
+  .ds-layer-panel > .ds-row {
+    padding: 0 var(--space-1) var(--space-1);
+  }
+  .ds-layer-panel:not(:only-child) {
+    max-height: 45%;
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .ds-list,
+  .ds-properties {
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  .ds-properties {
+    padding: var(--space-3);
+  }
+  .ds-properties,
   .ds-inspector,
   .ds-stack,
   .display-editor form {
@@ -159,31 +182,112 @@
     height: 32px;
   }
   .ds-design-note {
-    font-size: var(--font-size-1);
-    margin-inline: var(--space-2);
-  }
-  .ds-body .ui-action-row .ds-thumb {
     display: flex;
-    flex-shrink: 0;
-    width: 32px;
+    align-items: center;
+    gap: var(--space-2);
+    margin-inline: var(--space-2);
+    font-size: var(--font-size-1);
   }
-  .ds-body .ui-action-row .ds-thumb img {
-    max-width: 32px;
+  .ds-design-note .rt-Button {
+    font-size: inherit;
   }
-  .ds-layer {
-    gap: 0;
-  }
-  .ds-layer + .ds-layer {
-    margin-top: calc(-1 * var(--space-2));
-  }
-  .ds-layer .ui-action-row {
-    flex: 1;
+  .ds-layer,
+  .ds-layer button,
+  .ds-options button {
+    display: flex;
+    align-items: center;
     min-width: 0;
-    padding: var(--space-1);
+    border-radius: var(--radius-2);
+  }
+  .ds-layer button,
+  .ds-options button {
+    appearance: none;
+    font: inherit;
+    background: transparent;
+    color: inherit;
+    border: none;
+    cursor: pointer;
+    padding: 0;
+    height: 34px;
+  }
+  .ds-layer .ds-eye {
+    flex: none;
+    width: 30px;
+    justify-content: center;
+    color: var(--muted);
+  }
+  .ds-layer .ds-eye:hover,
+  .ds-layer .ds-eye:focus-visible {
+    color: var(--accent);
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--border);
+  }
+  .ds-layer .ds-pick {
+    flex: 1;
+    padding-inline: var(--space-1) var(--space-2);
+    gap: var(--space-2);
+    text-align: left;
+  }
+  .ds-pick .ds-thumb {
+    height: 24px;
+    width: 30px;
+    flex: none;
+  }
+  .ds-pick .ds-thumb img:only-child {
+    max-width: 30px;
+    max-height: 24px;
+  }
+  .ds-pick > span:nth-child(2) {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .ds-layer .ds-source {
     font-variant-numeric: tabular-nums;
     max-width: 5em;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+  }
+  .ds-layer:hover,
+  .ds-options button:hover {
+    background: var(--hover);
+  }
+  .ds-layer[data-active="true"],
+  .ds-options button[aria-pressed="true"] {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .ds-options {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(36px, 1fr));
+    gap: var(--space-1);
+    max-height: 112px;
+    overflow: auto;
+    margin-top: var(--space-1);
+  }
+  .ds-options button {
+    justify-content: center;
+    border: 1px solid var(--border);
+  }
+  .ds-options button[aria-pressed="true"] {
+    border-color: var(--accent);
+  }
+  .ds-options img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+  .ds-options button:focus-visible,
+  .ds-layer button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .ds-samples .ds-atlas {
+    color: var(--accent);
+    border: 0;
+    font-size: var(--font-size-1);
   }
   .ds-missing {
     color: var(--warning);
@@ -217,6 +321,11 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--space-2);
   }
+  /* Give a formula room as it is typed. Waiting for blur to switch columns
+     would move the next click target between pointer down and pointer up. */
+  .ds-pair:has([data-expression]) {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .ds-formula[data-error="true"] {
     grid-column: 1/-1;
   }
@@ -224,27 +333,16 @@
     display: block;
     margin-top: var(--space-1);
   }
-  .ds-formula,
-  .ds-pair {
-    position: relative;
+  .ds-formula {
     min-width: 0;
   }
-  .ds-pair .ds-formula {
-    position: static;
-  }
-  .ds-formula-info {
-    position: absolute;
-    z-index: 1;
-    inset-inline: 0;
-    top: 100%;
+  .ds-result {
     color: var(--text);
-    padding: var(--space-1) var(--space-2);
-    background: var(--surface);
-    border-radius: var(--radius-2);
-    box-shadow: var(--shadow-3);
-    pointer-events: none;
-    max-height: 6em;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
     overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 7em;
   }
   .ds-formula[data-error="true"] .ds-row {
     margin-top: var(--space-2);
@@ -259,9 +357,6 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--accent);
-  }
-  .ds-pair .ds-source {
-    max-width: 2em;
   }
   .ds-inspector,
   .ds-stack,
@@ -299,6 +394,9 @@
     overflow: hidden;
     min-width: 0;
   }
+  .ds-body .ui-action-row > span > svg {
+    vertical-align: middle;
+  }
   .ds-wrap {
     display: flex;
     gap: var(--space-1);
@@ -329,21 +427,39 @@
   .ds-paper g[tabindex] {
     outline: none;
   }
+  @container studio (max-width:840px) {
+    .ds-design-note {
+      margin-inline: 0;
+    }
+  }
   @container studio (max-width:720px) {
     .ds-body {
       flex-direction: column;
     }
     .ds-body > aside {
       width: auto;
-      max-height: 48%;
+      height: 48%;
       border-left: none;
       border-top: 1px solid var(--border);
     }
     .ds-stage {
       padding: var(--space-3);
     }
-    .display-editor > header strong {
-      display: none;
+  }
+  @container studio (min-width:480px) and (max-width:720px) {
+    .ds-body > aside {
+      flex-direction: row;
+    }
+    .ds-layer-panel:not(:only-child) {
+      max-height: none;
+      width: 44%;
+      border-right: 1px solid var(--border);
+      border-bottom: 0;
+    }
+    .ds-properties,
+    .ds-layer-panel:only-child {
+      flex: 1;
+      min-width: 0;
     }
   }
 }

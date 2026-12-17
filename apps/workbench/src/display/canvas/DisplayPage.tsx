@@ -37,6 +37,7 @@ export function DisplayPage({
   const drawing = draft ?? definition;
   const { images, importImage } = useDisplayResources(doc, drawing);
   const busy = useShell((s) => s.pending);
+  const running = useSimulation((s) => !!s.frame?.clock.running);
   const hasTicks = useSimulation((s) => !!s.frame?.clock.ticks);
   const circuitName = view.circuit!.name;
   const editing = target.mode === "edit";
@@ -104,6 +105,7 @@ export function DisplayPage({
           definition={drawing}
           values={values}
           hasTicks={hasTicks}
+          running={running}
           images={images}
           importImage={importImage}
           onChange={change}
@@ -126,7 +128,6 @@ export function DisplayPage({
               <ArrowLeft size={14} />
               返回电路
             </Button>
-            <span>显示器</span>
             {active && drawing && (
               <ScreenMouse part={part} definition={drawing} enlarged />
             )}

@@ -1,4 +1,4 @@
-import { compile, type Scalar } from "./formula.ts";
+import { compile, type Scalar, UnavailableInput } from "./formula.ts";
 import {
   reason,
   type DisplayDefinition,
@@ -54,6 +54,7 @@ export type DisplayItem = {
   thickness: number;
   radius: number;
   issue?: string;
+  waiting?: boolean;
   hidden?: boolean;
 };
 
@@ -85,7 +86,9 @@ export function displayFrame(
       radius: 0,
     };
     const fail = (e: unknown) => {
-      out.issue ??= reason(e);
+      if (out.issue && !out.waiting) return;
+      out.issue = reason(e);
+      out.waiting = e instanceof UnavailableInput;
     };
     try {
       if (
