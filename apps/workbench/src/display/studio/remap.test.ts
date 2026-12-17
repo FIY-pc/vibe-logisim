@@ -55,11 +55,7 @@ const title: TextLayer = {
   y: "Q[0]",
   size: "Q+10",
   color: { when: "Q[0]", yes: "#000000", no: "#ffffff" },
-  content: [
-    "Q",
-    { read: "Q", signed: true },
-    { when: "Q[1]", yes: "Q[0]", no: "Q" },
-  ],
+  content: 'Q{Q:sd}{Q[1] ? "Q[0]" : "Q"}',
 };
 const group: GroupLayer = {
   id: "g",
@@ -96,11 +92,7 @@ test("whole ports include all formula fields while preserving names, literals, a
     y: "位置[0]",
     size: "位置+10",
     color: { when: "位置[0]", yes: "#000000", no: "#ffffff" },
-    content: [
-      "Q",
-      { read: "位置", signed: true },
-      { when: "位置[1]", yes: "Q[0]", no: "Q" },
-    ],
+    content: 'Q{位置:sd}{位置[1] ? "Q[0]" : "Q"}',
   });
   assert.deepEqual(copy.children[1], {
     ...group.children[1],
@@ -119,7 +111,7 @@ test("whole input and equal-width slice can be exchanged without expanding a sig
   const mapped = remap(title, inputs, "Q", " D[15:8] ");
   assert.equal(mapped.kind, "text");
   assert.equal(mapped.y, "D[8]");
-  assert.deepEqual(mapped.content[1], { read: "D[15:8]", signed: true });
+  assert.equal(mapped.content, 'Q{D[15:8]:sd}{D[9] ? "Q[0]" : "Q"}');
   assert.deepEqual(remap(mapped, inputs, "D[15:8]", "Q"), title);
 });
 

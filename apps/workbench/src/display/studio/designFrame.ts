@@ -1,3 +1,4 @@
+import { compileText } from "./text.ts";
 import type {
   DisplayDefinition,
   DisplayValues,
@@ -160,8 +161,7 @@ export function editFrame(
       result.asset = asset ?? item.asset ?? pictures(l)[0];
     } else if (l.kind === "text") {
       result.text =
-        item.text ||
-        l.content.map((p) => (typeof p === "string" ? p : "—")).join("");
+        item.text ?? compileText(l.content, definition.inputs).render(values);
       result.paint =
         item.paint ?? (typeof l.color === "string" ? l.color : l.color.no);
     } else {

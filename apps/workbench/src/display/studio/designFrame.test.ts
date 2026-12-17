@@ -72,7 +72,7 @@ test("A new readout does not evict the background or reset a chosen picture", ()
     y: 41,
     color: "#000000",
     size: 24,
-    content: [{ read: "A" }],
+    content: "{A}",
   });
   const obj = added.layers[1];
   assert(obj.kind === "image" && typeof obj.source !== "string");

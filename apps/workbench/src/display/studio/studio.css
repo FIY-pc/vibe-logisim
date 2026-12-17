@@ -95,8 +95,7 @@
   }
   .ds-properties,
   .ds-inspector,
-  .ds-stack,
-  .display-editor form {
+  .ds-stack {
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
@@ -333,6 +332,18 @@
     display: block;
     margin-top: var(--space-1);
   }
+  .ds-text {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    gap: var(--space-1);
+  }
+  .ds-text > :not(.menu-trigger, .rt-TextAreaRoot) {
+    grid-column: 1 / -1;
+  }
+  .ds-text textarea {
+    resize: none;
+  }
   .ds-formula {
     min-width: 0;
   }
@@ -363,12 +374,6 @@
   .ds-body > aside > * {
     flex-shrink: 0;
   }
-  .ds-part {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--space-1);
-  }
-  .ds-part > div,
   .ds-row > .rt-TextFieldRoot,
   .ds-row > .select-trigger {
     flex: 1;

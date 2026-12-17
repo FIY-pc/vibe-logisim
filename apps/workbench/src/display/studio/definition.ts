@@ -1,3 +1,4 @@
+import { compileText } from "./text.ts";
 import {
   compile,
   MissingInput,
@@ -22,19 +23,13 @@ interface ObjectLayout extends Position {
   angle?: Scalar;
   opacity?: Scalar;
 }
-export type Readout = {
-  read: Scalar;
-  base?: 2 | 8 | 10 | 16;
-  digits?: number;
-  signed?: boolean;
-};
 export type Choice = { when: Scalar; yes: string; no: string };
 export type Paint = string | Choice;
 export interface TextLayer extends ObjectLayout {
   kind: "text";
   size: Scalar;
   color: Paint;
-  content: (string | Readout | Choice)[];
+  content: string;
   bold?: boolean;
 }
 export interface ShapeLayer extends ObjectLayout {
@@ -137,14 +132,17 @@ export function validateDisplay(
   const identify =
     editing === "inputs" ? layerName : (layer: DisplayLayer) => layer?.id;
   const ids = new Set<string>();
-  function scalar(key: string, value: Scalar) {
+  function validateField(key: string, parse: () => void) {
     try {
-      compile(value, d.inputs);
+      parse();
     } catch (error) {
       if (editing === "inputs" && error instanceof MissingInput)
         throw new Error(key + "仍在使用输入 " + error.input);
       throw new Error(key + " · " + reason(error));
     }
+  }
+  function scalar(key: string, value: Scalar) {
+    validateField(key, () => compile(value, d.inputs));
   }
   function paint(value: Paint) {
     if (typeof value === "string")
@@ -198,41 +196,7 @@ export function validateDisplay(
       scalar("字号", l.size);
       paint(l.color);
       check(l.bold === undefined || typeof l.bold === "boolean", "粗体值无效");
-      check(Array.isArray(l.content) && l.content.length, "文字需要内容");
-      for (const part of l.content) {
-        if (typeof part === "string") continue;
-        check(record(part), "需要文字或读数");
-        if ("when" in part) {
-          scalar("文字条件", part.when);
-          check(
-            typeof part.yes === "string" && typeof part.no === "string",
-            "两种状态都需要文字",
-          );
-          continue;
-        }
-        scalar("读数", part.read);
-        if (part.signed) {
-          const refs = compile(part.read, d.inputs).refs;
-          check(
-            refs.length === 1 &&
-              refs[0].start === 0 &&
-              refs[0].end === String(part.read).length,
-            "有符号读数需要完整输入名或一个位段",
-          );
-        }
-        check(
-          part.base === undefined || [2, 8, 10, 16].includes(part.base),
-          "读数进制无效",
-        );
-        check(
-          part.digits === undefined || integer(part.digits, 64),
-          "最少位数应为 1 至 64",
-        );
-        check(
-          part.signed === undefined || typeof part.signed === "boolean",
-          "符号设置无效",
-        );
-      }
+      validateField("内容", () => compileText(l.content, d.inputs));
     } else {
       scalar("宽", l.width);
       scalar("高", l.height);
@@ -296,17 +260,7 @@ export function layerName(layer: DisplayLayer) {
     case "group":
       return "组合";
     case "text":
-      return (
-        layer.content
-          .map((p) =>
-            typeof p === "string"
-              ? p
-              : "read" in p
-                ? "{" + p.read + "}"
-                : p.yes,
-          )
-          .join("") || "文字"
-      );
+      return layer.content || "文字";
     case "rect":
       return "矩形";
     case "ellipse":

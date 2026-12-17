@@ -7,9 +7,7 @@ import {
   ArrowDown,
   Copy,
   ImagePlus,
-  Hash,
   Layers,
-  Plus,
   Redo2,
   Square,
   Trash2,
@@ -17,7 +15,7 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import { TextField, Button, ActionRow } from "../../design/ui";
+import { Button } from "../../design/ui";
 import { IconButton } from "../../shared/IconButton";
 import { imageURL, type DisplayProps } from "./DisplaySurface";
 import {
@@ -25,11 +23,12 @@ import {
   reason,
   validateDisplay,
   type Input,
+  type TextLayer,
   type DisplayLayer,
   type DisplayDefinition,
 } from "./definition";
-import { displayFrame, readText } from "./frame";
-import { UnavailableInput } from "./formula";
+import { displayFrame } from "./frame";
+import { TextContent } from "./TextContent";
 import { editFrame, initialViews, type LayerViews } from "./designFrame";
 import { Frames, PictureStrip } from "./Picture";
 import { Menu, MenuItem, MenuSeparator } from "../../shared/Menu";
@@ -78,14 +77,12 @@ export function DisplayEditor({
   onRedo,
 }: DisplayEditorProps) {
   const [selection, choose] = useState<string[]>([]);
-  const [reading, readPanel] = useState(false);
+  const [draftText, write] = useState<TextLayer>();
   const [list, showList] = useState<boolean>();
   const [details, showDetails] = useState<"frames" | "properties">();
 
   const [translate, shift] = useState(false);
   const [error, report] = useState("");
-  const [name, rename] = useState("");
-  const [width, resize] = useState("4");
   const {
     layers,
     inputs,
@@ -98,7 +95,23 @@ export function DisplayEditor({
   const selectedGroup = layer?.kind === "group" ? layer : parent;
   const siblings = parent?.children ?? layers;
   const index = siblings.findIndex((l) => l.id === layer?.id);
-  const frame = displayFrame(definition, values);
+  // A new label joins the document only when its first edit is committed.
+  const creating = !!draftText && !selection.length;
+  const textLayer = creating
+    ? draftText
+    : layer?.kind === "text"
+      ? layer
+      : undefined;
+  const drawing =
+    draftText && draftText.id === textLayer?.id
+      ? {
+          ...definition,
+          layers: creating
+            ? [...layers, draftText]
+            : replaceLayer(layers, draftText),
+        }
+      : definition;
+  const frame = displayFrame(drawing, values);
   const indexed =
     layer?.kind === "image" && typeof layer.source !== "string"
       ? layer
@@ -117,7 +130,7 @@ export function DisplayEditor({
     setPrevious(playback);
     if (running || (previous === "initial" && hasTicks)) setViews(new Map());
   }
-  const preview = editFrame(definition, values, views, frame);
+  const preview = editFrame(drawing, values, views, frame);
   const showLayers = list ?? layers.length > 0;
   function toggle(l: DisplayLayer, visible: boolean) {
     const next = new Map(views);
@@ -153,7 +166,7 @@ export function DisplayEditor({
   const context = {
     definition,
     values,
-    showExpression: current?.hidden,
+    layerHidden: current?.hidden,
     declare: (port: Input) =>
       save({ ...definition, inputs: [...inputs, port] }),
   };
@@ -161,7 +174,7 @@ export function DisplayEditor({
     shift(false);
     showDetails(undefined);
     choose(ids);
-    readPanel(false);
+    write(undefined);
     report("");
   }
   function save(next: DisplayDefinition, id: string | string[] = selected) {
@@ -169,10 +182,12 @@ export function DisplayEditor({
       validateDisplay(next);
       if (next.layers !== layers || next.inputs !== inputs) onChange(next);
       const after = typeof id === "string" ? [id] : id;
-      if (after.length === 1 && after[0] === layer?.id) {
+      if (
+        (after.length === 1 && after[0] === layer?.id) ||
+        (creating && !after.length)
+      ) {
         shift(false);
         report("");
-        readPanel(false);
       } else select(after);
     } catch (e) {
       report(reason(e));
@@ -221,20 +236,17 @@ export function DisplayEditor({
       anchor: "center" as const,
     };
   }
-  function add(next: DisplayLayer, source = inputs) {
-    save({ ...definition, inputs: source, layers: [...layers, next] }, next.id);
+  function add(next: DisplayLayer) {
+    save({ ...definition, layers: [...layers, next] }, next.id);
   }
-  function read(input: string, source = inputs) {
-    add(
-      {
-        ...center(),
-        kind: "text",
-        size: Math.max(1, Math.round(h / (layers.length ? 9 : 4.5))),
-        color: "#18334d",
-        content: [{ read: input }],
-      },
-      source,
-    );
+  function finishText() {
+    if (!draftText) return;
+    write(undefined);
+    if (creating) {
+      if (draftText.content) add(draftText);
+    } else if (layer?.kind === "text" && layer.content !== draftText.content) {
+      update({ ...layer, content: draftText.content });
+    }
   }
   function remove() {
     const next =
@@ -245,7 +257,7 @@ export function DisplayEditor({
         : layers.filter((l) => !selected.includes(l.id));
     commit(next, parent && parent.children.length > 1 ? [parent.id] : []);
   }
-  const properties = !!(selected.length || reading || error);
+  const properties = !!(selected.length || creating || error);
   const side = properties || showLayers;
   const dynamic =
     layer && (typeof layer.x === "string" || typeof layer.y === "string");
@@ -302,7 +314,12 @@ export function DisplayEditor({
       className="display-editor"
       aria-label="编辑画面"
       onKeyDown={(e) => {
-        if (e.target instanceof HTMLInputElement || e.nativeEvent.isComposing)
+        if (
+          e.nativeEvent.isComposing ||
+          (e.target as Element).closest(
+            'input,textarea,select,[contenteditable="true"]',
+          )
+        )
           return;
         if (e.key === "Escape" && properties) {
           e.stopPropagation();
@@ -348,27 +365,16 @@ export function DisplayEditor({
         <Button
           variant="ghost"
           color="gray"
-          aria-pressed={reading}
           onClick={() => {
             select();
-            readPanel(!reading);
-          }}
-        >
-          <Hash />
-          读数
-        </Button>
-        <Button
-          variant="ghost"
-          color="gray"
-          onClick={() =>
-            add({
+            write({
               ...center(),
               kind: "text",
               size: Math.max(1, Math.round(h / 8)),
               color: "#18334d",
-              content: ["文字"],
-            })
-          }
+              content: "",
+            });
+          }}
         >
           <Type />
           文字
@@ -433,11 +439,12 @@ export function DisplayEditor({
       </header>
       <Stage
         {...context}
+        definition={drawing}
         images={images}
         selected={selected}
         objectMenu={commands}
         designFrame={(d, v) =>
-          d === definition && v === values
+          d === drawing && v === values
             ? preview.stage
             : editFrame(d, v, views).stage
         }
@@ -471,21 +478,19 @@ export function DisplayEditor({
             {properties && (
               <div
                 className="ds-properties"
-                key={reading ? "read" : (detail ?? selected.join(","))}
+                key={detail ?? (creating ? draftText.id : selected.join(","))}
               >
                 <div className="ds-row">
-                  {detail && !reading && (
+                  {detail && (
                     <IconButton
                       title="返回对象"
                       icon={<ArrowLeft />}
                       onClick={() => showDetails(undefined)}
                     />
                   )}
-                  <strong
-                    title={layer && !reading ? layerName(layer) : undefined}
-                  >
-                    {reading
-                      ? "选择输入"
+                  <strong title={layer ? layerName(layer) : undefined}>
+                    {textLayer && !detail
+                      ? textLayer.name || "文字"
                       : detail === "frames"
                         ? "图集"
                         : detail
@@ -496,9 +501,7 @@ export function DisplayEditor({
                               ? "已选 " + selected.length + " 层"
                               : "画面"}
                   </strong>
-                  {!reading && layer && !detail && (
-                    <Menu label="对象操作">{commands}</Menu>
-                  )}
+                  {layer && !detail && <Menu label="对象操作">{commands}</Menu>}
                   <IconButton
                     title="关闭属性"
                     icon={<X />}
@@ -506,69 +509,25 @@ export function DisplayEditor({
                   />
                 </div>
                 {error && <small role="alert">{error}</small>}
-                {reading && (
-                  <>
-                    {inputs.map((port) => {
-                      let value;
-                      try {
-                        value = readText({ read: port.name }, inputs, values);
-                      } catch (e) {
-                        if (!(e instanceof UnavailableInput)) value = reason(e);
-                      }
-                      return (
-                        <ActionRow
-                          key={port.name}
-                          onClick={() => read(port.name)}
-                        >
-                          <span>
-                            {port.name} <small>{port.width} 位</small>
-                          </span>
-                          <span>
-                            {value} <Plus aria-hidden size={14} />
-                          </span>
-                        </ActionRow>
-                      );
-                    })}
-                    <details open={!inputs.length}>
-                      <summary>添加输入</summary>
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          read(name.trim(), [
-                            ...inputs,
-                            { name: name.trim(), width: Number(width) },
-                          ]);
-                        }}
-                      >
-                        <TextField.Root
-                          placeholder="输入名"
-                          aria-label="输入名"
-                          value={name}
-                          onChange={(e) => rename(e.target.value)}
-                        />
-                        <TextField.Root
-                          aria-label="位宽"
-                          value={width}
-                          onChange={(e) => resize(e.target.value)}
-                        >
-                          <TextField.Slot>位宽</TextField.Slot>
-                        </TextField.Root>
-                        <Button type="submit" variant="soft">
-                          <Plus />
-                          添加并放入读数
-                        </Button>
-                      </form>
-                    </details>
-                  </>
+                {!detail && textLayer && (
+                  <TextContent
+                    inputs={inputs}
+                    value={draftText?.content ?? textLayer.content}
+                    autoFocus={creating}
+                    declare={context.declare}
+                    onChange={(content) => write({ ...textLayer, content })}
+                    onCommit={finishText}
+                    onCancel={() => write(undefined)}
+                  />
                 )}
-                {!reading && selected.length > 1 && (
+                {selected.length > 1 && (
                   <MultiSelection
                     definition={definition}
                     ids={selected}
                     commit={commit}
                   />
                 )}
-                {!reading && detail === "frames" && indexed && (
+                {detail === "frames" && indexed && (
                   <Frames
                     {...context}
                     layer={indexed}
@@ -580,7 +539,7 @@ export function DisplayEditor({
                     select={chooseSlot}
                   />
                 )}
-                {!reading && detail === "properties" && layer && (
+                {detail === "properties" && layer && (
                   <>
                     <DraftField
                       label="名称"
@@ -604,7 +563,7 @@ export function DisplayEditor({
                     />
                   </>
                 )}
-                {!reading && !detail && layer && (
+                {!detail && layer && (
                   <div className="ds-inspector">
                     {indexed && (
                       <PictureStrip

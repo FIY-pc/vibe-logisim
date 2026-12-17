@@ -1,42 +1,13 @@
+import { compileText } from "./text.ts";
 import { compile, type Scalar, UnavailableInput } from "./formula.ts";
 import {
   reason,
   type DisplayDefinition,
   type DisplayObject,
   type DisplayValues,
-  type Readout,
-  type Input,
   type Paint,
   type GroupLayer,
 } from "./definition.ts";
-
-export function readText(
-  part: Readout,
-  inputs: Input[],
-  values: DisplayValues,
-) {
-  const f = compile(part.read, inputs);
-  let n = f.evaluate(values);
-  if (part.signed) {
-    const ref = f.refs[0];
-    if (
-      !ref ||
-      f.refs.length !== 1 ||
-      ref.start !== 0 ||
-      ref.end !== String(part.read).length
-    )
-      throw new Error("有符号读数需要完整输入名或一个位段");
-    const range = 2 ** (ref.high - ref.low + 1);
-    if (n >= range / 2) n -= range;
-  }
-  return (
-    (n < 0 ? "-" : "") +
-    Math.abs(n)
-      .toString(part.base ?? 10)
-      .toUpperCase()
-      .padStart(part.digits ?? 1, "0")
-  );
-}
 
 export type DisplayItem = {
   layer: DisplayObject;
@@ -113,18 +84,7 @@ export function displayFrame(
       if (layer.kind === "text") {
         out.height = number(layer.size);
         out.paint = paint(layer.color);
-        out.text = layer.content
-          .map((part) => {
-            if (typeof part === "string") return part;
-            try {
-              if ("when" in part) return paint(part);
-              return readText(part, d.inputs, values);
-            } catch (e) {
-              fail(e);
-              return "—";
-            }
-          })
-          .join("");
+        out.text = compileText(layer.content, d.inputs).render(values, fail);
       } else {
         out.width = number(layer.width);
         out.height = number(layer.height);
