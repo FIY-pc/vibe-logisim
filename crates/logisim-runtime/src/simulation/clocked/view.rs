@@ -31,6 +31,7 @@ pub(super) struct View {
 struct Reading {
     input: Option<u32>,
     ports: Vec<Option<Value>>,
+    display: Option<Vec<Option<Value>>>,
     storage: Storage,
 }
 
@@ -95,6 +96,19 @@ impl View {
                 };
             }
             let mut repaint = changed;
+            // A trigger may have changed twice within one batch, leaving
+            // every raw wire unchanged but a new image on the display.
+            let display = if part.library.is_none()
+                && vibe_circuit_document::display::definition(&part.attributes).is_some()
+            {
+                sim.received(path, &part.id)
+            } else {
+                None
+            };
+            if reading.display.as_deref() != display {
+                reading.display = display.map(<[_]>::to_vec);
+                changed = true;
+            }
             for (i, last) in reading.ports.iter_mut().enumerate() {
                 let value = sim.port(path, &part.id, i);
                 if *last != value {
@@ -141,6 +155,8 @@ impl View {
                 control,
                 input,
                 ports,
+                display: display
+                    .map(|values| values.iter().map(|v| v.map(|v| bits(Some(v)))).collect()),
                 // The two-input coordinate display uses the compatibility backend.
                 axes: None,
             };

@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf};
 use vibe_circuit_document::{
-    BuiltinLibrary, Document, DocumentChange, DocumentView, Edit, EditOutcome, Point,
+    BuiltinLibrary, Document, DocumentChange, DocumentView, Edit, EditOutcome, Point, display,
 };
 use vibe_logisim_runtime::{ConnectionSeeds, SymbolSource, Viewport, timing};
 
@@ -451,6 +451,18 @@ pub enum DocumentRequest {
         id: String,
         revision: String,
     },
+    /// Stage a local image for this open document. The edit introducing
+    /// its relative reference still has to be applied separately.
+    ImportDisplayImage {
+        id: String,
+        revision: String,
+        data: String,
+    },
+    ReadDisplayImage {
+        id: String,
+        revision: String,
+        path: String,
+    },
     WriteArtwork {
         id: String,
         revision: String,
@@ -548,6 +560,8 @@ impl DocumentRequest {
         "interfaceApply",
         "interfaceRender",
         "projectInfo",
+        "importDisplayImage",
+        "readDisplayImage",
         "writeArtwork",
         "projectExport",
         "projectExportTarget",
@@ -633,7 +647,10 @@ impl DocumentRequest {
             Self::WriteArtwork { .. } | Self::ProjectExport { .. } => {
                 Meta::new(Read).stage(Stage::Export)
             }
-            Self::ProjectInfo { .. } | Self::ProjectExportTarget { .. } => Meta::new(Read),
+            Self::ImportDisplayImage { .. }
+            | Self::ReadDisplayImage { .. }
+            | Self::ProjectInfo { .. }
+            | Self::ProjectExportTarget { .. } => Meta::new(Read),
             Self::HistoryList { .. } => Meta::new(Read).agent(),
             Self::HistoryReview { .. } => Meta::new(Read),
             Self::HistoryPreview { .. } => Meta::new(Read).stage(Stage::Render),
@@ -995,6 +1012,19 @@ impl Host {
                 location,
                 mut attributes,
             } => {
+                // A display's native definition may not exist until this edit.
+                // The document checks the complete pinout and creates both atomically.
+                if display::is_placement(&name, library.as_deref(), &attributes) {
+                    return Ok((
+                        Edit::Place {
+                            name,
+                            library,
+                            location,
+                            attributes,
+                        },
+                        None,
+                    ));
+                }
                 let current;
                 let source = match placement_source {
                     Some(snapshot) => snapshot,
@@ -1003,6 +1033,16 @@ impl Host {
                         &current
                     }
                 };
+                // A batch can delete the final occurrence before placing a
+                // second one. Only a complete definition can recreate its pins.
+                if library.is_none()
+                    && name.starts_with("VibeDisplay_")
+                    && source
+                        .circuit_view(&name)?
+                        .is_some_and(|c| c.display_carrier == Some(true))
+                {
+                    return Err("请从显示器元件放置，或复制已有显示器".into());
+                }
                 let mouse = mouse::take(source, library.as_deref(), &name, &mut attributes)?;
                 let extra = picture::take(source, library.as_deref(), &name, &mut attributes)?;
                 let _template = timing::span("edit.template");
@@ -1079,6 +1119,20 @@ impl Host {
                 id: component_id,
                 mut values,
             } => {
+                if display::definition(&values).is_some()
+                    && self
+                        .revision_at(id, revision)
+                        .await?
+                        .is_display(circuit, &component_id)?
+                {
+                    return Ok((
+                        Edit::Attributes {
+                            id: component_id,
+                            values,
+                        },
+                        None,
+                    ));
+                }
                 if let Some(raw) = values.get(mouse::KEY) {
                     let (revision, view) = self.revision_circuit(id, revision, circuit).await?;
                     let part = view
@@ -1846,6 +1900,12 @@ impl Host {
             }
             DocumentRequest::ProjectInfo { id, revision } => {
                 self.project_info(&id, &revision).await
+            }
+            DocumentRequest::ImportDisplayImage { id, revision, data } => {
+                self.import_display_image(&id, &revision, &data).await
+            }
+            DocumentRequest::ReadDisplayImage { id, revision, path } => {
+                self.read_display_image(&id, &revision, &path).await
             }
             DocumentRequest::WriteArtwork {
                 id,

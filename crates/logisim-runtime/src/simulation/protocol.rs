@@ -14,7 +14,7 @@ use quick_xml::{
     reader::Reader,
 };
 use std::{borrow::Cow, fmt::Write as _, str::FromStr};
-use vibe_circuit_document::Component;
+use vibe_circuit_document::{Circuit, Component, display::Display};
 
 pub(crate) struct RawMirror {
     pub full: bool,
@@ -351,6 +351,11 @@ fn parts(reader: &mut Reader<&[u8]>, mut frame: RawFrame) -> Result<RawFrame, St
             (Some(Open::Frame | Open::Mirror), "component") => Open::Component {
                 id: attrs.text("id")?.into(),
                 live: LiveComponent {
+                    display: attrs.get("display").map(|wire| {
+                        wire.split('|')
+                            .map(|v| (!v.is_empty()).then(|| v.to_owned()))
+                            .collect()
+                    }),
                     axes: attrs.get("axisX").zip(attrs.get("axisY")).map(|(x, y)| {
                         [x, y].map(|bits| (!bits.is_empty()).then(|| bits.to_owned()))
                     }),
@@ -557,13 +562,51 @@ pub(crate) fn init_document(
     directory: &str,
     circuit: &str,
     frequency: f64,
-    components: &[Component],
+    circuits: &[Circuit],
     restore: Option<Restore<'_>>,
 ) -> Result<String, SimError> {
+    let components = &circuits
+        .iter()
+        .find(|sheet| sheet.name == circuit)
+        .ok_or(Code::UnknownCircuit)?
+        .components;
     let mut children = components
         .iter()
         .map(|component| located("component", component))
         .collect::<Result<Vec<_>, _>>()?;
+    for sheet in circuits {
+        for part in &sheet.components {
+            let Some(display) = Display::of(part) else {
+                continue;
+            };
+            if display.widths.is_empty() {
+                continue;
+            }
+            children.push(
+                Element::new("display")
+                    .attr("circuit", &sheet.name)?
+                    .attr("factory", &part.name)?
+                    .attr("x", &part.location.x.to_string())?
+                    .attr("y", &part.location.y.to_string())?
+                    .attr(
+                        "trigger",
+                        &display
+                            .trigger
+                            .map_or_else(|| "-1".into(), |i| i.to_string()),
+                    )?
+                    .attr(
+                        "widths",
+                        &display
+                            .widths
+                            .iter()
+                            .map(u8::to_string)
+                            .collect::<Vec<_>>()
+                            .join(","),
+                    )?
+                    .empty(),
+            );
+        }
+    }
     let mut session = Element::new("session")
         .attr("name", name)?
         .attr("directory", directory)?

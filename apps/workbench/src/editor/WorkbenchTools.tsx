@@ -1,7 +1,9 @@
+import { instanceLevels } from "./circuitPath";
+import { activePage } from "./circuitPages";
 import { useWorkbench } from "../app/provider";
 import { EditorToolbarRegion } from "./EditorToolbarRegion";
 import type { PlacementState } from "./usePlacement";
-import { useView, useSelection, useShell } from "../app/hooks";
+import { useEditor, useView, useSelection, useShell } from "../app/hooks";
 import { Button } from "../design/ui";
 import { SlidersHorizontal } from "lucide-react";
 import { showExplorer } from "../shell/store";
@@ -18,7 +20,27 @@ export function WorkbenchTools({ placement }: { placement: PlacementState }) {
     (state) => !showExplorer(state) || state.layout.inspectorCollapsed,
   );
   const selection = useSelection();
+  const pages = useEditor((s) => s.pages);
+  const display = useEditor((s) => s.display);
   if (!doc || !circuit) return null;
+  const page = activePage(pages);
+  if (display?.viewport === page.viewport) {
+    // Keep both panes stationary from pointer-down through click when
+    // ownership moves between the drawing tools and the other circuit.
+    if (!pages.right) return null;
+    return (
+      <div className="workbench-tools display-context">
+        {instanceLevels(doc, page)
+          .map((l) => l.text)
+          .join(" › ")}
+        {display.mode === "inspect"
+          ? " · 只读"
+          : page.ancestors.length
+            ? " · 修改画面会影响所有实例"
+            : " · 编辑画面"}
+      </div>
+    );
+  }
   const warning =
     needsInspector &&
     !placement.tool &&

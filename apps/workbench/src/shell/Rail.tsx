@@ -1,3 +1,4 @@
+import { isDisplayCircuit } from "../display/device";
 import { useWorkspaceLayout, WorkspaceRail } from "./WorkspaceLayout";
 import type { PlacementState } from "../editor/usePlacement";
 import { useFiles, useShell, useView, useSelection } from "../app/hooks";
@@ -23,7 +24,7 @@ export function Rail({ placement }: { placement: PlacementState }) {
   const preferred =
     !doc || folder
       ? "files"
-      : doc.circuits.length > 1
+      : doc.circuits.filter((c) => !isDisplayCircuit(c)).length > 1
         ? "circuits"
         : "components";
   return (
@@ -31,7 +32,7 @@ export function Rail({ placement }: { placement: PlacementState }) {
       layout={layout}
       hasCircuit={Boolean(doc)}
       hasInspector={!!placement.tool || selection.length > 0}
-      pageCount={doc?.circuits.length ?? 0}
+      pageCount={doc?.circuits.filter((c) => !isDisplayCircuit(c)).length ?? 0}
       resourceTab={resourceTab ?? preferred}
       reading={reading}
       onReturn={() => {

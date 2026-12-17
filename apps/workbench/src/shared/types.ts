@@ -19,6 +19,7 @@ export interface XmlNode {
 export interface CatalogTool {
   /** Selection came from the extensions section, including native shortcuts. */
   extension?: boolean;
+  display?: boolean;
   picture?: boolean;
   mouse?: boolean;
   /** Optional library provided by the runtime, even before its first use. */

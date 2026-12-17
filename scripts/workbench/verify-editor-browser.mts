@@ -13,6 +13,7 @@ import { chromium, type Browser } from "playwright";
 import type { DocumentView } from "../../apps/workbench/src/generated/DocumentView.ts";
 import type { DocumentRequest } from "../../apps/workbench/src/generated/DocumentRequest.ts";
 import { verifyMouse } from "./browser/mouse.mts";
+import { verifyDisplay } from "./browser/display.mts";
 import { verifyFiles } from "./browser/files.mts";
 import { verifyLogic } from "./browser/logic.mts";
 import { verifyCircuitPages, exampleSheets } from "./browser/circuit-pages.mts";
@@ -125,6 +126,9 @@ try {
   const mouse = await command({ op: "new", name: "mouse.circ" });
   await page.reload();
   await verifyMouse(page, () => command({ op: "read", id: mouse.id }));
+  const display = await command({ op: "new", name: "display.circ" });
+  await page.reload();
+  await verifyDisplay(page, () => command({ op: "read", id: display.id }));
   assert.deepEqual(errors, []);
 } finally {
   await browser?.close();

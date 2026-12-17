@@ -60,6 +60,11 @@ pub struct Revision {
 }
 
 impl Revision {
+    /// Check an edit target without copying every drawing into a circuit view.
+    pub fn is_display(&self, circuit: &str, id: &str) -> Result<bool> {
+        Ok(crate::editing::display::current(&self.source.tree, circuit, id)?.is_some())
+    }
+
     pub(crate) fn new(
         instance: uuid::Uuid,
         id: &str,
@@ -294,6 +299,23 @@ impl Revision {
         text.push_str(">\n");
         Some(text)
     }
+    /// True only for changes confined to the drawings of existing displays
+    /// in this same opening. External dependencies still need their own check.
+    pub fn display_only_change(&self, next: &Revision) -> bool {
+        if self.instance != next.instance
+            || self.id != next.id
+            || self.name != next.name
+            || self.directory != next.directory
+            || self.revision() == next.revision()
+        {
+            return false;
+        }
+        let (Some(a), Some(b)) = (self.source.original_tree(), next.source.original_tree()) else {
+            return false;
+        };
+        crate::display::only_drawings(a, b)
+    }
+
     /// What changed between this revision and `next`, per circuit; None when
     /// the two cannot be applied to one loaded project in place.
     ///

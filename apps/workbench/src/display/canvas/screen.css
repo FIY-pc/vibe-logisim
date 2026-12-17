@@ -1,0 +1,128 @@
+.display-context {
+  padding-inline-start: var(--space-3);
+}
+.display-buttons {
+  display: flex;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  margin-block: var(--space-2);
+}
+.display-resolution {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2);
+  margin-block: var(--space-3);
+  color: var(--muted);
+}
+.display-resolution > span:last-child {
+  grid-area: 1 / 3;
+}
+.display-properties th {
+  white-space: nowrap;
+}
+.display-properties td {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.display-page {
+  min-height: 0;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  outline: none;
+  background: var(--surface);
+}
+.display-page > header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2);
+  color: var(--muted);
+  font-size: var(--font-size-2);
+}
+.display-page > header .canvas-mouse-control {
+  margin: 0;
+}
+.display-zoom {
+  display: grid;
+  place-items: center;
+  container-type: size;
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-3);
+  overflow: hidden;
+  background: var(--surface-subtle);
+}
+.display-fit {
+  position: relative;
+}
+.display-fit > svg {
+  display: block;
+}
+.display-fit .canvas-pointer::before {
+  display: none;
+}
+.canvas-pointer {
+  position: absolute;
+  cursor: crosshair;
+  outline: 2px solid var(--accent);
+  user-select: none;
+  touch-action: none;
+}
+.canvas-pointer::before {
+  content: "鼠标已启用 · Esc 退出";
+  position: absolute;
+  left: -2px;
+  bottom: calc(100% + 2px);
+  white-space: nowrap;
+  padding: 2px 6px;
+  color: var(--surface);
+  background: var(--accent);
+  font-size: 12px;
+  pointer-events: none;
+}
+.canvas-mouse-control {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-block: var(--space-2);
+  flex-wrap: wrap;
+}
+.canvas-mouse-control output {
+  font-variant-numeric: tabular-nums;
+}
+.display-json {
+  display: block;
+  width: 100%;
+  height: 50dvh;
+  resize: vertical;
+  padding: var(--space-3);
+  font: 13px/1.5 var(--code-font-family);
+  color: var(--text);
+  background: var(--surface-subtle);
+  border-radius: var(--radius-2);
+  border: 1px solid var(--border);
+}
+.display-inputs {
+  margin: 0;
+  border: 0;
+  padding: 0;
+  min-inline-size: 0;
+}
+.display-port {
+  display: grid;
+  grid-template-columns: 3em minmax(0, 1fr) 6em;
+  align-items: center;
+  gap: var(--space-2);
+  margin-block-end: var(--space-2);
+}
+.display-port > span {
+  color: var(--muted);
+}
+.display-inputs .display-buttons {
+  align-items: center;
+  margin-block: var(--space-3);
+}

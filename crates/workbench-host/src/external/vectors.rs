@@ -246,6 +246,7 @@ mod tests {
     fn direction_width_and_work_are_checked_before_starting_a_process() {
         let libraries = [("0".into(), "#Wiring".into())];
         let mut circuit = Circuit {
+            display_carrier: None,
             name: "main".into(),
             components: vec![pin("x", false, 32), pin("y", true, 2)],
             wires: vec![],

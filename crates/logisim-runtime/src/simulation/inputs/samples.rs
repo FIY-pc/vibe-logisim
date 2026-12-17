@@ -191,6 +191,7 @@ mod tests {
         let ports: Components = [(
             "a".into(),
             LiveComponent {
+                display: None,
                 axes: None,
                 control: None,
                 input: None,

@@ -1,3 +1,4 @@
+import { isDisplay, isDisplayCircuit } from "../display/device";
 import { mouseIndex } from "../peripherals/mouse";
 import { Text } from "../design/ui";
 import { Command } from "cmdk";
@@ -39,17 +40,23 @@ export function FindDialog({
   const mice = mouseIndex(doc, circuit.components);
   const items =
     mode === "circuit"
-      ? doc.circuits.map((c) => ({
-          id: c.name,
-          label: c.name,
-          detail: "",
-          circuit: c.name,
-          component: undefined,
-        }))
+      ? doc.circuits
+          .filter((c) => !isDisplayCircuit(c))
+          .map((c) => ({
+            id: c.name,
+            label: c.name,
+            detail: "",
+            circuit: c.name,
+            component: undefined,
+          }))
       : circuit.components.flatMap((c) => {
           const mouse = mice.byId.get(c.id);
           if (mouse && mouse.x.id !== c.id) return [];
-          const name = mouse ? "鼠标输入" : names[c.name] || c.name;
+          const name = isDisplay(c)
+            ? "显示器"
+            : mouse
+              ? "鼠标输入"
+              : names[c.name] || c.name;
           return [
             {
               id: c.id,

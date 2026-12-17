@@ -1,0 +1,312 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { unzipSync } from "fflate";
+import type { Page } from "playwright";
+import type { DocumentView } from "../../../apps/workbench/src/generated/DocumentView.ts";
+import { editorControls } from "./controls.mts";
+
+/** A real one-bit circuit. Check the rendered receiver, not only the drive requests. */
+export async function verifyDisplay(
+  page: Page,
+  read: () => Promise<DocumentView>,
+) {
+  const { key, button, commit, revision, pointOnCanvas } = editorControls(
+    page,
+    read,
+  );
+  const canvas = page.locator(".canvas");
+  const surface = canvas.locator(":scope > svg");
+  const part = surface.locator("[data-display]");
+  const move = async (x: number, y: number) => {
+    const [left, top] = await pointOnCanvas({ x, y });
+    await page.mouse.move(left, top, { steps: 6 });
+  };
+  await button("放置输入引脚").waitFor();
+  assert.equal(
+    await page.getByRole("button", { name: /作品视图|旧版作品/ }).count(),
+    0,
+  );
+  await key("a");
+  const search = page.getByLabel("搜索元件", { exact: true });
+  await search.fill("按钮");
+  await button("按钮").first().click();
+  await commit(async () => {
+    await move(120, 170);
+    await page.mouse.down();
+    await page.mouse.up();
+  });
+  await key("Escape");
+  await search.fill("显示器");
+  const tool = button("显示器");
+  await tool.hover();
+  await commit(async () => {
+    await page.mouse.down();
+    await move(260, 170);
+    await page.mouse.up();
+  });
+  await part.waitFor();
+  const pixels = page.getByLabel("画面宽度", { exact: true });
+  await pixels.fill("0");
+  await pixels.press("Enter");
+  await page.getByText(/分辨率需要/).waitFor();
+  await pixels.press("Escape");
+  assert.equal(await pixels.inputValue(), "320");
+  await pixels.fill("640");
+  const height = page.getByLabel("画面高度", { exact: true });
+  await height.fill("360");
+  await commit(() => height.press("Enter"));
+  await button("编辑定义…").click();
+  const field = page.getByRole("textbox", { name: "画面定义 JSON" });
+  const drawing = JSON.parse(await field.inputValue());
+  assert.deepEqual(drawing.size, [640, 360]);
+  const apply = button("应用到显示器");
+  await field.fill("{");
+  assert.ok(await apply.isDisabled());
+  await field.fill(JSON.stringify(drawing));
+  assert.ok(await apply.isDisabled());
+  await page.getByRole("dialog").getByRole("button", { name: "取消" }).click();
+  await button("设置输入…").click();
+  await page.getByLabel("输入名 1", { exact: true }).fill("Key");
+  const width = page.getByLabel("位宽 1", { exact: true });
+  await width.fill("33");
+  assert.ok(await apply.isDisabled());
+  await width.fill("1");
+  await commit(() => apply.click());
+  await canvas.focus();
+  await key("Escape");
+  await key("1");
+  const wired = await commit(async () => {
+    await move(120, 170);
+    await page.mouse.down();
+    await move(260, 170);
+    await page.mouse.up();
+  });
+  assert.equal(wired.wires.length, 1);
+  const camera = await surface.getAttribute("viewBox");
+  await part.dblclick({ force: true });
+  await button("读数").click();
+  await page.getByRole("button", { name: /^Key .*位/ }).click();
+  const layers = page.locator(".display-page [data-layer]");
+  await layers.waitFor();
+  await page.locator('.display-page [aria-label="撤销"]:enabled').waitFor();
+  const initial = await revision();
+  // Undo while the newest gesture is still being written. The readout
+  // must survive, and redo from document history must restore the shape.
+  const hold = Promise.withResolvers<void>();
+  const url = "**/api/command";
+  await page.route(url, async (route) => {
+    if (route.request().postDataJSON().op === "edit") await hold.promise;
+    await route.continue();
+  });
+  try {
+    const sent = page.waitForRequest(
+      (r) => r.url().endsWith("/api/command") && r.postDataJSON().op === "edit",
+    );
+    await button("矩形").click();
+    await sent;
+    await layers.nth(1).waitFor();
+    const undone = page.waitForResponse(
+      (r) =>
+        r.url().endsWith("/api/command") &&
+        r.request().postDataJSON().op === "undo",
+    );
+    await key("Control+z");
+    hold.resolve();
+    const reply = await undone;
+    assert(reply.ok(), await reply.text());
+    await layers.nth(1).waitFor({ state: "hidden" });
+    assert.equal(await revision(), initial);
+  } finally {
+    hold.resolve();
+    await page.unroute(url);
+  }
+  await button("改动").click();
+  await button("重做上一步改动").click();
+  await layers.nth(1).waitFor();
+  assert.notEqual(await revision(), initial);
+  await button("撤销上一步改动").click();
+  await layers.nth(1).waitFor({ state: "hidden" });
+  assert.equal(await revision(), initial);
+  await button("改动").click();
+  await button("返回电路").click();
+  const value = part.locator("[data-layer] text");
+  await value.waitFor();
+  assert.equal(await surface.getAttribute("viewBox"), camera);
+  const before = await revision();
+  const see = (n: number) =>
+    value.filter({ hasText: new RegExp("^" + n + "$") }).waitFor();
+  await button("启动仿真").first().click();
+  const confirm = button("结束并切换");
+  await confirm
+    .or(value.filter({ hasText: "0" }))
+    .first()
+    .waitFor();
+  if (await confirm.isVisible()) await confirm.click();
+  await see(0);
+  await canvas.focus();
+  await key("3");
+  await move(110, 170);
+  await page.mouse.down();
+  await see(1);
+  await move(190, 270);
+  await page.mouse.up();
+  await see(0);
+  await page.keyboard.down("Space");
+  await see(1);
+  await page.keyboard.up("Space");
+  await see(0);
+  await page.keyboard.down("Enter");
+  await see(1);
+  await search.focus();
+  await see(0);
+  await page.keyboard.up("Enter");
+  await part.dblclick({ force: true });
+  await page
+    .locator(".display-zoom [data-layer] text")
+    .filter({ hasText: "0" })
+    .waitFor();
+  assert.equal(await button("读数").count(), 0);
+  await key("Escape");
+  await see(0);
+  assert.equal(await surface.getAttribute("viewBox"), camera);
+  assert.equal(await revision(), before);
+  await canvas.focus();
+  await key("1");
+  await part.dblclick({ force: true });
+  const png = await page.evaluate(() => {
+    const c = document.createElement("canvas");
+    c.width = c.height = 16;
+    c.getContext("2d")!.fillRect(0, 0, 16, 16);
+    return c.toDataURL("image/png");
+  });
+  const bytes = Buffer.from(png.split(",")[1], "base64");
+  const change = page.waitForResponse(
+    (r) =>
+      r.url().endsWith("/api/command") &&
+      r.request().postDataJSON().op === "edit",
+  );
+  const choose = page.waitForEvent("filechooser");
+  await button("图片").click();
+  await (
+    await choose
+  ).setFiles({ name: "mark.png", mimeType: "image/png", buffer: bytes });
+  const response = await change;
+  assert.ok(response.ok(), await response.text());
+  await page.locator(".display-page [data-layer] image").waitFor();
+  await button("返回电路").click();
+  const picture = part.locator("[data-layer] image");
+  await picture.waitFor();
+  assert.equal(await picture.getAttribute("href"), png);
+  await button("文件").click();
+  const download = page.waitForEvent("download");
+  await page
+    .getByRole("menuitem", { name: /下载副本/ })
+    .first()
+    .click();
+  const zip = unzipSync(await readFile(await (await download).path()));
+  const entries = Object.keys(zip);
+  assert.equal(entries.length, 2);
+  const file = entries.find((k) => k.endsWith(".png"))!;
+  assert.deepEqual(Buffer.from(zip[file]), bytes);
+  const circuit = Buffer.from(
+    zip[entries.find((k) => k.endsWith(".circ"))!],
+  ).toString();
+  assert(circuit.includes(file) && !circuit.includes("data:image/"));
+  assert.match(circuit, /<a name="displayDefinition">\s*\{\s*"version": 1,/);
+  assert.match(circuit, /\n\s*"layers": \[/);
+  // A valid input can hide every object. The drawing remains editable,
+  // while looking at candidate pictures must leave the circuit untouched.
+  await part.click({ force: true });
+  await button("编辑定义…").click();
+  const saved = JSON.parse(await field.inputValue());
+  const image = saved.layers.find(
+    (item: { kind: string }) => item.kind === "image",
+  );
+  saved.layers = [
+    {
+      ...image,
+      name: "Marker",
+      source: { index: 0, frames: { 0: null, 1: image.source } },
+    },
+  ];
+  await field.fill(JSON.stringify(saved));
+  await commit(() => apply.click());
+  await picture.waitFor({ state: "hidden" });
+  const hidden = await revision();
+  await button("编辑画面").click();
+  await button("Marker").click();
+  await page.locator(".display-page [data-layer] image").waitFor();
+  assert.equal(await page.locator(".ds-tiles").count(), 0);
+  await page.locator(".ds-atlas").click();
+  await button("选择图号 0").click();
+  await page
+    .locator(".display-page [data-layer] image")
+    .waitFor({ state: "hidden" });
+  await button("选择图号 1").click();
+  await button("返回对象").click();
+  const marker = page.locator(".display-page [data-layer] image");
+  await marker.click({ button: "right", force: true });
+  await page.getByRole("menuitem", { name: "复制", exact: true }).waitFor();
+  await key("Escape");
+  const corner = page.locator("[data-resize=se]");
+  await corner.waitFor();
+  assert.equal(await revision(), hidden);
+  const size = page.locator('.display-page input[aria-label="宽"]');
+  const initialSize = Number(await size.inputValue());
+  const grip = await corner.boundingBox();
+  assert.ok(grip);
+  const x = grip.x + grip.width / 2,
+    y = grip.y + grip.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 24, y + 24, { steps: 4 });
+  const resized = page.waitForResponse(
+    (r) =>
+      r.url().endsWith("/api/command") &&
+      r.request().postDataJSON().op === "edit",
+  );
+  await page.mouse.up();
+  assert.ok((await resized).ok());
+  await page.locator('.display-page [aria-label="撤销"]:enabled').waitFor();
+  assert(Number(await size.inputValue()) > initialSize);
+  await key("Control+z");
+  await page.locator('.display-page [aria-label="重做"]:enabled').waitFor();
+  assert.equal(Number(await size.inputValue()), initialSize);
+  await button("返回电路").click();
+  await part.waitFor();
+  assert.equal(await picture.count(), 0);
+  assert.equal(await revision(), hidden);
+  // A changed sampling condition needs a new receiver. Refresh should
+  // respect the current clock choice in both directions.
+  const refreshed = () =>
+    page.waitForResponse(
+      (r) =>
+        r.url().endsWith("/api/command") &&
+        r.request().postDataJSON().op === "simulationRefresh",
+    );
+  await button("运行时钟").click();
+  await button("暂停时钟").waitFor();
+  await part.click({ force: true });
+  await button("编辑定义…").click();
+  const live = JSON.parse(await field.inputValue());
+  await field.fill(JSON.stringify({ ...live, update: { onChange: "Key" } }));
+  const restart = refreshed();
+  await commit(() => apply.click());
+  const reply = await restart;
+  assert.ok(reply.ok(), await reply.text());
+  await button("暂停时钟").click();
+  await button("运行时钟").waitFor();
+  await canvas.focus();
+  const paused = refreshed();
+  await commit(() => key("Control+z"), "undo");
+  const back = await paused;
+  assert.ok(back.ok(), await back.text());
+  await button("运行时钟").waitFor();
+  assert.equal(await revision(), hidden);
+  console.log("Rebuilding the receiver respects play and explicit pause");
+  console.log("Hidden artwork, indexed previews, handles and context menu OK");
+  console.log("Display size, external image and browser copy OK");
+  console.log(
+    "Canvas display, definition, wiring, press, capture, blur and read-only zoom OK",
+  );
+}

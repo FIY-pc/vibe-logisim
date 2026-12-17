@@ -6,6 +6,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { DocumentView as Document } from "../../apps/workbench/src/generated/DocumentView.ts";
+import { verifyDisplays } from "./display-check.mts";
 import { eventStream } from "./event-stream.mts";
 import {
   verifyIndependentRegions,
@@ -79,6 +80,7 @@ try {
   stream = await eventStream(url);
   const run = simulationClient((request) => command(request), stream);
   client = run;
+  await verifyDisplays(command, run, directory);
   const clock = () => run.mirror().frame!.clock;
   /** A command that changes nothing, for a frame of the run as it is. */
   const probe = () => run.act({ kind: "configure" });
@@ -1015,12 +1017,24 @@ try {
       (m) => m.run?.runId === refreshed.runId && !!m.frame,
       "refresh",
     );
-    assert.equal(run.mirror().frame?.commandSequence, 0);
     assert.equal(run.bits("c300_100"), "1010");
-    assert.equal(run.bits("c300_200"), "00");
     assert.equal(clock().automatic, automatic);
-    assert.equal(clock().ticks, 0);
-    assert.equal(clock().running, false);
+    if (automatic) {
+      await run.until(
+        (m) => m.frame!.clock.ticks >= 1,
+        "resumed clock after rewiring",
+      );
+      assert(clock().running);
+      await run.act({ kind: "pause" });
+      const count = (Math.ceil(clock().ticks / 2) % 4)
+        .toString(2)
+        .padStart(2, "0");
+      assert.equal(run.bits("c300_200"), count);
+    } else {
+      assert.equal(run.bits("c300_200"), "00");
+      assert.equal(clock().ticks, 0);
+      assert.equal(clock().running, false);
+    }
     assert.equal(clock().frequency, 8);
     await assert.rejects(refresh());
     assert.equal(run.mirror().run?.runId, refreshed.runId);
@@ -1049,7 +1063,7 @@ try {
       /重新载入/,
     );
     console.log(
-      `PASS: ${version} edited wire reflected in frame zero, counter reset, paused clock, stale and stopped runs protected.`,
+      `PASS: ${version} edited wire, counter reset, clock follows previous playback and propagation, stale and stopped runs protected.`,
     );
   }
   console.log(

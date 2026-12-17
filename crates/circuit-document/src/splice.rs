@@ -496,6 +496,26 @@ impl Tree {
         &self.text[self.nodes[n].span.clone()]
     }
 
+    /// A simple Logisim property containing this byte, with no other XML to
+    /// overlook when comparing the files on either side of its value.
+    pub(crate) fn plain_property_at(&self, offset: usize) -> Option<(usize, Range<usize>)> {
+        let id = self
+            .nodes
+            .partition_point(|n| n.span.start <= offset)
+            .checked_sub(1)?;
+        let node = &self.nodes[id];
+        if self.tag(id) != "a" || !node.span.contains(&offset) || self.find(id, "name").is_none() {
+            return None;
+        }
+        let body = &self.text[node.open_end..node.close_start];
+        let plain = if self.find(id, "val").is_some() {
+            node.attrs.len() == 2 && body.is_empty()
+        } else {
+            node.attrs.len() == 1 && !body.contains('<')
+        };
+        plain.then(|| (id, node.span.clone()))
+    }
+
     /// Whether a wire has just its two required endpoints. Do not discard
     /// extension attributes, text or comments when joining two segments.
     pub(crate) fn plain_wire(&self, n: usize) -> bool {
@@ -732,6 +752,23 @@ impl Element {
     pub(crate) fn child(mut self, child: Element) -> Self {
         self.children.push(child);
         self
+    }
+
+    /// Compare generated structure without depending on indentation or attribute order.
+    pub(crate) fn matches(&self, tree: &Tree, n: usize) -> bool {
+        self.tag == tree.tag(n)
+            && tree.nodes[n].attrs.len() == self.attrs.len()
+            && self
+                .attrs
+                .iter()
+                .all(|(k, v)| tree.attr(n, k).as_deref() == Some(v))
+            && tree.content(n).trim() == self.text.as_deref().unwrap_or_default()
+            && tree.children(n).len() == self.children.len()
+            && tree
+                .children(n)
+                .iter()
+                .zip(&self.children)
+                .all(|(&node, child)| child.matches(tree, node))
     }
 
     /// `indent` is the indentation of the element's own line; `None` writes

@@ -69,9 +69,9 @@ pub enum SimulationRequest {
         #[ts(optional)]
         frequency: Option<f64>,
     },
-    /// After an edit, start paused only if the last run ended on that edit
-    /// and no other run took over. Restore stable root input pins (binary
-    /// strings, including x) together before the first propagation.
+    /// Rebuild only after the previous run ended on an edit and no other
+    /// run took over. Restore stable root pins before propagation. Resume
+    /// continuous playback only when it was active and propagation is automatic.
     SimulationRefresh {
         document_id: String,
         revision: String,

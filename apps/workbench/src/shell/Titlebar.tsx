@@ -1,3 +1,4 @@
+import { useLegacyPanel } from "../peripherals/useLegacyPanel";
 import { Button } from "../design/ui";
 import { MessagesSquare, History, PanelsTopLeft } from "lucide-react";
 import type { FeedbackController } from "./Feedback";
@@ -24,6 +25,7 @@ export function Titlebar({ feedback }: { feedback: FeedbackController }) {
   const { actions } = useWorkbench();
   const view = useView();
   const { doc, circuit } = view;
+  const legacy = useLegacyPanel();
   const reading = useFiles(readingOnly);
   const right = useShell((state) => state.right);
   const setRight = useShell((state) => state.setRight);
@@ -61,14 +63,14 @@ export function Titlebar({ feedback }: { feedback: FeedbackController }) {
         <UpdatePopover feedback={feedback} />
         <Settings feedback={feedback} />
         <ExternalConnection />
-        {doc && circuit && !reading && (
+        {doc && circuit && !reading && legacy && (
           <Button
             variant={showRight && right === "peripherals" ? "soft" : "ghost"}
             color="gray"
             className="review-toggle"
-            aria-label="作品视图"
+            aria-label="旧版作品"
             aria-controls="workspace-review"
-            data-tip="作品视图"
+            data-tip="打开已有的旧版作品"
             aria-expanded={showRight && right === "peripherals"}
             onClick={(event) => {
               if (narrow) event.currentTarget.focus({ preventScroll: true });
@@ -77,7 +79,7 @@ export function Titlebar({ feedback }: { feedback: FeedbackController }) {
             }}
           >
             <PanelsTopLeft size={16} />
-            <span>作品</span>
+            <span>旧版作品</span>
           </Button>
         )}
         {doc && !reading && (

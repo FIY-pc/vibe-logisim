@@ -24,7 +24,7 @@ export async function verifyMouse(
     placed.components.map((p) => p.attributes.width),
     ["8", "8", "5", "1"],
   );
-  await button("在作品中操作").waitFor();
+  await button("启用鼠标").waitFor();
   await key("Escape");
   await search.fill("数字读数");
   await search.press("Enter");
@@ -41,13 +41,15 @@ export async function verifyMouse(
   await key("Escape");
   await key("1");
   await click(190, 170);
-  await button("在作品中操作").click();
   const confirm = button("结束并切换");
   const enable = button("启用鼠标");
-  await confirm.or(enable).first().waitFor();
-  if (await confirm.isVisible()) await confirm.click();
   await enable.click();
-  const pad = page.locator(".mouse-pad[data-pointing]");
+  const pad = page.locator(".canvas-pointer");
+  await confirm.or(pad).first().waitFor();
+  if (await confirm.isVisible()) {
+    await confirm.click();
+    await enable.click();
+  }
   await pad.waitFor();
   const box = await pad.boundingBox();
   assert(box);
@@ -58,9 +60,8 @@ export async function verifyMouse(
   const masks = [1, 4, 2, 8, 16];
   const expected = async (value: number) =>
     page
-      .locator(
-        '.studio-value[data-tip="' + value.toString(2).padStart(5, "0") + '"]',
-      )
+      .getByLabel("鼠标按键", { exact: true })
+      .filter({ hasText: value.toString(2).padStart(5, "0") })
       .waitFor();
   let mask = 0;
   for (const pressed of [true, false]) {

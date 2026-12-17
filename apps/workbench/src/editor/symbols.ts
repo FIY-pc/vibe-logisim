@@ -1,3 +1,4 @@
+import { isDisplay } from "../display/device";
 /**
  * The pictures of the kinds of components a document's canvas draws. The
  * host records each kind once from Logisim's own painting (`symbols`): its
@@ -229,7 +230,9 @@ export function useSymbols(
       )
         wanted.set(id, "id" in item ? componentKey(item) : item);
     };
-    circuit.components.forEach(want);
+    circuit.components.forEach((c) => {
+      if (!isDisplay(c)) want(c);
+    });
     extra.forEach(want);
     // A circuit whose conflicts no edit reported is asked once, even with nothing missing.
     const widths = !conflicts.has(circuit) && !cache.asked.has(circuit);
@@ -284,6 +287,7 @@ export function useSymbols(
     // `extraIds` stands for `extra`; answers re-run this through `version`.
   }, [cache, doc, circuit, extraIds, version]);
   const ready = circuit.components.every((component) => {
+    if (isDisplay(component)) return true;
     const id = symbolId(component);
     return (
       Boolean(get(component)) ||

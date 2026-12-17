@@ -1,3 +1,4 @@
+import { isDisplay } from "../display/device";
 import { isPicture, pictureTitle } from "./picture";
 import { cleanLayout, movedLayout, type Layout } from "./viewLayout";
 import { uniqueParts, isInstrument } from "./parts";
@@ -41,6 +42,7 @@ export const sourceFor = (doc: Document, summaryOnly = false) =>
   });
 
 export function isDevice(doc: Document, part: Component) {
+  if (isDisplay(part)) return false;
   return part.library
     ? libraryDescriptor(doc, part.library)?.startsWith("file#")
     : doc.circuits.some((sheet) => sheet.name === part.name);
@@ -103,6 +105,7 @@ export function recover(
   doc: Document,
   root: string,
   source: Source,
+  inspectOnly = false,
 ): Binding | null | undefined {
   const entries = records.get(doc);
   let entry = entries?.get(root);
@@ -129,7 +132,7 @@ export function recover(
         layout: cleanLayout(layout, items),
       };
       if (!valid(doc, root, binding)) return null;
-      remember(doc, root, source, binding);
+      if (!inspectOnly) remember(doc, root, source, binding);
       return binding;
     } catch {
       return null;
@@ -146,10 +149,10 @@ export function recover(
     (entry.stamp !== source.stamp && !(entries?.has(root) && !entry.stamp)) ||
     !valid(doc, root, entry.binding)
   ) {
-    store(doc, root, null);
+    if (!inspectOnly) store(doc, root, null);
     return null;
   }
-  store(doc, root, { ...entry, stamp: source.stamp });
+  if (!inspectOnly) store(doc, root, { ...entry, stamp: source.stamp });
   return entry.binding;
 }
 

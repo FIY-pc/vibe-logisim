@@ -77,7 +77,10 @@ export function HistoryReview({
   const hasChange =
     !!entry.beforeRevision && entry.beforeRevision !== entry.revision;
   const [mode, setMode] = useState<Mode>(hasChange ? "change" : "current");
-  const [after, setAfter] = useState(hasChange);
+  // When this change is the current revision, the useful comparison is
+  // the state immediately before it. The current side cannot be restored.
+  const showAfter = hasChange && entry.revision !== initial.revision;
+  const [after, setAfter] = useState(showAfter);
   const [data, setData] = useState<Review | null>(null);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
@@ -194,8 +197,7 @@ export function HistoryReview({
   const switchMode = (value: string) => {
     const next = value as Mode;
     setMode(next);
-    // The right side of "change" is the left side of "current".
-    setAfter(next === "change");
+    setAfter(next === "change" && showAfter);
   };
   return (
     <DialogFrame

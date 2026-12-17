@@ -2,7 +2,7 @@ import { Button, IconButton } from "../design/ui";
 import { X } from "lucide-react";
 import { Waveform } from "./Waveform";
 import { tip } from "../shared/Tooltips";
-import { live } from "./store";
+import { live, samePath } from "./store";
 import { useSimulation, useSimulationState, useView } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 
@@ -13,7 +13,21 @@ export function SimulationDock() {
   const { circuit } = view;
   const state = useSimulationState();
   const trace = useSimulation((simulation) => simulation.trace);
-  if (!live(state, view) || !trace?.signals.length) return null;
+  const { run, frame } = state;
+  if (!run || !frame || !trace?.signals.length) return null;
+  const current = live(state, view);
+  // Keep only this instance's cursor and scroll position while its document
+  // and run revisions catch up. Never expose a stale reading or controls.
+  if (
+    !current &&
+    (state.navigating ||
+      run.documentId !== view.doc?.id ||
+      run.revision === view.doc.revision ||
+      (frame.rootCircuit ?? run.rootCircuit) !== view.root ||
+      frame.circuit !== circuit?.name ||
+      !samePath(frame.instancePath, view.instance))
+  )
+    return null;
   const { recording } = trace;
   if (!recording && !trace.samples.length) return null;
   const labels = Object.fromEntries(
@@ -28,7 +42,13 @@ export function SimulationDock() {
     }),
   );
   return (
-    <section className="simulation-dock" aria-label="观察信号">
+    <section
+      key={run.runId}
+      className="simulation-dock"
+      aria-label="观察信号"
+      inert={!current}
+      style={current ? undefined : { visibility: "hidden" }}
+    >
       <header>
         <strong>观察信号</strong>
         <Button

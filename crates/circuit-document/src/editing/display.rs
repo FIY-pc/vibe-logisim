@@ -1,0 +1,292 @@
+//! Keep the passive receiver and its occurrence in a single document edit.
+//! Geometry must agree with displaySymbol in the workbench.
+use super::*;
+use crate::display::{Display, KEY, LEGACY_KEY, attribute, definition, duplicate, is_placement};
+
+fn carrier(display: &Display, wiring: &str) -> Element {
+    let name = display.carrier();
+    let mut appearance = Element::new("appear").child(
+        Element::new("rect")
+            .attr("fill", "none")
+            .attr("stroke", "#000000")
+            .attr("x", "100")
+            .attr("y", "40")
+            .attr("width", "220")
+            .attr(
+                "height",
+                (60 + 20 * display.widths.len()).max(130).to_string(),
+            ),
+    );
+    let mut pins = Vec::new();
+    for (i, width) in display.widths.iter().enumerate() {
+        let point = format!("140,{}", 80 + i * 40);
+        appearance = appearance.child(
+            Element::new("circ-port")
+                .attr("height", "8")
+                .attr("width", "8")
+                .attr("pin", &point)
+                .attr("x", "96")
+                .attr("y", (96 + i * 20).to_string()),
+        );
+        pins.push(
+            Element::new("comp")
+                .attr("lib", wiring)
+                .attr("loc", format!("({point})"))
+                .attr("name", "Pin")
+                .child(property("label", &format!("D{i}")))
+                .child(property("output", "false"))
+                .child(property("width", &width.to_string())),
+        );
+    }
+    let anchor = Element::new("circ-anchor")
+        .attr("facing", "east")
+        .attr("height", "6")
+        .attr("width", "6")
+        .attr("x", "97")
+        .attr("y", "97");
+    let circuit = Element::new("circuit")
+        .attr("name", &name)
+        .child(property("circuit", &name))
+        .child(appearance.child(anchor));
+    pins.into_iter().fold(circuit, Element::child)
+}
+
+// An arbitrary circuit named like a display (including a pinless one)
+// remains an ordinary user circuit. Compare the appearance and every pin.
+pub(crate) fn is_carrier(tree: &Tree, node: usize) -> bool {
+    let name = tree.get(node, "name");
+    let Some(suffix) = name.strip_prefix("VibeDisplay_") else {
+        return false;
+    };
+    let mut widths = Vec::new();
+    if suffix != "0" {
+        for s in suffix.split('_') {
+            let Ok(n @ 1..=32) = s.parse::<u8>() else {
+                return false;
+            };
+            if widths.len() >= 64 {
+                return false;
+            }
+            widths.push(n);
+        }
+    }
+    let Ok(Some(wiring)) = builtin_id(tree, "#Wiring") else {
+        return false;
+    };
+    let display = Display {
+        widths,
+        trigger: None,
+    };
+    carrier(&display, &wiring).matches(tree, node)
+}
+
+fn ensure(tree: &Tree, display: &Display, out: &mut Splices<'_>) -> Result<()> {
+    let name = display.carrier();
+    let wiring =
+        builtin_id(tree, "#Wiring")?.unwrap_or_else(|| insert_library(tree, "#Wiring", out));
+    let expected = carrier(display, &wiring);
+    if let Ok(existing) = find(tree, &name) {
+        if !expected.matches(tree, existing) {
+            return Err(Error::InvalidCommand(format!(
+                "同名电路 {name} 与显示器端口不一致，请先将该电路改名"
+            )));
+        }
+    } else {
+        out.append(tree.root(), &[expected]);
+    }
+    Ok(())
+}
+
+fn drawing(values: &BTreeMap<String, String>) -> Result<&str> {
+    if values.contains_key(KEY) && values.contains_key(LEGACY_KEY) {
+        return Err(Error::InvalidCommand(duplicate()));
+    }
+    definition(values)
+        .filter(|_| values.len() == 1)
+        .ok_or_else(|| Error::InvalidCommand("请单独修改显示器画面".into()))
+}
+
+pub(super) fn place(
+    tree: &Tree,
+    node: usize,
+    name: &str,
+    library: Option<&str>,
+    location: Point,
+    attributes: &mut BTreeMap<String, String>,
+    out: &mut Splices<'_>,
+) -> Result<()> {
+    if !is_placement(name, library, attributes) {
+        return Ok(());
+    }
+    let display = Display::parse(drawing(attributes)?)?;
+    if let Some(raw) = attributes.remove(LEGACY_KEY) {
+        attributes.insert(KEY.into(), raw);
+    }
+    if display.carrier() != name || tree.get(node, "name") == name {
+        return Err(Error::InvalidCommand("显示器的端口定义不匹配".into()));
+    }
+    if location.x < 0
+        || location.y < 60
+        || location.x % 10 != 0
+        || location.y % 10 != 0
+        || location.x.checked_add(220).is_none()
+        || location
+            .y
+            .checked_add(20 * display.widths.len() as i32 + 70)
+            .is_none()
+    {
+        return Err(Error::InvalidCommand(
+            "请把显示器放在原点右下方的网格上".into(),
+        ));
+    }
+    if tree.named(node, "comp").any(|c| {
+        tree.get(c, "loc") == location.xml()
+            && (tree.get(c, "name") == name || attribute(tree, c).is_ok_and(|a| a.is_some()))
+    }) {
+        return Err(Error::InvalidCommand("此位置已有显示器".into()));
+    }
+    ensure(tree, &display, out)
+}
+
+pub(super) fn update(
+    sheet: &Sheet,
+    c: &Comp,
+    values: &BTreeMap<String, String>,
+    out: &mut Splices<'_>,
+) -> Result<()> {
+    let tree = sheet.tree;
+    let Some(attr) = attribute(tree, c.node)? else {
+        return Err(Error::InvalidCommand("请选择显示器修改画面".into()));
+    };
+    let raw = drawing(values)?;
+    let display = Display::parse(raw)?;
+    let name = display.carrier();
+    if tree.get(sheet.node, "name") == name {
+        return Err(Error::InvalidCommand("请选择显示器修改画面".into()));
+    }
+    if !find(tree, &c.name).is_ok_and(|node| is_carrier(tree, node)) {
+        return Err(Error::InvalidCommand(
+            "显示器的接收电路已被改动，请检查原有接线".into(),
+        ));
+    }
+    ensure(tree, &display, out)?;
+    if tree.property(attr) != raw {
+        out.replace(attr, &property(KEY, raw));
+    }
+    if c.name != name {
+        out.set(c.node, "name", &name);
+        retire(tree, &[c.node], out);
+    }
+    Ok(())
+}
+
+// Only retire an unchanged, generated pinout whose last use disappeared.
+// A hand-edited circuit or an ordinary occurrence must survive.
+pub(super) fn retire(tree: &Tree, removed: &[usize], out: &mut Splices<'_>) {
+    let mut seen = HashSet::new();
+    for &node in removed {
+        let name = tree.get(node, "name");
+        let Ok(Some(raw)) = attribute(tree, node) else {
+            continue;
+        };
+        let Ok(display) = Display::parse(&tree.property(raw)) else {
+            continue;
+        };
+
+        let Ok(existing) = find(tree, &name) else {
+            continue;
+        };
+        if display.carrier() != name
+            || !seen.insert(name.clone())
+            || !is_carrier(tree, existing)
+            || tree.source(existing).contains("<!--")
+            || tree
+                .named(tree.root(), "main")
+                .any(|m| tree.get(m, "name") == name)
+            || tree
+                .named(tree.root(), "circuit")
+                .flat_map(|n| tree.named(n, "comp"))
+                .any(|p| {
+                    tree.attr(p, "lib").is_none()
+                        && tree.get(p, "name") == name
+                        && !removed.contains(&p)
+                })
+        {
+            continue;
+        }
+        out.remove(existing);
+    }
+}
+
+pub(crate) fn current(tree: &Tree, circuit: &str, id: &str) -> Result<Option<usize>> {
+    let sheet = Sheet::new(tree, find(tree, circuit)?)?;
+    let Some((node, _)) = sheet.components().find(|(_, key)| *key == id) else {
+        return Ok(None);
+    };
+    attribute(tree, node)
+}
+
+// Describe the edit in the existing document history. The title is advisory:
+// an unrecognised drawing is still editable with the usual electrical checks.
+pub(crate) fn change_title(tree: &Tree, attr: usize, raw: &str) -> Option<String> {
+    use serde_json::Value;
+
+    fn label(layer: &Value) -> String {
+        if let Some(name) = layer["name"].as_str().filter(|s| !s.is_empty()) {
+            return name.chars().filter(|c| !c.is_control()).take(24).collect();
+        }
+        match layer["kind"].as_str() {
+            Some("text") => "文字",
+            Some("image") => "图片",
+            Some("rect") => "矩形",
+            Some("ellipse") => "椭圆",
+            Some("line") => "线段",
+            Some("group") => "组合",
+            _ => "图层",
+        }
+        .into()
+    }
+
+    let before: Value = serde_json::from_str(&tree.property(attr)).ok()?;
+    let after: Value = serde_json::from_str(raw).ok()?;
+    if before["size"] != after["size"] {
+        return Some(format!(
+            "分辨率 {} × {}",
+            after["size"][0].as_u64()?,
+            after["size"][1].as_u64()?
+        ));
+    }
+    if before["inputs"] != after["inputs"] {
+        return Some("修改输入".into());
+    }
+    if before["update"] != after["update"] {
+        return Some("修改更新条件".into());
+    }
+    let old = before["layers"].as_array()?;
+    let new = after["layers"].as_array()?;
+    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let (old, new) = (&old[prefix..], &new[prefix..]);
+    if let Some((added, rest)) = new.split_first()
+        && rest == old
+    {
+        return Some(format!("添加{}", label(added)));
+    }
+    if let Some((removed, rest)) = old.split_first()
+        && rest == new
+    {
+        return Some(format!("删除{}", label(removed)));
+    }
+    let (a, b) = (old.first()?, new.first()?);
+    if old[1..] != new[1..] || a["id"] != b["id"] {
+        return Some("调整图层".into());
+    }
+    let name = label(b);
+    for (key, axis) in [("x", "X"), ("y", "Y"), ("width", "宽"), ("height", "高")] {
+        if a[key] != b[key]
+            && let (Some(before), Some(after)) = (a[key].as_number(), b[key].as_number())
+        {
+            return Some(format!("{name} {axis} {before} → {after}"));
+        }
+    }
+    Some(format!("修改{name}"))
+}

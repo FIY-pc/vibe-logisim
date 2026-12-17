@@ -33,11 +33,11 @@ final class CircuitSessionView {
         return next;
     }
 
-    private static Location location(Element item) {
+    static Location location(Element item) {
         return Location.create(Integer.parseInt(item.getAttribute("x")), Integer.parseInt(item.getAttribute("y")));
     }
 
-    private static Component find(Collection<Component> candidates, Location loc, Element item) {
+    static Component find(Collection<Component> candidates, Location loc, Element item) {
         Component found = null;
         int matches = 0;
         for (Component c : candidates) {

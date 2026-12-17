@@ -1,3 +1,4 @@
+import { isDisplayCircuit } from "../display/device";
 import type {
   CatalogGroup,
   CatalogTool,
@@ -21,6 +22,7 @@ export const paletteKey = (tool: CatalogTool | null) =>
     tool.pinRole,
     tool.builtin,
     tool.defaults,
+    tool.display,
     tool.picture,
     tool.mouse,
   ]);
@@ -121,6 +123,13 @@ export function instrumentGroups(doc: Document, catalog: CatalogGroup[]) {
       keywords: "十进制 数值 显示 探针",
       defaults: { radix: "10unsigned", facing: "west" },
     });
+  tools.push({
+    library: "",
+    name: "Display",
+    label: "显示器",
+    display: true,
+    keywords: "屏幕 画面 图像 数字 文字 图形 Screen",
+  });
   const matrix = source?.tools.find((part) => part.name === "DotMatrix");
   if (matrix || !io)
     tools.push({
@@ -149,7 +158,14 @@ export function instrumentGroups(doc: Document, catalog: CatalogGroup[]) {
   const native: CatalogGroup[] = [],
     extension: CatalogGroup[] = [],
     project: CatalogGroup[] = [];
-  for (const group of catalog) {
+  const internal = new Set(
+    doc.circuits?.filter(isDisplayCircuit).map((c) => c.name),
+  );
+  for (const item of catalog) {
+    const group =
+      !item.id && internal.size
+        ? { ...item, tools: item.tools.filter((t) => !internal.has(t.name)) }
+        : item;
     if (group.builtin === "TTL")
       extension.push({ ...group, section: "extension" });
     else if (libraryDescriptor(doc, group.id)?.startsWith("#"))

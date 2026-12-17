@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { PanelsTopLeft } from "lucide-react";
-import { useWorkbench } from "../app/provider";
+import { MouseControl } from "../display/canvas/MouseControl";
+
 import { panelRoot } from "../simulation/store";
 import { useSimulation, useView } from "../app/hooks";
-import { Button, TextField } from "../design/ui";
+import { TextField } from "../design/ui";
 import { Select } from "../shared/Select";
 import type { Component, Edit } from "../shared/types";
 import type { MouseData, MouseGroup } from "./mouse";
@@ -22,7 +22,7 @@ export function MouseInspector({
   const view = useView();
   const { doc, circuit } = view;
   const panel = useSimulation((state) => panelRoot(state, view));
-  const { actions } = useWorkbench();
+
   const [screen, setScreen] = useState("");
   const [error, setError] = useState("");
   const { data, x } = group;
@@ -187,21 +187,22 @@ export function MouseInspector({
             {error}
           </p>
         )}
-        {circuit.name === panel && !view.instance.length && (
-          <Button
-            variant="soft"
-            disabled={missing}
-            onClick={() =>
-              actions.simulation.openPanel(view, undefined, [
-                x.id,
-                ...(chosen ? [chosen.id] : []),
-              ])
-            }
-          >
-            <PanelsTopLeft size={15} />
-            在作品中操作
-          </Button>
-        )}
+        {circuit.name === panel &&
+          !view.instance.length &&
+          !missing &&
+          target !== "screen" && (
+            <MouseControl
+              group={group}
+              area={
+                chosen && {
+                  x: chosen.location.x + 22,
+                  y: chosen.location.y - 40,
+                  width: 160,
+                  height: 90,
+                }
+              }
+            />
+          )}
         <details>
           <summary>输出端口</summary>
           <p>X、Y 各 8 位，从左上角向右、向下增加。</p>

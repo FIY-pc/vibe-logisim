@@ -12,6 +12,7 @@ import { chooseFolder, openFolderPath } from "./useFolderPicker";
 import type { Stores } from "../app/createWorkbench";
 import type { View } from "../app/view";
 
+import { downloadCircuit } from "./download";
 import { exportProject } from "./projectExport";
 import { requiresCopy } from "./documents";
 import { within, samePath } from "./paths";
@@ -241,19 +242,7 @@ export function createWorkspaceActions(stores: Stores) {
     let target_revision: string | undefined;
     if (!path) {
       if (!desktop()) {
-        const { xml } = await command<{ xml: string }>({
-          op: "source",
-          id: target.id,
-          revision: target.revision,
-        });
-        const url = URL.createObjectURL(
-          new Blob([xml], { type: "application/xml" }),
-        );
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = target.name;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        await downloadCircuit(target);
         return null;
       }
       const name = copy

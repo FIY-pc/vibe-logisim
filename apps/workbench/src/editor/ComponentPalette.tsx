@@ -1,4 +1,4 @@
-import { Image as ImageIcon, Mouse } from "lucide-react";
+import { Image as ImageIcon, Monitor, Mouse } from "lucide-react";
 import { fieldHistory } from "../shared/fieldHistory";
 import { isComposing } from "../shared/shortcuts";
 import {
@@ -286,6 +286,8 @@ export function ComponentPalette({
                 >
                   {t.mouse ? (
                     <Mouse size={16} />
+                  ) : t.display ? (
+                    <Monitor size={16} />
                   ) : t.picture ? (
                     <ImageIcon size={16} />
                   ) : t.pinRole ? (

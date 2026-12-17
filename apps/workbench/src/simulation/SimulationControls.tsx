@@ -41,7 +41,6 @@ interface MenuProps extends SimulationProps {
   onApply: (frequency: number, engine: CheckEngine) => Promise<void>;
   capture: () => Promise<void>;
   onObservations: () => void;
-  onPanel?: () => void;
   prepareStart?: () => (() => void) | undefined;
   onCheck?: () => void;
   onReturnToSimulation?: () => void;
@@ -56,7 +55,6 @@ export function SimulationMenu({
   run,
   capture,
   onObservations,
-  onPanel,
   onCheck,
   prepareStart,
   onReturnToSimulation,
@@ -148,11 +146,6 @@ export function SimulationMenu({
         {action("传播一步", "step", shortcuts.step, disabled || !active)}
         {action("复位仿真", "reset", shortcuts.reset, disabled || !active)}
         <MenuSeparator />
-        {onPanel && (
-          <MenuItem disabled={disabled} onSelect={onPanel}>
-            作品视图 · 外设面板
-          </MenuItem>
-        )}
         {onCheck && (
           <MenuItem disabled={disabled} onSelect={onCheck}>
             真值表与时序测试…

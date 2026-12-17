@@ -5,7 +5,7 @@ import type { View as Camera } from "./geometry";
 /** A page refers to an existing circuit, never a copy of its contents.
  * Viewports live only for the lifetime of this opening of the file. */
 export interface CircuitPage extends CircuitPath {
-  viewport: { current?: Camera };
+  viewport: { current?: Camera; visible?: Camera };
 }
 export interface PageGroup {
   tabs: CircuitPage[];

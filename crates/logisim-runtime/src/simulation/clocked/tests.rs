@@ -135,3 +135,123 @@ fn trace_records_every_edge_when_screens_are_batched() {
     assert!(reset.full && !reset.recording && reset.samples.is_empty());
     assert_eq!(reset.signals, trace.signals);
 }
+
+#[test]
+fn displays_capture_invisible_instances_and_emit_latched_only_changes() {
+    use vibe_circuit_document::{
+        Edit, Point,
+        display::{KEY, LEGACY_KEY},
+    };
+    let xml = br##"<project source="2.15.0.2.exe" version="1.0">
+        <lib name="w" desc="#Wiring"/><main name="main"/>
+        <circuit name="main">
+            <comp lib="w" name="Clock" loc="(100,100)"/>
+            <comp lib="w" name="Clock" loc="(100,120)"><a name="lowDuration" val="2"/></comp>
+            <comp lib="w" name="Pin" loc="(100,140)"><a name="width" val="4"/><a name="tristate" val="false"/></comp>
+            <comp name="cell" loc="(200,100)"/>
+            <wire from="(100,100)" to="(200,100)"/>
+            <wire from="(100,120)" to="(200,120)"/>
+            <wire from="(100,140)" to="(200,140)"/>
+            <comp lib="w" name="Ground" loc="(100,300)"/>
+            <comp lib="w" name="Power" loc="(100,320)"/>
+            <comp lib="w" name="Constant" loc="(100,340)"><a name="width" val="4"/><a name="value" val="0x9"/></comp>
+            <comp name="cell" loc="(200,300)"/>
+            <wire from="(100,300)" to="(200,300)"/>
+            <wire from="(100,320)" to="(200,320)"/>
+            <wire from="(100,340)" to="(200,340)"/>
+        </circuit>
+        <circuit name="cell">
+            <appear>
+                <circ-port x="96" y="96" width="8" height="8" pin="100,100"/>
+                <circ-port x="96" y="116" width="8" height="8" pin="100,120"/>
+                <circ-port x="96" y="136" width="8" height="8" pin="100,140"/>
+                <circ-anchor x="97" y="97" width="6" height="6" facing="east"/>
+            </appear>
+            <comp lib="w" name="Pin" loc="(100,100)"/>
+            <comp lib="w" name="Pin" loc="(100,120)"/>
+            <comp lib="w" name="Pin" loc="(100,140)"><a name="width" val="4"/></comp>
+            <wire from="(100,100)" to="(400,100)"/>
+            <wire from="(100,120)" to="(400,120)"/>
+            <wire from="(100,140)" to="(400,140)"/>
+        </circuit>
+    </project>"##;
+    let mut doc = Document::from_bytes("dual.circ".into(), None, xml.to_vec(), true).unwrap();
+    let definition = serde_json::json!({
+        "version":1, "size":[320,180], "layers":[],
+        "inputs":[{"name":"D","width":1},{"name":"Sync","width":1},{"name":"Q","width":4},{"name":"Loose","width":1}],
+        "update":{"onChange":"Sync"}
+    });
+    doc.edit(
+        &doc.revision(),
+        "cell",
+        Edit::Place {
+            name: "VibeDisplay_1_1_4_1".into(),
+            library: None,
+            location: Point { x: 400, y: 100 },
+            attributes: BTreeMap::from([(KEY.into(), definition.to_string())]),
+        },
+    )
+    .unwrap();
+    check_display(&doc);
+    let legacy = std::str::from_utf8(doc.bytes())
+        .unwrap()
+        .replace(KEY, LEGACY_KEY);
+    let legacy = Document::from_bytes("old.circ".into(), None, legacy.into_bytes(), true).unwrap();
+    check_display(&legacy);
+}
+
+fn check_display(doc: &Document) {
+    let sheets = doc.view().unwrap().circuits;
+    let mut s = Session::new(
+        Clocked::compile(&doc.snapshot(), "main", None).unwrap(),
+        4096.,
+    );
+    let display = |parts: &[(String, super::super::model::LiveComponent)]| {
+        parts
+            .iter()
+            .find(|(id, _)| id == "c400_100")
+            .unwrap()
+            .1
+            .clone()
+    };
+    let image = |d: &str, sync: &str, q: &str| {
+        Some(vec![
+            Some(d.into()),
+            Some(sync.into()),
+            Some(q.into()),
+            None,
+        ])
+    };
+    s.sim.set("c100_140", 5).unwrap();
+    s.ticks(4).unwrap();
+    s.sim.set("c100_140", 7).unwrap();
+    s.apply(&Action::Navigate(vec!["c200_100".into()]), &sheets)
+        .unwrap();
+    s.apply(&Action::Mirror(Some(vec!["c200_300".into()])), &sheets)
+        .unwrap();
+    let frame = s.frame(&sheets);
+    assert_eq!(display(&frame.components).display, image("1", "0", "0101"));
+    assert_eq!(
+        display(&frame.mirror.unwrap().components).display,
+        image("0", "1", "1001")
+    );
+    s.command(&Command::Reset, &sheets).unwrap();
+    let initial = display(&s.frame(&sheets).components);
+    assert_eq!(initial.display, image("0", "0", "0000"));
+    // The fast clock toggles every tick. Sync rises at 2 and falls at 3.
+    // At 4 both wires have returned to 0 but D was high when Sync fell.
+    s.ticks(4).unwrap();
+    let after = display(&s.frame(&sheets).components);
+    assert_eq!(after.ports, initial.ports);
+    assert_eq!(after.display, image("1", "0", "0000"));
+    s.ticks(32).unwrap();
+    let frame = s.frame(&sheets);
+    assert_eq!(display(&frame.components).display, image("0", "0", "0000"));
+    s.command(&Command::Reset, &sheets).unwrap();
+    assert_eq!(
+        s.sim.received(&["c200_100".into()], "c400_100").unwrap()[0]
+            .unwrap()
+            .number(),
+        Some(0)
+    );
+}

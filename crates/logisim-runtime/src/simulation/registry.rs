@@ -30,9 +30,7 @@ use tokio::{
     process::{Child, ChildStdin, ChildStdout},
     sync::broadcast,
 };
-use vibe_circuit_document::{
-    Document, DocumentView, Revision, RevisionIdentity, Workspace, digest,
-};
+use vibe_circuit_document::{Document, DocumentView, Revision, Workspace, digest};
 use xmltree::Element;
 
 /// The deepest subcircuit path an instance may have.
@@ -83,14 +81,21 @@ async fn fingerprint(revision: &Revision) -> Option<Dependencies> {
         .ok()
 }
 
+struct RefreshSource {
+    run_id: String,
+    dependencies: Dependencies,
+    playing: bool,
+}
+
 #[derive(Default)]
 struct Current {
     // Only a stable source and library set can identify the values seen
     // by another request. A failed fingerprint never interrupts the run.
-    source: Option<(RevisionIdentity, Option<Dependencies>)>,
+    // Retain the immutable source for comparison across edits, undo and redo.
+    source: Option<(Revision, Option<Dependencies>)>,
     run: Option<Arc<Run>>,
     last_ended: Option<EndedInfo>,
-    refreshable: Option<(String, Dependencies)>,
+    refreshable: Option<RefreshSource>,
     preparing: Option<Preparing>,
     /// A reload can keep the same document id and component anchors.
     opening: Option<uuid::Uuid>,
@@ -144,7 +149,11 @@ impl Shared {
                     .filter(|deps| {
                         ended.info.reason_code == EndReason::RevisionChanged && deps.complete()
                     })
-                    .map(|deps| (info.run_id, deps));
+                    .map(|dependencies| RefreshSource {
+                        run_id: info.run_id,
+                        dependencies,
+                        playing: run.was_playing(),
+                    });
                 if current.refreshable.is_none() {
                     current.preparing = None;
                 } else if info.engine != Some(LiveEngine::Rust)
@@ -344,7 +353,7 @@ impl Resume {
             &directory(&self.revision),
             &root.name,
             inputs.clock.frequency,
-            &root.components,
+            run.circuits(),
             Some(protocol::Restore {
                 automatic: true,
                 pins: &inputs.pins(),
@@ -625,7 +634,7 @@ impl SimulationRegistry {
             &directory(&revision),
             circuit,
             frequency,
-            &definition.components,
+            &view.circuits,
             match mode {
                 Start::Refresh {
                     automatic, pins, ..
@@ -666,7 +675,11 @@ impl SimulationRegistry {
             let active = self.0.lock();
             if let Start::Refresh { previous, .. } = mode
                 && (active.run.is_some()
-                    || active.refreshable.as_ref().map(|(id, _)| id.as_str()) != Some(previous)
+                    || active
+                        .refreshable
+                        .as_ref()
+                        .map(|source| source.run_id.as_str())
+                        != Some(previous)
                     || !active.last_ended.as_ref().is_some_and(|ended| {
                         ended.document_id == view.id && ended.root_circuit == circuit
                     }))
@@ -709,7 +722,7 @@ impl SimulationRegistry {
                     .as_ref()
                     .is_some_and(|run| Arc::ptr_eq(run, &current))
                     || !active.source.as_ref().is_some_and(|(source, loaded)| {
-                        revision.has_identity(source)
+                        revision.has_identity(&source.identity())
                             && loaded.as_ref().is_some_and(|deps| deps.complete())
                             && loaded == &dependencies
                     })
@@ -726,20 +739,23 @@ impl SimulationRegistry {
         let before = fingerprint(&revision).await;
         // The edit may have stopped the old run before its dependency
         // watcher noticed a replacement. Check again before sending inputs.
-        if matches!(mode, Start::Refresh { .. }) {
+        let play = if let Start::Refresh { automatic, .. } = mode {
             let mut active = self.0.lock();
-            if !active
-                .refreshable
-                .as_ref()
-                .is_some_and(|(_, old)| before.as_ref().is_some_and(|new| old.same_targets(new)))
-            {
+            let Some(source) = active.refreshable.as_ref().filter(|source| {
+                before
+                    .as_ref()
+                    .is_some_and(|new| source.dependencies.same_targets(new))
+            }) else {
                 active.refreshable = None;
                 active.preparing = None;
                 return Err(
                     SimError::new(Code::SessionEnded).with_message("元件库已变化，未恢复旧输入。")
                 );
-            }
-        }
+            };
+            automatic && source.playing
+        } else {
+            false
+        };
         let preparing = self
             .0
             .lock()
@@ -883,6 +899,16 @@ impl SimulationRegistry {
             run.end(EndReason::DependenciesChanged, None, None);
             return Err(Code::SessionEnded.into());
         }
+        // Start the clock before publishing the replacement. The first
+        // visible frame has the intended state, and no delayed toggle can
+        // override a later pause or target another run.
+        if play && run.can_play() {
+            run.send_action(
+                protocol::command_line(&Command::Play)?,
+                Action::Command(Command::Play),
+            )
+            .await?;
+        }
         {
             let source = self.source_guard(&revision, &view.path).await?;
             let mut current = self.0.lock();
@@ -893,7 +919,7 @@ impl SimulationRegistry {
                         .ok()
                         .map(Document::instance)
                 });
-                current.source = Some((revision.identity(), loaded));
+                current.source = Some((revision, loaded));
                 current.refreshable = None;
                 current.run = Some(run.clone());
                 return Ok(run);
@@ -994,6 +1020,18 @@ impl SimulationRegistry {
             .get(&info.document_id)
             .map_err(|_| SimError::from(Code::SessionEnded))?
             .snapshot();
+        // Pointer events can arrive between a drawing commit and the
+        // editor request's reconciliation. Check that edit under the same
+        // rules before treating a changed identity as a different machine.
+        let changed = self
+            .0
+            .lock()
+            .source
+            .as_ref()
+            .is_some_and(|(source, _)| !revision.has_identity(&source.identity()));
+        if changed {
+            self.reconcile_workspace().await;
+        }
         let checked = fingerprint(&revision).await;
         let _guard = self.source_guard(&revision, &info.document_path).await?;
         let invalid = {
@@ -1008,7 +1046,7 @@ impl SimulationRegistry {
             // Only an edit may arm a refresh. A replaced library must
             // never receive the old run's stimuli via an automatic restart.
             match &current.source {
-                Some((identity, _)) if !revision.has_identity(identity) => {
+                Some((source, _)) if !revision.has_identity(&source.identity()) => {
                     Some(EndReason::RevisionChanged)
                 }
                 Some((_, loaded))
@@ -1086,7 +1124,13 @@ impl SimulationRegistry {
     pub fn stop_for(&self, id: Option<&str>) -> bool {
         {
             let mut current = self.0.lock();
-            if id.is_none() || current.refreshable.as_ref().map(|(key, _)| key.as_str()) == id {
+            if id.is_none()
+                || current
+                    .refreshable
+                    .as_ref()
+                    .map(|source| source.run_id.as_str())
+                    == id
+            {
                 current.preparing = None;
             }
         }
@@ -1156,14 +1200,15 @@ impl SimulationRegistry {
         let Ok(doc) = guard.get(&info.document_id) else {
             return run.end(EndReason::DocumentClosed, None, None);
         };
-        if source.matches(doc) {
-            if info.document_path == doc.path {
-                run.relocate(doc);
-                return false;
-            }
-            // Even an unchanged absolute descriptor can fall back to
-            // the basename beside the new file if its target is missing.
-        } else if !source.rebased_to(doc) {
+        let identity = source.identity();
+        let same_source = identity.matches(doc);
+        if same_source && info.document_path == doc.path {
+            run.relocate(doc);
+            return false;
+        }
+        let revision = doc.snapshot();
+        // Even unchanged descriptors may resolve differently after a move.
+        if !same_source && !identity.rebased_to(doc) && !source.display_only_change(&revision) {
             // Most edits to a Rust run will stay in Rust. Only reserve a
             // blank process when the next circuit looks likely to need it.
             if info.engine == Some(LiveEngine::Rust)
@@ -1183,7 +1228,8 @@ impl SimulationRegistry {
             }
             return run.end(EndReason::RevisionChanged, None, None);
         }
-        let revision = doc.snapshot();
+        // Neither a relocation nor changing only a display's drawing affects
+        // electrical state. Both still require the original dependencies.
         drop(guard);
         let checked = tokio::time::timeout(Duration::from_secs(10), fingerprint(&revision))
             .await
@@ -1207,11 +1253,11 @@ impl SimulationRegistry {
             {
                 return false;
             }
-            if let Some((identity, Some(loaded))) = &mut current.source
+            if let Some((source, Some(loaded))) = &mut current.source
                 && let Some(new) = checked
                 && loaded.same_targets(&new)
             {
-                *identity = revision.identity();
+                *source = revision;
                 *loaded = new;
                 current.opening = Some(doc.instance());
                 run.relocate(doc);
@@ -1241,7 +1287,7 @@ impl SimulationRegistry {
             let (source, deps) = current.source.as_ref()?;
             let run = current.run.as_ref()?;
             let info = run.info();
-            if !source.matches(doc)
+            if !source.identity().matches(doc)
                 || deps.as_ref() != Some(dependencies)
                 || info.document_id != doc.id
                 || info.document_path != doc.path

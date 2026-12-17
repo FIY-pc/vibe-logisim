@@ -2,4 +2,4 @@
 import type { Component } from "./Component.ts";
 import type { Wire } from "./Wire.ts";
 
-export type Circuit = { name: string, components: Array<Component>, wires: Array<Wire>, };
+export type Circuit = { name: string, displayCarrier?: boolean, components: Array<Component>, wires: Array<Wire>, };

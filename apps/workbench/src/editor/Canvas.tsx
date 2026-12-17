@@ -1,3 +1,5 @@
+import { displayDefinition, displaySymbol, isDisplay } from "../display/device";
+import { Screen } from "../display/canvas/Screen";
 import { useExtensionNotice } from "./ExtensionNotice";
 import { mouseIndex } from "../peripherals/mouse";
 import { mouseGhost, mouseSymbol, mouseConnections } from "./mouseSymbol";
@@ -73,9 +75,10 @@ export type ZoomRequest = { factor: number } | { fit: true };
 
 interface Props {
   compatibilityIssue?: CompatibilityIssue;
+  pointerSurface?: (camera: View) => ReactNode;
   commands?: (insert: () => void) => ReactNode;
   active?: boolean;
-  viewport?: { current?: View };
+  viewport?: { current?: View; visible?: View };
   canvasRef?: RefObject<HTMLDivElement | null>;
   partDrag?: PartDrag;
   onStartPart?: (tool: CatalogTool) => void;
@@ -99,7 +102,7 @@ interface Props {
   /** Operates a component of the run: the poke tool, a button press and its
    * point, or an open memory. */
   onPoke: (component: Component, point: Point) => void;
-  onPress: (component: Component) => void;
+  onPress: (component: Component, pointerId?: number) => (() => void) | void;
   onRelease: () => void;
   /** Shows a failure; a failed picture or connection read names the
    * document revision it read, so the failure goes when the document moves on. */
@@ -124,6 +127,7 @@ interface Props {
   onCancelPlace: () => void;
   focusTarget?: { id: string; token: number } | null;
   onOpenMemory: (id: string) => void;
+  onOpenDisplay?: (id: string, mode: "edit" | "inspect") => void;
   onEnterCircuit: (name: string, id: string) => void;
   onSignalView?: (view: ReactNode) => void;
   onSignalOpen?: () => void;
@@ -150,6 +154,7 @@ const route = (a: Point, b: Point): Point[] =>
 
 export function Canvas({
   compatibilityIssue,
+  pointerSurface,
   commands,
   active = true,
   viewport,
@@ -184,6 +189,7 @@ export function Canvas({
   onPlace,
   onCancelPlace,
   focusTarget,
+  onOpenDisplay,
   onEnterCircuit,
   onSignalView,
   onSignalOpen,
@@ -225,7 +231,8 @@ export function Canvas({
     const keys = new Map<string, SymbolKey>();
     for (const key of [
       ghostKey,
-      ...(preview?.components.map(componentKey) ?? []),
+      ...(preview?.components.filter((c) => !isDisplay(c)).map(componentKey) ??
+        []),
       ...previews.map((p) =>
         p.template?.preview ? null : templateKey(p.template),
       ),
@@ -254,6 +261,12 @@ export function Canvas({
       (component) => {
         const mouse = mice.byId.get(component.id);
         if (mouse) return mouseSymbol(mouse, component);
+        if (isDisplay(component))
+          return {
+            picture: displaySymbol(displayDefinition(component) ?? undefined),
+            definition: null,
+            error: "",
+          };
         const kind = `${component.library ?? ""}\n${component.name}`;
         const kept = previous.get(component.id);
         const entry =
@@ -281,7 +294,8 @@ export function Canvas({
     // `symbols.version` changes with every answer.
   }, [doc, circuit, mice, symbols.version, symbols.widthErrors, pendingLines]);
   const displays = useMemo(
-    () => circuit.components.filter((p) => isPictureDevice(doc, p)),
+    () =>
+      circuit.components.filter((p) => isDisplay(p) || isPictureDevice(doc, p)),
     [doc, circuit],
   );
   const wireGroups = useMemo(() => straightWireGroups(scene), [scene]);
@@ -429,7 +443,11 @@ export function Canvas({
       },
     );
   };
-  const held = useRef<{ pointerId: number; release: () => void } | null>(null);
+  const held = useRef<{
+    pointerId?: number;
+    code?: string;
+    release: () => void;
+  } | null>(null);
   // A chosen part or a clipboard copy is still a preview while pressed.
   // Only an in-bounds release may enqueue the edit. A tool switch or a
   // foreign revision cancels the press, just as it does for wires.
@@ -466,9 +484,11 @@ export function Canvas({
     stopDrag();
   };
   useEffect(() => {
+    document.addEventListener("visibilitychange", cancelGesture);
     window.addEventListener("blur", cancelGesture);
     return () => {
       releaseHeld();
+      document.removeEventListener("visibilitychange", cancelGesture);
       window.removeEventListener("blur", cancelGesture);
     };
   }, []);
@@ -494,6 +514,9 @@ export function Canvas({
     setSignalHistory([]);
     setTraceRequest(null);
   }, [doc.id, doc.revision, circuit.name]);
+  useEffect(() => {
+    if (!active || tool !== "poke") releaseHeld();
+  }, [active, tool]);
   useEffect(() => {
     if (!active) {
       spaceHeld.current = false;
@@ -566,7 +589,7 @@ export function Canvas({
       (part) => {
         const mouse = copied.byId.get(part.id);
         if (mouse) return mouseSymbol(mouse, part);
-        if (isPictureDevice(doc, part)) return null;
+        if (isDisplay(part) || isPictureDevice(doc, part)) return null;
         return symbols.get(part);
       },
       new Set(),
@@ -833,6 +856,7 @@ export function Canvas({
   const shownView = useRef(view);
   const initialView = useRef(view);
   useLayoutEffect(() => {
+    if (viewport) viewport.visible = view;
     if (
       viewport &&
       view !== fitted.current?.view &&
@@ -1108,6 +1132,10 @@ export function Canvas({
         setView((previous) => zoomAt(previous, factor, px, py));
       }}
       onKeyUp={(e) => {
+        if (held.current?.code && held.current.code === e.code) {
+          e.preventDefault();
+          releaseHeld();
+        }
         if (e.key === "Shift") clipboard.setLock(false);
       }}
       onKeyDown={(e) => {
@@ -1134,6 +1162,34 @@ export function Canvas({
             }),
           );
           return;
+        }
+        if (
+          tool === "poke" &&
+          !preview &&
+          !place &&
+          selection.length === 1 &&
+          (e.code === "Space" || e.code === "Enter") &&
+          !e.altKey &&
+          !e.ctrlKey &&
+          !e.metaKey
+        ) {
+          const button = circuit.components.find(
+            (c) =>
+              c.id === selection[0] &&
+              c.name === "Button" &&
+              doc.libraries.some(
+                (l) => l.id === c.library && l.descriptor === "#I/O",
+              ),
+          );
+          if (button) {
+            e.preventDefault();
+            if (!e.repeat && !held.current)
+              held.current = {
+                code: e.code,
+                release: onPress(button) || onRelease,
+              };
+            return;
+          }
         }
         if (preview && e.key === "Shift") clipboard.setLock(true);
         const key = eventBinding(e.nativeEvent);
@@ -1241,10 +1297,20 @@ export function Canvas({
           }
           const component = circuit.components.find((c) => c.id === target);
           if (!component) return;
-          if (component.name === "Button") {
-            held.current = { pointerId: e.pointerId, release: onRelease };
+          if (isDisplay(component)) {
+            selectObjects([component.id]);
+          } else if (
+            component.name === "Button" &&
+            doc.libraries.some(
+              (l) => l.id === component.library && l.descriptor === "#I/O",
+            )
+          ) {
+            selectObjects([component.id]);
             e.currentTarget.setPointerCapture(e.pointerId);
-            onPress(component);
+            held.current = {
+              pointerId: e.pointerId,
+              release: onPress(component, e.pointerId) || onRelease,
+            };
           } else {
             // Inputs take the point clicked; memories open their contents.
             onPoke(component, point(e, false));
@@ -1412,7 +1478,14 @@ export function Canvas({
         }
         const id = hit(point(e));
         const c = circuit.components.find((c) => c.id === id);
-        if (c && !c.library && doc.circuits.some((x) => x.name === c.name))
+        if (c && isDisplay(c)) {
+          if (!place && !preview && (tool === "select" || tool === "poke"))
+            onOpenDisplay?.(c.id, tool === "select" ? "edit" : "inspect");
+        } else if (
+          c &&
+          !c.library &&
+          doc.circuits.some((x) => x.name === c.name)
+        )
           onEnterCircuit(c.name, c.id);
         else if (c && ["RAM", "ROM"].includes(c.name)) onOpenMemory(c.id);
       }}
@@ -1430,14 +1503,27 @@ export function Canvas({
                     y: p.location.y + overlay.delta.y,
                   }
                 : p.location;
-            return <CanvasDisplay key={p.id} part={p} at={at} />;
+            return isDisplay(p) ? (
+              <Screen key={p.id} doc={doc} part={p} at={at} />
+            ) : (
+              <CanvasDisplay key={p.id} part={p} at={at} />
+            );
           })}
+        {place?.display && ghostAt && <Screen doc={doc} at={ghostAt} />}
+        {previews
+          .filter((p) => p.template?.display)
+          .map((p) => (
+            <Screen key={p.key} doc={doc} at={p.point} />
+          ))}
         {place?.picture && ghostAt && <CanvasDisplay at={ghostAt} />}
         {floating && preview && (
           <g
             opacity={0.7}
             transform={`translate(${floating.delta.x},${floating.delta.y})`}
           >
+            {preview.components.filter(isDisplay).map((p) => (
+              <Screen key={p.id} doc={doc} part={p} at={p.location} preview />
+            ))}
             {preview.components
               .filter((p) => isPictureDevice(doc, p))
               .map((p) => (
@@ -1650,6 +1736,7 @@ export function Canvas({
           />
         )}
       </svg>
+      {active && tool === "poke" && !place && pointerSurface?.(view)}
       {clipboard.hint && (
         <div
           className="copy-hint"

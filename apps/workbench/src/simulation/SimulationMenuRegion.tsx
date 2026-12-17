@@ -48,7 +48,6 @@ export function SimulationMenuRegion() {
   return (
     <CompatibilityProblem value={issue}>
       <SimulationMenu
-        onPanel={() => simulation.openPanel(view)}
         onCheck={() => setCheck(scope)}
         prepareStart={simulation.prepareStart}
         contextKey={scope}

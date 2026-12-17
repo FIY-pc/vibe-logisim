@@ -1,3 +1,4 @@
+import { isDisplayCircuit } from "../display/device";
 import { isComposing } from "../shared/shortcuts";
 import { useEffect, useRef } from "react";
 import { Button, IconButton } from "../design/ui";
@@ -43,8 +44,8 @@ export function CircuitList({ doc: d }: { doc: Document }) {
   const { navigation } = actions;
   const list = useRef<HTMLDivElement>(null);
   const query = circuitSearch.trim().toLowerCase();
-  const matches = d.circuits.filter((c) =>
-    c.name.toLowerCase().includes(query),
+  const matches = d.circuits.filter(
+    (c) => !isDisplayCircuit(c) && c.name.toLowerCase().includes(query),
   );
   useEffect(() => {
     const active = list.current?.querySelector<HTMLElement>(
