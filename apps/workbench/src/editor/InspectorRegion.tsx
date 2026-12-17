@@ -70,8 +70,8 @@ export function InspectorRegion({ placement }: { placement: PlacementState }) {
       onWatch={(key) => {
         simulating.toggleWatch(view, key);
       }}
-      onPress={() => {
-        if (selected) simulating.press(view, selected);
+      onPress={(pointerId) => {
+        if (selected) return simulating.press(view, selected, pointerId);
       }}
       onRelease={() => simulating.release()}
       onError={onError}

@@ -1,6 +1,7 @@
 import { useWorkspaceLayout } from "./WorkspaceLayout";
 import { useEffect, useState } from "react";
-import { useShell, useView, useFiles } from "../app/hooks";
+import { panelRoot } from "../simulation/store";
+import { useShell, useView, useFiles, useSimulation } from "../app/hooks";
 import { ChangesRegion } from "../history/ChangesRegion";
 import { ChatRegion } from "../conversation/ChatRegion";
 import { PeripheralPanel } from "../peripherals/PeripheralPanel";
@@ -9,7 +10,10 @@ import { ConnectionsPanel } from "../editor/ConnectionsPanel";
 export function Aside() {
   const layout = useWorkspaceLayout();
   const right = useShell((state) => state.right);
-  const { doc } = useView();
+  const view = useView();
+  const { doc } = view;
+  const request = useShell((s) => s.panelRequest);
+  const root = useSimulation((s) => panelRoot(s, view));
   const folder = useFiles((state) => state.folder);
   // Opening a circuit or tracing a connection never starts the assistant.
   // Keep the composer, attachments and active turn alive after the first open.
@@ -37,7 +41,10 @@ export function Aside() {
         display: layout.showRight ? undefined : "none",
       }}
     >
-      {right === "peripherals" && layout.showRight && <PeripheralPanel />}
+      {right === "peripherals" &&
+        request?.documentId === doc?.id &&
+        request?.root === root &&
+        layout.showRight && <PeripheralPanel />}
       <ConnectionsPanel />
       <ChangesRegion />
       {(chatVisible || opened) && <ChatRegion />}

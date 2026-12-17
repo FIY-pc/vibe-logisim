@@ -1,0 +1,324 @@
+use super::*;
+use crate::{DocumentRequest, FolderRequest, Request};
+use std::fs;
+use vibe_circuit_document::{
+    EMPTY_CIRCUIT, Edit, Point,
+    display::{KEY, LEGACY_KEY},
+};
+
+fn picture(format: ImageFormat) -> Vec<u8> {
+    let mut bytes = Cursor::new(Vec::new());
+    DynamicImage::new_rgb8(2, 3)
+        .write_to(&mut bytes, format)
+        .unwrap();
+    bytes.into_inner()
+}
+
+fn screen(path: &str) -> Edit {
+    let definition = json!({
+        "version":1, "size":[320,180], "inputs":[{"name":"D","width":4}], "update":"live",
+        "assets":{"ball":path,"other":"private.png"},
+        "layers":[{"kind":"group","id":"g","x":0,"y":0,"children":[
+            {"kind":"image","id":"p","x":10,"y":20,"width":2,"height":3,
+             "source":{"index":"D","frames":{"0":null,"1":"ball","2":"ball"}}}
+        ]}]
+    });
+    Edit::Place {
+        name: "VibeDisplay_4".into(),
+        library: None,
+        location: Point { x: 120, y: 200 },
+        attributes: BTreeMap::from([(KEY.into(), definition.to_string())]),
+    }
+}
+
+async fn request(host: &Host, doc: &Value, mut body: Value) -> Result<Value> {
+    body["id"] = doc["id"].clone();
+    body["revision"] = doc["revision"].clone();
+    host.dispatch(Request::from_value(body)?).await
+}
+
+async fn import(host: &Host, doc: &Value) -> String {
+    let bytes = picture(ImageFormat::Png);
+    let result = request(
+        host,
+        doc,
+        json!({"op":"importDisplayImage","data":BASE64.encode(&bytes)}),
+    )
+    .await
+    .unwrap();
+    let path = result["path"].as_str().unwrap().to_owned();
+    assert_eq!(path, format!("display-assets/{}.png", digest(&bytes)));
+    path
+}
+async fn place(host: &Host, doc: &Value, path: &str) -> Value {
+    request(
+        host,
+        doc,
+        json!({"op":"edit","circuit":doc["main"],"edit":screen(path)}),
+    )
+    .await
+    .unwrap()["change"]
+        .clone()
+}
+
+#[test]
+fn only_static_raster_files_inside_the_circuit_directory() {
+    for f in [ImageFormat::Png, ImageFormat::WebP, ImageFormat::Jpeg] {
+        assert_eq!(Image::parse(picture(f)).unwrap().format, f);
+    }
+    assert!(Image::parse(b"\x89PNG\r\n\x1a\n".to_vec()).is_err());
+    assert!(Image::parse(b"<svg/>".to_vec()).is_err());
+    for path in [
+        "../x.png",
+        "/x.jpg",
+        "C:/file.png",
+        "a\\b.png",
+        "a/./b.png",
+        "a//b.png",
+        "COM1.png",
+        "b.svg",
+        "file.png:meta",
+        "a./b.png",
+    ] {
+        assert!(check_path(path).is_err(), "{path}");
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let path = root.join("test.circ");
+    fs::write(root.join("示例.png"), picture(ImageFormat::Png)).unwrap();
+    fs::write(root.join("bad.jpg"), picture(ImageFormat::Png)).unwrap();
+    let pending = Pending::default();
+    assert!(pending.read(Some(&path), "示例.png").is_ok());
+    assert!(pending.read(Some(&path), "bad.jpg").is_err());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.join("示例.png"), root.join("link.png")).unwrap();
+        assert!(pending.read(Some(&path), "link.png").is_err());
+    }
+}
+
+#[tokio::test]
+async fn only_applied_imports_recover_on_restart_and_discard_clears_them() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let recoveries = || {
+        fs::read_dir(state.join("session"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().extension().is_some_and(|e| e == "display"))
+            .count()
+    };
+    let create = || Host::new(temp.path().into(), state.clone(), None).unwrap();
+    let host = create();
+    let doc = host
+        .dispatch(DocumentRequest::New {
+            name: "board.circ".into(),
+        })
+        .await
+        .unwrap();
+    let path = import(&host, &doc).await;
+    assert_eq!(import(&host, &doc).await, path);
+    assert_eq!(recoveries(), 0);
+    let fetch = json!({"op":"readDisplayImage","path":path});
+    assert!(request(&host, &doc, fetch.clone()).await.is_err());
+    let edited = place(&host, &doc, &path).await;
+    assert_eq!(recoveries(), 1);
+    assert!(request(&host, &doc, fetch.clone()).await.is_err());
+    assert!(
+        request(
+            &host,
+            &edited,
+            json!({"op":"readDisplayImage","path":"private.png"})
+        )
+        .await
+        .is_err()
+    );
+    let bytes = request(&host, &edited, fetch.clone()).await.unwrap();
+    assert_eq!(
+        bytes["data"],
+        format!(
+            "data:image/png;base64,{}",
+            BASE64.encode(picture(ImageFormat::Png))
+        )
+    );
+    let other = host
+        .dispatch(DocumentRequest::New {
+            name: "copy.circ".into(),
+        })
+        .await
+        .unwrap();
+    let other = place(&host, &other, &path).await;
+    assert!(request(&host, &other, fetch.clone()).await.is_err());
+    let undone = request(&host, &edited, json!({"op":"undo"})).await.unwrap()["change"].clone();
+    host.shutdown().await;
+    drop(host);
+    let host = create();
+    assert!(request(&host, &undone, fetch.clone()).await.is_err());
+    let edited = request(&host, &undone, json!({"op":"redo"})).await.unwrap()["change"].clone();
+    assert_eq!(request(&host, &edited, fetch).await.unwrap(), bytes);
+    request(&host, &edited, json!({"op":"close","discard":true}))
+        .await
+        .unwrap();
+    assert_eq!(recoveries(), 0);
+    assert!(!temp.path().join(&path).exists());
+}
+
+#[tokio::test]
+async fn save_as_and_export_copy_only_used_pictures_and_never_clobber() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let host = Host::new(temp.path().into(), state, None).unwrap();
+    let source = temp.path().join("project.circ");
+    fs::write(&source, EMPTY_CIRCUIT).unwrap();
+    let doc = host
+        .dispatch(DocumentRequest::Open {
+            path: source.clone(),
+        })
+        .await
+        .unwrap();
+    let name = import(&host, &doc).await;
+    let asset = temp.path().join(&name);
+    let doc = place(&host, &doc, &name).await;
+    assert!(!asset.exists());
+    let zip = request(&host, &doc, json!({"op":"projectExport"}))
+        .await
+        .unwrap();
+    let zipped = BASE64.decode(zip["data"].as_str().unwrap()).unwrap();
+    let mut archive = zip::ZipArchive::new(Cursor::new(zipped)).unwrap();
+    let mut content = Vec::new();
+    archive
+        .by_name(&format!("project/{name}"))
+        .unwrap()
+        .read_to_end(&mut content)
+        .unwrap();
+    assert_eq!(content, picture(ImageFormat::Png));
+    assert!(archive.by_name("project/private.png").is_err());
+    assert!(!asset.exists());
+    let fresh = temp.path().join("new");
+    fs::create_dir(&fresh).unwrap();
+    let copy = fresh.join("copy.circ");
+    let save_as = json!({"op":"save","path":copy});
+    fs::write(&copy, b"target").unwrap();
+    assert!(request(&host, &doc, save_as.clone()).await.is_err());
+    assert!(!fresh.join(&name).exists());
+    assert!(!fresh.join("display-assets").exists());
+    fs::remove_file(&copy).unwrap();
+    fs::create_dir_all(asset.parent().unwrap()).unwrap();
+    fs::write(&asset, b"existing").unwrap();
+    assert!(request(&host, &doc, json!({"op":"save"})).await.is_err());
+    assert_eq!(fs::read(&asset).unwrap(), b"existing");
+    assert_eq!(fs::read_to_string(&source).unwrap(), EMPTY_CIRCUIT);
+    fs::remove_file(&asset).unwrap();
+    let saved = request(&host, &doc, json!({"op":"save"})).await.unwrap();
+    assert_eq!(fs::read(&asset).unwrap(), content);
+    let copied = request(&host, &saved, save_as).await.unwrap();
+    assert_eq!(fs::read(fresh.join(&name)).unwrap(), content);
+    fs::remove_file(fresh.join(&name)).unwrap();
+    assert!(
+        request(&host, &copied, json!({"op":"readDisplayImage","path":name}))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        request(&host, &copied, json!({"op":"projectInfo"}))
+            .await
+            .unwrap()["exportable"],
+        false
+    );
+    assert!(
+        request(&host, &copied, json!({"op":"projectExport"}))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn folder_autosave_writes_the_import_only_after_the_edit() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path().join("work");
+    fs::create_dir(&project).unwrap();
+    let host = Host::new(temp.path().into(), temp.path().join("state"), None).unwrap();
+    let source = project.join("project.circ");
+    fs::write(&source, EMPTY_CIRCUIT).unwrap();
+    host.dispatch(FolderRequest::FolderOpen {
+        path: project.clone(),
+    })
+    .await
+    .unwrap();
+    let doc = host
+        .dispatch(DocumentRequest::Open {
+            path: source.clone(),
+        })
+        .await
+        .unwrap();
+    let path = import(&host, &doc).await;
+    assert!(!project.join(&path).exists());
+    let doc = place(&host, &doc, &path).await;
+    assert_eq!(doc["dirty"], false);
+    assert_eq!(
+        fs::read(project.join(&path)).unwrap(),
+        picture(ImageFormat::Png)
+    );
+    assert!(fs::read_to_string(&source).unwrap().contains(&path));
+}
+
+#[tokio::test]
+async fn library_images_resolve_beside_their_own_circuits_and_collisions_stop_export() {
+    let temp = tempfile::tempdir().unwrap();
+    let host = Host::new(temp.path().into(), temp.path().join("state"), None).unwrap();
+    let root = temp.path();
+    let library = root.join("left/device.circ");
+    let path = "assets/icon.png";
+    let png = picture(ImageFormat::Png);
+    for folder in ["left", "right"] {
+        fs::create_dir_all(root.join(folder).join("assets")).unwrap();
+    }
+    fs::write(&library, EMPTY_CIRCUIT).unwrap();
+    fs::write(root.join("left").join(path), &png).unwrap();
+    let open = |path| host.dispatch(DocumentRequest::Open { path });
+    let doc = open(library.clone()).await.unwrap();
+    let doc = place(&host, &doc, path).await;
+    request(&host, &doc, json!({"op":"save"})).await.unwrap();
+    let legacy = fs::read_to_string(&library)
+        .unwrap()
+        .replace(KEY, LEGACY_KEY);
+    fs::write(root.join("right/device.circ"), legacy).unwrap();
+
+    let main = root.join("project.circ");
+    fs::write(
+        &main,
+        r##"<project source="2.7.1" version="1.0">
+        <lib desc="#Wiring" name="0"/>
+        <lib desc="file#left/device.circ" name="1"/>
+        <lib desc="file#right/device.circ" name="2"/>
+        <main name="main"/><circuit name="main"/></project>"##,
+    )
+    .unwrap();
+    let main = open(main).await.unwrap();
+    let export = || request(&host, &main, json!({"op":"projectExport"}));
+    assert!(export().await.is_err());
+    assert!(
+        request(&host, &main, json!({"op":"readDisplayImage","path":path}))
+            .await
+            .is_err()
+    );
+    let other = root.join("right").join(path);
+    fs::write(&other, &png).unwrap();
+    let zip = export().await.unwrap();
+    let zipped = BASE64.decode(zip["data"].as_str().unwrap()).unwrap();
+    let mut archive = zip::ZipArchive::new(Cursor::new(zipped)).unwrap();
+    let mut bytes = Vec::new();
+    archive
+        .by_name("project/libraries/assets/icon.png")
+        .unwrap()
+        .read_to_end(&mut bytes)
+        .unwrap();
+    assert_eq!(bytes, png);
+    assert!(archive.by_name("project/assets/icon.png").is_err());
+    let mut different = Cursor::new(Vec::new());
+    DynamicImage::new_rgb8(4, 4)
+        .write_to(&mut different, ImageFormat::Png)
+        .unwrap();
+    fs::write(&other, different.into_inner()).unwrap();
+    assert!(export().await.is_err());
+}

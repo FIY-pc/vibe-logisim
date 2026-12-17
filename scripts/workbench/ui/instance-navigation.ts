@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { act, createElement } from "react";
+import { createRoot } from "./themed-root";
+import { WorkbenchProvider } from "../../../apps/workbench/src/app/provider";
+import { SimulationDock } from "../../../apps/workbench/src/simulation/SimulationDock";
 import { createWorkbench } from "../../../apps/workbench/src/app/createWorkbench";
 import {
   activePage,
@@ -127,7 +131,8 @@ export async function verifyInstanceNavigation(doc: Document) {
     undefined,
   );
 
-  const { stores, actions } = createWorkbench();
+  const workbench = createWorkbench();
+  const { stores, actions } = workbench;
   const { navigation: nav, simulation: sim } = actions;
   const { documents, editor, simulation, notices } = stores;
   const shown = () => currentView(stores);
@@ -547,11 +552,107 @@ export async function verifyInstanceNavigation(doc: Document) {
     );
     frame("cell", ["left"], ++sequence);
     await flush();
-    nav.showPages(shown(), mergePages(pages()));
-    await flush();
-    assert.equal(mirrors.at(-1), null);
-    assert.equal(pages().left.tabs.length, 2);
-    assert(nav.closeCurrentPage(shown()));
+
+    // An edit and the retargeted run are separate messages. Either can
+    // arrive first. Their gap must not tear down the other visible instance
+    // or reset the selected sample, and must never accept stale input.
+    const host = document.createElement("div");
+    const dock = createRoot(host);
+    const before = simulation.getState();
+    simulation.setState({
+      trace: {
+        id: "watch",
+        full: true,
+        recording: true,
+        total: 2,
+        dropped: 0,
+        signals: [
+          { id: pin.id + ":0", componentId: pin.id, port: 0, width: 1 },
+        ],
+        samples: [0, 1].map((sample) => ({
+          sample,
+          tick: sample,
+          cause: "tick",
+          values: [String(sample)],
+        })),
+      },
+    });
+    try {
+      await act(async () =>
+        dock.render(
+          createElement(WorkbenchProvider, {
+            value: workbench,
+            children: createElement(SimulationDock),
+          }),
+        ),
+      );
+      const svg = host.querySelector(".waveform svg")!;
+      const sample = () =>
+        host.querySelector<HTMLInputElement>(".waveform input")?.value;
+      assert.equal(sample(), "1");
+      await act(async () => {
+        svg.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      assert.equal(sample(), "0");
+      const revision = { ...b, revision: "visual" };
+      for (const next of [revision, b]) {
+        const documentChange = () => documents.getState().mergeDocument(next);
+        const runChange = () =>
+          sim.onEvent({
+            kind: "run",
+            run: { ...before.run!, revision: next.revision },
+          });
+        const [first, last] =
+          next === b
+            ? [runChange, documentChange]
+            : [documentChange, runChange];
+        await act(async () => {
+          first();
+          await flush();
+        });
+        assert(!live(simulation.getState(), shown()));
+        assert.deepEqual(mirrors, [[], ["right"]]);
+        assert.equal(
+          host.querySelector<HTMLElement>(".simulation-dock[inert]")?.style
+            .visibility,
+          "hidden",
+        );
+        await act(async () => {
+          last();
+          await flush();
+        });
+        assert(live(simulation.getState(), shown()));
+        assert.equal(simulation.getState().frame, before.frame);
+        assert(host.querySelector(".waveform svg") === svg);
+        assert(host.querySelector(".simulation-dock:not([inert])"));
+        assert.equal(sample(), "0");
+        assert.deepEqual(mirrors, [[], ["right"]]);
+      }
+      // Closing the other pane and leaving the observed instance must
+      // still take effect immediately, even between revision messages.
+      await act(async () => {
+        documents.getState().mergeDocument(revision);
+        await flush();
+        nav.showPages(shown(), mergePages(pages()));
+        await flush();
+      });
+      assert.deepEqual(mirrors, [[], ["right"], null]);
+      assert.equal(pages().left.tabs.length, 2);
+      await act(async () => {
+        assert(nav.closeCurrentPage(shown()));
+        await flush();
+      });
+      assert.deepEqual(shown().instance, ["right"]);
+      assert(!host.querySelector(".waveform"));
+      await act(async () => {
+        documents.getState().mergeDocument(b);
+        await flush();
+      });
+      assert(!live(simulation.getState(), shown()));
+      assert(!host.querySelector(".waveform"));
+    } finally {
+      await act(async () => dock.unmount());
+    }
     assert.equal(activePage(pages()).viewport, camera);
     assert(
       !nav.closeCurrentPage(shown()),

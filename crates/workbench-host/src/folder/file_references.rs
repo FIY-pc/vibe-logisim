@@ -357,11 +357,15 @@ impl Host {
         }
         let check = self.save_target(folder, document, path, source);
         let saved = check.and_then(|(relative, expected)| {
+            let images = self.prepare_images(workspace.get(&id)?, &revision, None)?;
             match expected.as_ref() {
                 Some(stamp) => workspace.get_mut(&id)?.save_to_source(&revision, stamp),
                 None => workspace.save_in_place(&id, &revision),
             }
-            .map(|()| relative)
+            .map(|()| {
+                images.commit(self, &id);
+                relative
+            })
             .map_err(HostError::from)
         });
         drop(workspace);
@@ -405,6 +409,7 @@ impl Host {
         } else {
             None
         };
+        let images = self.prepare_images(doc, revision, path)?;
         let saved = if let Some(stamp) = expected
             && (path.is_none() || path == original.as_deref())
         {
@@ -414,6 +419,7 @@ impl Host {
         } else {
             workspace.save_checked(id, revision, path, target_revision)?
         };
+        images.commit(self, id);
         drop(workspace);
         let mut result = serde_json::to_value(&saved).map_err(|e| e.to_string())?;
         if let Some(path) = saved

@@ -1,5 +1,5 @@
 use crate::{
-    Error, Result, digest, editing, patch,
+    Error, Result, digest, display, editing, patch,
     splice::{self, Splices, Tree},
 };
 use serde::{Deserialize, Serialize};
@@ -93,8 +93,13 @@ pub struct Wire {
     pub to: Point,
 }
 #[derive(Clone, Debug, Serialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
 pub struct Circuit {
     pub name: String,
+    // Only an intact, generated passive receiver is hidden from the palette.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub display_carrier: Option<bool>,
     pub components: Vec<Component>,
     pub wires: Vec<Wire>,
 }
@@ -345,6 +350,11 @@ impl Source {
             revision,
         })
     }
+    /// Spans in this tree refer to the original bytes only for UTF-8 input.
+    pub(crate) fn original_tree(&self) -> Option<&Tree> {
+        self.encoded.is_none().then_some(&self.tree)
+    }
+
     pub(crate) fn bytes(&self) -> &[u8] {
         self.encoded
             .as_deref()
@@ -468,6 +478,7 @@ fn validate_element(tree: &Tree, n: usize) -> Result<()> {
     match tree.tag(n) {
         "comp" => {
             Point::parse(&tree.get(n, "loc"))?;
+            display::attribute(tree, n)?;
         }
         "wire" => {
             Point::parse(&tree.get(n, "from"))?;
@@ -1397,8 +1408,8 @@ impl Document {
 }
 
 /// The circuits whose element differs between two revisions: added and
-/// changed ones in file order, then removed ones. A circuit's view depends on
-/// its element alone, so equal bytes mean an equal circuit.
+/// changed ones in file order, then removed ones. Display carrier identity
+/// also depends on which library supplies the native pins.
 fn changed_circuits(before: &Tree, after: &Tree) -> Vec<String> {
     let circuits = |tree: &Tree| -> Vec<(String, usize)> {
         tree.named(tree.root(), "circuit")
@@ -1406,13 +1417,17 @@ fn changed_circuits(before: &Tree, after: &Tree) -> Vec<String> {
             .collect()
     };
     let (old, new) = (circuits(before), circuits(after));
-    let sources: HashMap<&str, &str> = old
-        .iter()
-        .map(|(name, c)| (name.as_str(), before.source(*c)))
-        .collect();
+    let sources: HashMap<&str, usize> = old.iter().map(|(name, c)| (name.as_str(), *c)).collect();
     let mut changed: Vec<String> = new
         .iter()
-        .filter(|(name, c)| sources.get(name.as_str()) != Some(&after.source(*c)))
+        .filter(|(name, c)| {
+            sources.get(name.as_str()).is_none_or(|&previous| {
+                before.source(previous) != after.source(*c)
+                    || (name.starts_with("VibeDisplay_")
+                        && editing::display::is_carrier(before, previous)
+                            != editing::display::is_carrier(after, *c))
+            })
+        })
         .map(|(name, _)| name.clone())
         .collect();
     for (name, _) in &old {
@@ -1474,6 +1489,21 @@ fn edit_title(edit: &Edit, circuit: &str, doc: &Document) -> String {
             (Some(a), Some(b)) => format!("连接导线 ({},{}) \u{2192} ({},{})", a.x, a.y, b.x, b.y),
             _ => "绘制导线".into(),
         },
+        Edit::Place {
+            name,
+            library,
+            attributes,
+            ..
+        } if display::is_placement(name, library.as_deref(), attributes) => "放置显示器".into(),
+        Edit::Attributes { id, values }
+            if let Some(raw) = display::definition(values)
+                && let Ok(Some(attr)) =
+                    editing::display::current(&doc.source.tree, circuit, id) =>
+        {
+            editing::display::change_title(&doc.source.tree, attr, raw)
+                .map(|title| format!("显示器 · {title}"))
+                .unwrap_or_else(|| "修改显示器".into())
+        }
         Edit::Place { name, .. } => format!("放置 {name}"),
         Edit::PlaceBuiltin { name, library, .. } => {
             let desc = library.descriptor();

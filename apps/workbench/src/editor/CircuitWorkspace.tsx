@@ -181,6 +181,7 @@ function CircuitPane({
   const active = !reading && side === pages.focus;
   const drag = useCircuitDrag(view, pages);
   const { tabs, shown } = group;
+  const display = useEditor((s) => s.display?.viewport === shown.viewport);
   const lastSheet = !pages.right && tabs.length === 1;
   const single = lastSheet && !documents.multiple;
   const value = reading && readerValue ? readerValue : tabId(shown);
@@ -235,7 +236,11 @@ function CircuitPane({
   const selectCanvas = (target: EventTarget) => {
     // The very first pointer press must edit the correct sheet. Do not
     // activate on hover or wheel: each view can be zoomed independently.
-    if (!active && target instanceof Element && target.closest(".canvas"))
+    if (
+      !active &&
+      target instanceof Element &&
+      target.closest(".canvas,.display-page")
+    )
       flushSync(() => {
         const { place, setPlace } = stores.editor.getState();
         choose(shown);
@@ -354,12 +359,14 @@ function CircuitPane({
         {!reading && (
           <>
             <InstancePicker page={shown} />
-            <ZoomMenu
-              label={labels.get(shown)!.label}
-              active={active}
-              zoom={zoom}
-              request={requestZoom}
-            />
+            {!display && (
+              <ZoomMenu
+                label={labels.get(shown)!.label}
+                active={active}
+                zoom={zoom}
+                request={requestZoom}
+              />
+            )}
             {lastSheet ? null : !pages.right ? (
               <IconButton
                 aria-label="并排显示"

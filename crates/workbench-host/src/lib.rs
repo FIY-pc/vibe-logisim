@@ -15,6 +15,7 @@ pub use api::{
 };
 pub use app::auto_save::AutoSaveMode;
 use app::{diagnostics, feedback};
+pub use documents::images::MAX_DISPLAY_IMAGE_BYTES;
 pub use documents::{
     ButtonEvent, HistoryList, HistoryReview, InputEvent, InterfaceImpact, InterfacePreview,
     InterfaceRead, TestVector, TraceWatch,
@@ -50,6 +51,7 @@ pub struct Host {
     lifecycle: Arc<Mutex<()>>,
     external: Arc<external::Access>,
     auto_save: Arc<std::sync::Mutex<AutoSaveMode>>,
+    display_images: Arc<std::sync::Mutex<documents::images::Imports>>,
     // Covers the gap between selecting a revision and publishing the
     // first simulation frame. It never holds up clock or input commands.
     simulation_start: Arc<Mutex<()>>,
@@ -161,6 +163,10 @@ impl Host {
             Ok(w) => (w, None),
             Err(e) => (Workspace::default(), Some(e.to_string())),
         };
+        let mut display_images = documents::images::Imports::default();
+        if recovery_error.is_none() {
+            display_images.restore(&state.join("session"), &workspace);
+        }
         let folder = std::fs::read(state.join("folder.json"))
             .ok()
             .and_then(|b| serde_json::from_slice::<vibe_circuit_document::Folder>(&b).ok())
@@ -173,6 +179,7 @@ impl Host {
         Ok(Self {
             _lease: Arc::new(lease),
             external: Arc::default(),
+            display_images: Arc::new(std::sync::Mutex::new(display_images)),
             auto_save: Arc::new(std::sync::Mutex::new(AutoSaveMode::load(&state))),
             simulation_start: Arc::default(),
             simulation: SimulationRegistry::for_workspace(launcher.clone(), workspace.clone()),
@@ -541,8 +548,8 @@ impl Host {
             });
         (changes, workspace)
     }
-    /// Ends the run when its document closed or moved to another revision. Runs
-    /// after every request, so no path can leave a run of a document that changed.
+    /// Reconcile after every request. A move or a display drawing can
+    /// preserve the machine, but stale circuitry must never keep running.
     async fn reconcile(&self) {
         self.simulation.reconcile_workspace().await;
     }
@@ -557,7 +564,13 @@ impl Host {
         if self.recovery_error.is_some() {
             return;
         }
-        if let Err(error) = workspace.persist(&self.state.join("session")) {
+        let dir = self.state.join("session");
+        let pictures = self.display_images.lock().unwrap().record(&dir, workspace);
+        let result = workspace.persist(&dir);
+        if result.is_ok() {
+            self.display_images.lock().unwrap().retire(&dir, workspace);
+        }
+        if let Err(error) = result.map_err(HostError::from).and(pictures) {
             let message = format!("修改已生效，但工作区恢复信息未能写入：{error}");
             self.failures
                 .lock()

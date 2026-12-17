@@ -7,11 +7,12 @@ use crate::{
 };
 use logisim_core::{Circuit, CircuitDefinition, Kind, Point};
 use std::collections::{BTreeMap, BTreeSet};
-use vibe_circuit_document::Revision;
+use vibe_circuit_document::{Revision, display::Display};
 use xmltree::Element;
 
 pub(super) struct Sheet {
     pub devices: BTreeMap<String, Device>,
+    pub receivers: BTreeMap<String, Display>,
     pub nets: Nets,
 }
 
@@ -182,6 +183,7 @@ pub(super) fn load(
             return Err("电路过大".into());
         }
         let mut devices = BTreeMap::new();
+        let mut receivers = BTreeMap::new();
         for p in &circuit.components {
             let device = match &p.library {
                 Some(id) => parts::read(p, libraries.get(id).ok_or("找不到元件库")?, bank),
@@ -194,6 +196,18 @@ pub(super) fn load(
                 }
             }
             .map_err(|e| format!("{name} / {} ({}): {e}", p.id, p.name))?;
+            if let Some(display) = Display::of(p)
+                && let Device::Instance { pins, .. } = &device
+            {
+                if pins.len() != display.widths.len()
+                    || pins.iter().enumerate().any(|(i, (_, off, width))| {
+                        *off != Point::new(0, i as i32 * 20) || *width != display.widths[i]
+                    })
+                {
+                    return Err("显示器端口与电路不匹配".into());
+                }
+                receivers.insert(p.id.clone(), display);
+            }
             devices.insert(p.id.clone(), device);
         }
         covered_spans(&mut circuit.wires);
@@ -230,7 +244,14 @@ pub(super) fn load(
                 return Err(format!("{name} / {id} 端口位宽冲突或不确定"));
             }
         }
-        sheets.insert(name, Sheet { devices, nets });
+        sheets.insert(
+            name,
+            Sheet {
+                devices,
+                nets,
+                receivers,
+            },
+        );
     }
     Ok(sheets)
 }

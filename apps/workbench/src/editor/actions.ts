@@ -1,3 +1,5 @@
+import { activePage } from "./circuitPages";
+import { isDisplay } from "../display/device";
 import { preparePictureEdit } from "../peripherals/binding";
 import { flushSync } from "react-dom";
 import type { EditResult } from "../generated/EditResult";
@@ -47,12 +49,17 @@ export function createEditorActions(stores: Stores) {
       });
     });
 
-  const edit = async ({ doc, circuit, scope }: View, change: Edit) => {
+  const edit = async (
+    { doc, circuit, scope }: View,
+    change: Edit,
+    committed?: (revision: string) => void,
+  ) => {
     if (!doc || !circuit) return;
     const { navigation } = editor.getState();
     const originSelection = editor.getState().selected;
     const originNavigation = navigation.current;
     const result = await commitDrawing(doc, doc.revision, circuit.name, change);
+    committed?.(result.revision);
     const beforeNotice = notices.getState().notice;
     documents
       .getState()
@@ -190,13 +197,59 @@ export function createEditorActions(stores: Stores) {
     return result;
   };
 
-  const history = ({ doc }: View, op: "undo" | "redo") => {
-    if (doc)
-      void busy(() =>
-        command<EditResult>({ op, id: doc.id, revision: doc.revision }),
+  // Ctrl+Z may arrive after the user sees a change but before its host
+  // acknowledgement. Follow the accepted revision of this opening, never a
+  // fresh revision obtained from an unrelated edit or a reopened document.
+  const pending = new Map<
+    symbol,
+    {
+      owner?: object;
+      done: Promise<string | undefined>;
+    }
+  >();
+  const inOrder = (
+    doc: Document,
+    apply: (current: Document) => Promise<string>,
+    owner?: object,
+  ) => {
+    const opening = documents.getState().opening(doc.id);
+    if (!opening) return;
+    const previous = pending.get(opening);
+    const run = async () => {
+      const revision = previous ? await previous.done : doc.revision;
+      if (!revision) return;
+      const state = documents.getState();
+      if (state.opening(doc.id) !== opening) return;
+      const current = state.docs.find((item) => item.id === doc.id);
+      if (
+        current?.revision !== revision ||
+        current.path !== doc.path ||
+        (owner && previous?.owner !== owner && revision !== doc.revision)
       )
-        .then((result) => documents.getState().applyChange(result.change))
-        .catch(onError);
+        throw new Error("电路已改变，请检查后重试。");
+      return apply(current);
+    };
+    const done = run().catch((error) => {
+      onError(error);
+      return undefined;
+    });
+    pending.set(opening, { owner, done });
+    return done.finally(() => {
+      if (pending.get(opening)?.done === done) pending.delete(opening);
+    });
+  };
+
+  const history = ({ doc }: View, op: "undo" | "redo") => {
+    if (!doc) return;
+    void inOrder(doc, async (current) => {
+      const { id, revision } = current;
+      if (!(op === "undo" ? current.canUndo : current.canRedo)) return revision;
+      const result = await busy(() =>
+        command<EditResult>({ op, id, revision }),
+      );
+      documents.getState().applyChange(result.change);
+      return result.revision;
+    });
   };
 
   /** Selects objects of the view's circuit. */
@@ -236,12 +289,42 @@ export function createEditorActions(stores: Stores) {
     if (dialog) returnFocusTo(dialog, canvas);
     else canvas.current?.focus({ preventScroll: true });
   };
+  const openDisplay = (view: View, id: string, mode: "edit" | "inspect") => {
+    const { doc, circuit } = view;
+    const opening = doc && documents.getState().opening(doc.id);
+    const state = editor.getState();
+    if (
+      !opening ||
+      currentView(stores).scope !== view.scope ||
+      !circuit?.components.some((c) => c.id === id && isDisplay(c))
+    )
+      return;
+    state.setPlace(null);
+    select(view, []);
+    // A newly placed display may have changed the circuit bounds since
+    // the last automatic fit. Return to the camera the user actually left.
+    const { viewport } = activePage(state.pages);
+    if (viewport.visible) viewport.current = viewport.visible;
+    state.setDisplay({
+      opening,
+      viewport,
+      id,
+      mode,
+    });
+    shell.getState().closeDrawers();
+  };
+  const leaveDisplay = () => {
+    const { display, pages, setDisplay } = editor.getState();
+    if (display?.viewport === activePage(pages).viewport) setDisplay(null);
+  };
   const chooseTool = (tool: Tool) => {
+    leaveDisplay();
     editor.getState().setTool(tool);
     editor.getState().setPlace(null);
     focusCanvas();
   };
   const startPlacing = (view: View, tool: CatalogTool) => {
+    leaveDisplay();
     editor.getState().setPlace(tool);
     select(view, []);
     editor.getState().setTool("select");
@@ -390,7 +473,9 @@ export function createEditorActions(stores: Stores) {
   return {
     edit,
     openLogic,
+    openDisplay,
     placeDrawing,
+    inOrder,
     history,
     select,
     chooseTool,

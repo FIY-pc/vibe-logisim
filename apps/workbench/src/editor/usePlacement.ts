@@ -1,3 +1,4 @@
+import { displaySymbol } from "../display/device";
 import { mouseBounds } from "../peripherals/mouse";
 import { paletteKey } from "./palette";
 import { useEffect, useMemo, useState } from "react";
@@ -9,6 +10,7 @@ import type { SymbolPicture } from "./symbols";
 /** A picture made on a private snapshot must never be requested against,
  * or cached as a symbol of, a real library in the open revision. */
 export type PlacementTemplate = XmlNode & {
+  display?: boolean;
   mouse?: boolean;
   preview?: { library: "TTL" | "I/O"; picture: SymbolPicture };
 };
@@ -38,7 +40,7 @@ export function usePlacement(
   // Subcircuit ports and bounds are part of its definition. A revision
   // can change them without changing the document's library palette.
   const definition =
-    tool && !tool.library
+    tool && !tool.library && !tool.display
       ? doc?.circuits.find((c) => c.name === tool.name)
       : undefined;
   const preference = JSON.stringify([doc?.id, paletteKey(tool)]);
@@ -103,16 +105,18 @@ export function usePlacement(
   // finish the same read, or read against its own next revision after an edit.
   const lookup = useMemo(() => {
     if (!doc || !circuit || !tool) return;
-    if (tool.mouse) {
+    if (tool.mouse || tool.display) {
+      const bounds = tool.display ? displaySymbol().bounds : mouseBounds;
       const template: PlacementTemplate = {
-        mouse: true,
+        mouse: tool.mouse,
+        display: tool.display,
         tag: "template",
         attributes: {},
         text: null,
         children: [
           {
             tag: "bounds",
-            attributes: { x: String(mouseBounds.x), y: String(mouseBounds.y) },
+            attributes: { x: String(bounds.x), y: String(bounds.y) },
             text: null,
             children: [],
           },
@@ -238,7 +242,7 @@ export function usePlacement(
       status.attributes === attributeKey
         ? status.error
         : "",
-    repeat: repeat ?? !(tool?.quick || tool?.mouse),
+    repeat: repeat ?? !(tool?.quick || tool?.mouse || tool?.display),
     setRepeat,
     change,
     rotate,

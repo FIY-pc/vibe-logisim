@@ -1,3 +1,4 @@
+import { displayDefinition, isDisplay, placeDisplay } from "../display/device";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { DocumentRevision } from "../shared/notices";
 import { bindingLabel } from "../shared/shortcuts";
@@ -140,15 +141,19 @@ function paste(copy: Copy, delta: Point): Edit {
   return {
     kind: "batch",
     edits: [
-      ...copy.components.map(
-        ({ name, library, location, attributes }): Edit => ({
-          kind: "place",
-          name,
-          library,
-          attributes,
-          location: shift(location),
-        }),
-      ),
+      ...copy.components.map((part): Edit => {
+        const { name, library, location, attributes } = part;
+        const definition = isDisplay(part) && displayDefinition(part);
+        return definition
+          ? placeDisplay(shift(location), definition)
+          : {
+              kind: "place",
+              name,
+              library,
+              attributes,
+              location: shift(location),
+            };
+      }),
       ...copy.wires.map(({ from, to }): Edit => ({
         kind: "wire",
         points: [shift(from), shift(to)],

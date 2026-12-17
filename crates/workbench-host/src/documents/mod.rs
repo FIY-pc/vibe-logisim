@@ -3,6 +3,7 @@
 pub(crate) mod artwork;
 pub(crate) mod files;
 pub(crate) mod history;
+pub(crate) mod images;
 pub(crate) mod interfaces;
 pub(crate) mod logic;
 pub(crate) mod mouse;

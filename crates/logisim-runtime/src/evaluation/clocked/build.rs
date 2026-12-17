@@ -1,6 +1,6 @@
 //! Flatten into a private electrical circuit. Physical contacts have already
 //! been resolved, so no document wire is reinterpreted by another importer.
-use super::{Device, Index, Instance, design::Sheet};
+use super::{Device, Index, Instance, Receiver, design::Sheet};
 use crate::Result;
 use logisim_core::{Circuit, Component, Gate, Id, Kind, Plexer, Point};
 use std::collections::{BTreeMap, BTreeSet};
@@ -226,6 +226,32 @@ impl Builder {
             self.clocks.observe(device, &ports, root);
             match device {
                 Device::Instance { name, pins } => {
+                    if let Some(display) = sheet.receivers.get(key) {
+                        let mut sources = Vec::with_capacity(pins.len());
+                        for ((pin, _, _), &net) in pins.iter().zip(&sheet.nets.ports[key]) {
+                            if !matches!(sheets[name].devices.get(pin), Some(Device::Part(c)) if !c.output)
+                            {
+                                return Err("显示器需要输入引脚".into());
+                            }
+                            let connected = sheet.nets.wires.contains(&net)
+                                || sheet
+                                    .nets
+                                    .ports
+                                    .values()
+                                    .flatten()
+                                    .filter(|&&n| n == net)
+                                    .nth(1)
+                                    .is_some();
+                            sources.push(connected.then_some(nets[&net]));
+                        }
+                        view.receivers
+                            .insert(key.clone(), self.index.receivers.len());
+                        self.index.receivers.push(Receiver {
+                            trigger: display.trigger,
+                            sources,
+                            image: None,
+                        });
+                    }
                     if root {
                         let mut ports = Vec::with_capacity(pins.len());
                         for (pin, _, width) in pins {

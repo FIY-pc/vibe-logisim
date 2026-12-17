@@ -1,3 +1,4 @@
+import { isDisplayCircuit } from "../display/device";
 import { ChevronDown } from "lucide-react";
 import { useNotices, useSettings, useView } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
@@ -96,7 +97,7 @@ export function CircuitActions({ compact = false }: { compact?: boolean }) {
       </MenuItem>
       <MenuItem
         danger
-        disabled={doc.circuits.length === 1}
+        disabled={doc.circuits.filter((c) => !isDisplayCircuit(c)).length === 1}
         onSelect={() => actions.navigation.requestDeleteCircuit(view)}
       >
         删除电路…

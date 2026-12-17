@@ -34,6 +34,7 @@ struct Instance {
     clocks: BTreeMap<String, Id>,
     ports: BTreeMap<String, Vec<usize>>,
     matrices: BTreeMap<String, u8>,
+    receivers: BTreeMap<String, usize>,
     banks: BTreeMap<String, Vec<Id>>,
     rams: BTreeMap<String, (Id, u8, u8)>,
     roms: BTreeMap<String, (logisim_core::MemoryContents, u8)>,
@@ -46,6 +47,41 @@ struct Index {
     inputs: BTreeMap<String, (Id, u8)>,
     probes: BTreeMap<usize, Id>,
     bank_writes: Vec<[usize; 3]>,
+    receivers: Vec<Receiver>,
+}
+
+// A receiver belongs to an expanded occurrence, never to a view or label.
+// Retain values in binary form until a camera needs their textual form.
+struct Receiver {
+    trigger: Option<usize>,
+    sources: Vec<Option<usize>>,
+    image: Option<Vec<Option<Value>>>,
+}
+
+impl Receiver {
+    fn capture(&mut self, read: impl Fn(usize) -> Option<Value>) {
+        if let Some(i) = self.trigger {
+            let Some(trigger) = self.sources[i]
+                .and_then(&read)
+                .filter(|v| v.number().is_some())
+            else {
+                self.image = None;
+                return;
+            };
+            if self
+                .image
+                .as_ref()
+                .is_some_and(|image| image[i] == Some(trigger))
+            {
+                return;
+            }
+        }
+        let image = self
+            .image
+            .get_or_insert_with(|| Vec::with_capacity(self.sources.len()));
+        image.clear();
+        image.extend(self.sources.iter().map(|bus| bus.and_then(&read)));
+    }
 }
 
 /// A fresh run owns its inputs, registers and memory. No Java process,
@@ -119,7 +155,15 @@ impl Clocked {
                 _ => return Err("寄存器堆写入信号不确定，需要原版传播".into()),
             }
         }
+        for display in &mut self.index.receivers {
+            display.capture(|bus| self.simulator.port_value(*self.index.probes.get(&bus)?, 0));
+        }
         Ok(())
+    }
+
+    pub(crate) fn received(&self, path: &[String], id: &str) -> Option<&[Option<Value>]> {
+        let index = *self.index.views.get(path)?.receivers.get(id)?;
+        self.index.receivers[index].image.as_deref()
     }
 
     /// Change one root pin or button and settle before the next stimulus.
@@ -190,6 +234,9 @@ impl Clocked {
 
     pub(crate) fn reset(&mut self) -> Result<()> {
         self.simulator.reset();
+        for display in &mut self.index.receivers {
+            display.image = None;
+        }
         self.settle()
     }
 

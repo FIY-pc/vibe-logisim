@@ -349,8 +349,10 @@ export function createSimulationActions(stores: Stores) {
     const { run } = state();
     const view = currentView(stores);
     const { doc } = view;
-    if (!run || run.documentId !== doc?.id || run.revision !== doc.revision)
-      return null;
+    if (!run || run.documentId !== doc?.id) return null;
+    // A retargeted run and its document arrive separately. Wait for both
+    // before deciding whether this page still needs a different mirror.
+    if (run.revision !== doc.revision) return undefined;
     const path = simulationPath(doc, run.rootCircuit, page);
     if (!path) return null;
     const root = rootOf(path);
@@ -740,6 +742,7 @@ export function createSimulationActions(stores: Stores) {
           lastPointer = { owner, generation, id, opening, ports };
         return sequence;
       }
+      if (change.kind === "peripheral" && valid()) await cancelPointer(owner);
       const sequence = await send(change, owner, false, valid);
       if (sequence === null || change.kind !== "peripheral") return sequence;
       // A command acknowledgement can arrive before or after its frame.
@@ -846,13 +849,15 @@ export function createSimulationActions(stores: Stores) {
     view: View;
     componentId: string;
     pressed: Promise<RunInfo | null>;
+    pointerId?: number;
   } | null = null;
 
   /** Holds a button down; a press that starts the run first waits for it. */
-  const press = (view: View, component: Component) => {
+  const press = (view: View, component: Component, pointerId?: number) => {
     release();
     patch({ pressed: component.id });
     holding = {
+      pointerId,
       view,
       componentId: component.id,
       pressed: operate(view, component, {
@@ -860,6 +865,10 @@ export function createSimulationActions(stores: Stores) {
         componentId: component.id,
         value: "1",
       }),
+    };
+    const owner = holding;
+    return () => {
+      if (holding === owner) release();
     };
   };
 
@@ -1288,7 +1297,7 @@ export function createSimulationActions(stores: Stores) {
       if (discarded(event.run)) return;
       const { run } = current;
       if (run && sameRun(run, event.run)) {
-        // Save As may change relative references and thus the revision,
+        // Save As and display drawing edits can change the revision,
         // but preserves the instance, live inputs, trace and pending work.
         if (
           run.documentName !== event.run.documentName ||
@@ -1326,7 +1335,7 @@ export function createSimulationActions(stores: Stores) {
       lastPointer = undefined;
       stimuli = source ? rootStimuli(source, event.run) : null;
       patch({ ...initialRun(), run: event.run });
-      if (reset) toast("已更新仿真，时钟暂停，时序状态和波形已重置。");
+      if (reset) toast("电路已更新，时序状态和波形已重置。");
       return;
     }
     if (event.kind === "ended") {
@@ -1604,7 +1613,7 @@ export function createSimulationActions(stores: Stores) {
     );
     // Subscribe only the other visible page, never hidden tabs. Follow
     // the active path with normal navigation, preserving its input checks.
-    let subscribed: string | undefined;
+    let subscribed: { runId: string; key: string } | undefined;
     const mirrorKey = () => {
       const target = mirrorTarget();
       return target && JSON.stringify(target);
@@ -1613,10 +1622,11 @@ export function createSimulationActions(stores: Stores) {
       [simulation, documents, editor, stores.files],
       () => [state().run?.runId, mirrorKey()] as const,
       ([runId, key]) => {
-        rejectedMirror = undefined;
-        if (!runId || (!key && subscribed !== runId)) return;
-        subscribed = key ? runId : undefined;
+        if (subscribed?.runId !== runId) subscribed = undefined;
+        if (!runId || key === undefined || key === (subscribed?.key ?? null))
+          return;
         const valid = () => state().run?.runId === runId && mirrorKey() === key;
+        const target = key ? { runId, key } : undefined;
         void request(
           {
             op: "simulationMirror",
@@ -1624,9 +1634,18 @@ export function createSimulationActions(stores: Stores) {
             ...(key ? JSON.parse(key) : { instancePath: null }),
           },
           () => !valid(),
-          valid,
+          () => {
+            // A queued request may be skipped during the gap. Only remember
+            // targets actually sent to the host.
+            if (!valid() || key === (subscribed?.key ?? null)) return false;
+            subscribed = target;
+            rejectedMirror = undefined;
+            return true;
+          },
         ).then((result) => {
-          if (result === null && valid() && mirrorTarget()?.rootCircuit) {
+          if (result !== null || subscribed !== target) return;
+          if (mirrorKey() === undefined) subscribed = undefined;
+          if (valid() && mirrorTarget()?.rootCircuit) {
             rejectedMirror = valid;
             patch({ mirror: null });
           }
@@ -1668,7 +1687,10 @@ export function createSimulationActions(stores: Stores) {
     );
     const letGo = () => release();
     window.addEventListener("blur", letGo);
-    document.addEventListener("pointerup", letGo);
+    const up = (e: PointerEvent) => {
+      if (holding?.pointerId === e.pointerId) release();
+    };
+    document.addEventListener("pointerup", up);
     document.addEventListener("visibilitychange", letGo);
     return () => {
       refreshing();
@@ -1679,7 +1701,7 @@ export function createSimulationActions(stores: Stores) {
       moving = null;
       watchMemory();
       window.removeEventListener("blur", letGo);
-      document.removeEventListener("pointerup", letGo);
+      document.removeEventListener("pointerup", up);
       document.removeEventListener("visibilitychange", letGo);
       release();
     };

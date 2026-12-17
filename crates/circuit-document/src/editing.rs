@@ -1,6 +1,8 @@
 //! Edits of one circuit, written as splices of the stored file, and the ids
 //! the document view gives the circuit's objects.
 
+pub(crate) mod display;
+
 use crate::{
     Circuit, Component, Edit, Error, Point, Result, Wire,
     junction::Segment,
@@ -114,6 +116,7 @@ impl<'t> Sheet<'t> {
     pub(crate) fn view(self) -> Circuit {
         let tree = self.tree;
         Circuit {
+            display_carrier: display::is_carrier(tree, self.node).then_some(true),
             name: tree.get(self.node, "name").into_owned(),
             components: self
                 .comps
@@ -345,6 +348,9 @@ pub(crate) fn insert_run(
                 else {
                     break;
                 };
+                if crate::display::is_placement(name, library.as_deref(), attributes) {
+                    break;
+                }
                 parts.push(placed_element(
                     name,
                     library.as_deref(),
@@ -522,21 +528,36 @@ pub(crate) fn apply(tree: &Tree, circuit: &str, edit: Edit) -> Result<Option<Str
         }
         Edit::DeleteCircuit => {
             let circuits: Vec<usize> = tree.named(root, "circuit").collect();
-            if circuits.len() == 1 {
+            let next = circuits
+                .iter()
+                .copied()
+                .find(|&c| c != node && !display::is_carrier(tree, c));
+            let Some(next) = next else {
                 return Err(Error::InvalidCommand("至少保留一个电路".into()));
-            }
+            };
             if circuits.iter().any(|&c| {
                 tree.named(c, "comp")
                     .any(|x| tree.attr(x, "lib").is_none() && tree.get(x, "name") == circuit)
             }) {
                 return Err(Error::InvalidCommand("其他电路仍在使用这个子电路".into()));
             }
+            display::retire(
+                tree,
+                &tree.named(node, "comp").collect::<Vec<_>>(),
+                &mut out,
+            );
             out.remove(node);
-            if let Some(main) = tree.named(root, "main").next()
-                && tree.get(main, "name") == circuit
-                && let Some(&next) = circuits.iter().find(|&&c| c != node)
-            {
-                out.set(main, "name", &tree.get(next, "name"));
+            match tree.named(root, "main").next() {
+                Some(main) if tree.get(main, "name") == circuit => {
+                    out.set(main, "name", &tree.get(next, "name"))
+                }
+                // Without an explicit main, the first circuit wins. A shared
+                // receiver may precede the next editable circuit in file order.
+                None if circuits[0] == node && circuits[1] != next => out.insert_before(
+                    node,
+                    &[Element::new("main").attr("name", tree.get(next, "name"))],
+                ),
+                _ => {}
             }
         }
         Edit::SetMain => match tree.named(root, "main").next() {
@@ -558,8 +579,17 @@ pub(crate) fn apply(tree: &Tree, circuit: &str, edit: Edit) -> Result<Option<Str
             name,
             library,
             location,
-            attributes,
+            mut attributes,
         } => {
+            display::place(
+                tree,
+                node,
+                &name,
+                library.as_deref(),
+                location,
+                &mut attributes,
+                &mut out,
+            )?;
             let part = placed_element(&name, library.as_deref(), location, &attributes);
             insert_parts(tree, node, &[part], &mut out);
         }
@@ -763,6 +793,14 @@ pub(crate) fn moved_components(
 
 fn delete(sheet: &Sheet, ids: &[String], out: &mut Splices<'_>) -> Result<()> {
     let (comps, wires) = sheet.resolve(ids)?;
+    display::retire(
+        sheet.tree,
+        &comps
+            .iter()
+            .map(|&i| sheet.comps[i].node)
+            .collect::<Vec<_>>(),
+        out,
+    );
     for &i in &comps {
         out.remove(sheet.comps[i].node);
     }
@@ -798,7 +836,11 @@ fn set_attributes(
         return Err(Error::InvalidCommand("请选择元件".into()));
     };
     let tree = sheet.tree;
-    let comp = sheet.comps[i].node;
+    let part = &sheet.comps[i];
+    if crate::display::is_placement(&part.name, part.library.as_deref(), values) {
+        return display::update(sheet, part, values, out);
+    }
+    let comp = part.node;
     let current: Vec<usize> = tree.named(comp, "a").collect();
     let mut added = Vec::new();
     for (name, value) in values {

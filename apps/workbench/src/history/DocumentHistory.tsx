@@ -1,12 +1,12 @@
 import { ReviewClose } from "../shell/ReviewClose";
 import { useEffect, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { RefreshCw, Undo2, Redo2 } from "lucide-react";
 import type { HistoryEntry } from "../generated/HistoryEntry";
 import type { HistoryList } from "../generated/HistoryList";
 import { subscribeEvents } from "../shared/events";
 import { command } from "../shared/transport";
 import type { Document } from "../shared/types";
-import { useDocuments } from "../app/hooks";
+import { useDocuments, useShell } from "../app/hooks";
 import { useAutoSave } from "../workspace/useAutoSave";
 import { HistoryReview } from "./HistoryReview";
 
@@ -16,13 +16,16 @@ export function DocumentHistory({
   circuit,
   visible,
   onDocument,
+  onHistory,
 }: {
   doc: Document | null;
   circuit: string | null;
   visible: boolean;
+  onHistory?: (op: "undo" | "redo") => void;
   onDocument: (doc: Document, expectedBaseRevision?: string) => void;
 }) {
   const opening = useDocuments((state) => doc && state.opening(doc.id));
+  const busy = useShell((state) => state.pending);
   const automatic = useAutoSave(doc?.path);
   const [connection, setConnection] = useState(0);
   const [history, setHistory] = useState<{
@@ -90,6 +93,26 @@ export function DocumentHistory({
       <nav>
         <span>修改历史</span>
         {doc && <strong data-tip={doc.path || doc.name}>{doc.name}</strong>}
+        {doc && onHistory && (
+          <>
+            <button
+              data-tip="撤销上一步改动"
+              aria-label="撤销上一步改动"
+              disabled={!!busy || !doc.canUndo}
+              onClick={() => onHistory("undo")}
+            >
+              <Undo2 size={14} />
+            </button>
+            <button
+              data-tip="重做上一步改动"
+              aria-label="重做上一步改动"
+              disabled={!!busy || !doc.canRedo}
+              onClick={() => onHistory("redo")}
+            >
+              <Redo2 size={14} />
+            </button>
+          </>
+        )}
         <button
           data-tip="刷新"
           aria-label="刷新修改历史"

@@ -19,6 +19,11 @@ fn supported(sheet: &Circuit, root: bool) -> bool {
     let mut input = false;
     for c in &sheet.components {
         if c.library.is_none() {
+            // Cached input pictures have no per-instance reception history.
+            // Only the definitions reachable from this root matter.
+            if vibe_circuit_document::display::Display::of(c).is_some() {
+                return false;
+            }
             continue;
         }
         match c.name.as_str() {
@@ -107,6 +112,36 @@ pub(super) fn select(root: &Circuit, circuits: &[Circuit]) -> Option<Selection> 
 mod tests {
     use super::*;
     use vibe_circuit_document::Document;
+
+    #[test]
+    fn an_independent_display_does_not_disable_input_playback() {
+        let xml = br##"<project source="2.16.2.2" version="1.0">
+            <lib desc="#Wiring" name="0"/><main name="main"/>
+            <circuit name="main"><comp lib="0" name="Pin" loc="(10,10)"/></circuit>
+            <circuit name="other"><comp lib="0" name="Pin" loc="(10,10)"/></circuit>
+            </project>"##;
+        let mut doc =
+            Document::from_bytes("separate.circ".into(), None, xml.to_vec(), true).unwrap();
+        let definition = serde_json::json!({"version":1,"size":[100,100],"layers":[],"update":"live",
+            "inputs":[{"name":"D","width":1}]});
+        doc.edit(
+            &doc.revision(),
+            "other",
+            vibe_circuit_document::Edit::Place {
+                name: "VibeDisplay_1".into(),
+                library: None,
+                location: vibe_circuit_document::Point { x: 100, y: 100 },
+                attributes: BTreeMap::from([(
+                    vibe_circuit_document::display::KEY.into(),
+                    definition.to_string(),
+                )]),
+            },
+        )
+        .unwrap();
+        let sheets = doc.view().unwrap().circuits;
+        assert!(select(&sheets[0], &sheets).is_some());
+        assert!(select(&sheets[1], &sheets).is_none());
+    }
 
     #[test]
     fn each_reachable_instance_counts_and_only_root_clocks_can_run() {

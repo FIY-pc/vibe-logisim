@@ -35,6 +35,7 @@ public final class CircuitSession {
     private CircuitState state;
     private final CircuitSessionView view;
     private final Map<String, Component> rootComponents;
+    private final DisplayReceivers displays;
     private Peripheral peripheral;
     private long peripheralGeneration;
     // Explicit frame stepping uses the same clock thread, lock and trace.
@@ -74,6 +75,7 @@ public final class CircuitSession {
         view = new CircuitSessionView(circuit, init);
         primary = new Camera(view);
         rootComponents = view.components;
+        displays = new DisplayReceivers(file, init);
         reset(init);
         // Resolve only after root inputs and clock phases have settled.
         Element restored = (Element) init.getElementsByTagName("view").item(0);
@@ -240,6 +242,7 @@ public final class CircuitSession {
         // Detach invalidation listeners, including states currently offscreen.
         if (state == null) CircuitWorkbench.releaseState(project.getCircuitState());
         for (CircuitState root : roots.values()) CircuitWorkbench.releaseState(root);
+        displays.reset();
         roots.clear();
         dirty.clear();
         state = new CircuitState(project, circuit);
@@ -320,6 +323,7 @@ public final class CircuitSession {
             pending |= changed;
         }
         if (oscillating()) running = false;
+        if (stable()) displays.capture(active);
     }
 
     private void navigate(Element request, boolean secondary) {
@@ -358,6 +362,7 @@ public final class CircuitSession {
     }
 
     private void capturePeripheral() {
+        if (stable()) displays.capture(active);
         if (peripheral != null && stable() && peripheral.capture(state, ticks)) cancelFrameStep();
     }
 
@@ -624,6 +629,7 @@ public final class CircuitSession {
                 root.appendChild(instance);
             }
             Map<String, Component> components = view.components;
+            boolean settled = stable();
             StringBuilder ports = new StringBuilder();
             for (Map.Entry<String, Component> entry : components.entrySet()) {
                 Component c = entry.getValue();
@@ -640,11 +646,14 @@ public final class CircuitSession {
                     ports.append(bits(state.getValue(c.getEnd(i).getLocation())));
                 }
                 String text = ports.toString(), key = control == null ? text : control + "\n" + input + "\n" + text;
+                String display = settled ? displays.sample(state, c) : null;
+                if (display != null) key += "\n" + display;
                 if (key.equals(sent.put(entry.getKey(), key))) continue;
                 Element item = result.createElement("component");
                 item.setAttribute("id", entry.getKey());
                 if (control != null) item.setAttribute("control", control);
                 if (input != null) item.setAttribute("input", input);
+                if (display != null) item.setAttribute("display", display);
                 Peripheral.coordinates(item, c, state);
                 item.setTextContent(text);
                 root.appendChild(item);

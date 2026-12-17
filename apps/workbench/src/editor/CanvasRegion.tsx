@@ -1,3 +1,7 @@
+import { MouseSurface } from "../display/canvas/MouseControl";
+import { useLayoutEffect } from "react";
+import { isDisplay } from "../display/device";
+import { DisplayPage } from "../display/canvas/DisplayPage";
 import { PictureView } from "../peripherals/Display";
 import { viewOf } from "../app/view";
 import type { CircuitPage } from "./circuitPages";
@@ -59,8 +63,17 @@ export function CanvasRegion({
   const pending = useSimulation((state) => state.pending);
   const pressed = useSimulation((state) => state.pressed);
   const onError = useNotices((state) => state.onError);
+  const opening = doc && stores.documents.getState().opening(doc.id);
+  const display = useEditor((s) => s.display);
+  const target = display && display.viewport === page?.viewport && display;
+  const screen =
+    target &&
+    target.opening === opening &&
+    circuit?.components.find((c) => c.id === target.id && isDisplay(c));
+  useLayoutEffect(() => {
+    if (target && !screen) stores.editor.getState().setDisplay(null);
+  }, [target, screen, stores]);
   if (!doc || !circuit) return null;
-  const opening = stores.documents.getState().opening(doc.id);
   const current = () => {
     const docs = stores.documents.getState();
     return (
@@ -77,78 +90,95 @@ export function CanvasRegion({
   const { editor: editing, simulation: simulating, navigation } = actions;
   return (
     <PictureView.Provider value={view}>
-      <Canvas
-        compatibilityIssue={issue}
-        key={`${doc.id}:${circuit.name}`}
-        commands={(insert) => <CanvasCommands insert={insert} />}
-        active={active}
-        viewport={page?.viewport}
-        canvasRef={active ? stores.editor.getState().canvas : undefined}
-        partDrag={active ? stores.editor.getState().partDrag : undefined}
-        onStartPart={(part) => editing.startPlacing(view, part)}
-        accelerateCanvas={accelerateCanvas}
-        doc={doc}
-        circuit={circuit}
-        tool={tool}
-        selection={active ? selection : []}
-        setSelection={(s) => editing.select(view, s)}
-        place={active ? place : null}
-        edit={(change) => editing.edit(view, change)}
-        live={paint}
-        onRecorder={active && paint ? simulating.setRecorder : undefined}
-        pending={active && paint ? pending.map((item) => item.componentId) : []}
-        pressed={active && paint ? pressed : null}
-        onPoke={(component, point) =>
-          void simulating.poke(view, component, point)
-        }
-        onPress={(component) => simulating.press(view, component)}
-        onRelease={() => simulating.release()}
-        onError={(error, about) => {
-          // Background reads can settle after Save As has closed the workspace.
-          if (!about || current()) onError(error, about);
-        }}
-        onStale={() => {
-          if (current()) stores.documents.getState().reread(doc.id);
-        }}
-        fitToken={fitToken}
-        zoomRequest={zoomRequest}
-        duplicateRequest={duplicateRequest}
-        deleteRequest={deleteRequest}
-        onZoomChange={onZoomChange}
-        onObservation={active ? setCanvasObservation : undefined}
-        showGrid={showGrid}
-        placement={
-          active
-            ? placement
-            : { ...placement, template: null, tool: null, loading: false }
-        }
-        onCancelPlace={() => setPlace(null)}
-        onPlace={(revision, change, beforeApply, single) =>
-          editing.placeDrawing(
-            doc,
-            circuit.name,
-            revision,
-            change,
-            beforeApply,
-            single,
-          )
-        }
-        focusTarget={
-          active &&
-          focusTarget?.documentId === doc.id &&
-          focusTarget.revision === doc.revision &&
-          focusTarget.circuit === circuit.name
-            ? focusTarget
-            : null
-        }
-        onSignalView={active ? setSignalView : undefined}
-        onSignalOpen={() => {
-          stores.shell.getState().setRight("connections");
-          stores.shell.getState().setSide("review", true);
-        }}
-        onOpenMemory={(id) => simulating.openMemory(view, id)}
-        onEnterCircuit={(name, id) => navigation.enterCircuit(view, name, id)}
-      />
+      {target && screen ? (
+        <DisplayPage
+          key={screen.id}
+          active={active}
+          target={target}
+          part={screen}
+          doc={doc}
+          view={view}
+        />
+      ) : (
+        <Canvas
+          pointerSurface={(camera) => <MouseSurface camera={camera} />}
+          onOpenDisplay={(id, mode) => editing.openDisplay(view, id, mode)}
+          compatibilityIssue={issue}
+          key={`${doc.id}:${circuit.name}`}
+          commands={(insert) => <CanvasCommands insert={insert} />}
+          active={active}
+          viewport={page?.viewport}
+          canvasRef={active ? stores.editor.getState().canvas : undefined}
+          partDrag={active ? stores.editor.getState().partDrag : undefined}
+          onStartPart={(part) => editing.startPlacing(view, part)}
+          accelerateCanvas={accelerateCanvas}
+          doc={doc}
+          circuit={circuit}
+          tool={tool}
+          selection={active ? selection : []}
+          setSelection={(s) => editing.select(view, s)}
+          place={active ? place : null}
+          edit={(change) => editing.edit(view, change)}
+          live={paint}
+          onRecorder={active && paint ? simulating.setRecorder : undefined}
+          pending={
+            active && paint ? pending.map((item) => item.componentId) : []
+          }
+          pressed={active && paint ? pressed : null}
+          onPoke={(component, point) =>
+            void simulating.poke(view, component, point)
+          }
+          onPress={(component, pointerId) =>
+            simulating.press(view, component, pointerId)
+          }
+          onRelease={() => simulating.release()}
+          onError={(error, about) => {
+            // Background reads can settle after Save As has closed the workspace.
+            if (!about || current()) onError(error, about);
+          }}
+          onStale={() => {
+            if (current()) stores.documents.getState().reread(doc.id);
+          }}
+          fitToken={fitToken}
+          zoomRequest={zoomRequest}
+          duplicateRequest={duplicateRequest}
+          deleteRequest={deleteRequest}
+          onZoomChange={onZoomChange}
+          onObservation={active ? setCanvasObservation : undefined}
+          showGrid={showGrid}
+          placement={
+            active
+              ? placement
+              : { ...placement, template: null, tool: null, loading: false }
+          }
+          onCancelPlace={() => setPlace(null)}
+          onPlace={(revision, change, beforeApply, single) =>
+            editing.placeDrawing(
+              doc,
+              circuit.name,
+              revision,
+              change,
+              beforeApply,
+              single,
+            )
+          }
+          focusTarget={
+            active &&
+            focusTarget?.documentId === doc.id &&
+            focusTarget.revision === doc.revision &&
+            focusTarget.circuit === circuit.name
+              ? focusTarget
+              : null
+          }
+          onSignalView={active ? setSignalView : undefined}
+          onSignalOpen={() => {
+            stores.shell.getState().setRight("connections");
+            stores.shell.getState().setSide("review", true);
+          }}
+          onOpenMemory={(id) => simulating.openMemory(view, id)}
+          onEnterCircuit={(name, id) => navigation.enterCircuit(view, name, id)}
+        />
+      )}
     </PictureView.Provider>
   );
 }

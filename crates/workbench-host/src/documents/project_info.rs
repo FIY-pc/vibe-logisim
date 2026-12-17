@@ -1,5 +1,6 @@
 //! Portable source packages are frozen from the requested draft, never from a stale disk copy.
 mod display;
+use super::images::{Pending, references};
 use crate::{Host, Result, simulation::observations::ObservationRecord};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use serde_json::{Value, json};
@@ -87,7 +88,7 @@ fn read_library(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 impl Package {
-    fn new(doc: &Document) -> Result<Self> {
+    fn new(doc: &Document, pending: &Pending) -> Result<Self> {
         let mut name = filename(&doc.view().map_err(|e| e.to_string())?.name, "circuit.circ");
         if !name.to_ascii_lowercase().ends_with(".circ") {
             name.push_str(".circ");
@@ -112,8 +113,41 @@ impl Package {
             doc.path.as_deref().and_then(Path::parent),
             &main,
         )?;
-        package.entries.insert(main, bytes);
+        package.entries.insert(main.clone(), bytes);
+        if let Err(error) = package.include_images(doc, pending, &main) {
+            package.issues.push(error.to_string());
+        }
         Ok(package)
+    }
+
+    fn include_images(&mut self, doc: &Document, pending: &Pending, entry: &str) -> Result<()> {
+        let (directory, _) = entry.rsplit_once('/').ok_or("工程包路径无效")?;
+        for path in references(doc)? {
+            let image = pending
+                .read(doc.path.as_deref(), &path)
+                .map_err(|e| format!("无法打包图片 {path} · {e}"))?;
+            let name = format!("{directory}/{path}");
+            if self
+                .entries
+                .get(&name)
+                .is_some_and(|data| data.as_slice() == &*image.bytes)
+            {
+                continue;
+            }
+            if self
+                .entries
+                .keys()
+                .any(|old| old.to_lowercase() == name.to_lowercase())
+            {
+                return Err(format!("工程包内存在同名图片 · {name}").into());
+            }
+            self.total = self.total.saturating_add(image.bytes.len());
+            if self.total > PACKAGE_LIMIT {
+                return Err("工程包超过 256 MB".into());
+            }
+            self.add_entry(name, image.bytes.to_vec())?;
+        }
+        Ok(())
     }
     fn add_json(&mut self, name: String, value: &impl serde::Serialize) -> Result<()> {
         let bytes = serde_json::to_vec_pretty(value).map_err(|_| "无法保存工程记录")?;
@@ -263,6 +297,17 @@ impl Package {
             let target = format!("project/libraries/{}-{name}", self.next);
             self.known.insert(path.clone(), target.clone());
             let content = if kind == "file" {
+                use vibe_circuit_document::display::{KEY, LEGACY_KEY};
+                let text = String::from_utf8_lossy(&bytes);
+                if text.contains(KEY) || text.contains(LEGACY_KEY) {
+                    let library = Document::from_bytes(
+                        name.clone(),
+                        Some(path.clone()),
+                        bytes.clone(),
+                        true,
+                    )?;
+                    self.include_images(&library, &Pending::default(), &target)?;
+                }
                 self.circuit(&bytes, path.parent(), &target)?
             } else {
                 bytes
@@ -326,7 +371,7 @@ impl Host {
             .clone();
         doc.check(revision).map_err(|e| e.to_string())?;
         let view = doc.view().map_err(|e| e.to_string())?;
-        let package = Package::new(&doc)?;
+        let package = Package::new(&doc, &self.pending_images(id))?;
         let native = self.native.lock().await;
         let runtime_available = native.runtime().is_ok();
         let pictures = !package.displays.is_empty();
@@ -365,7 +410,7 @@ impl Host {
             .map_err(|e| e.to_string())?
             .clone();
         doc.check(revision).map_err(|e| e.to_string())?;
-        let mut package = Package::new(&doc)?;
+        let mut package = Package::new(&doc, &self.pending_images(id))?;
         if extras.native_display {
             if !package.issues.is_empty() {
                 return Err(package.issues.join("\n").into());
@@ -471,7 +516,7 @@ mod tests {
         std::fs::write(&a, &source).unwrap();
         let draft = circuit(r#"<lib name="1" desc="file#b.circ"/>"#, "draft");
         let doc = Document::from_bytes("a.circ".into(), Some(a.clone()), draft, false).unwrap();
-        let package = Package::new(&doc).unwrap();
+        let package = Package::new(&doc, &Pending::default()).unwrap();
         assert!(package.issues.is_empty());
         assert_eq!(package.libraries.len(), 2);
         let bytes = package.archive().unwrap();
@@ -501,7 +546,12 @@ mod tests {
         assert_eq!(blob, b"synthetic library bytes");
         assert_eq!(std::fs::read(&a).unwrap(), source);
         std::fs::remove_file(&jar).unwrap();
-        assert!(Package::new(&doc).unwrap().archive().is_err());
+        assert!(
+            Package::new(&doc, &Pending::default())
+                .unwrap()
+                .archive()
+                .is_err()
+        );
     }
     #[tokio::test]
     async fn export_guards_revision_and_target_without_saving_source() {
@@ -684,7 +734,7 @@ mod tests {
             false,
         )
         .unwrap();
-        let package = Package::new(&doc).unwrap();
+        let package = Package::new(&doc, &Pending::default()).unwrap();
         let archive = package.archive().unwrap();
         let extracted = temp.path().join("elsewhere");
         zip::ZipArchive::new(Cursor::new(archive))

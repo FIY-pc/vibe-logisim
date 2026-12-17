@@ -54,7 +54,9 @@ export function useExtensionNotice(
         <p>
           用原版 Logisim 直接打开 .circ 文件时，部分扩展元件可能缺失或显示不全。
         </p>
-        {tool?.mouse ? (
+        {tool?.display ? (
+          <p>请保留原文件。用原版覆盖保存会丢失画面设计。</p>
+        ) : tool?.mouse ? (
           <p>请保留原文件。用原版覆盖保存会把鼠标输入变成四个普通引脚。</p>
         ) : (
           <p>

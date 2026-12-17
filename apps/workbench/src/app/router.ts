@@ -68,11 +68,18 @@ export function resetReview({ documents, shell, files, conversation }: Stores) {
     ([id, folder, reading, ...ids]) => {
       if (conversation.getState().quotations.length)
         conversation.getState().pruneQuotations(folder, ids);
-      if (id && !reading) return;
-      const { right, visible, drawer } = shell.getState();
+      const { right, visible, drawer, panelRequest } = shell.getState();
+      if (
+        id &&
+        !reading &&
+        (right !== "peripherals" || panelRequest?.documentId === id)
+      )
+        return;
       if ((!folder && !id) || right !== "chat")
         shell.setState({
           right: "chat",
+          panelRequest: undefined,
+          panelClock: undefined,
           visible: { ...visible, review: false },
           drawer: drawer === "review" ? null : drawer,
         });

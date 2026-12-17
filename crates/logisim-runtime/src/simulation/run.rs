@@ -7,9 +7,9 @@ use super::{
     error::{Code, SimError},
     inputs::{Action, Inputs},
     model::{
-        ClockState, ComponentState, EndReason, EndedInfo, Frame, FrameEvent, LiveComponent,
-        LiveEngine, MemoryPage, MirrorFrame, RunInfo, SimulationEvent, Timing, TraceDelta,
-        TraceSample, TraceSignal,
+        ClockState, Command, ComponentState, EndReason, EndedInfo, Frame, FrameEvent,
+        LiveComponent, LiveEngine, MemoryPage, MirrorFrame, RunInfo, SimulationEvent, Timing,
+        TraceDelta, TraceSample, TraceSignal,
     },
     paint::{PaintEvent, Picture},
     protocol::{self, Line, RawFrame},
@@ -343,6 +343,9 @@ impl Prepared {
 struct State {
     info: RunInfo,
     prepared: Option<Prepared>,
+    // A finite next-frame step also reports a running clock. Only an
+    // explicit request to run continuously may carry across a rebuild.
+    continuous: bool,
     waiting: VecDeque<Waiter>,
     last_ack_at: Instant,
     last_frame_at: Instant,
@@ -387,6 +390,7 @@ impl Run {
                 last_ack_at: now,
                 last_frame_at: now,
                 announced: false,
+                continuous: false,
                 prepared: None,
                 latest: Latest {
                     run_id: info.run_id.clone(),
@@ -427,8 +431,8 @@ impl Run {
         self.lock().info.clone()
     }
 
-    /// A save or move can change the document's location without
-    /// changing any of the running circuitry. Publish just the new
+    /// A save, move or display drawing edit can change the document
+    /// without changing the running circuitry. Publish just the new
     /// identity, leaving the frame, inputs and trace in place.
     pub(crate) fn relocate(&self, doc: &vibe_circuit_document::Document) {
         let mut state = self.lock();
@@ -450,6 +454,20 @@ impl Run {
                 run: state.info.clone(),
             }));
         }
+    }
+
+    pub(super) fn was_playing(&self) -> bool {
+        let state = self.lock();
+        state.continuous
+            && state.latest.clock.as_ref().is_some_and(|clock| {
+                clock.running && clock.automatic && !clock.oscillating && clock.failure.is_none()
+            })
+    }
+
+    pub(super) fn can_play(&self) -> bool {
+        self.lock().latest.clock.as_ref().is_some_and(|clock| {
+            !clock.running && clock.automatic && !clock.oscillating && clock.failure.is_none()
+        })
     }
 
     pub(crate) fn ended(&self) -> Option<&Ended> {
@@ -535,9 +553,30 @@ impl Run {
         let (reply, answer) = oneshot::channel();
         {
             let mut state = self.lock();
+            // Record pause as soon as it is queued. A revision may change
+            // before the worker publishes its paused frame.
+            let continuous = match &action {
+                Action::Command(Command::Play) => true,
+                Action::Command(Command::ToggleClock) => {
+                    !state.latest.clock.as_ref().is_some_and(|c| c.running)
+                }
+                Action::Command(
+                    Command::Pause
+                    | Command::Tick
+                    | Command::Step
+                    | Command::NextFrame { .. }
+                    | Command::TogglePropagation
+                    | Command::Configure {
+                        automatic: Some(false),
+                        ..
+                    },
+                ) => false,
+                _ => state.continuous,
+            };
             if self.ended.get().is_some() || self.commands.send(Request { line, action }).is_err() {
                 return Err(Code::SessionEnded.into());
             }
+            state.continuous = continuous;
             state.waiting.push_back(Waiter {
                 sent_at: Instant::now(),
                 reply,
@@ -1259,6 +1298,36 @@ pub(crate) mod tests {
         assert!(fake.line(&frame_line(true, 4)).await);
         sequence(&run, 4).await;
         assert!(run.take_picture("before-view").is_none());
+    }
+
+    #[tokio::test]
+    async fn only_continuous_play_survives_an_edit_and_a_queued_pause_wins() {
+        for (command, continuous) in [
+            (Command::Play, true),
+            (Command::ToggleClock, true),
+            (Command::NextFrame { generation: 1 }, false),
+        ] {
+            let (run, mut fake, _) = spawn(Deadlines::default());
+            let first = frame_line(true, 0).replace(r#"running="true""#, r#"running="false""#);
+            assert!(fake.line(&first).await);
+            assert!(run.first_frame().await);
+            let send = |command: Command| {
+                let run = run.clone();
+                let line = protocol::command_line(&command).unwrap();
+                tokio::spawn(async move { run.send_action(line, Action::Command(command)).await })
+            };
+            let start = send(command);
+            fake.command().await;
+            assert!(fake.line(&frame_line(false, 1)).await);
+            assert!(fake.line(&ack(1)).await);
+            start.await.unwrap().unwrap();
+            assert_eq!(run.was_playing(), continuous);
+            let pause = send(Command::Pause);
+            fake.command().await;
+            assert!(!run.was_playing());
+            run.end(EndReason::RevisionChanged, None, None);
+            assert!(pause.await.unwrap().is_err());
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

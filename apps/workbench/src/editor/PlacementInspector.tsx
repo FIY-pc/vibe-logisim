@@ -1,3 +1,4 @@
+import { blankDisplay } from "../display/device";
 import { mousePorts } from "../peripherals/mouse";
 import { Button } from "../design/ui";
 import { useEffect, useRef, useState } from "react";
@@ -75,6 +76,15 @@ export function PlacementInspector({
       </div>
       <div className="inspector-content">
         <PartWarning doc={doc} part={placement.tool} />
+        {placement.tool?.display && (
+          <p className="muted">
+            放下后双击屏幕编辑画面。左侧输入{" "}
+            {blankDisplay()
+              .inputs.map((i) => i.name + "（" + i.width + " 位）")
+              .join("、")}{" "}
+            可在属性的「设置输入」里修改。
+          </p>
+        )}
         {placement.tool?.mouse && (
           <table className="pin-table">
             <thead>

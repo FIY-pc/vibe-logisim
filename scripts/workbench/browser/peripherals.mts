@@ -77,7 +77,7 @@ export async function verifyArtwork(page: Page, path: string) {
   const updated = await readFile(path, "utf8");
   assert(updated.includes("Photo"));
   page.on("request", track);
-  await button("作品视图").click();
+  await button("旧版作品").click();
   await number("0");
   await button("K").click();
   await number("1");

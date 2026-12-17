@@ -1,3 +1,5 @@
+import { isDisplay } from "../display/device";
+import { DisplayInspector } from "../display/canvas/Screen";
 import { mouseGroups } from "../peripherals/mouse";
 import { MouseInspector } from "../peripherals/MouseInspector";
 import { isPictureDevice } from "../peripherals/picture";
@@ -35,7 +37,7 @@ interface Props {
   /** Watches or stops watching a port of the run. */
   onWatch: (key: string) => void;
   /** Holds the selected button of the run down, or lets it go. */
-  onPress: () => void;
+  onPress: (pointerId?: number) => (() => void) | void;
   onRelease: () => void;
   onError: (e: unknown) => void;
   onOpenMemory: (id: string) => void;
@@ -70,6 +72,11 @@ export function Inspector(props: Props) {
     <div className="inspector">
       {mouse ? (
         <MouseInspector group={mouse} edit={props.edit} key={mouse.x.id} />
+      ) : selected && isDisplay(selected) ? (
+        <DisplayInspector
+          key={JSON.stringify([doc.id, circuit.name, selected.id])}
+          part={selected}
+        />
       ) : selected && isPictureDevice(doc, selected) ? (
         <PictureInspector
           key={JSON.stringify([doc.id, circuit.name, selected.id])}
@@ -278,7 +285,7 @@ function SelectedInspector({
         )}
         {live?.control === "pulse" && component && (
           <div className="input-action">
-            <span>按钮</span>
+            <span>交互时按住空格</span>
             <HeldButton
               componentId={selected.id}
               onPress={onPress}
@@ -395,19 +402,24 @@ function HeldButton({
   onPress: Props["onPress"];
   onRelease: Props["onRelease"];
 }) {
-  const down = useRef(false),
+  const down = useRef<{ key: string | number; release: () => void } | null>(
+      null,
+    ),
     [pressed, setPressed] = useState(false);
   const release = () => {
     if (!down.current) return;
-    down.current = false;
+    const { release } = down.current;
+    down.current = null;
     setPressed(false);
-    onRelease();
+    release();
   };
-  const press = () => {
+  const press = (key: string | number) => {
     if (down.current) return;
-    down.current = true;
+    down.current = {
+      key,
+      release: onPress(typeof key === "number" ? key : undefined) || onRelease,
+    };
     setPressed(true);
-    onPress();
   };
   useEffect(() => {
     window.addEventListener("blur", release);
@@ -422,23 +434,30 @@ function HeldButton({
       color="gray"
       aria-pressed={pressed}
       onPointerDown={(e) => {
+        if (e.button !== 0 || down.current) return;
         e.currentTarget.setPointerCapture(e.pointerId);
-        press();
+        press(e.pointerId);
       }}
-      onPointerUp={release}
-      onPointerCancel={release}
-      onLostPointerCapture={release}
+      onPointerUp={(e) => {
+        if (down.current?.key === e.pointerId) release();
+      }}
+      onPointerCancel={(e) => {
+        if (down.current?.key === e.pointerId) release();
+      }}
+      onLostPointerCapture={(e) => {
+        if (down.current?.key === e.pointerId) release();
+      }}
       onBlur={release}
       onKeyDown={(e) => {
         if (e.key === " " || e.key === "Enter") {
           e.preventDefault();
-          press();
+          if (!e.repeat) press(e.key);
         }
       }}
       onKeyUp={(e) => {
         if (e.key === " " || e.key === "Enter") {
           e.preventDefault();
-          release();
+          if (down.current?.key === e.key) release();
         }
       }}
     >

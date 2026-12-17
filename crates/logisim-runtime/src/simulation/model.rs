@@ -79,6 +79,11 @@ pub struct LiveComponent {
     pub input: Option<String>,
     /// One value per port, in port order.
     pub ports: Vec<String>,
+    // Last stable reception in display port order. Null entries are unwired
+    // or unavailable. Raw port values can be newer than this whole image.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub display: Option<Vec<Option<String>>>,
     // Two native display inputs. None within the pair denotes an unwired axis.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

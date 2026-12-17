@@ -72,7 +72,7 @@ function BoardLayout({
   return (
     <>
       <div className="trace-heading panel-root">
-        <span>作品视图</span>
+        <span>旧版作品</span>
         {actions}
         <ReviewClose />
       </div>
