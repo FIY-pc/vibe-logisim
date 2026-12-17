@@ -46,7 +46,7 @@ positions, dimensions and text as the UI. A standalone example is
       "x": 120,
       "y": 40,
       "size": 28,
-      "content": ["Total ", { "read": "Count" }],
+      "content": "Total {Count}",
       "color": "#18334d"
     },
     {
@@ -80,11 +80,15 @@ A `group` contains a nonempty `children` array of objects using local coordinate
 The other kinds use `anchor` (center, left, right, top, bottom), `angle` in
 degrees and `opacity` in the range 0–1. Anchors default to center.
 
-- `text` uses `size`, `color`, optional `bold` and a single line of `content`.
-  A part can be literal text, a choice such as
-  `{"when":"Count > 8","yes":"high","no":"low"}` or a readout.
-  Readouts accept `read`, `base` (2, 8, 10, 16), minimum `digits`, and `signed`
-  for a single port or bit range interpreted as two's complement.
+- `text` uses `size`, `color`, optional `bold` and one `content` string.
+  Plain text can contain any number of expressions, e.g.
+  `Total {Count} / {Limit}` or `HP {D[7:0]-100}`. Write `{{` and `}}` for
+  literal braces. A missing or invalid sample replaces only its expression
+  with a dash. To select literal strings use `{Count > 8 ? "high" : "low"}`.
+  Append a format such as `{Count:02X}` to display a number with zero padding.
+  The format accepts an optional `s` for a signed input or bit range,
+  an optional minimum digit count from 1 to 64 and a final base letter
+  (`b`, `o`, `d`, `X`). For example, `{D[3:0]:s02d}` displays 1111 as −01.
 - `rect`, `ellipse` and `line` use `width`, `height`, `fill`, optional `stroke`,
   `thickness` and rectangle `radius`. A line uses signed width and height
   as its displacement and defaults to the fill colour for its stroke.

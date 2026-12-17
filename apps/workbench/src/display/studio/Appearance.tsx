@@ -1,8 +1,6 @@
-import { X } from "lucide-react";
 import { Button } from "../../design/ui";
 import { Checkbox } from "../../shared/Checkbox";
 import { Select } from "../../shared/Select";
-import { IconButton } from "../../shared/IconButton";
 import type {
   Anchor,
   DisplayObject,
@@ -10,7 +8,6 @@ import type {
   Paint,
   ShapeLayer,
   TextLayer,
-  Readout,
 } from "./definition";
 import { Picture, type PictureProps } from "./Picture";
 import { DraftField, FormulaField, type FieldContext } from "./Fields";
@@ -84,124 +81,9 @@ function Colors({
     </>
   );
 }
-function ReadFormat({
-  part,
-  set,
-}: {
-  part: Readout;
-  set: (p: Readout) => void;
-}) {
-  return (
-    <details>
-      <summary>读数格式</summary>
-      <div className="ds-stack">
-        <Select
-          label="进制"
-          value={String(part.base ?? 10)}
-          options={[2, 8, 10, 16].map((n) => ({
-            value: String(n),
-            label: n + " 进制",
-          }))}
-          onChange={(base) =>
-            set({ ...part, base: Number(base) as Readout["base"] })
-          }
-        />
-        <DraftField
-          label="最少位数"
-          value={String(part.digits ?? 1)}
-          set={(s) => set({ ...part, digits: Number(s) })}
-        />
-        <label>
-          <Checkbox
-            checked={!!part.signed}
-            onCheckedChange={(signed) => set({ ...part, signed })}
-          />{" "}
-          有符号数
-        </label>
-      </div>
-    </details>
-  );
-}
-function Content({ layer, update, ...context }: Props<TextLayer>) {
-  const parts = layer.content;
-  const first = context.definition.inputs[0]?.name ?? 0;
-  function append(part: TextLayer["content"][number]) {
-    update({ ...layer, content: [...parts, part] });
-  }
+function TextStyle({ layer, update, ...context }: Props<TextLayer>) {
   return (
     <>
-      {parts.map((part, i) => {
-        function set(change: typeof part) {
-          update({
-            ...layer,
-            content: parts.map((p, j) => (j === i ? change : p)),
-          });
-        }
-        return (
-          <div className="ds-part" key={i}>
-            <div>
-              {typeof part === "string" ? (
-                <DraftField label="内容" value={part} set={set} />
-              ) : "read" in part ? (
-                <>
-                  <FormulaField
-                    {...context}
-                    label="读数"
-                    value={part.read}
-                    set={(read) => set({ ...part, read })}
-                  />
-                  <ReadFormat part={part} set={set} />
-                </>
-              ) : (
-                <div className="ds-stack">
-                  <FormulaField
-                    {...context}
-                    label="文字条件"
-                    value={part.when}
-                    set={(when) => set({ ...part, when })}
-                  />
-                  <DraftField
-                    label="满足时"
-                    value={part.yes}
-                    set={(yes) => set({ ...part, yes })}
-                  />
-                  <DraftField
-                    label="其他时候"
-                    value={part.no}
-                    set={(no) => set({ ...part, no })}
-                  />
-                </div>
-              )}
-            </div>
-            {parts.length > 1 && (
-              <IconButton
-                title={"移除第 " + (i + 1) + " 段"}
-                icon={<X />}
-                onClick={() =>
-                  update({ ...layer, content: parts.filter((_, j) => j !== i) })
-                }
-              />
-            )}
-          </div>
-        );
-      })}
-      <details>
-        <summary>追加内容</summary>
-        <div className="ds-wrap">
-          <Button variant="soft" onClick={() => append("文字")}>
-            文字
-          </Button>
-          <Button variant="soft" onClick={() => append({ read: first })}>
-            读数
-          </Button>
-          <Button
-            variant="soft"
-            onClick={() => append({ when: first, yes: "是", no: "否" })}
-          >
-            条件文字
-          </Button>
-        </div>
-      </details>
       <FormulaField
         {...context}
         label="字号"
@@ -301,7 +183,7 @@ export function Appearance({
   return (
     <>
       {layer.kind === "text" ? (
-        <Content {...context} layer={layer} update={update} />
+        <TextStyle {...context} layer={layer} update={update} />
       ) : (
         <>
           <div className="ds-pair">

@@ -84,14 +84,43 @@ export async function verifyDisplay(
   assert.equal(wired.wires.length, 1);
   const camera = await surface.getAttribute("viewBox");
   await part.dblclick({ force: true });
-  await button("读数").click();
-  const port = page.getByRole("button", { name: /^Key .*位/ });
-  assert.doesNotMatch(await port.innerText(), /暂无输入/);
-  await port.click();
+  assert.equal(await button("读数").count(), 0);
+  const content = page.getByRole("textbox", { name: "内容", exact: true });
+  const original = await revision();
+  await button("文字").click();
+  assert.match((await content.getAttribute("placeholder"))!, /\{Key\}/);
+  await content.fill("Score: ");
+  await content.press("End");
+  await page.keyboard.insertText("{Key");
+  assert.equal(await page.locator('.ds-properties [role="alert"]').count(), 0);
+  await page
+    .locator(".ds-paper [data-layer] text")
+    .filter({ hasText: "Score:" })
+    .waitFor();
+  await content.press("Enter");
+  await page.locator('.ds-properties [role="alert"]').waitFor();
+  await content.press("Escape");
+  assert.equal(await revision(), original);
+
+  await button("文字").click();
+  await button("插入输入").click();
+  await page.getByRole("menuitem", { name: /\{Key\}/ }).click();
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute("aria-label") === "内容",
+  );
+  assert.equal(await content.inputValue(), "{Key}");
+  await content.press("Enter");
   const layers = page.locator(".display-page [data-layer]");
   await layers.waitFor();
   await page.locator('.display-page [aria-label="撤销"]:enabled').waitFor();
   const initial = await revision();
+  await content.click();
+  await content.press("End");
+  await content.press("Backspace");
+  assert.equal(await content.inputValue(), "{Key");
+  await content.press("Escape");
+  assert.equal(await content.inputValue(), "{Key}");
+  assert.equal(await revision(), initial);
   const properties = page.locator(".ds-properties");
   const fontSize = properties.getByRole("textbox", {
     name: "字号",
@@ -182,7 +211,7 @@ export async function verifyDisplay(
     .locator(".display-zoom [data-layer] text")
     .filter({ hasText: "0" })
     .waitFor();
-  assert.equal(await button("读数").count(), 0);
+  assert.equal(await button("文字").count(), 0);
   await key("Escape");
   await see(0);
   assert.equal(await surface.getAttribute("viewBox"), camera);
@@ -252,7 +281,7 @@ export async function verifyDisplay(
       ...image,
       id: "other",
       name: "Other",
-      x: 12,
+      x: "Key * 10 + 12",
       source: { index: 0, frames: { 0: null, 1: image.source } },
     },
   ];
@@ -264,6 +293,30 @@ export async function verifyDisplay(
   const art = page.locator(".ds-paper [data-layer] image");
   await art.waitFor();
   await button("Other").click();
+  // A click in an expression must still be an insertion point after focus.
+  const xField = properties.locator('input[aria-label="X"]');
+  const expression = await xField.inputValue();
+  assert.equal(expression, "Key * 10 + 12");
+  await xField.click({ position: { x: 26, y: 12 } });
+  await page.evaluate(
+    () =>
+      new Promise<void>((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => done())),
+      ),
+  );
+  const [start, end] = await xField.evaluate((el: HTMLInputElement) => [
+    el.selectionStart!,
+    el.selectionEnd!,
+  ]);
+  assert.equal(start, end);
+  assert(start > 0 && start < expression.length);
+  await page.keyboard.insertText("7");
+  assert.equal(
+    await xField.inputValue(),
+    expression.slice(0, start) + "7" + expression.slice(start),
+  );
+  await key("Escape");
+  assert.equal(await xField.inputValue(), expression);
   assert.equal(await art.count(), 1);
   await button("显示 Other").click();
   assert.equal(await art.count(), 2);
@@ -273,10 +326,12 @@ export async function verifyDisplay(
   await button("Marker").click();
   assert.equal(await art.count(), 1);
   await button("预览图号 2").click();
-  await button("读数").click();
-  await page.getByRole("button", { name: /^Key .*位/ }).click();
+  await button("文字").click();
+  await content.fill("Score: {Key + 5} / {10}");
   const readout = page.locator(".ds-paper [data-layer] text");
-  await readout.waitFor();
+  await readout.filter({ hasText: "Score: 5 / 10" }).waitFor();
+  assert.equal(await revision(), hidden);
+  await content.press("Enter");
   await page.locator('.display-page [aria-label="撤销"]:enabled').waitFor();
   assert.equal(await art.count(), 1);
   await key("Control+z");

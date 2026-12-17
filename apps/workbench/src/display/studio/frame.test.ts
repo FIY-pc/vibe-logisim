@@ -38,11 +38,7 @@ function panel(): DisplayDefinition {
         x: 120,
         y: 40,
         size: 28,
-        content: [
-          "Total ",
-          { read: "Count", base: 16, digits: 2 },
-          { when: "Count >= 10", yes: "!", no: "" },
-        ],
+        content: 'Total {Count:02X}{Count >= 10 ? "!" : ""}',
         color: { when: "Count >= 10", yes: "#ff0000", no: "#000000" },
       },
       {
@@ -128,7 +124,7 @@ test("absent readouts stay unavailable while valid slices show signed values", (
       y: 0,
       size: 10,
       color: "#123456",
-      content: [{ read: "Count[3:0]", signed: true, digits: 2 }],
+      content: "{Count[3:0]:s02d}",
     },
   ];
   for (const Count of [null, "-", "00001E10", "1111xxxx", "01"]) {

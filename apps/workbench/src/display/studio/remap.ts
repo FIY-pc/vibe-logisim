@@ -1,3 +1,4 @@
+import { compileText } from "./text.ts";
 import { check, layerName, type DisplayLayer } from "./definition.ts";
 import { compile, type Input, type InputRef, type Scalar } from "./formula.ts";
 
@@ -20,6 +21,7 @@ function intersects(a: InputRef, b: InputRef) {
 
 // The same walk powers the scope picker and the edit. Text, resource keys
 // and the two literal outcomes of a choice are never parsed as expressions.
+type Parse = (source: string, inputs: Input[]) => { refs: InputRef[] };
 function fields(layer: DisplayLayer, inputs: Input[]) {
   const list: {
     value: string;
@@ -27,6 +29,7 @@ function fields(layer: DisplayLayer, inputs: Input[]) {
     source: string;
     refs: InputRef[];
     set: (next: string) => void;
+    parse: Parse;
   }[] = [];
   const layers = layer.kind === "group" ? [layer, ...layer.children] : [layer];
   for (const [i, l] of layers.entries()) {
@@ -35,9 +38,10 @@ function fields(layer: DisplayLayer, inputs: Input[]) {
       label: string,
       source: Scalar | undefined,
       set: (next: string) => void,
+      parse: Parse = compile,
     ) {
       if (typeof source !== "string") return;
-      const { refs } = compile(source, inputs);
+      const { refs } = parse(source, inputs);
       if (!refs.length) return;
       const prefix =
         layer.kind !== "group"
@@ -49,6 +53,7 @@ function fields(layer: DisplayLayer, inputs: Input[]) {
         source,
         refs,
         set,
+        parse,
       });
     }
     add("x", "X", l.x, (s) => (l.x = s));
@@ -67,24 +72,7 @@ function fields(layer: DisplayLayer, inputs: Input[]) {
           color.when,
           (s) => (l.color = { ...color, when: s }),
         );
-      l.content.forEach((part, n) => {
-        if (typeof part === "string") return;
-        const key = "content." + n;
-        if ("when" in part)
-          add(
-            key,
-            "文字条件 " + (n + 1),
-            part.when,
-            (s) => (l.content[n] = { ...part, when: s }),
-          );
-        else
-          add(
-            key,
-            "读数 " + (n + 1),
-            part.read,
-            (s) => (l.content[n] = { ...part, read: s }),
-          );
-      });
+      add("content", "内容", l.content, (s) => (l.content = s), compileText);
       continue;
     }
     add("width", "宽", l.width, (s) => (l.width = s));
@@ -172,7 +160,7 @@ export function remap(
       text = text.slice(0, r.start) + next + text.slice(r.end);
     }
     if (text !== f.source) {
-      compile(text, inputs);
+      f.parse(text, inputs);
       f.set(text);
       changed = true;
     }

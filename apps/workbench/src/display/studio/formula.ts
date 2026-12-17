@@ -6,7 +6,7 @@ export type InputRef = {
   name: string;
   high: number;
   low: number;
-  /** Half-open range in the original expression, including the bit selection. */
+  /** Half-open range in the original source, including the bit selection. */
   start: number;
   end: number;
 };
@@ -97,7 +97,11 @@ function binary(left: Evaluate, op: string, right: Evaluate): Evaluate {
 
 // Parse all branches and collect their dependencies, but only read the active
 // ones. No property access, function calls or persistent state in this grammar.
-export function compile(value: Scalar, inputs: readonly Input[]): Formula {
+export function compile(
+  value: Scalar,
+  inputs: readonly Input[],
+  offset = 0,
+): Formula {
   const refs: InputRef[] = [];
   if (typeof value === "number") {
     const n = checked(value);
@@ -117,7 +121,7 @@ export function compile(value: Scalar, inputs: readonly Input[]): Formula {
   const peek = () => tokens[cursor]?.[0] ?? "";
   function fail(reason: string): never {
     throw new Error(
-      `第 ${(tokens[cursor]?.index ?? valueLength) + 1} 个字符，${reason}`,
+      `第 ${offset + (tokens[cursor]?.index ?? valueLength) + 1} 个字符，${reason}`,
     );
   }
   function take(expected: string) {
@@ -155,7 +159,8 @@ export function compile(value: Scalar, inputs: readonly Input[]): Formula {
     }
     if (!validInputName(token)) fail("需要数值、输入名或括号");
     const input = inputs.find((item) => item.name === token);
-    if (!input) throw new MissingInput(token, tokens[cursor].index + 1);
+    if (!input)
+      throw new MissingInput(token, offset + tokens[cursor].index + 1);
     if (!Number.isInteger(input.width) || input.width < 1 || input.width > 32)
       fail(`${token} 的位宽应在 1 到 32 之间`);
     const start = tokens[cursor++].index;
@@ -173,8 +178,8 @@ export function compile(value: Scalar, inputs: readonly Input[]): Formula {
       name: token,
       high,
       low,
-      start,
-      end: last.index + last[0].length,
+      start: offset + start,
+      end: offset + last.index + last[0].length,
     });
     return (values) => read(values, input, high, low);
   }

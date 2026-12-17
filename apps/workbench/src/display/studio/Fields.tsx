@@ -16,7 +16,7 @@ import {
 export interface FieldContext {
   definition: DisplayDefinition;
   values: DisplayValues;
-  showExpression?: boolean;
+  layerHidden?: boolean;
   declare: (input: Input) => void;
 }
 export function FormulaField({
@@ -25,7 +25,7 @@ export function FormulaField({
   set,
   definition,
   values,
-  showExpression,
+  layerHidden,
   declare,
 }: FieldContext & {
   label: string;
@@ -35,7 +35,6 @@ export function FormulaField({
   const [draft, edit] = useState<string | null>(null);
   const cancel = useRef(false);
   const fieldRef = useRef<HTMLInputElement>(null);
-  const [width, resize] = useState("");
   const [active, focus] = useState(false);
   const text = draft ?? String(value);
   const source = text.trim();
@@ -44,11 +43,9 @@ export function FormulaField({
     error = "",
     info = "";
   let result: string | undefined;
-  let names: string[] = [];
   const operands: string[] = [];
   try {
     const f = compile(source, definition.inputs);
-    names = [...new Set(f.refs.map((r) => r.name))];
     try {
       result = String(f.evaluate(values));
     } catch (e) {
@@ -72,15 +69,6 @@ export function FormulaField({
     if (e instanceof MissingInput) missing = e.input;
     error = reason(e);
   }
-  const dynamic = typeof value === "string";
-  const validWidth =
-    Number.isInteger(Number(width)) && Number(width) > 0 && Number(width) <= 32;
-  function add() {
-    if (!validWidth) return;
-    declare({ name: missing, width: Number(width) });
-    resize("");
-    fieldRef.current?.focus();
-  }
   return (
     <div
       className="ds-formula"
@@ -90,25 +78,17 @@ export function FormulaField({
       <TextField.Root
         ref={fieldRef}
         aria-label={label}
-        value={
-          active || draft !== null || showExpression ? text : (result ?? text)
-        }
-        title={dynamic ? String(value) : "数值或公式"}
+        value={text}
+        title={typeof value === "string" ? value : "数值或公式"}
         placeholder={
           definition.inputs[0]?.name
             ? definition.inputs[0].name + " * 2"
             : "D[0] * 12"
         }
-        variant={dynamic ? "soft" : "surface"}
+        variant="surface"
         aria-invalid={!!error}
         onChange={(e) => edit(e.target.value)}
-        onFocus={(e) => {
-          focus(true);
-          const field = e.currentTarget;
-          requestAnimationFrame(() => {
-            if (field.ownerDocument.activeElement === field) field.select();
-          });
-        }}
+        onFocus={() => focus(true)}
         onBlur={() => {
           focus(false);
           if (cancel.current) {
@@ -136,48 +116,22 @@ export function FormulaField({
         }}
       >
         <TextField.Slot>{label}</TextField.Slot>
-        {active && !literal && result !== undefined ? (
+        {(!layerHidden || active) && !literal && result !== undefined && (
           <TextField.Slot>
             <output className="ds-result" title={operands.join("\n") || result}>
               = {result}
             </output>
           </TextField.Slot>
-        ) : (
-          !active &&
-          dynamic &&
-          !showExpression &&
-          result !== undefined && (
-            <TextField.Slot>
-              <span className="ds-source">{names.join(" · ") || "ƒ"}</span>
-            </TextField.Slot>
-          )
         )}
       </TextField.Root>
       {missing ? (
-        <div className="ds-row">
-          <TextField.Root
-            aria-label={missing + " 位宽"}
-            placeholder="位宽 1–32"
-            inputMode="numeric"
-            value={width}
-            onChange={(e) => resize(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing) return;
-              if (e.key === "Enter") {
-                e.preventDefault();
-                add();
-              }
-              if (e.key === "Escape") {
-                e.stopPropagation();
-                edit(null);
-                resize("");
-              }
-            }}
-          />
-          <Button variant="soft" onClick={add} disabled={!validWidth}>
-            添加 {missing}
-          </Button>
-        </div>
+        <DeclareInput
+          key={missing}
+          name={missing}
+          declare={declare}
+          cancel={() => edit(null)}
+          refocus={() => fieldRef.current?.focus()}
+        />
       ) : error && !(active && !source) ? (
         <small role="alert">{error}</small>
       ) : active && info && draft !== null ? (
@@ -204,7 +158,6 @@ export function DraftField({
       aria-label={label}
       value={draft ?? value}
       autoFocus={autoFocus}
-      onFocus={(e) => e.target.select()}
       onChange={(e) => edit(e.target.value)}
       onBlur={() => {
         if (cancel.current) {
@@ -227,5 +180,51 @@ export function DraftField({
     >
       <TextField.Slot>{label}</TextField.Slot>
     </TextField.Root>
+  );
+}
+
+export function DeclareInput({
+  name,
+  declare,
+  cancel,
+  refocus,
+}: {
+  name: string;
+  declare: FieldContext["declare"];
+  cancel: () => void;
+  refocus: () => void;
+}) {
+  const [width, resize] = useState("");
+  const validWidth =
+    Number.isInteger(Number(width)) && Number(width) > 0 && Number(width) <= 32;
+  function add() {
+    if (!validWidth) return;
+    declare({ name, width: Number(width) });
+    refocus();
+  }
+  return (
+    <div className="ds-row">
+      <TextField.Root
+        aria-label={name + " 位宽"}
+        placeholder="位宽 1–32"
+        inputMode="numeric"
+        value={width}
+        onChange={(e) => resize(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return;
+          if (e.key === "Enter") {
+            e.preventDefault();
+            add();
+          }
+          if (e.key === "Escape") {
+            e.stopPropagation();
+            cancel();
+          }
+        }}
+      />
+      <Button variant="soft" onClick={add} disabled={!validWidth}>
+        添加 {name}
+      </Button>
+    </div>
   );
 }

@@ -69,7 +69,7 @@ export async function verifyDisplays(
     color: "#000000",
     x: 40,
     y: 40,
-    content: [{ read: "Q" }],
+    content: "{Q}",
   });
   await edit(editDisplay(first(), definition));
   await edit(placeDisplay({ x: 400, y: 400 }));
