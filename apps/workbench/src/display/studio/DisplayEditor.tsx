@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowUp,
@@ -9,9 +9,7 @@ import {
   ImagePlus,
   Layers,
   Redo2,
-  Square,
   Trash2,
-  Type,
   Undo2,
   X,
 } from "lucide-react";
@@ -24,6 +22,7 @@ import {
   validateDisplay,
   type Input,
   type TextLayer,
+  type ShapeLayer,
   type DisplayLayer,
   type DisplayDefinition,
 } from "./definition";
@@ -33,6 +32,7 @@ import { editFrame, initialViews, type LayerViews } from "./designFrame";
 import { Frames, PictureStrip } from "./Picture";
 import { Menu, MenuItem, MenuSeparator } from "../../shared/Menu";
 import { DraftField, FormulaField } from "./Fields";
+import { PlacementTools } from "./PlacementTools";
 import { Stage } from "./Stage";
 import { Appearance, Transform } from "./Appearance";
 import { GroupControls, MemberControls, SwapSource } from "./GroupControls";
@@ -77,7 +77,9 @@ export function DisplayEditor({
   onRedo,
 }: DisplayEditorProps) {
   const [selection, choose] = useState<string[]>([]);
-  const [draftText, write] = useState<TextLayer>();
+  const paper = useRef<HTMLDivElement>(null);
+  const contentField = useRef<HTMLTextAreaElement>(null);
+  const [draftText, write] = useState<TextLayer | ShapeLayer>();
   const [list, showList] = useState<boolean>();
   const [details, showDetails] = useState<"frames" | "properties">();
 
@@ -96,10 +98,10 @@ export function DisplayEditor({
   const siblings = parent?.children ?? layers;
   const index = siblings.findIndex((l) => l.id === layer?.id);
   // A new label joins the document only when its first edit is committed.
-  const creating = !!draftText && !selection.length;
+  const creating = draftText?.kind === "text" && !selection.length;
   const textLayer = creating
     ? draftText
-    : layer?.kind === "text"
+    : layer && layer.kind !== "image" && layer.kind !== "group"
       ? layer
       : undefined;
   const drawing =
@@ -227,14 +229,31 @@ export function DisplayEditor({
     importImage,
     save,
     report,
+    paper,
   );
-  function center() {
-    return {
+  function place(
+    kind: "text" | ShapeLayer["kind"],
+    at?: { x: number; y: number },
+  ) {
+    const position = {
       id: newId(),
-      x: Math.round(w / 2),
-      y: Math.round(h / 2),
-      anchor: "center" as const,
+      x: at?.x ?? Math.round(w / 2),
+      y: at?.y ?? Math.round(h / 2),
     };
+    if (kind === "text") {
+      select();
+      write({
+        ...position,
+        kind,
+        size: Math.max(1, Math.round(h / 8)),
+        color: "#18334d",
+        content: "",
+      });
+      return;
+    }
+    const width = Math.max(1, Math.round(w / 4));
+    const height = kind === "line" ? 0 : Math.max(1, Math.round(h / 6));
+    add({ ...position, kind, width, height, fill: "#078265" });
   }
   function add(next: DisplayLayer) {
     save({ ...definition, layers: [...layers, next] }, next.id);
@@ -244,8 +263,17 @@ export function DisplayEditor({
     write(undefined);
     if (creating) {
       if (draftText.content) add(draftText);
-    } else if (layer?.kind === "text" && layer.content !== draftText.content) {
-      update({ ...layer, content: draftText.content });
+    } else if (
+      textLayer &&
+      textLayer.id === draftText.id &&
+      (textLayer.content ?? "") !== draftText.content
+    ) {
+      const content = draftText.content ?? "";
+      update(
+        textLayer.kind === "text"
+          ? { ...textLayer, content }
+          : { ...textLayer, content: content || undefined },
+      );
     }
   }
   function remove() {
@@ -362,41 +390,7 @@ export function DisplayEditor({
             {pending ? "导入中" : "图片"}
           </Button>
         )}
-        <Button
-          variant="ghost"
-          color="gray"
-          onClick={() => {
-            select();
-            write({
-              ...center(),
-              kind: "text",
-              size: Math.max(1, Math.round(h / 8)),
-              color: "#18334d",
-              content: "",
-            });
-          }}
-        >
-          <Type />
-          文字
-        </Button>
-        <Button
-          variant="ghost"
-          color="gray"
-          onClick={() => {
-            const edge = Math.max(1, Math.round(Math.min(w, h) / 10));
-            add({
-              ...center(),
-              y: Math.round(h * (layers.length ? 0.8 : 0.5)),
-              kind: "rect",
-              width: edge,
-              height: edge,
-              fill: "#078265",
-            });
-          }}
-        >
-          <Square />
-          矩形
-        </Button>
+        <PlacementTools paper={paper} onPlace={place} />
         <Button
           variant="ghost"
           color="gray"
@@ -440,6 +434,9 @@ export function DisplayEditor({
       <Stage
         {...context}
         definition={drawing}
+        paper={paper}
+        newTextId={creating ? draftText.id : undefined}
+        editContent={() => contentField.current?.focus()}
         images={images}
         selected={selected}
         objectMenu={commands}
@@ -488,19 +485,32 @@ export function DisplayEditor({
                       onClick={() => showDetails(undefined)}
                     />
                   )}
-                  <strong title={layer ? layerName(layer) : undefined}>
-                    {textLayer && !detail
-                      ? textLayer.name || "文字"
-                      : detail === "frames"
+                  {layer && !detail ? (
+                    <DraftField
+                      label="名称"
+                      value={layer.name ?? ""}
+                      heading={
+                        layer.kind === "text"
+                          ? "文字"
+                          : layerName({ ...layer, name: undefined })
+                      }
+                      set={(name) =>
+                        update({ ...layer, name: name.trim() || undefined })
+                      }
+                    />
+                  ) : (
+                    <strong>
+                      {detail === "frames"
                         ? "图集"
                         : detail
                           ? "对象属性"
-                          : layer
-                            ? layerName(layer)
+                          : creating
+                            ? "文字"
                             : selected.length
                               ? "已选 " + selected.length + " 层"
                               : "画面"}
-                  </strong>
+                    </strong>
+                  )}
                   {layer && !detail && <Menu label="对象操作">{commands}</Menu>}
                   <IconButton
                     title="关闭属性"
@@ -512,7 +522,9 @@ export function DisplayEditor({
                 {!detail && textLayer && (
                   <TextContent
                     inputs={inputs}
-                    value={draftText?.content ?? textLayer.content}
+                    value={draftText?.content ?? textLayer.content ?? ""}
+                    field={contentField}
+                    shape={textLayer.kind !== "text"}
                     autoFocus={creating}
                     declare={context.declare}
                     onChange={(content) => write({ ...textLayer, content })}
@@ -541,11 +553,6 @@ export function DisplayEditor({
                 )}
                 {detail === "properties" && layer && (
                   <>
-                    <DraftField
-                      label="名称"
-                      value={layer.name ?? ""}
-                      set={(name) => update({ ...layer, name })}
-                    />
                     {layer.kind !== "group" && (
                       <Transform {...context} layer={layer} update={update} />
                     )}
@@ -628,6 +635,7 @@ export function DisplayEditor({
                     ) : (
                       <Appearance
                         {...context}
+                        item={shown}
                         layer={layer}
                         update={update}
                         pick={pick}

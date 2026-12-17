@@ -4,10 +4,12 @@ import {
   useState,
   type PointerEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import type {
   DisplayDefinition,
   DisplayLayer,
+  DisplayObject,
   DisplayValues,
 } from "./definition";
 import { displayFrame } from "./frame";
@@ -16,6 +18,7 @@ import { cursor } from "./move";
 import { findLayer, moveLayers } from "./layers";
 import { ContextMenu } from "../../shared/ContextMenu";
 import { canFrame, handles, resizeBox, type Handle } from "./resize";
+import { rotateLayer } from "./rotation";
 import { ResizeHandles } from "./ResizeHandles";
 import { compile } from "./formula";
 
@@ -28,6 +31,11 @@ interface Drag {
   original: DisplayDefinition;
   all: boolean;
   member?: string;
+  rotation?: {
+    knob: number;
+    layer: DisplayObject;
+    pivot: { x: number; y: number };
+  };
   resize?: { box: ReturnType<typeof resizeBox>; handle: Handle };
 }
 function location(event: PointerEvent<SVGGElement>, transform: DOMMatrix) {
@@ -43,9 +51,15 @@ export function Stage({
   commit,
   children,
   objectMenu,
+  paper,
+  newTextId,
+  editContent,
   designFrame,
 }: DisplayProps & {
   objectMenu?: ReactNode;
+  paper: RefObject<HTMLDivElement | null>;
+  newTextId?: string;
+  editContent: () => void;
   designFrame?: (
     d: DisplayDefinition,
     values: DisplayValues,
@@ -60,6 +74,7 @@ export function Stage({
     | { time: number; x: number; y: number; id: string; group: string }
     | undefined
   >(undefined);
+  const artwork = useRef<SVGGElement>(null);
   const [drag, setDrag] = useState<Drag>();
   const [preview, show] = useState<DisplayLayer[]>();
   const last = useRef(new Map<string, { x?: number; y?: number }>());
@@ -75,7 +90,7 @@ export function Stage({
     item && !item.hidden && item.x !== undefined && item.y !== undefined
       ? findLayer(drawing.layers, item.layer.id)
       : undefined;
-  const framed = canFrame(box) ? box : undefined;
+  const framed = box && box.kind !== "group" ? box : undefined;
   // Revealing the inspector can move a group away from the pointer
   // between the two presses. Resolve the second press at the original hit.
   function repeat(event: PointerEvent<HTMLDivElement>) {
@@ -151,6 +166,16 @@ export function Stage({
   }, [frame]);
   function moved(e: PointerEvent<SVGGElement>, d: Drag) {
     const p = location(e, d.transform);
+    if (d.rotation) {
+      return rotateLayer(
+        d.original.layers,
+        d.rotation.layer,
+        d.rotation.pivot,
+        d.start,
+        p,
+        e.shiftKey,
+      );
+    }
     if (d.resize) {
       return d.resize.box.drag(
         d.original.layers,
@@ -186,7 +211,13 @@ export function Stage({
     const target = e.target as Element;
     const handle = handleAt(target);
     const transform = e.currentTarget.getScreenCTM()!.inverse();
-    if (handle && framed && item) {
+    const rotating = target.closest("[data-rotate]");
+    if (
+      framed &&
+      item?.x !== undefined &&
+      item.y !== undefined &&
+      (rotating || (handle && canFrame(framed)))
+    ) {
       e.currentTarget.setPointerCapture(e.pointerId);
       setDrag({
         pointer: e.pointerId,
@@ -196,7 +227,17 @@ export function Stage({
         values,
         original: definition,
         all: false,
-        resize: { box: resizeBox(framed, item.angle), handle },
+        rotation: rotating
+          ? {
+              knob: Number(rotating.getAttribute("data-rotate")),
+              layer: framed,
+              pivot: { x: item.x, y: item.y },
+            }
+          : undefined,
+        resize:
+          handle && canFrame(framed)
+            ? { box: resizeBox(framed, item.angle), handle }
+            : undefined,
       });
       return;
     }
@@ -239,6 +280,7 @@ export function Stage({
       <div className="ds-stage">
         <ContextMenu content={objectMenu} disabled={objectMenu === undefined}>
           <div
+            ref={paper}
             className="ds-paper"
             onContextMenu={(e) => {
               if (drag || objectMenu === undefined) {
@@ -246,7 +288,10 @@ export function Stage({
                 return;
               }
               const target = e.target as Element;
-              if (handleAt(target)) return;
+              if (handleAt(target) || target.closest("[data-rotate]")) {
+                e.preventDefault();
+                return;
+              }
               const hit = layerAt(target);
               if (!hit) {
                 e.preventDefault();
@@ -306,16 +351,31 @@ export function Stage({
                     <g
                       key={l.id}
                       data-layer={l.id}
+                      ref={framed?.id === l.id ? artwork : undefined}
                       data-selected={active}
                       onDoubleClick={(e) => {
                         e.stopPropagation();
                         select([l.id]);
+                        if (!item.group && l.kind !== "image") editContent();
                       }}
                       style={{
                         outline: framed?.id === l.id ? "none" : undefined,
                         cursor: translate && active ? "move" : cursor(owner),
                       }}
                     >
+                      {newTextId === l.id &&
+                        !item.text &&
+                        item.y !== undefined && (
+                          <line
+                            x1={item.x}
+                            x2={item.x}
+                            y1={item.y - item.height / 2}
+                            y2={item.y + item.height / 2}
+                            stroke="var(--accent)"
+                            pointerEvents="none"
+                            vectorEffect="non-scaling-stroke"
+                          />
+                        )}
                       {picture ??
                         ((!item.hidden || item.issue) && (
                           <rect
@@ -338,7 +398,14 @@ export function Stage({
                 })}
                 {groupOrigin()}
                 {framed && item && (
-                  <ResizeHandles item={item} layer={framed} width={w} />
+                  <ResizeHandles
+                    item={item}
+                    layer={framed}
+                    width={w}
+                    height={h}
+                    artwork={artwork}
+                    rotating={drag?.rotation?.knob}
+                  />
                 )}
               </g>
             </Screen>

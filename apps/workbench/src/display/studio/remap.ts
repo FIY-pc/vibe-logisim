@@ -62,10 +62,10 @@ function fields(layer: DisplayLayer, inputs: Input[]) {
     if (l.kind === "group") continue;
     add("angle", "旋转", l.angle, (s) => (l.angle = s));
     add("opacity", "不透明度", l.opacity, (s) => (l.opacity = s));
-    if (l.kind === "text") {
+    if (l.kind !== "image") {
       add("size", "字号", l.size, (s) => (l.size = s));
       const color = l.color;
-      if (typeof color !== "string")
+      if (typeof color === "object")
         add(
           "color",
           "文字颜色",
@@ -73,7 +73,7 @@ function fields(layer: DisplayLayer, inputs: Input[]) {
           (s) => (l.color = { ...color, when: s }),
         );
       add("content", "内容", l.content, (s) => (l.content = s), compileText);
-      continue;
+      if (l.kind === "text") continue;
     }
     add("width", "宽", l.width, (s) => (l.width = s));
     add("height", "高", l.height, (s) => (l.height = s));

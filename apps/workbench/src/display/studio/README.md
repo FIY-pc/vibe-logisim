@@ -9,7 +9,15 @@ History, input sampling, wiring, and storage belong to the host. A gesture
 produces at most one definition change. Moving a layer by dragging only changes
 literal coordinates. The context menu's translation action offsets formulas too.
 Edge handles resize one dimension. Corner handles preserve image proportions
-by default. Formula-controlled dimensions stay intact.
+by default. Formula-controlled dimensions stay intact. Drag the round handle
+to rotate an object around its anchor. Hold Shift to snap to 15° increments.
+An angle expression controls the rotation and hides the handle.
+
+Drag text or a shape from the toolbar to place its centre at the drop point.
+Open the shape picker to click or drag a specific shape. Dragging the toolbar
+button again uses the last shape placed. Drop a single PNG, JPEG or WebP file
+onto the drawing to add an image. Edit an object's name in the inspector heading.
+Double-click a standalone shape or text object to focus its content.
 
 The layer list stays open while inspecting objects. Select a row to edit it,
 Shift-click to extend a range or Ctrl/Cmd-click to add or remove a layer.
@@ -93,7 +101,12 @@ degrees and `opacity` in the range 0–1. Anchors default to center.
   `thickness` and rectangle `radius`. A line uses signed width and height
   as its displacement and defaults to the fill colour for its stroke.
   Colours are six-digit hex strings or `none`. Fill and text colour
-  can also be choices with two colour strings.
+  can also be choices with two colour strings. A shape can carry its own
+  optional centred `content` string using the same expressions as text. The
+  caption moves and rotates with the shape. Omit `size` and `color` to let the
+  renderer estimate a fitting size and contrasting colour. Set them or `bold`
+  to style the caption explicitly. For example, a counter badge can be written
+  as `{"id":"badge","kind":"ellipse","x":80,"y":40,"width":120,"height":48,"fill":"#078265","content":"Count {Count}"}`.
 - `image` uses `width`, `height` and `source`. One key selects a static image.
   A mapping such as `{"index":"Count[1:0]","frames":{"0":null,"1":"lamp"}}`
   selects a key by number. Null means intentional absence. Unmapped numbers

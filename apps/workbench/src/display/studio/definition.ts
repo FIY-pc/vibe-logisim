@@ -25,14 +25,16 @@ interface ObjectLayout extends Position {
 }
 export type Choice = { when: Scalar; yes: string; no: string };
 export type Paint = string | Choice;
-export interface TextLayer extends ObjectLayout {
-  kind: "text";
+interface TextStyle {
   size: Scalar;
   color: Paint;
   content: string;
   bold?: boolean;
 }
-export interface ShapeLayer extends ObjectLayout {
+export interface TextLayer extends ObjectLayout, TextStyle {
+  kind: "text";
+}
+export interface ShapeLayer extends ObjectLayout, Partial<TextStyle> {
   kind: "rect" | "ellipse" | "line";
   width: Scalar;
   height: Scalar;
@@ -192,12 +194,20 @@ export function validateDisplay(
     );
     if (l.angle !== undefined) scalar("旋转", l.angle);
     if (l.opacity !== undefined) scalar("不透明度", l.opacity);
-    if (l.kind === "text") {
-      scalar("字号", l.size);
-      paint(l.color);
-      check(l.bold === undefined || typeof l.bold === "boolean", "粗体值无效");
-      validateField("内容", () => compileText(l.content, d.inputs));
-    } else {
+    if (l.kind !== "image") {
+      const { kind, size, color, bold, content } = l;
+      if (kind === "text")
+        check(
+          size !== undefined && color !== undefined && content !== undefined,
+          "文字需要内容、字号和颜色",
+        );
+      if (size !== undefined) scalar("字号", size);
+      if (color !== undefined) paint(color);
+      check(bold === undefined || typeof bold === "boolean", "粗体值无效");
+      if (content !== undefined)
+        validateField("内容", () => compileText(content, d.inputs));
+    }
+    if (l.kind !== "text") {
       scalar("宽", l.width);
       scalar("高", l.height);
       if (l.kind === "image") {

@@ -109,12 +109,12 @@ export function useDisplayResources(
     return result;
   }, [entries, byPath]);
 
-  async function importImage(file: File) {
+  async function importImage(file: File, revision = doc.revision) {
     const url = await decodedImage(file);
     const { path } = await command<{ path: string }>({
       op: "importDisplayImage",
       id: doc.id,
-      revision: doc.revision,
+      revision,
       data: url.slice(url.indexOf(",") + 1),
     });
     const key = imageKey(definition?.assets ?? {}, file.name, path);

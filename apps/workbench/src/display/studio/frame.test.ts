@@ -7,8 +7,9 @@ import {
   validateDisplay,
   type DisplayDefinition,
   type DisplayLayer,
+  type ShapeLayer,
 } from "./definition.ts";
-import { displayFrame } from "./frame.ts";
+import { displayFrame, shapeTextSize } from "./frame.ts";
 import { move, offset } from "./move.ts";
 import {
   activeSelection,
@@ -227,4 +228,133 @@ test("only active shape properties depend on input values", () => {
   assert.equal(line.issue, undefined);
   assert.equal(line.paint, "#987654");
   assert.ok(box.issue);
+});
+
+const badge: ShapeLayer = {
+  id: "badge",
+  kind: "rect",
+  x: 35,
+  y: 40,
+  width: 90,
+  height: 32,
+  fill: "#078265",
+  content: "Q {Count:02X}",
+};
+
+test("shape labels follow the actual dimensions and fill without storing defaults", () => {
+  const d = panel();
+  d.layers = [
+    {
+      ...badge,
+      width: "Count*3",
+      fill: { when: "Frame", yes: "#f0df99", no: "#078265" },
+    },
+    {
+      ...badge,
+      id: "lamp",
+      kind: "ellipse",
+      size: "Count+1",
+      bold: false,
+      color: { when: "Frame", yes: "#123456", no: "#ffffff" },
+    },
+    {
+      ...badge,
+      id: "path",
+      kind: "line",
+      width: -80,
+      height: 0,
+      stroke: "#eeeeee",
+    },
+  ];
+  const restored = parseDisplay(serializeDisplay(d));
+  for (const [Count, Frame, text, size, color] of [
+    ["00001000", "0", "Q 08", 6, "#ffffff"],
+    ["00101110", "1", "Q 2E", 16, "#000000"],
+  ] as const) {
+    const [box, lamp, line] = displayFrame(restored, { Count, Frame });
+    assert.deepEqual(
+      [box.text, box.textSize, box.textColor],
+      [text, size, color],
+    );
+    assert.deepEqual(
+      [lamp.text, lamp.textSize, lamp.textColor],
+      [text, parseInt(Count, 2) + 1, Frame === "1" ? "#123456" : "#ffffff"],
+    );
+    assert.equal(lamp.paint, badge.fill);
+    assert.deepEqual(
+      [line.text, line.textColor, line.textSize],
+      [text, "#000000", 16],
+    );
+    assert.equal(shapeTextSize(0, -80), line.textSize);
+    assert.equal(shapeTextSize(80, 1, true), line.textSize);
+  }
+  assert.deepEqual(restored, d);
+});
+
+test("long readings can shrink automatic type without overriding an explicit size", () => {
+  const d = panel();
+  d.inputs[0].width = 32;
+  const oval = { ...badge, kind: "ellipse" as const, content: "{Count}" };
+  d.layers = [oval, { ...oval, id: "fixed", size: 16 }];
+  const [automatic, fixed] = displayFrame(d, { Count: "1".repeat(32) });
+  assert.equal(automatic.text, "4294967295");
+  assert.equal(automatic.textSize, 11);
+  assert.equal(fixed.textSize, 16);
+  assert.equal(displayFrame(d, { Count: "0".repeat(32) })[0].textSize, 16);
+});
+
+test("missing label values only blank their expressions, missing styles leave the shape", () => {
+  const d = panel();
+  d.layers = [
+    { ...badge, content: "Q {Count:02X} / {Frame}" },
+    { ...badge, id: "paused", size: "Count" },
+    { ...badge, id: "negative", size: -1 },
+    { ...badge, id: "empty", content: "", size: "Count" },
+    {
+      ...badge,
+      id: "conditional",
+      content: '{Frame ? "" : "off"}',
+      size: "Count",
+    },
+    { ...badge, id: "collapsed", width: 0 },
+  ];
+  const [label, paused, negative, ...empty] = displayFrame(d, { Frame: "1" });
+  assert.equal(label.text, "Q — / 1");
+  assert(label.waiting);
+  assert(paused.waiting);
+  assert.match(negative.issue!, /字号/);
+  for (const item of [paused, negative, ...empty]) {
+    assert(!item.hidden);
+    assert.equal(item.text, undefined);
+    assert.equal(item.paint, badge.fill);
+  }
+  assert(empty.every((item) => !item.issue));
+  assert.equal(
+    displayFrame(d, { Frame: "0", Count: "00000000" })[0].text,
+    "Q 00 / 0",
+  );
+});
+
+test("shape labels validate optional styles and protect referenced inputs", () => {
+  for (const field of [
+    { content: "{" },
+    { content: ["Q"] },
+    { color: "#00" },
+    { size: "?" },
+    { bold: 1 },
+  ])
+    assert.throws(() =>
+      validateDisplay({ ...panel(), layers: [{ ...badge, ...field }] }),
+    );
+  const d = panel();
+  d.layers = [{ ...badge, name: "Score" }];
+  d.inputs.shift();
+  assert.throws(() => validateDisplay(d, "inputs"), /Score.*内容.*Count/);
+  for (const field of ["size", "color", "content"])
+    assert.throws(() =>
+      validateDisplay({
+        ...panel(),
+        layers: [{ ...panel().layers[0], [field]: undefined }],
+      }),
+    );
 });

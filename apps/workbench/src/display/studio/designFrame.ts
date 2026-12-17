@@ -4,7 +4,7 @@ import type {
   DisplayValues,
   ImageLayer,
 } from "./definition.ts";
-import { displayFrame, type DisplayItem } from "./frame.ts";
+import { displayFrame, applyShapeText, type DisplayItem } from "./frame.ts";
 import { compile, type Scalar } from "./formula.ts";
 
 export function drawn(item: DisplayItem) {
@@ -165,10 +165,11 @@ export function editFrame(
       result.paint =
         item.paint ?? (typeof l.color === "string" ? l.color : l.color.no);
     } else {
-      result.paint =
-        item.paint ?? (typeof l.fill === "string" ? l.fill : l.fill.no);
+      const fill = l.kind === "line" ? (l.stroke ?? l.fill) : l.fill;
+      result.paint = item.paint ?? (typeof fill === "string" ? fill : fill.no);
       result.thickness = known(l.thickness) ?? 1;
       if (l.kind === "rect") result.radius = known(l.radius) ?? 0;
+      applyShapeText(l, result, definition, values);
     }
     return result;
   };

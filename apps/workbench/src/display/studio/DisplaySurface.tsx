@@ -1,6 +1,6 @@
 import { useState, type ComponentProps, type ReactNode } from "react";
 import type { DisplayDefinition, DisplayValues } from "./definition";
-import { displayFrame, type DisplayItem } from "./frame";
+import { displayFrame, shapeTextColor, type DisplayItem } from "./frame";
 
 export interface DisplayProps {
   definition: DisplayDefinition;
@@ -60,6 +60,8 @@ function artwork(
     width: w,
     height: h,
     text,
+    textSize,
+    textColor,
     paint,
     asset,
     thickness,
@@ -70,21 +72,6 @@ function artwork(
   const a = layer.anchor;
   const x = a === "left" ? 0 : a === "right" ? -w : -w / 2;
   const y = a === "top" ? 0 : a === "bottom" ? -h : -h / 2;
-  if (layer.kind === "text")
-    return (
-      <text
-        textAnchor={a === "left" ? "start" : a === "right" ? "end" : "middle"}
-        y={y + h / 2}
-        dominantBaseline="central"
-        fill={paint}
-        fontFamily="sans-serif"
-        fontSize={h}
-        fontWeight={layer.bold === false ? 400 : 600}
-        xmlSpace="preserve"
-      >
-        {text}
-      </text>
-    );
   if (layer.kind === "image") {
     const url = imageURL(asset, images);
     const tx = x + (layer.flipX ? w : 0),
@@ -122,27 +109,57 @@ function artwork(
       </g>
     );
   }
-  if (layer.kind === "line")
-    return (
-      <line
-        x1={x}
-        y1={y}
-        x2={x + w}
-        y2={y + h}
-        stroke={paint}
-        strokeWidth={thickness}
-      />
-    );
+  const cx = x + w / 2,
+    cy = y + h / 2;
+  const anchor = layer.kind === "text" ? a : "center";
+  const size = textSize ?? h;
+  const halo = layer.kind === "line" && textColor?.startsWith("#");
+  const label = text && (
+    <text
+      textAnchor={
+        anchor === "left" ? "start" : anchor === "right" ? "end" : "middle"
+      }
+      x={cx}
+      y={cy}
+      dominantBaseline="central"
+      fill={textColor ?? paint}
+      stroke={halo ? shapeTextColor(textColor) : undefined}
+      strokeWidth={halo ? size / 6 : undefined}
+      strokeLinejoin={halo ? "round" : undefined}
+      paintOrder={halo ? "stroke" : undefined}
+      fontFamily="sans-serif"
+      fontSize={size}
+      fontWeight={layer.bold === false ? 400 : 600}
+      xmlSpace="preserve"
+    >
+      {text}
+    </text>
+  );
+  if (layer.kind === "text") return label;
   const style = {
     fill: paint,
     stroke: layer.stroke ?? "none",
     strokeWidth: thickness,
   };
-  if (layer.kind === "ellipse")
-    return (
-      <ellipse cx={x + w / 2} cy={y + h / 2} rx={w / 2} ry={h / 2} {...style} />
-    );
-  return <rect x={x} y={y} width={w} height={h} rx={radius} {...style} />;
+  return (
+    <>
+      {layer.kind === "line" ? (
+        <line
+          x1={x}
+          y1={y}
+          x2={x + w}
+          y2={y + h}
+          stroke={paint}
+          strokeWidth={thickness}
+        />
+      ) : layer.kind === "ellipse" ? (
+        <ellipse cx={cx} cy={cy} rx={w / 2} ry={h / 2} {...style} />
+      ) : (
+        <rect x={x} y={y} width={w} height={h} rx={radius} {...style} />
+      )}
+      {label}
+    </>
+  );
 }
 
 export function drawItem(item: DisplayItem, images?: DisplayProps["images"]) {

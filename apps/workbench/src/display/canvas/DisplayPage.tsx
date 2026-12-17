@@ -107,7 +107,19 @@ export function DisplayPage({
           hasTicks={hasTicks}
           running={running}
           images={images}
-          importImage={importImage}
+          importImage={async (file) => {
+            // A drop can commit the focused field in the same event. Import
+            // against its acknowledged revision, never an unrelated edit.
+            if (!draft) return importImage(file);
+            const revision = await editor.inOrder(
+              doc,
+              async (current) => current.revision,
+              target,
+            );
+            if (!revision || stores.editor.getState().display !== target)
+              return null;
+            return importImage(file, revision);
+          }}
           onChange={change}
           onBack={back}
           onUndo={

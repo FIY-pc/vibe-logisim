@@ -51,6 +51,9 @@
     touch-action: none;
     user-select: none;
   }
+  .ds-paper[data-drop="true"] {
+    outline: 2px solid var(--accent);
+  }
   .ds-paper > svg {
     display: block;
   }
@@ -291,6 +294,30 @@
   .ds-missing {
     color: var(--warning);
   }
+  .ds-properties .ds-name {
+    background: transparent;
+    box-shadow: none;
+    font-weight: 600;
+    margin-inline-start: calc(-1 * var(--space-2));
+  }
+  .ds-name input {
+    text-overflow: ellipsis;
+    font-weight: inherit;
+  }
+  .ds-name input::placeholder {
+    color: var(--text);
+    opacity: 1;
+  }
+  .ds-name:focus-within input::placeholder {
+    color: var(--muted);
+  }
+  .ds-properties .ds-name:hover {
+    background: var(--hover);
+  }
+  .ds-properties .ds-name:focus-within {
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
   .ds-row > strong {
     white-space: nowrap;
     overflow: hidden;
@@ -340,6 +367,13 @@
   }
   .ds-text > :not(.menu-trigger, .rt-TextAreaRoot) {
     grid-column: 1 / -1;
+  }
+  .ds-text .rt-TextAreaRoot:has(textarea[rows="1"]) {
+    min-height: var(--control-height);
+  }
+  .ds-text textarea[rows="1"] {
+    field-sizing: content;
+    max-height: calc(3 * var(--line-height-2) + var(--space-3));
   }
   .ds-text textarea {
     resize: none;

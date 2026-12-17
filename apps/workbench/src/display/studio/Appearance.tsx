@@ -9,6 +9,7 @@ import type {
   ShapeLayer,
   TextLayer,
 } from "./definition";
+import { shapeTextColor, shapeTextSize, type DisplayItem } from "./frame";
 import { Picture, type PictureProps } from "./Picture";
 import { DraftField, FormulaField, type FieldContext } from "./Fields";
 
@@ -81,21 +82,43 @@ function Colors({
     </>
   );
 }
-function TextStyle({ layer, update, ...context }: Props<TextLayer>) {
+function TextStyle({
+  layer,
+  update,
+  item,
+  ...context
+}: Props<TextLayer | ShapeLayer> & { item?: DisplayItem }) {
+  const size = (
+    <FormulaField
+      {...context}
+      label="字号"
+      value={
+        layer.size ??
+        item?.textSize ??
+        shapeTextSize(
+          item?.width ?? 0,
+          item?.height ?? 0,
+          layer.kind === "line",
+        )
+      }
+      set={(size) => update({ ...layer, size })}
+    />
+  );
+  const shape = layer.kind !== "text";
   return (
     <>
-      <FormulaField
-        {...context}
-        label="字号"
-        value={layer.size}
-        set={(size) => update({ ...layer, size })}
-      />
+      {!shape && size}
       <details>
-        <summary>字色与粗细</summary>
+        <summary>{shape ? "文字样式" : "字色与粗细"}</summary>
         <div className="ds-stack">
+          {shape && size}
           <Colors
             {...context}
-            value={layer.color}
+            value={
+              layer.color ??
+              item?.textColor ??
+              shapeTextColor(layer.kind === "line" ? undefined : item?.paint)
+            }
             set={(color) => update({ ...layer, color })}
           />
           <label>
@@ -105,6 +128,17 @@ function TextStyle({ layer, update, ...context }: Props<TextLayer>) {
             />{" "}
             粗体
           </label>
+          {shape && (layer.size !== undefined || layer.color !== undefined) && (
+            <Button
+              color="gray"
+              variant="ghost"
+              onClick={() =>
+                update({ ...layer, size: undefined, color: undefined })
+              }
+            >
+              恢复自动字号和字色
+            </Button>
+          )}
         </div>
       </details>
     </>
@@ -113,24 +147,6 @@ function TextStyle({ layer, update, ...context }: Props<TextLayer>) {
 function Shape({ layer, update, ...context }: Props<ShapeLayer>) {
   return (
     <>
-      <Select
-        label="形状"
-        value={layer.kind}
-        options={[
-          { value: "rect", label: "矩形" },
-          { value: "ellipse", label: "椭圆" },
-          { value: "line", label: "线段" },
-        ]}
-        onChange={(kind) => {
-          const next = { ...layer, kind: kind as ShapeLayer["kind"] };
-          if (kind !== "rect") delete next.radius;
-          if (kind === "line") {
-            if (next.stroke && next.stroke !== "none") next.fill = next.stroke;
-            delete next.stroke;
-          }
-          update(next);
-        }}
-      />
       <details>
         <summary>颜色与线条</summary>
         <div className="ds-stack">
@@ -178,8 +194,9 @@ export function Appearance({
   pick,
   images,
   openFrames,
+  item,
   ...context
-}: Props<DisplayObject> & PictureProps) {
+}: Props<DisplayObject> & PictureProps & { item?: DisplayItem }) {
   return (
     <>
       {layer.kind === "text" ? (
@@ -210,7 +227,17 @@ export function Appearance({
               openFrames={openFrames}
             />
           ) : (
-            <Shape {...context} layer={layer} update={update} />
+            <>
+              <Shape {...context} layer={layer} update={update} />
+              {layer.content && (
+                <TextStyle
+                  {...context}
+                  layer={layer}
+                  update={update}
+                  item={item}
+                />
+              )}
+            </>
           )}
         </>
       )}
