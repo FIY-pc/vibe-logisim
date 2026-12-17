@@ -68,6 +68,11 @@ export function PlacementInspector({
   const appearance = fields.filter((f) =>
     isAppearanceProperty(f.attributes.name),
   );
+  const ports = placement.tool?.display
+    ? blankDisplay().inputs
+    : placement.tool?.mouse
+      ? mousePorts.map(({ label, width }) => ({ name: label, width }))
+      : null;
   return (
     <div className="inspector placement-inspector">
       <div className="panel-heading">
@@ -76,27 +81,18 @@ export function PlacementInspector({
       </div>
       <div className="inspector-content">
         <PartWarning doc={doc} part={placement.tool} />
-        {placement.tool?.display && (
-          <p className="muted">
-            放下后双击屏幕编辑画面。左侧输入{" "}
-            {blankDisplay()
-              .inputs.map((i) => i.name + "（" + i.width + " 位）")
-              .join("、")}{" "}
-            可在属性的「设置输入」里修改。
-          </p>
-        )}
-        {placement.tool?.mouse && (
+        {ports && (
           <table className="pin-table">
             <thead>
               <tr>
-                <th>输出</th>
+                <th>{placement.tool?.display ? "输入" : "输出"}</th>
                 <th>位宽</th>
               </tr>
             </thead>
             <tbody>
-              {mousePorts.map(({ role, label, width }) => (
-                <tr key={role}>
-                  <td>{label}</td>
+              {ports.map(({ name, width }) => (
+                <tr key={name}>
+                  <td>{name}</td>
                   <td>{width}</td>
                 </tr>
               ))}

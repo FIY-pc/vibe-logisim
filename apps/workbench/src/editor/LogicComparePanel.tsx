@@ -228,11 +228,9 @@ export function LogicComparePanel({
           所选信号可达 {reachableRows} / {2 ** inputs.length} 种组合。
         </span>
       )}
-      <span className="logic-note">
-        点击输出名在电路中定位。
-        {outputs.some((o) => /[xE]/.test(o.actual)) &&
-          "实际值 x 表示未定，E 表示错误。"}
-      </span>
+      {outputs.some((o) => /[xE]/.test(o.actual)) && (
+        <span className="logic-note">实际值 x 表示未定，E 表示错误。</span>
+      )}
     </div>
   );
 }

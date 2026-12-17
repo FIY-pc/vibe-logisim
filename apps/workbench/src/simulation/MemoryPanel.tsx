@@ -213,7 +213,6 @@ export function MemoryPanel({
       </header>
       {ram && !live ? (
         <div className="memory-empty">
-          <p>RAM 内容属于运行实例。</p>
           <Button
             variant="ghost"
             color="gray"

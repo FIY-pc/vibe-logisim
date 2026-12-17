@@ -1,4 +1,4 @@
-import { displaySymbol } from "../display/device";
+import { displayCarrierOffset } from "../display/device";
 import { mouseBounds } from "../peripherals/mouse";
 import { paletteKey } from "./palette";
 import { useEffect, useMemo, useState } from "react";
@@ -106,7 +106,7 @@ export function usePlacement(
   const lookup = useMemo(() => {
     if (!doc || !circuit || !tool) return;
     if (tool.mouse || tool.display) {
-      const bounds = tool.display ? displaySymbol().bounds : mouseBounds;
+      const bounds = tool.display ? displayCarrierOffset : mouseBounds;
       const template: PlacementTemplate = {
         mouse: tool.mouse,
         display: tool.display,

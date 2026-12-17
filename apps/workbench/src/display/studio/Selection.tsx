@@ -1,9 +1,11 @@
 import { compile, type Input } from "./formula";
 import { Thumbnail } from "./Preview";
 import type { DisplayProps } from "./DisplaySurface";
-import { useState } from "react";
-import { Button, ActionRow } from "../../design/ui";
-import { Checkbox } from "../../shared/Checkbox";
+import { useLayoutEffect, useRef, type MouseEvent } from "react";
+import { Eye, EyeOff } from "lucide-react";
+import { drawn } from "./designFrame";
+import type { DisplayItem } from "./frame";
+import { Button } from "../../design/ui";
 import {
   layerName,
   type DisplayDefinition,
@@ -18,12 +20,16 @@ type Commit = (layers: DisplayLayer[], ids: string[]) => void;
 export function LayerList({
   layers,
   select,
-  initial,
+  selected,
+  stage,
+  toggle,
   inputs,
   images,
 }: {
   layers: DisplayLayer[];
-  initial: string[];
+  selected: string[];
+  stage: DisplayItem[];
+  toggle: (layer: DisplayLayer, show: boolean) => void;
   inputs: Input[];
   images: DisplayProps["images"];
   select: (ids: string[]) => void;
@@ -40,35 +46,84 @@ export function LayerList({
         </small>
       );
   }
-  const [ids, set] = useState(initial);
-  const picked = ids.filter((id) => layers.some((l) => l.id === id));
+  const list = useRef<HTMLDivElement>(null);
+  const anchor = useRef<string>(undefined);
+  const rows = [...layers].reverse();
+  const roots = selected.filter((id) => layers.some((l) => l.id === id));
+  const single = selected.length === 1 ? selected[0] : undefined;
+  useLayoutEffect(() => {
+    if (!single) return;
+    anchor.current = single;
+    list.current
+      ?.querySelector('[aria-pressed="true"]')
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [single]);
+  function pick(e: MouseEvent, id: string) {
+    const from = roots.find((id) => id === anchor.current) ?? roots[0];
+    const start = rows.findIndex((l) => l.id === from);
+    if (e.shiftKey && start >= 0 && roots.length) {
+      const end = rows.findIndex((l) => l.id === id);
+      select(
+        rows
+          .slice(Math.min(start, end), Math.max(start, end) + 1)
+          .map((l) => l.id),
+      );
+      return;
+    }
+    anchor.current = id;
+    if (e.metaKey || e.ctrlKey || e.shiftKey) {
+      select(
+        roots.includes(id) ? roots.filter((v) => v !== id) : [...roots, id],
+      );
+    } else select([id]);
+  }
+  const items = new Map<string, DisplayItem>();
+  for (const item of stage) {
+    const id = item.group?.id ?? item.layer.id;
+    if (!items.has(id) || drawn(item)) items.set(id, item);
+  }
   return (
-    <>
+    <div ref={list} className="ds-list" role="group" aria-label="图层列表">
       {!layers.length && <small>还没有图层</small>}
-      {[...layers].reverse().map((l) => (
-        <div className="ds-row ds-layer" key={l.id}>
-          <Checkbox
-            label={"选取 " + layerName(l)}
-            checked={picked.includes(l.id)}
-            onCheckedChange={(active) =>
-              set(
-                active ? [...picked, l.id] : picked.filter((id) => id !== l.id),
-              )
-            }
-          />
-          <ActionRow onClick={() => select([l.id])}>
-            <Thumbnail layer={l} images={images} />
-            <span className="ds-grow">{layerName(l)}</span>
-            {origin(l)}
-          </ActionRow>
-        </div>
-      ))}
-      {!!picked.length && (
-        <Button variant="soft" onClick={() => select(picked)}>
-          选中 {picked.length} 层
-        </Button>
-      )}
-    </>
+      {rows.map((l) => {
+        const item = items.get(l.id);
+        const visible = !!item && drawn(item);
+        const active =
+          selected.includes(l.id) ||
+          (l.kind === "group" &&
+            l.children.some((c) => selected.includes(c.id)));
+        const name = layerName(l);
+        return (
+          <div className="ds-layer" key={l.id} data-active={active}>
+            <button
+              type="button"
+              className="ds-eye"
+              aria-label={(visible ? "隐藏 " : "显示 ") + name}
+              title={visible ? "在编辑画面中隐藏" : "在编辑画面中显示"}
+              onClick={() => toggle(l, !visible)}
+            >
+              {visible ? <Eye size={16} /> : <EyeOff size={16} />}
+            </button>
+            <button
+              type="button"
+              className="ds-pick"
+              aria-pressed={active}
+              aria-label={name}
+              title={name}
+              onClick={(e) => pick(e, l.id)}
+            >
+              <Thumbnail
+                layer={l}
+                images={images}
+                asset={visible ? item?.asset : undefined}
+              />
+              <span>{name}</span>
+              {origin(l)}
+            </button>
+          </div>
+        );
+      })}
+    </div>
   );
 }
 export function MultiSelection({
@@ -89,6 +144,15 @@ export function MultiSelection({
     first + selected.length - 1;
   const groupable = selected.every(
     (l): l is DisplayObject => l.kind !== "group",
+  );
+  const axes = (["x", "y"] as const).filter((axis) =>
+    selected.every(
+      (l) =>
+        typeof l[axis] === "number" &&
+        (l.kind === "text" ||
+          l.kind === "group" ||
+          typeof (axis === "x" ? l.width : l.height) === "number"),
+    ),
   );
   function align(axis: "x" | "y", edge: number) {
     const pos = (l: DisplayLayer) => {
@@ -130,46 +194,31 @@ export function MultiSelection({
         组合
       </Button>
       {!groupable ? (
-        <small>请先解组，再和其他对象组合。</small>
+        <small>先解组才能重新组合</small>
       ) : !continuous ? (
-        <small>有未选图层夹在中间，请先调整顺序，以免改变遮挡关系。</small>
+        <small>只能组合相邻图层</small>
       ) : null}
-      {(["x", "y"] as const).map((axis) => {
-        const fixed = selected.every(
-          (l) =>
-            typeof l[axis] === "number" &&
-            (l.kind === "text" ||
-              l.kind === "group" ||
-              typeof (axis === "x" ? l.width : l.height) === "number"),
-        );
-        return (
-          fixed && (
-            <div className="ds-wrap" key={axis}>
-              {(axis === "x"
-                ? ["左对齐", "水平居中", "右对齐"]
-                : ["顶对齐", "垂直居中", "底对齐"]
-              ).map((label, i) => (
-                <Button
-                  variant="soft"
-                  color="gray"
-                  key={label}
-                  onClick={() => align(axis, i / 2)}
-                >
-                  {label}
-                </Button>
-              ))}
-            </div>
-          )
-        );
-      })}
-      {selected.some((l) => l.kind === "text" || l.kind === "group") && (
-        <small>文字与组合按定位点对齐。</small>
-      )}
-      {selected.map((l) => (
-        <ActionRow key={l.id} onClick={() => commit(layers, [l.id])}>
-          {layerName(l)}
-        </ActionRow>
+      {axes.map((axis) => (
+        <div className="ds-wrap" key={axis}>
+          {(axis === "x"
+            ? ["左对齐", "水平居中", "右对齐"]
+            : ["顶对齐", "垂直居中", "底对齐"]
+          ).map((label, i) => (
+            <Button
+              variant="soft"
+              color="gray"
+              key={label}
+              onClick={() => align(axis, i / 2)}
+            >
+              {label}
+            </Button>
+          ))}
+        </div>
       ))}
+      {axes.length > 0 &&
+        selected.some((l) => l.kind === "text" || l.kind === "group") && (
+          <small>文字与组合按定位点对齐。</small>
+        )}
     </>
   );
 }

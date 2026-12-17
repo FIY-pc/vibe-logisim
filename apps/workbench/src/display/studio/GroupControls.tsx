@@ -121,24 +121,25 @@ export function GroupControls({
   select: (id: string) => void;
   split: () => void;
 }) {
-  const shared = [group.x, group.y, group.visible].some(
-    (v) => typeof v === "string",
-  );
+  const names = group.children.map(layerName);
+  const counts = new Map<string, number>();
+  for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
   return (
     <>
       <strong>组内对象</strong>
-      {group.children.map((child) => (
+      {group.children.map((child, i) => (
         <ActionRow key={child.id} onClick={() => select(child.id)}>
-          <span>{layerName(child)}</span>
-          <small className="ds-coordinates">
-            {child.x}, {child.y}
-          </small>
+          <span>{names[i]}</span>
+          {counts.get(names[i])! > 1 && (
+            <small className="ds-coordinates">
+              {child.x}, {child.y}
+            </small>
+          )}
         </ActionRow>
       ))}
       <Button variant="soft" color="gray" onClick={split}>
         解组
       </Button>
-      {shared && <small>解组后，公式分别保留在每个对象上。</small>}
     </>
   );
 }

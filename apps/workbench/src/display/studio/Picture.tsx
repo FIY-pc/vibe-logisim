@@ -19,7 +19,6 @@ export type PickImage = (target?: ImageLayer, frame?: number) => void;
 export interface PictureProps {
   images: DisplayProps["images"];
   pick: PickImage;
-  imageNumber?: number;
   openFrames: () => void;
 }
 type ImageProps = PictureProps &
@@ -52,7 +51,6 @@ export function Picture({
   update,
   images,
   pick,
-  imageNumber,
   openFrames,
   ...context
 }: ImageProps) {
@@ -83,29 +81,63 @@ export function Picture({
         </Button>
       </>
     );
-  const missing = pictures(layer).filter((k) => !imageURL(k, images));
-  const active =
-    imageNumber === undefined ? undefined : source.frames[imageNumber];
   return (
-    <>
-      <FormulaField
-        {...context}
-        label="图号"
-        value={source.index}
-        set={(index) => update({ ...layer, source: { ...source, index } })}
-      />
-      <button type="button" className="ds-atlas" onClick={openFrames}>
-        <Slot
-          name={active === undefined ? pictures(layer)[0] : active}
-          images={images}
-        />
-        <span>图集 · {Object.keys(source.frames).length}</span>
-        {missing.length > 0 && (
-          <small role="status">缺 {missing.length} 张</small>
-        )}
-        <ChevronRight size={15} />
-      </button>
-    </>
+    <FormulaField
+      {...context}
+      label="图号"
+      value={source.index}
+      set={(index) => update({ ...layer, source: { ...source, index } })}
+    />
+  );
+}
+
+export function PictureStrip({
+  layer,
+  images,
+  imageNumber,
+  select,
+  openFrames,
+}: {
+  layer: ImageLayer;
+  images: DisplayProps["images"];
+  imageNumber?: number;
+  select: (n: number) => void;
+  openFrames: () => void;
+}) {
+  if (typeof layer.source === "string") return null;
+  const missing = pictures(layer).filter((k) => !imageURL(k, images));
+  const frames = Object.entries(layer.source.frames).filter(
+    ([, asset]) => asset !== null,
+  );
+  return (
+    <div className="ds-samples">
+      <div className="ds-row">
+        <small className="ds-grow">预览图案</small>
+        <button type="button" className="ds-atlas" onClick={openFrames}>
+          {missing.length > 0 && (
+            <small role="status">缺 {missing.length} 张</small>
+          )}
+          编辑图集
+          <ChevronRight size={14} />
+        </button>
+      </div>
+      {!!frames.length && (
+        <div className="ds-options">
+          {frames.map(([k, asset]) => (
+            <button
+              type="button"
+              key={k}
+              aria-label={"预览图号 " + k}
+              aria-pressed={imageNumber === Number(k)}
+              title={k + " · " + asset}
+              onClick={() => select(Number(k))}
+            >
+              <Slot name={asset} images={images} />
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -120,6 +152,7 @@ export function Frames({
   ...context
 }: Omit<ImageProps, "openFrames"> & {
   number?: number;
+  imageNumber?: number;
   select: (n?: number) => void;
 }) {
   const [draft, setSlot] = useState<string>();

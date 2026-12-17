@@ -1,0 +1,73 @@
+@layer layout {
+  .display-properties {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    font-size: var(--font-size-2);
+  }
+
+  .display-edit > svg:last-child {
+    margin-inline-start: auto;
+  }
+
+  .display-properties .display-resolution,
+  .display-properties .canvas-mouse-control {
+    margin-block: 0;
+  }
+
+  .display-input-setting {
+    display: grid;
+    grid-template-columns: 3em minmax(0, 1fr);
+    gap: var(--space-2);
+    align-items: center;
+    color: var(--muted);
+  }
+
+  .display-input-setting .ui-action-row {
+    color: var(--text);
+    font-weight: 400;
+  }
+
+  .display-input-setting .ui-action-row > span {
+    min-width: 0;
+  }
+
+  .display-input-setting .ui-action-row > span > * {
+    display: flex;
+    gap: var(--space-1);
+    white-space: nowrap;
+  }
+
+  .display-input-setting [data-tip-overflow] {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .display-input-setting small {
+    color: var(--muted);
+    font-size: var(--font-size-1);
+    margin-top: var(--space-1);
+  }
+
+  .display-readings {
+    border-top: 1px solid var(--border);
+    padding-top: var(--space-1);
+  }
+
+  .display-readings summary {
+    min-height: var(--control-height);
+    color: var(--muted);
+  }
+
+  .display-readings .pin-table {
+    margin-top: 0;
+  }
+
+  .display-inputs .display-buttons:first-child {
+    margin-top: 0;
+  }
+  .display-inputs .select-trigger {
+    min-width: 0;
+    max-width: 100%;
+  }
+}

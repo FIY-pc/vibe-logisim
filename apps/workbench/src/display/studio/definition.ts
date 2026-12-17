@@ -1,5 +1,6 @@
 import {
   compile,
+  MissingInput,
   validInputName,
   type Scalar,
   type Input,
@@ -87,6 +88,7 @@ function color(value: string) {
 }
 export function validateDisplay(
   value: unknown,
+  editing: "definition" | "inputs" = "definition",
 ): asserts value is DisplayDefinition {
   const d = value as DisplayDefinition;
   check(record(d) && d.version === 1, "需要版本 1 的画面定义");
@@ -130,11 +132,17 @@ export function validateDisplay(
     }
   }
   check(Array.isArray(d.layers), "缺少图层列表");
+  // Input settings edit only the pins of an already valid drawing. The
+  // source editor needs searchable IDs and positions in the raw definition.
+  const identify =
+    editing === "inputs" ? layerName : (layer: DisplayLayer) => layer?.id;
   const ids = new Set<string>();
   function scalar(key: string, value: Scalar) {
     try {
       compile(value, d.inputs);
     } catch (error) {
+      if (editing === "inputs" && error instanceof MissingInput)
+        throw new Error(key + "仍在使用输入 " + error.input);
       throw new Error(key + " · " + reason(error));
     }
   }
@@ -174,7 +182,7 @@ export function validateDisplay(
         try {
           object(member, true);
         } catch (error) {
-          throw new Error("成员 " + member?.id + " · " + reason(error));
+          throw new Error("成员 " + identify(member) + " · " + reason(error));
         }
       }
       return;
@@ -264,7 +272,9 @@ export function validateDisplay(
     try {
       object(layer);
     } catch (error) {
-      throw new Error("图层 " + (layer?.id || i + 1) + " · " + reason(error));
+      throw new Error(
+        "图层 " + (identify(layer) || i + 1) + " · " + reason(error),
+      );
     }
   }
 }

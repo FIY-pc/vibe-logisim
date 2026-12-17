@@ -20,6 +20,9 @@ export class MissingInput extends Error {
   }
 }
 
+/** A declared input can have no sample yet, even in a valid drawing. */
+export class UnavailableInput extends Error {}
+
 export function validInputName(name: string) {
   return /^[\p{L}_][\p{L}\p{N}_]{0,63}$/u.test(name);
 }
@@ -37,7 +40,8 @@ function read(
   low: number,
 ) {
   const bits = Object.hasOwn(values, name) ? values[name] : null;
-  if (bits == null || bits === "-") throw new Error(`${name} 暂无输入`);
+  if (bits == null || bits === "-")
+    throw new UnavailableInput(`${name} 暂无输入`);
   if (typeof bits !== "string" || bits.length !== width)
     throw new Error(`${name} 应为 ${width} 位`);
   const part = bits.slice(width - high - 1, width - low);
