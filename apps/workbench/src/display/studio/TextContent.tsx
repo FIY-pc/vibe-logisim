@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type RefObject } from "react";
 import { compileText } from "./text";
 import { Braces } from "lucide-react";
 import { TextArea } from "../../design/ui";
@@ -8,6 +8,8 @@ import { DeclareInput, type FieldContext } from "./Fields";
 
 export function TextContent({
   value: preview,
+  shape,
+  field,
   inputs,
   autoFocus,
   declare,
@@ -16,6 +18,8 @@ export function TextContent({
   onCancel,
 }: {
   value: string;
+  shape: boolean;
+  field: RefObject<HTMLTextAreaElement | null>;
   inputs: Input[];
   autoFocus: boolean;
   declare: FieldContext["declare"];
@@ -53,7 +57,6 @@ export function TextContent({
     setUnfinished(undefined);
     onCancel();
   }
-  const field = useRef<HTMLTextAreaElement>(null);
   const choosing = useRef(false);
   const cancelling = useRef(false);
   function insert(name: string) {
@@ -87,11 +90,13 @@ export function TextContent({
       <TextArea
         aria-label="内容"
         aria-invalid={unfinished?.report ?? false}
-        rows={2}
+        rows={shape ? 1 : 2}
         spellCheck={false}
         ref={field}
         autoFocus={autoFocus}
-        placeholder={"例如 计数：{" + (inputs[0]?.name ?? "Q") + "}"}
+        placeholder={
+          shape ? "居中文字" : "例如 计数：{" + (inputs[0]?.name ?? "Q") + "}"
+        }
         value={value}
         onChange={(e) => change(e.currentTarget.value.replace(/[\r\n]+/g, " "))}
         onKeyDown={(e) => {

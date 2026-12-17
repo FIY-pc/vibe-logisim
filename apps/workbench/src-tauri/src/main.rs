@@ -109,6 +109,7 @@ fn main() {
             external::external_decline,
             external::external_apply,
             chat_image::read_chat_image,
+            table_drop::read_display_drop,
             table_drop::read_table_drop,
             file_clipboard::file_clipboard_focus,
             command,

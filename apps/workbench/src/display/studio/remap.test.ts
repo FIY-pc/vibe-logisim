@@ -127,6 +127,32 @@ test("a narrower scope can update one bit without capturing other uses of that p
   });
 });
 
+test("a shape can remap its label separately from its dimensions and paint", () => {
+  const lamp = {
+    ...title,
+    kind: "ellipse" as const,
+    width: "Q",
+    height: 10,
+    fill: { when: "Q[0]", yes: "#123456", no: "none" },
+  };
+  const row = { ...group, children: [lamp] };
+  const field = sourceFields(row, inputs).find((f) => f.value === "Q/content")!;
+  const content = 'Q{位置:sd}{位置[1] ? "Q[0]" : "Q"}';
+  assert.deepEqual(remap(row, inputs, "Q", "位置", field.value), {
+    ...row,
+    children: [{ ...lamp, content }],
+  });
+  assert.deepEqual(remap(lamp, inputs, "Q", "位置"), {
+    ...lamp,
+    width: "位置",
+    y: "位置[0]",
+    content,
+    size: "位置+10",
+    color: { when: "位置[0]", yes: "#000000", no: "#ffffff" },
+    fill: { ...lamp.fill, when: "位置[0]" },
+  });
+});
+
 test("partial matches and invalid endpoints reject the entire edit", () => {
   const saved = structuredClone(image);
   assert.throws(() => remap(image, inputs, "D[4:0]", "D[12:8]"), /Y.*跨出/);

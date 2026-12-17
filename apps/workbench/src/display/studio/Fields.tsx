@@ -145,11 +145,13 @@ export function DraftField({
   value,
   set,
   autoFocus,
+  heading,
 }: {
   label: string;
   value: string;
   set: (v: string) => void;
   autoFocus?: boolean;
+  heading?: string;
 }) {
   const [draft, edit] = useState<string | null>(null);
   const cancel = useRef(false);
@@ -158,6 +160,9 @@ export function DraftField({
       aria-label={label}
       value={draft ?? value}
       autoFocus={autoFocus}
+      className={heading ? "ds-name" : undefined}
+      placeholder={heading}
+      title={heading ? value || heading : undefined}
       onChange={(e) => edit(e.target.value)}
       onBlur={() => {
         if (cancel.current) {
@@ -178,7 +183,7 @@ export function DraftField({
         if (e.key === "Enter") e.currentTarget.blur();
       }}
     >
-      <TextField.Slot>{label}</TextField.Slot>
+      {!heading && <TextField.Slot>{label}</TextField.Slot>}
     </TextField.Root>
   );
 }

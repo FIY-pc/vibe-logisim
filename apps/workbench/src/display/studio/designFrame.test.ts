@@ -136,3 +136,32 @@ test("An illustration preserves fixed local offsets when its group has no positi
   );
   assert(preview.placed);
 });
+
+test("the editor can reveal a hidden shape with its own centered readout", () => {
+  const board: DisplayDefinition = {
+    ...d,
+    layers: [
+      {
+        kind: "ellipse",
+        id: "lamp",
+        visible: 0,
+        x: 50,
+        y: 20,
+        width: 80,
+        height: 40,
+        fill: "#223344",
+        content: "A {A}",
+        size: "10+A",
+      },
+    ],
+  };
+  const values = { A: "0010" };
+  const frame = displayFrame(board, values);
+  const [lamp] = editFrame(board, values, initialViews(board, frame)).stage;
+  assert.deepEqual(
+    [lamp.text, lamp.textSize, lamp.textColor],
+    ["A 2", 12, "#ffffff"],
+  );
+  assert(frame[0].hidden);
+  assert.equal(frame[0].text, undefined);
+});

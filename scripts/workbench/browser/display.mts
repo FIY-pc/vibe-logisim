@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { unzipSync } from "fflate";
-import type { Page } from "playwright";
+import type { Locator, Page } from "playwright";
 import type { DocumentView } from "../../../apps/workbench/src/generated/DocumentView.ts";
 import { editorControls } from "./controls.mts";
 
@@ -102,7 +102,18 @@ export async function verifyDisplay(
   await content.press("Escape");
   assert.equal(await revision(), original);
 
-  await button("文字").click();
+  const paper = page.locator(".ds-paper > svg");
+  async function place(tool: Locator, x: number, y: number) {
+    const area = await paper.boundingBox();
+    assert(area);
+    await tool.hover();
+    await page.mouse.down();
+    await page.mouse.move(area.x + area.width * x, area.y + area.height * y, {
+      steps: 6,
+    });
+    await page.mouse.up();
+  }
+  await place(button("文字"), 0.25, 0.25);
   await button("插入输入").click();
   await page.getByRole("menuitem", { name: /\{Key\}/ }).click();
   await page.waitForFunction(
@@ -114,6 +125,14 @@ export async function verifyDisplay(
   await layers.waitFor();
   await page.locator('.display-page [aria-label="撤销"]:enabled').waitFor();
   const initial = await revision();
+  const coordinate = async (axis: string) =>
+    Number(
+      await page
+        .locator(`.ds-properties input[aria-label="${axis}"]`)
+        .inputValue(),
+    );
+  assert(Math.abs((await coordinate("X")) - 160) <= 1);
+  assert(Math.abs((await coordinate("Y")) - 90) <= 1);
   await content.click();
   await content.press("End");
   await content.press("Backspace");
@@ -148,7 +167,11 @@ export async function verifyDisplay(
     const sent = page.waitForRequest(
       (r) => r.url().endsWith("/api/command") && r.postDataJSON().op === "edit",
     );
-    await button("矩形").click();
+    await button("形状").click();
+    await page
+      .getByRole("dialog", { name: "添加形状" })
+      .getByTitle("矩形")
+      .click();
     await sent;
     await layers.nth(1).waitFor();
     const undone = page.waitForResponse(
@@ -219,6 +242,51 @@ export async function verifyDisplay(
   await canvas.focus();
   await key("1");
   await part.dblclick({ force: true });
+  // A shape owns its caption and name. Only literal angles can be dragged.
+  await button("形状").click();
+  const picker = page.getByRole("dialog", { name: "添加形状" });
+  await place(picker.getByTitle("椭圆"), 0.75, 0.5);
+  const badge = layers.nth(1);
+  await badge.locator("ellipse").waitFor();
+  assert.equal(
+    await properties.getByRole("group", { name: "形状" }).count(),
+    0,
+  );
+  assert(Math.abs((await coordinate("X")) - 480) <= 1);
+  await content.fill("Key {Key}");
+  await content.press("Enter");
+  await badge.locator("text").filter({ hasText: "Key 0" }).waitFor();
+  const name = properties.getByRole("textbox", { name: "名称", exact: true });
+  await name.fill("Badge");
+  await name.press("Enter");
+  await button("Badge").waitFor();
+  await name.fill("Cancel");
+  await name.press("Escape");
+  assert.equal(await name.inputValue(), "Badge");
+  const knob = paper.locator("[data-rotate]");
+  const gripPoint = await knob.boundingBox();
+  const bounds = await badge.locator("ellipse").boundingBox();
+  assert(gripPoint && bounds);
+  const midY = bounds.y + bounds.height / 2;
+  await knob.hover();
+  await page.mouse.down();
+  await page.keyboard.down("Shift");
+  await page.mouse.move(
+    bounds.x + bounds.width / 2 + midY - gripPoint.y - gripPoint.height / 2,
+    midY,
+    { steps: 5 },
+  );
+  await page.mouse.up();
+  await page.keyboard.up("Shift");
+  await badge.locator('g[transform*="rotate(90)"]').waitFor();
+  await objectProperties.click();
+  const angle = properties.getByRole("textbox", { name: "旋转角度" });
+  assert.equal(await angle.inputValue(), "90");
+  await angle.fill("Key * 90");
+  await angle.press("Enter");
+  await knob.waitFor({ state: "detached" });
+  assert.equal(await layers.count(), 2);
+
   const png = await page.evaluate(() => {
     const c = document.createElement("canvas");
     c.width = c.height = 16;
@@ -226,6 +294,32 @@ export async function verifyDisplay(
     return c.toDataURL("image/png");
   });
   const bytes = Buffer.from(png.split(",")[1], "base64");
+  // The file manager does not necessarily blur an active text field.
+  // Dropping the picture must retain this edit, even before Enter.
+  await button("返回对象").click();
+  await content.fill("State {Key}");
+  await paper.evaluate((el, png) => {
+    const box = el.getBoundingClientRect();
+    const data = new DataTransfer();
+    const buf = Uint8Array.from(atob(png.split(",")[1]), (c) =>
+      c.charCodeAt(0),
+    );
+    data.items.add(new File([buf], "mark.png", { type: "image/png" }));
+    const init = {
+      bubbles: true,
+      cancelable: true,
+      clientX: box.x + box.width / 4,
+      clientY: box.y + box.height / 2,
+      dataTransfer: data,
+    };
+    for (const type of ["dragover", "drop"])
+      el.dispatchEvent(new DragEvent(type, init));
+  }, png);
+  const dropped = layers.nth(2).locator("image");
+  await dropped.waitFor();
+  assert(Math.abs((await coordinate("X")) - 160) <= 1);
+  await page.locator('.display-page [aria-label="撤销"]:enabled').click();
+  await dropped.waitFor({ state: "detached" });
   const change = page.waitForResponse(
     (r) =>
       r.url().endsWith("/api/command") &&
@@ -265,6 +359,9 @@ export async function verifyDisplay(
   await part.click({ force: true });
   await button("编辑定义…").click();
   const saved = JSON.parse(await field.inputValue());
+  assert.equal(saved.layers[1].name, "Badge");
+  assert.equal(saved.layers[1].angle, "Key * 90");
+  assert.equal(saved.layers[1].content, "State {Key}");
   const image = saved.layers.find(
     (item: { kind: string }) => item.kind === "image",
   );

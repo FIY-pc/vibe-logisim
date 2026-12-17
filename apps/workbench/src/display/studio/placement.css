@@ -1,0 +1,40 @@
+@layer layout {
+  .ds-placement-tool {
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+  }
+  .ds-placement-tool:active {
+    cursor: grabbing;
+  }
+  .ds-shape-picker {
+    --popover-content-padding: var(--space-1);
+  }
+  /* Keep the source mounted for pointer capture, but reveal the paper under it. */
+  .ds-shape-picker[data-dragging="true"] {
+    opacity: 0;
+  }
+  .ds-shape-choices {
+    display: flex;
+    gap: var(--space-1);
+  }
+  .ds-placement-ghost {
+    position: fixed;
+    pointer-events: none;
+    z-index: 50;
+    display: grid;
+    place-items: center;
+    width: var(--control-height);
+    height: var(--control-height);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-2);
+    box-shadow: var(--shadow-2);
+    color: var(--muted);
+    background: var(--surface);
+  }
+  .ds-placement-ghost[data-inside="true"] {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+}

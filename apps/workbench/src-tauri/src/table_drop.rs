@@ -1,4 +1,4 @@
-//! The text editor can consume a single recent native file drop. A path
+//! Either editor can consume a single recent native file drop. A path
 //! supplied by the webview alone never grants access to a file.
 use std::{
     fs::{self, File},
@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{DragDropEvent, Manager, Window, WindowEvent, ipc::Response};
+use vibe_workbench_host::MAX_DISPLAY_IMAGE_BYTES;
 
 const EXPIRED: &str = "请把文件重新拖入文本框。";
 const UNREADABLE: &str = "无法读取文件，请确认文件可用后重试。";
@@ -43,16 +44,7 @@ pub fn record(window: &Window, event: &WindowEvent) {
     }
 }
 
-fn read(path: PathBuf) -> Result<Vec<u8>, String> {
-    let ext = path
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or_default();
-    let (limit, too_large) = match ext.to_ascii_lowercase().as_str() {
-        "csv" => (256 * 1024, "CSV 文件过大，请只复制真值表区域。"),
-        "xlsx" | "xls" => (8 * 1024 * 1024, "Excel 文件超过 8 MB，请只复制真值表区域。"),
-        _ => return Err("请拖入 CSV、XLSX 或 XLS 文件。".into()),
-    };
+fn read(path: PathBuf, limit: u64, too_large: &str) -> Result<Response, String> {
     let meta = fs::symlink_metadata(&path).map_err(|_| UNREADABLE)?;
     if !meta.is_file() {
         return Err("请拖入普通文件。".into());
@@ -68,7 +60,36 @@ fn read(path: PathBuf) -> Result<Vec<u8>, String> {
     if data.len() as u64 > limit {
         return Err(too_large.into());
     }
-    Ok(data)
+    Ok(Response::new(data))
+}
+
+fn extension(path: &std::path::Path) -> String {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+fn read_display(path: PathBuf) -> Result<Response, String> {
+    match extension(&path).as_str() {
+        "png" | "jpg" | "jpeg" | "webp" => read(
+            path,
+            MAX_DISPLAY_IMAGE_BYTES as u64,
+            "显示器图片不能超过 16 MiB。",
+        ),
+        _ => Err("请拖入 PNG、JPEG 或 WebP 图片。".into()),
+    }
+}
+
+#[tauri::command]
+pub async fn read_display_drop(
+    recent: tauri::State<'_, TableDrop>,
+    path: String,
+) -> Result<Response, String> {
+    let path = recent.claim(&path).map_err(|_| "请把图片重新拖入画面。")?;
+    tauri::async_runtime::spawn_blocking(move || read_display(path))
+        .await
+        .map_err(|_| UNREADABLE.to_string())?
 }
 
 #[tauri::command]
@@ -77,7 +98,12 @@ pub async fn read_table_drop(
     path: String,
 ) -> Result<Response, String> {
     let path = recent.claim(&path)?;
-    tauri::async_runtime::spawn_blocking(move || read(path).map(Response::new))
+    let (limit, too_large) = match extension(&path).as_str() {
+        "csv" => (256 * 1024, "CSV 文件过大，请只复制真值表区域。"),
+        "xlsx" | "xls" => (8 * 1024 * 1024, "Excel 文件超过 8 MB，请只复制真值表区域。"),
+        _ => return Err("请拖入 CSV、XLSX 或 XLS 文件。".into()),
+    };
+    tauri::async_runtime::spawn_blocking(move || read(path, limit, too_large))
         .await
         .map_err(|_| UNREADABLE.to_string())?
 }
@@ -85,6 +111,24 @@ pub async fn read_table_drop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_drop_only_reads_bounded_picture_files() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let image = dir.join("画面.JPEG");
+        let other = dir.join("project.circ");
+        fs::write(&image, b"image bytes").unwrap();
+        fs::write(&other, b"circuit").unwrap();
+        assert!(read_display(image.clone()).is_ok());
+        assert!(read_display(other).is_err());
+        File::create(&image)
+            .unwrap()
+            .set_len(MAX_DISPLAY_IMAGE_BYTES as u64 + 1)
+            .unwrap();
+        assert!(read_display(image).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn only_the_last_single_drop_can_be_consumed_once() {
