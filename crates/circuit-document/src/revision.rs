@@ -299,8 +299,8 @@ impl Revision {
         text.push_str(">\n");
         Some(text)
     }
-    /// True only for changes confined to the drawings of existing displays
-    /// in this same opening. External dependencies still need their own check.
+    /// Only display drawings and mouse mappings on existing components in
+    /// this same opening. External dependencies still need their own check.
     pub fn display_only_change(&self, next: &Revision) -> bool {
         if self.instance != next.instance
             || self.id != next.id

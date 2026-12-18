@@ -3,7 +3,7 @@ import { useView } from "../../app/hooks";
 import { useWorkbench } from "../../app/provider";
 import { TextField } from "../../design/ui";
 import type { Component } from "../../shared/types";
-import { editDisplay } from "../device";
+import { editScreen } from "./editScreen";
 import { validateDisplay, type DisplayDefinition } from "../studio/definition";
 
 /** One edit for both dimensions. The circuit footprint and object coordinates stay put. */
@@ -29,7 +29,7 @@ export function Resolution({
     try {
       const next = { ...definition, size };
       validateDisplay(next);
-      await actions.editor.edit(view, editDisplay(part, next));
+      await actions.editor.edit(view, editScreen(view, part, next));
     } catch (e) {
       report(e instanceof Error ? e.message : String(e));
     }

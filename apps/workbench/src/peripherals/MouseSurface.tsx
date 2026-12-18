@@ -4,8 +4,8 @@ import type { Peripheral } from "../generated/Peripheral";
 import type { Component } from "../shared/types";
 import { Display } from "./Display";
 import { pictureData } from "./picture";
-import type { MouseGroup } from "./mouse";
-import { trackPointer, type WritePointer } from "./pointer";
+import { mouseAxes, type MouseAxis, type MouseGroup } from "./mouse";
+import { trackPointer, type PointerInput } from "./pointer";
 import "./mouse.css";
 
 export interface MouseControl {
@@ -13,7 +13,7 @@ export interface MouseControl {
   toggle: () => void;
   disabled: boolean;
   active: boolean;
-  input?: { write: WritePointer; focusKeys: () => void };
+  input?: PointerInput;
 }
 
 export function MouseSurface({
@@ -30,16 +30,22 @@ export function MouseSurface({
   const ref = useRef<HTMLDivElement>(null);
   const input = editing ? undefined : control.input;
   useLayoutEffect(() => {
-    if (input && ref.current)
-      return trackPointer(ref.current, input.write, input.focusKeys);
+    if (input && ref.current) return trackPointer(ref.current, input).dispose;
   }, [input]);
   const g = control.group;
-  const read = (p: Component) => {
+  const [horizontal, vertical] = mouseAxes(g);
+  const read = (p: Component, axis?: MouseAxis) => {
     const b = panel.pins[p.id]?.bits;
-    return b && /^[01]+$/.test(b) ? parseInt(b, 2) : 0;
+    if (!b || !/^[01]+$/.test(b)) return 0;
+    const n = parseInt(b, 2);
+    return axis && Math.min(axis.start, axis.end) < 0 && b[0] === "1"
+      ? n - 2 ** axis.width
+      : n;
   };
-  const x = read(g.x),
-    y = read(g.y),
+  const position = (value: number, { start, end }: MouseAxis) =>
+    (end === start ? 50 : (100 * (value - start)) / (end - start)) + "%";
+  const x = read(g.x, horizontal),
+    y = read(g.y, vertical),
     buttons = read(g.buttons);
   const valid = !!input && read(g.valid) === 1;
   return (
@@ -62,8 +68,8 @@ export function MouseSurface({
               className="mouse-cross"
               data-held={buttons !== 0 || undefined}
               style={{
-                left: (100 * x) / (g.data.maxX ?? 255) + "%",
-                top: (100 * y) / (g.data.maxY ?? 255) + "%",
+                left: position(x, horizontal),
+                top: position(y, vertical),
               }}
             />
             <output>

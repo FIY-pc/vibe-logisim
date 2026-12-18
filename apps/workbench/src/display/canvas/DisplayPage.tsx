@@ -6,14 +6,15 @@ import { useShell, useSimulation } from "../../app/hooks";
 import type { DisplayTarget } from "../../editor/store";
 import type { Component, Document } from "../../shared/types";
 import { Button } from "../../design/ui";
-import { editDisplay, isDisplay } from "../device";
+import { isDisplay } from "../device";
+import { editScreen } from "./editScreen";
 import {
   DisplayEditor,
   DisplaySurface,
   type DisplayDefinition,
 } from "../studio";
 import { MouseSurface } from "./MouseControl";
-import { ScreenMouse, useScreen } from "./Screen";
+import { useScreen } from "./Screen";
 import { useDisplayResources } from "./resources";
 
 export function DisplayPage({
@@ -69,7 +70,7 @@ export function DisplayPage({
         if (!component || base.circuit?.name !== circuitName)
           throw new Error("电路已更改，请重新检查画面。");
         let revision = current.revision;
-        await editor.edit(base, editDisplay(component, next), (r) => {
+        await editor.edit(base, editScreen(base, component, next), (r) => {
           revision = r;
         });
         return revision;
@@ -140,9 +141,6 @@ export function DisplayPage({
               <ArrowLeft size={14} />
               返回电路
             </Button>
-            {active && drawing && (
-              <ScreenMouse part={part} definition={drawing} enlarged />
-            )}
           </header>
           {drawing ? (
             <div className="display-zoom">
@@ -158,7 +156,9 @@ export function DisplayPage({
                   values={values}
                   images={images}
                 />
-                {active && <MouseSurface />}
+                {active && (
+                  <MouseSurface display={part.id} size={drawing.size} />
+                )}
               </div>
             </div>
           ) : (

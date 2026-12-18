@@ -43,9 +43,6 @@
   color: var(--muted);
   font-size: var(--font-size-2);
 }
-.display-page > header .canvas-mouse-control {
-  margin: 0;
-}
 .display-zoom {
   display: grid;
   place-items: center;
@@ -62,37 +59,33 @@
 .display-fit > svg {
   display: block;
 }
-.display-fit .canvas-pointer::before {
-  display: none;
-}
 .canvas-pointer {
   position: absolute;
   cursor: crosshair;
-  outline: 2px solid var(--accent);
   user-select: none;
   touch-action: none;
 }
-.canvas-pointer::before {
-  content: "鼠标已启用 · Esc 退出";
-  position: absolute;
-  left: -2px;
-  bottom: calc(100% + 2px);
-  white-space: nowrap;
-  padding: 2px 6px;
-  color: var(--surface);
-  background: var(--accent);
-  font-size: 12px;
+.canvas.tool-pan .canvas-pointer:not([data-held]) {
   pointer-events: none;
 }
-.canvas-mouse-control {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  margin-block: var(--space-2);
-  flex-wrap: wrap;
+.canvas-pointer[data-tracking]:is(:hover, [data-held]) {
+  outline: 2px solid var(--accent);
 }
-.canvas-mouse-control output {
-  font-variant-numeric: tabular-nums;
+.canvas-pointer[data-valid][data-tracking]::after {
+  content: "";
+  position: absolute;
+  left: var(--point-x);
+  top: var(--point-y);
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #168350;
+  border: 1.5px solid white;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.canvas-pointer[data-held]::after {
+  box-shadow: 0 0 0 5px rgb(22 131 80 / 18%);
 }
 .display-json {
   display: block;

@@ -1,10 +1,27 @@
+import {
+  blankDisplay,
+  displayDefinition,
+  placeDisplay,
+} from "../../../apps/workbench/src/display/device";
+import {
+  mouseArea,
+  screenArea,
+} from "../../../apps/workbench/src/peripherals/mouseArea";
+import {
+  initialPad,
+  padDrag,
+  padEdit,
+} from "../../../apps/workbench/src/editor/mouseLayout";
 import assert from "node:assert/strict";
 import type {
   Component,
   Document,
 } from "../../../apps/workbench/src/shared/types";
 import {
+  type MouseGroup,
   mouseGroups,
+  axisBits,
+  mouseAxes,
   mouseIndex,
   mousePlacement,
 } from "../../../apps/workbench/src/peripherals/mouse";
@@ -195,4 +212,140 @@ export function verifyMouseEditor(base: Document) {
   assert.equal(mouseGroups(doc, pasted)[0].data.target, target);
   assert.equal(mouseGroups(doc, pins)[0].data.target, target);
   assert.equal(pictureData(display)?.screenId, target);
+
+  // The screen and its operation area are one link, scoped to a single circuit.
+  const placement = placeDisplay(display.location, {
+    ...blankDisplay(),
+    screenId: target,
+  });
+  assert(placement.kind === "place");
+  const screen = { ...placement, id: display.id };
+  const connected = structuredClone(pins);
+  const attachment = {
+    screenId: target,
+    x: 24,
+    y: 48,
+    width: 120,
+    height: 110,
+  };
+  connected[0].attributes.vibeMouse = JSON.stringify({
+    version: 1,
+    role: "x",
+    attachment,
+    minY: 127,
+    maxY: -128,
+    maxX: 767,
+  });
+  connected[0].attributes.width = "10";
+  const source = { ...circuit, components: [...connected, screen] };
+  const group = mouseGroups(doc, connected)[0];
+  assert.deepEqual(mouseAxes(group), [
+    { start: 0, end: 767, width: 10 },
+    { start: 127, end: -128, width: 8 },
+  ]);
+  verifyPadLayout(group);
+  assert.equal(mouseArea(group, source.components).screen, screen);
+  assert(!mouseArea(group, [screen, { ...screen, id: "other" }]).screen);
+  const together = preparePaste(
+    doc,
+    source,
+    snapshot(doc, source, scene, [...box, "d"])!,
+  ).components;
+  const clonedId = displayDefinition(together[4])?.screenId;
+  assert(clonedId && clonedId !== target);
+  assert.deepEqual(mouseGroups(doc, together)[0].data.attachment, {
+    ...attachment,
+    screenId: clonedId,
+  });
+  const alone = preparePaste(
+    doc,
+    source,
+    snapshot(doc, source, scene, box)!,
+  ).components;
+  assert(!mouseGroups(doc, alone)[0].data.attachment);
+  const screenOnly = preparePaste(
+    doc,
+    source,
+    snapshot(doc, source, scene, ["d"])!,
+  ).components;
+  assert.equal(mouseArea(group, [screen, ...screenOnly]).screen, screen);
+  assert.deepEqual(mouseGroups(doc, connected)[0].data.attachment, attachment);
+  assert.equal(axisBits(0, 4294967295), 32);
+  assert.equal(axisBits(-2147483648, 2147483647), 32);
+  assert.equal(axisBits(-1, 2147483648), Infinity);
+  assert.equal(axisBits(127, -128), 8);
+  assert.equal(axisBits(9, 9), 4);
+}
+
+function verifyPadLayout(group: MouseGroup) {
+  const screenId = group.data.attachment!.screenId;
+  const placement = placeDisplay(
+    { x: 400, y: 100 },
+    {
+      ...blankDisplay(),
+      screenId,
+      size: [320, 180],
+      screen: { x: 80, y: -20, extent: 160 },
+    },
+  );
+  assert(placement.kind === "place");
+  const screen = { ...placement, id: "screen" };
+  const area = mouseArea(group, [screen]);
+  // Two logical pixels per circuit unit. Resizing the screen only affects
+  // the projection. A pad gesture changes the pixel rectangle itself.
+  assert.deepEqual(area.bounds, { x: 492, y: 104, width: 60, height: 55 });
+  assert.deepEqual(
+    screenArea(screen, area.region, { x: 90, y: 10, extent: 320 }).bounds,
+    { x: 514, y: 158, width: 120, height: 110 },
+  );
+  const corner = padDrag(group, area, area.bounds, 1, [], "nw");
+  assert.deepEqual(corner.at({ x: 12, y: 5 })?.area.region, {
+    x: 48,
+    y: 58,
+    width: 96,
+    height: 100,
+  });
+  assert.deepEqual(corner.at({ x: -100, y: -100 })?.area.region, {
+    x: 0,
+    y: 0,
+    width: 144,
+    height: 158,
+  });
+  assert.deepEqual(corner.at({ x: 100, y: 100 })?.area.region, {
+    x: 143,
+    y: 157,
+    width: 1,
+    height: 1,
+  });
+  const grip = padDrag(group, area, { x: 522, y: 86 }, 1, []);
+  const moved = grip.at({ x: 100, y: -30 })!;
+  assert.deepEqual(moved.area.region, {
+    x: 200,
+    y: 0,
+    width: 120,
+    height: 110,
+  });
+  const detached = grip.at({ x: -500, y: 220 })!;
+  assert(!detached.area.screen);
+  const change = padEdit(detached);
+  assert(change?.kind === "attributes");
+  const data = JSON.parse(change.values.vibeMouse);
+  assert(!data.attachment);
+  assert.deepEqual(mouseAxes({ ...group, data }), mouseAxes(group));
+  assert.deepEqual(mouseArea({ ...group, data }, [screen]), detached.area);
+
+  // The pad remains within reach near the left edge. Dragging the lower
+  // right corner toward its own socket must leave the opposite corner fixed.
+  const view = { x: -40, y: -40, width: 640, height: 400 };
+  const pad = initialPad(group.x.location, view);
+  const standalone = { ...group, data: { ...data, pad } };
+  const free = mouseArea(standalone, [screen]);
+  assert(free.bounds.x >= view.x && free.bounds.y >= view.y);
+  const resized = padDrag(standalone, free, free.bounds, 1, [], "se").at({
+    x: 200,
+    y: 30,
+  })!.area.bounds;
+  assert.equal(resized.x, free.bounds.x);
+  assert.equal(resized.y, free.bounds.y);
+  assert(resized.x + resized.width < 90);
 }

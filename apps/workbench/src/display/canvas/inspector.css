@@ -10,8 +10,7 @@
     margin-inline-start: auto;
   }
 
-  .display-properties .display-resolution,
-  .display-properties .canvas-mouse-control {
+  .display-properties .display-resolution {
     margin-block: 0;
   }
 

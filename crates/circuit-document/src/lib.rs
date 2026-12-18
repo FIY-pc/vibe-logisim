@@ -6,6 +6,7 @@ mod file;
 pub mod history;
 mod journal;
 mod junction;
+pub mod mouse;
 mod patch;
 mod revision;
 mod session;

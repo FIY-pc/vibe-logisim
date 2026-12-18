@@ -12,6 +12,10 @@ const maxOffset = 2 * maxExtent;
 const clampOffset = (n: number) => Math.min(maxOffset, Math.max(-maxOffset, n));
 const gap = 10;
 
+export function validScreenId(id: unknown): id is string {
+  return typeof id === "string" && /^[A-Za-z0-9-]{1,64}$/.test(id);
+}
+
 export function validPlacement(value: ScreenPlacement) {
   return (
     value != null &&
@@ -27,7 +31,7 @@ export function validPlacement(value: ScreenPlacement) {
 
 // Keep the connector accessible, including when a new label makes it wider.
 // The rest of the circuit is available for positioning the screen.
-function clearDock(screen: Bounds, dock: Bounds | null): Bounds {
+export function clearDock(screen: Bounds, dock: Bounds | null): Bounds {
   if (!dock) return screen;
   const { x, y, width, height } = screen;
   const right = dock.x + dock.width + gap - x;

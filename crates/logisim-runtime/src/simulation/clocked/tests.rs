@@ -255,3 +255,51 @@ fn check_display(doc: &Document) {
         Some(0)
     );
 }
+
+#[test]
+fn mouse_drives_four_native_pins_without_packing_or_clocking() {
+    let xml = br##"<project source="2.15.0.2.exe" version="1.0">
+        <lib name="w" desc="#Wiring"/><main name="main"/><circuit name="main">
+        <comp lib="w" name="Pin" loc="(300,100)"><a name="width" val="32"/><a name="tristate" val="false"/>
+            <a name="vibeMouse">{"version":1,"role":"x","maxX":4294967295,"maxY":1}</a></comp>
+        <comp lib="w" name="Pin" loc="(300,130)"><a name="tristate" val="false"/>
+            <a name="vibeMouse">{"version":1,"role":"y"}</a></comp>
+        <comp lib="w" name="Pin" loc="(300,160)"><a name="width" val="5"/><a name="tristate" val="false"/>
+            <a name="vibeMouse">{"version":1,"role":"buttons"}</a></comp>
+        <comp lib="w" name="Pin" loc="(300,190)"><a name="tristate" val="false"/>
+            <a name="vibeMouse">{"version":1,"role":"valid"}</a></comp>
+        </circuit></project>"##;
+    let doc = Document::from_bytes("input.circ".into(), None, xml.to_vec(), true).unwrap();
+    let sheets = doc.view().unwrap().circuits;
+    let sim = Clocked::with_inputs(&doc.snapshot(), "main", None, &BTreeMap::new()).unwrap();
+    let mut s = Session::new(sim, 16.);
+    let values = BTreeMap::from([
+        ("c300_100".to_owned(), "1".repeat(32)),
+        ("c300_130".to_owned(), "1".into()),
+        ("c300_160".to_owned(), "10101".into()),
+        ("c300_190".to_owned(), "1".into()),
+    ]);
+    s.command(
+        &Command::Peripheral {
+            generation: 0,
+            display: String::new(),
+            commit: String::new(),
+            pins: values.keys().cloned().collect(),
+        },
+        &sheets,
+    )
+    .unwrap();
+    s.command(
+        &Command::Drive {
+            generation: 1,
+            values: values.clone(),
+        },
+        &sheets,
+    )
+    .unwrap();
+    let frame = s.frame(&sheets);
+    assert_eq!(frame.clock.ticks, 0);
+    for (id, bits) in values {
+        assert_eq!(frame.peripheral.pins[&id].bits, Some(bits));
+    }
+}

@@ -1060,7 +1060,7 @@ impl Host {
                     )
                     .await?;
                 let (name, mut attributes) = placed_values(&template)?;
-                if let Some(raw) = mouse {
+                if let Some((raw, _)) = mouse {
                     attributes.insert(mouse::KEY.into(), raw);
                 }
                 if let Some(raw) = extra {
@@ -1133,15 +1133,12 @@ impl Host {
                         None,
                     ));
                 }
-                if let Some(raw) = values.get(mouse::KEY) {
+                if values.contains_key(mouse::KEY) {
                     let (revision, view) = self.revision_circuit(id, revision, circuit).await?;
                     let part = view
                         .and_then(|c| c.components.into_iter().find(|c| c.id == component_id))
                         .ok_or("鼠标输入已不存在")?;
-                    if values.len() != 1 {
-                        return Err("鼠标输入的端口不能单独修改".into());
-                    }
-                    mouse::update(&revision, &part, raw)?;
+                    mouse::update(&revision, &part, &mut values)?;
                     return Ok((
                         Edit::Attributes {
                             id: component_id,

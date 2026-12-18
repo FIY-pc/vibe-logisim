@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { trackPointer, type WritePointer } from "./pointer";
+import { trackPointer, type PointerInput } from "./pointer";
 import { Button, TextField } from "../design/ui";
 import { inputBits, inputDisplay } from "../simulation/simulationInputs";
 import type { Component } from "../shared/types";
@@ -138,14 +138,14 @@ export function Screen({
   panel,
 }: {
   paused: boolean;
-  pointer?: { write: WritePointer; focusKeys: () => void };
+  pointer?: PointerInput;
   screen: NonNullable<Profile["screen"]>;
   panel: Peripheral;
 }) {
   const target = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (pointer && target.current)
-      return trackPointer(target.current, pointer.write, pointer.focusKeys);
+      return trackPointer(target.current, pointer).dispose;
   }, [pointer]);
   const frame = layers(screen, panel);
   return (

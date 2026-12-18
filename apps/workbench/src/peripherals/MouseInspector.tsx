@@ -1,16 +1,195 @@
-import { useEffect, useState } from "react";
-import { MouseControl } from "../display/canvas/MouseControl";
-
-import { panelRoot } from "../simulation/store";
+import { useRef, useState } from "react";
 import { useSimulation, useView } from "../app/hooks";
-import { TextField } from "../design/ui";
-import { Select } from "../shared/Select";
-import type { Component, Edit } from "../shared/types";
-import type { MouseData, MouseGroup } from "./mouse";
-import { pictureData, pictureTitle, isPictureDevice } from "./picture";
-import { recover, sourceFor } from "./binding";
-import { parseProfile } from "./profile";
+import { Button } from "../design/ui";
+import { live } from "../simulation/store";
+import type { Edit } from "../shared/types";
+import {
+  axisBits,
+  mouseAxes,
+  mouseEdit,
+  type MouseAxis,
+  type MouseGroup,
+} from "./mouse";
 import "./mouse.css";
+
+type Axes = [MouseAxis, MouseAxis];
+
+function range(a: MouseAxis) {
+  return [a.start, a.end, a.width].map(String);
+}
+
+function Readings({ group, axes }: { group: MouseGroup; axes: Axes }) {
+  const view = useView();
+  const values = useSimulation((s) => {
+    if (!live(s, view) || view.instance.length) return;
+    return [group.x, group.y, group.buttons, group.valid]
+      .map(
+        (p) =>
+          s.components[p.id]?.input ?? s.peripheral?.pins[p.id]?.bits ?? "",
+      )
+      .join(",");
+  });
+  if (!values) return null;
+  const [x, y, buttons, valid] = values.split(",");
+  if (!buttons) return null;
+  function read(bits: string, axis: MouseAxis) {
+    if (!/^[01]+$/.test(bits)) return "—";
+    const signed = (axis.start < 0 || axis.end < 0) && bits.startsWith("1");
+    return parseInt(bits, 2) - (signed ? 2 ** bits.length : 0);
+  }
+  return (
+    <div className="mouse-readings">
+      <div>
+        X{" "}
+        <output aria-label="鼠标 X" title={x}>
+          {read(x, axes[0])}
+        </output>
+      </div>
+      <div>
+        Y{" "}
+        <output aria-label="鼠标 Y" title={y}>
+          {read(y, axes[1])}
+        </output>
+      </div>
+      <div>
+        按键{" "}
+        <output
+          aria-label="鼠标按键"
+          title="从低位到高位为左键、中键、右键、第四键、第五键"
+        >
+          {buttons}
+        </output>
+      </div>
+      <div>
+        有效 <output aria-label="鼠标有效">{valid}</output>
+      </div>
+    </div>
+  );
+}
+
+function AxisFields({
+  axes,
+  apply,
+}: {
+  axes: Axes;
+  apply: (axes: Axes) => void;
+}) {
+  const [draft, setDraft] = useState(() => axes.map(range));
+  const [issue, setIssue] = useState<{
+    message: string;
+    index: number;
+    fix?: Axes;
+  }>();
+  const cancelled = useRef(false);
+  const commit = () => {
+    if (cancelled.current) {
+      cancelled.current = false;
+      return;
+    }
+    const next: Axes = [{ ...axes[0] }, { ...axes[1] }];
+    let repair = -1;
+    for (let k = 0; k < 2; k++) {
+      const name = "XY"[k];
+      const [start, end, width] = draft[k].map(Number);
+      const needed = axisBits(start, end);
+      if (
+        !draft[k].every((v) => /^-?\d+$/.test(v.trim())) ||
+        !Number.isFinite(needed)
+      ) {
+        setIssue({
+          index: k,
+          message: name + " 的端点需要能用 32 位表示的整数。",
+        });
+        return;
+      }
+      if (width < 1 || width > 32) {
+        setIssue({ index: k, message: name + " 的位宽应为 1 至 32。" });
+        return;
+      }
+      next[k] = { start, end, width: Math.max(width, needed) };
+      if (width < needed) repair = k;
+    }
+    if (repair >= 0) {
+      setIssue({
+        message: "XY"[repair] + " 至少需要 " + next[repair].width + " 位。",
+        index: repair,
+        fix: next,
+      });
+      return;
+    }
+    setIssue(undefined);
+    setDraft(next.map(range));
+    apply(next);
+  };
+  return (
+    <>
+      <div
+        className="mouse-axes"
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget)) commit();
+        }}
+      >
+        {draft.map((row, k) => (
+          <div className="mouse-axis" key={k}>
+            <span>{"XY"[k]}</span>
+            {row.map((value, j) => {
+              const caption = (k ? ["上", "下", "位"] : ["左", "右", "位"])[j];
+              return (
+                <label key={j} className={j === 2 ? "mouse-bits" : undefined}>
+                  {j !== 2 && <span>{caption}</span>}
+                  <input
+                    aria-label={
+                      "XY"[k] + (j === 2 ? " 位宽" : " " + caption + "端")
+                    }
+                    value={value}
+                    aria-invalid={issue?.index === k || undefined}
+                    onChange={(e) => {
+                      const text = e.target.value;
+                      setIssue(undefined);
+                      setDraft((d) =>
+                        d.map((a, i) =>
+                          k !== i ? a : a.map((n, h) => (j === h ? text : n)),
+                        ),
+                      );
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        e.stopPropagation();
+                        setDraft(axes.map(range));
+                        setIssue(undefined);
+                        cancelled.current = true;
+                      }
+                      if (e.key === "Enter" || e.key === "Escape")
+                        e.currentTarget.blur();
+                    }}
+                  />
+                  {j === 2 && <span>位</span>}
+                </label>
+              );
+            })}
+          </div>
+        ))}
+      </div>
+      {issue && (
+        <div role="alert" className="property-error">
+          {issue.message}
+          {issue.fix && (
+            <Button
+              variant="ghost"
+              onClick={() => {
+                const next = issue.fix!;
+                setIssue(undefined);
+                apply(next);
+              }}
+            >
+              改用 {issue.fix[issue.index].width} 位
+            </Button>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
 
 export function MouseInspector({
   group,
@@ -19,204 +198,66 @@ export function MouseInspector({
   group: MouseGroup;
   edit: (e: Edit) => Promise<void>;
 }) {
-  const view = useView();
-  const { doc, circuit } = view;
-  const panel = useSimulation((state) => panelRoot(state, view));
-
-  const [screen, setScreen] = useState("");
-  const [error, setError] = useState("");
-  const { data, x } = group;
-  useEffect(() => {
-    if (!doc || !circuit) return;
-    let mounted = true;
-    setScreen("");
-    void sourceFor(doc)
-      .then((source) => {
-        if (!mounted) return;
-        const raw =
-          recover(doc, circuit.name, source)?.profile ?? source.profile;
-        if (!raw) return;
-        const profile = parseProfile(raw);
-        if (
-          profile.screen &&
-          !profile.pointer &&
-          circuit.components.some((p) => p.name === profile.device)
-        )
-          setScreen(profile.device);
-      })
-      .catch(() => {});
-    return () => {
-      mounted = false;
-    };
-  }, [doc, circuit]);
-  if (!doc || !circuit) return null;
-  const pictures = circuit.components.filter(
-    (p) => isPictureDevice(doc, p) && pictureData(p),
-  );
-  const target = data.target ?? "pad";
-  const matches = pictures.filter((p) => pictureData(p)?.screenId === target);
-  const chosen = matches.length === 1 ? matches[0] : undefined;
-  const options = [
-    { label: "独立鼠标区", value: "pad" },
-    ...pictures.map((p) => {
-      const label = pictureTitle(p)!;
-      const same = pictures.filter((q) => pictureTitle(q) === label);
-      return {
-        label:
-          same.length === 1 ? label : label + " · " + (same.indexOf(p) + 1),
-        value: p.id,
-      };
-    }),
-    ...(screen ? [{ label: screen + " · 作品屏幕", value: "screen" }] : []),
-  ];
-  const selected = chosen?.id ?? target;
-  const missing = !options.some((o) => o.value === selected);
-  function update(change: Partial<MouseData>, picture?: Component) {
-    setError("");
-    const next = { ...data, ...change };
-    const edits: Edit[] = [];
-    if (picture) {
-      const a = pictureData(picture)!;
-      const shared = pictures.filter(
-        (p) => pictureData(p)?.screenId === a.screenId,
-      );
-      if (!a.screenId || shared.length !== 1) {
-        next.target = crypto.randomUUID();
-        edits.push({
-          kind: "attributes",
-          id: picture.id,
-          values: {
-            vibePicture: JSON.stringify({ ...a, screenId: next.target }),
-          },
-        });
-      } else next.target = a.screenId;
-    }
-    const raw = JSON.stringify(next);
-    if (!edits.length && raw === JSON.stringify(data)) return;
-    edits.push({ kind: "attributes", id: x.id, values: { vibeMouse: raw } });
-    void edit(edits.length > 1 ? { kind: "batch", edits } : edits[0]).catch(
-      (e) => setError(String(e)),
+  const { data } = group;
+  const [error, report] = useState("");
+  const axes = mouseAxes(group);
+  function update(change: Edit) {
+    report("");
+    void edit(change).catch((e) =>
+      report(e instanceof Error ? e.message : String(e)),
+    );
+  }
+  function apply(next: Axes) {
+    if (
+      next.every(
+        (a, i) =>
+          a.width === axes[i].width &&
+          a.start === axes[i].start &&
+          a.end === axes[i].end,
+      )
+    )
+      return;
+    const [x, y] = next;
+    update(
+      mouseEdit(
+        group,
+        { ...data, minX: x.start, maxX: x.end, minY: y.start, maxY: y.end },
+        [x.width, y.width],
+      ),
     );
   }
   return (
     <>
-      <div className="panel-heading">鼠标输入</div>
-      <div className="inspector-content picture-properties mouse-properties">
-        <label>
-          标签
-          <TextField.Root
-            key={data.label}
-            aria-label="标签"
-            placeholder="鼠标输入"
-            maxLength={80}
-            defaultValue={data.label ?? ""}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                e.stopPropagation();
-                e.currentTarget.value = data.label ?? "";
-              }
-              if (e.key === "Enter" || e.key === "Escape")
-                e.currentTarget.blur();
-            }}
-            onBlur={(e) => {
-              const label = e.currentTarget.value.trim();
-              if (label !== (data.label ?? "")) update({ label });
-            }}
-          />
-        </label>
-        {(missing || options.length > 1) && (
-          <label>
-            操作区域
-            <Select
-              label="操作区域"
-              value={selected}
-              options={
-                missing
-                  ? [
-                      { label: "请重新选择", value: selected, disabled: true },
-                      ...options,
-                    ]
-                  : options
-              }
-              onChange={(v) =>
-                update(
-                  { target: v },
-                  pictures.find((p) => p.id === v),
-                )
-              }
-            />
-          </label>
-        )}
-        {(["X", "Y"] as const).map((axis) => {
-          const key = axis === "X" ? "maxX" : "maxY";
-          const max = data[key] ?? 255;
-          return (
-            <label key={axis}>
-              {axis} 范围
-              <span className="mouse-range">
-                0 –{" "}
-                <TextField.Root
-                  aria-label={axis + " 最大值"}
-                  key={max}
-                  type="number"
-                  min={1}
-                  max={255}
-                  defaultValue={max}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") {
-                      e.stopPropagation();
-                      e.currentTarget.value = String(max);
-                    }
-                    if (e.key === "Enter" || e.key === "Escape")
-                      e.currentTarget.blur();
-                  }}
-                  onBlur={(e) => {
-                    const n = e.currentTarget.valueAsNumber;
-                    if (!Number.isInteger(n) || n < 1 || n > 255) {
-                      e.currentTarget.value = String(max);
-                      setError("最大值应为 1 至 255 的整数。");
-                    } else if (n !== max) update({ [key]: n });
-                  }}
-                />
-              </span>
-            </label>
-          );
-        })}
+      <div className="panel-heading">
+        <input
+          className="mouse-title"
+          key={data.label}
+          aria-label="鼠标名称"
+          maxLength={80}
+          placeholder="鼠标输入"
+          defaultValue={data.label ?? ""}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.stopPropagation();
+              e.currentTarget.value = data.label ?? "";
+            }
+            if (e.key === "Enter" || e.key === "Escape") e.currentTarget.blur();
+          }}
+          onBlur={(e) => {
+            const label = e.target.value.trim();
+            if (label !== (data.label ?? ""))
+              update(mouseEdit(group, { ...data, label: label || undefined }));
+          }}
+        />
+      </div>
+      <div className="inspector-content mouse-properties">
+        <AxisFields key={JSON.stringify(axes)} axes={axes} apply={apply} />
         {error && (
-          <p className="property-error" role="alert">
+          <div className="property-error" role="alert">
             {error}
-          </p>
-        )}
-        {circuit.name === panel &&
-          !view.instance.length &&
-          !missing &&
-          target !== "screen" && (
-            <MouseControl
-              group={group}
-              area={
-                chosen && {
-                  x: chosen.location.x + 22,
-                  y: chosen.location.y - 40,
-                  width: 160,
-                  height: 90,
-                }
-              }
-            />
-          )}
-        <details>
-          <summary>输出端口</summary>
-          <p>X、Y 各 8 位，从左上角向右、向下增加。</p>
-          <p>按键可同时按下，按下时对应位为 1。</p>
-          <div className="mouse-map">
-            {["左键", "中键", "右键", "第四键", "第五键"].map((label, i) => (
-              <span key={i}>
-                {label}
-                <b>{i}</b>
-              </span>
-            ))}
           </div>
-          <p>正常松开时有效为 1。失焦或停用时，所有输出归零。</p>
-        </details>
+        )}
+        <Readings group={group} axes={axes} />
       </div>
     </>
   );

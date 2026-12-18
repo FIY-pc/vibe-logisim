@@ -9,6 +9,15 @@ import {
 import { Screen } from "../display/canvas/Screen";
 import { useExtensionNotice } from "./ExtensionNotice";
 import { mouseIndex } from "../peripherals/mouse";
+import { mouseArea, screenArea, translated } from "../peripherals/mouseArea";
+import {
+  initialPad,
+  padDrag,
+  padEdit,
+  screenTargets,
+  type PadPreview,
+} from "./mouseLayout";
+import { MouseHint, drawMouse, PadFace } from "./MousePad";
 import { mouseGhost, mouseSymbol, mouseConnections } from "./mouseSymbol";
 import { CanvasDisplay } from "../peripherals/Display";
 import { displayBounds, isPictureDevice } from "../peripherals/picture";
@@ -145,6 +154,7 @@ interface Overlay {
   /** Objects not drawn where they are: moved, deleted or rerouted. */
   hide: string[];
   screen?: { id: string; position: ScreenPlacement };
+  pad?: PadPreview;
   /** Objects drawn displaced by `delta`. */
   move: string[];
   delta: Point;
@@ -212,6 +222,12 @@ export function Canvas({
   useLayoutEffect(() => {
     onZoomChange?.(view.scale);
   }, [view.scale, onZoomChange]);
+  const visible = {
+    x: view.x,
+    y: view.y,
+    width: size.width / view.scale,
+    height: size.height / view.scale,
+  };
   const template = placement.template;
   const [heldSpace, setHeldSpace] = useState(false);
   const spaceHeld = useRef(false);
@@ -219,6 +235,7 @@ export function Canvas({
   const { previews, enqueue, pendingLines, commitWire, ownRevision } =
     usePlacementQueue({
       doc,
+      visible,
       circuit,
       place,
       placement,
@@ -257,6 +274,20 @@ export function Canvas({
     () => mouseIndex(doc, circuit.components),
     [doc, circuit],
   );
+  const displays = useMemo(
+    () =>
+      circuit.components.filter((p) => isDisplay(p) || isPictureDevice(doc, p)),
+    [doc, circuit],
+  );
+  const pads = useMemo(
+    () =>
+      new Map(mice.groups.map((group) => [group, mouseArea(group, displays)])),
+    [mice, displays],
+  );
+  const targetsForPad = useMemo(
+    () => (mice.groups.length ? screenTargets(displays) : []),
+    [mice, displays],
+  );
   const selectedParts = useMemo(
     () => mice.expand(selection),
     [mice, selection],
@@ -268,7 +299,14 @@ export function Canvas({
       circuit,
       (component) => {
         const mouse = mice.byId.get(component.id);
-        if (mouse) return mouseSymbol(mouse, component);
+        if (mouse) {
+          const area = pads.get(mouse)!;
+          return mouseSymbol(
+            mouse,
+            component,
+            area.screen ? undefined : area.bounds,
+          );
+        }
         if (isDisplay(component))
           return {
             picture: displaySymbol(displayDefinition(component) ?? undefined),
@@ -300,12 +338,15 @@ export function Canvas({
     lastDrawn.current = next;
     return built;
     // `symbols.version` changes with every answer.
-  }, [doc, circuit, mice, symbols.version, symbols.widthErrors, pendingLines]);
-  const displays = useMemo(
-    () =>
-      circuit.components.filter((p) => isDisplay(p) || isPictureDevice(doc, p)),
-    [doc, circuit],
-  );
+  }, [
+    doc,
+    circuit,
+    mice,
+    pads,
+    symbols.version,
+    symbols.widthErrors,
+    pendingLines,
+  ]);
   const wireGroups = useMemo(() => straightWireGroups(scene), [scene]);
   const selectionBoxes = useMemo(
     () => selectionBounds(scene, selection, wireGroups),
@@ -374,7 +415,8 @@ export function Canvas({
   const [cursor, setCursor] = useState<Point | null>(null);
   const [drag, setDrag] = useState<{
     pointerId: number;
-    mode: "pan" | "move" | "box" | "screen";
+    mode: "pan" | "move" | "box" | "screen" | "pad";
+    pad?: ReturnType<typeof padDrag>;
     screen?: ReturnType<typeof screenDrag>;
     axis?: "x" | "y";
     start: Point;
@@ -390,6 +432,8 @@ export function Canvas({
     const dx = e.clientX - drag.client.x,
       dy = e.clientY - drag.client.y;
     if (Math.hypot(dx, dy) <= 3) return still;
+    if (drag.pad)
+      return { x: dx / drag.origin.scale, y: dy / drag.origin.scale };
     if (drag.screen)
       return {
         x: Math.round(dx / drag.origin.scale),
@@ -477,6 +521,8 @@ export function Canvas({
     // In Select a click still selects the object. A drag starts a wire.
     fromTerminal?: { target: string | null };
   } | null>(null);
+  const [hoveredPad, setHoveredPad] = useState<string | null>(null);
+  const [hoveredScreen, setHoveredScreen] = useState<string | null>(null);
   const [terminalHover, setTerminalHover] = useState<Point | null>(null);
   const releaseHeld = () => {
     const press = held.current;
@@ -487,6 +533,8 @@ export function Canvas({
     setDrag(null);
     setDelta(still);
     setDetach(false);
+    setHoveredPad(null);
+    setHoveredScreen(null);
     setTerminalHover(null);
   };
   const cancelGesture = () => {
@@ -595,9 +643,12 @@ export function Canvas({
     onError,
   });
   // Reuse recorded symbols; renamed pins get their own labels in the ghost.
+  const copied = useMemo(
+    () => preview && mouseIndex(doc, preview.components),
+    [doc, preview],
+  );
   const copyParts = useMemo(() => {
-    if (!preview) return [];
-    const copied = mouseIndex(doc, preview.components);
+    if (!preview || !copied) return [];
     return buildScene(
       preview,
       (part) => {
@@ -608,7 +659,7 @@ export function Canvas({
       },
       new Set(),
     ).parts;
-  }, [doc, preview, symbols.version]);
+  }, [doc, preview, copied, symbols.version]);
   const floating =
     preview && clipboard.delta
       ? {
@@ -1059,6 +1110,8 @@ export function Canvas({
     const id = hitTest(scene, circuit, p, precise);
     return id ? (mice.byId.get(id)?.x.id ?? id) : null;
   };
+  const padTarget = (element: Element) =>
+    element.closest("[data-mouse]")?.getAttribute("data-mouse") ?? null;
   const pendingWire =
     wire.length && cursor
       ? [...wire, ...route(wire[wire.length - 1], cursor).slice(1)]
@@ -1078,6 +1131,68 @@ export function Canvas({
       snapTarget = { x: origin.x + delta.x, y: origin.y + delta.y };
     } else if (!drag && (place || wire.length)) {
       snapTarget = cursor;
+    }
+  }
+  const editingPads = tool === "select" && !heldSpace && !place && !preview;
+  const padPreview = drag?.pad?.at(delta) ?? overlay?.pad;
+  const screenPosition = (p: Component) =>
+    drag?.screen?.part === p
+      ? drag.screen.at(delta)
+      : overlay?.screen?.id === p.id
+        ? overlay.screen.position
+        : undefined;
+  const shift = (id: string) => (displaced?.has(id) ? overlay!.delta : still);
+  // A standalone pad still accepts input when a screen moves over it.
+  // Keep it visible, yielding to the screen while editing that screen.
+  const editingScreen =
+    editingPads && displays.some((part) => selectionBoxes.has(part.id));
+  const sockets: ReactNode[] = [],
+    standalone: ReactNode[] = [],
+    attached: ReactNode[] = [];
+  let hintScreens = false;
+  if (paintable) {
+    for (const [group, original] of pads) {
+      const id = group.x.id;
+      if (pictureFrame.hidden.has(id) && !displaced?.has(id)) continue;
+      const draft = padPreview?.group === group ? padPreview : undefined;
+      let area = draft?.area ?? original;
+      const screen = area.screen;
+      const position = screen && screenPosition(screen);
+      if (screen && position) area = screenArea(screen, area.region, position);
+      const selected = selectionBoxes.has(id) && tool === "select";
+      const offset = shift(id);
+      const hover =
+        editingPads &&
+        !drag &&
+        (hoveredPad === id || screen?.id === hoveredScreen);
+      if (
+        editingPads &&
+        !original.screen &&
+        !screen &&
+        (hover || (drag?.pad?.group === group && !drag.pad.corner))
+      )
+        hintScreens = true;
+      const { socket, pad } = drawMouse({
+        id,
+        at: {
+          x: group.x.location.x + offset.x,
+          y: group.x.location.y + offset.y,
+        },
+        area: {
+          ...area,
+          bounds: translated(area.bounds, shift(screen?.id ?? id)),
+        },
+        scale: view.scale,
+        selected,
+        edit: editingPads,
+        resize: editingPads && selection.length === 1 && !moving,
+        hover,
+        visible,
+        screenSelected: !!screen && selectionBoxes.has(screen.id),
+        snap: draft?.snap,
+      });
+      sockets.push(socket);
+      (screen ? attached : standalone).push(pad);
     }
   }
   const surface = (
@@ -1132,7 +1247,8 @@ export function Canvas({
         };
         e.currentTarget.focus({ preventScroll: true });
         if (e.button === 2) {
-          const id = hit(point(e), point(e, false));
+          const id =
+            padTarget(e.target as Element) ?? hit(point(e), point(e, false));
           if (!id || !selection.includes(id))
             selectObjects(id ? (wireGroups.get(id) ?? [id]) : []);
         }
@@ -1258,7 +1374,10 @@ export function Canvas({
           "data-display-resize",
         ) as Corner | null;
         const face = element.hasAttribute("data-display-face");
-        const target = corner ? selection[0] : hit(p, point(e, false));
+        const padId = padTarget(element);
+        const target = corner
+          ? selection[0]
+          : (padId ?? hit(p, point(e, false)));
         if (e.button === 0 && (e.ctrlKey || e.metaKey) && !spaceHeld.current) {
           if (wire.length) {
             onError("请先按 Esc 结束连线，再追踪信号");
@@ -1292,6 +1411,7 @@ export function Canvas({
         const fromTerminal =
           tool === "select" &&
           !corner &&
+          !padId &&
           !face &&
           !e.shiftKey &&
           atWireStart(p, e);
@@ -1357,6 +1477,21 @@ export function Canvas({
             ? displays.find((c) => c.id === target && isDisplay(c))
             : undefined;
         const screen = display && screenDrag(display, corner ?? undefined);
+        const group =
+          editingPads && padId && ids.length === 1 && !e.shiftKey
+            ? mice.byId.get(padId)
+            : undefined;
+        const pad =
+          group &&
+          padDrag(
+            group,
+            pads.get(group)!,
+            point(e, false),
+            view.scale,
+            targetsForPad,
+            (element.getAttribute("data-mouse-resize") as Corner | null) ??
+              undefined,
+          );
         const selectedWire =
           ids.length && ids.every((id) => targets.includes(id))
             ? circuit.wires.find((wire) => wire.id === ids[0])
@@ -1368,8 +1503,9 @@ export function Canvas({
               : "y"
             : undefined,
           pointerId: e.pointerId,
-          mode: screen ? "screen" : target ? "move" : "box",
+          mode: pad ? "pad" : screen ? "screen" : target ? "move" : "box",
           screen,
+          pad,
           start: p,
           client: { x: e.clientX, y: e.clientY },
           ids: mice.expand(ids),
@@ -1392,8 +1528,21 @@ export function Canvas({
         const p = point(e);
         setCursor(p);
         if (tool === "select" && !place && !preview) {
+          const element = e.target as Element;
+          const padId = !drag && mice.groups.length ? padTarget(element) : null;
+          setHoveredPad(padId);
+          setHoveredScreen(
+            !drag &&
+              mice.groups.length &&
+              element.hasAttribute("data-display-face")
+              ? (element
+                  .closest("[data-display]")
+                  ?.getAttribute("data-display") ?? null)
+              : null,
+          );
           setTerminalHover(
             !drag &&
+              !padId &&
               !e.shiftKey &&
               !e.ctrlKey &&
               !e.metaKey &&
@@ -1409,6 +1558,8 @@ export function Canvas({
         }
       }}
       onPointerLeave={() => {
+        setHoveredPad(null);
+        setHoveredScreen(null);
         setTerminalHover(null);
         if (!drag && (place || preview)) setCursor(null);
       }}
@@ -1463,6 +1614,18 @@ export function Canvas({
           }
         }
         releaseHeld();
+        const pad = drag?.pad?.at(offset(e));
+        const change = pad && padEdit(pad);
+        if (change && pad) {
+          commit(change, {
+            hide: [],
+            move: [],
+            delta: still,
+            lines: [],
+            unconnected: [],
+            pad: { ...pad, snap: false },
+          });
+        }
         if (drag?.screen) {
           const { part, definition, at } = drag.screen;
           const position = at(offset(e));
@@ -1520,7 +1683,11 @@ export function Canvas({
       onLostPointerCapture={lostPointer}
       onPointerCancel={lostPointer}
       onDoubleClick={(e) => {
-        if ((e.target as Element).hasAttribute("data-display-resize")) return;
+        if (
+          (e.target as Element).hasAttribute("data-display-resize") ||
+          padTarget(e.target as Element)
+        )
+          return;
         if (tool === "wire") {
           finishWire();
           return;
@@ -1541,6 +1708,8 @@ export function Canvas({
     >
       <CanvasPicture frame={pictureFrame} />
       <svg width="100%" height="100%" viewBox={viewBox}>
+        {sockets}
+        {editingScreen && standalone}
         {paintable &&
           displays.map((p) => {
             const moving = overlay?.move.includes(p.id);
@@ -1558,24 +1727,13 @@ export function Canvas({
                 doc={doc}
                 part={p}
                 at={at}
-                position={
-                  drag?.screen?.part === p
-                    ? drag.screen.at(delta)
-                    : overlay?.screen?.id === p.id
-                      ? overlay.screen.position
-                      : undefined
-                }
+                position={screenPosition(p)}
                 selection={
                   selectionBoxes.has(p.id)
                     ? {
                         scale: view.scale,
                         resize:
-                          selection.length === 1 &&
-                          tool === "select" &&
-                          !heldSpace &&
-                          !place &&
-                          !preview &&
-                          !moving,
+                          selection.length === 1 && editingPads && !moving,
                       }
                     : undefined
                 }
@@ -1584,6 +1742,27 @@ export function Canvas({
               <CanvasDisplay key={p.id} part={p} at={at} />
             );
           })}
+        {!editingScreen && standalone}
+        {attached}
+        {hintScreens &&
+          targetsForPad.map(({ screen, bounds }) => (
+            <MouseHint key={screen.id} bounds={bounds} scale={view.scale} />
+          ))}
+        {place?.mouse && ghostAt && (
+          <g opacity={0.75}>
+            <PadFace
+              bounds={translated(initialPad(ghostAt, visible), ghostAt)}
+            />
+          </g>
+        )}
+        {previews.map(
+          (p) =>
+            p.pad && (
+              <g key={p.key} opacity={0.65}>
+                <PadFace bounds={translated(p.pad, p.point)} />
+              </g>
+            ),
+        )}
         {place?.display && ghostAt && <Screen doc={doc} at={ghostAt} />}
         {previews
           .filter((p) => p.template?.display)
@@ -1596,6 +1775,14 @@ export function Canvas({
             opacity={0.7}
             transform={`translate(${floating.delta.x},${floating.delta.y})`}
           >
+            {copied?.groups.map((group) => {
+              const area = mouseArea(group, preview.components);
+              return (
+                !area.screen && (
+                  <PadFace key={group.x.id} bounds={area.bounds} />
+                )
+              );
+            })}
             {preview.components.filter(isDisplay).map((p) => (
               <Screen key={p.id} doc={doc} part={p} at={p.location} preview />
             ))}
@@ -1705,7 +1892,7 @@ export function Canvas({
           );
         })}
         {[...selectionBoxes].map(([id, b]) => {
-          if (scene.bounds.get(id)?.regions) return null;
+          if (scene.bounds.get(id)?.regions || mice.byId.has(id)) return null;
           const offset = displaced?.has(id) ? overlay!.delta : still;
           return (
             <rect
@@ -1812,7 +1999,11 @@ export function Canvas({
           />
         )}
       </svg>
-      {active && tool === "poke" && !place && pointerSurface?.(view)}
+      {active &&
+        tool === "poke" &&
+        !place &&
+        !preview &&
+        pointerSurface?.(view)}
       {clipboard.hint && (
         <div
           className="copy-hint"

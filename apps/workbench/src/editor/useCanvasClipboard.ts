@@ -1,9 +1,11 @@
 import {
   displayCarrierOffset,
   displayDefinition,
+  displaySource,
   isDisplay,
   placeDisplay,
 } from "../display/device";
+import { DISPLAY_DEFINITION_ATTRIBUTE } from "../generated/display";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { DocumentRevision } from "../shared/notices";
 import { bindingLabel } from "../shared/shortcuts";
@@ -54,7 +56,10 @@ export function snapshot(
   };
   const bounds = { x: left, y: top, width: right - left, height: bottom - top };
   const screenIds = new Map<string, number>();
+  const displays = new Map<string, number>();
   for (const part of circuit.components) {
+    const displayId = displayDefinition(part)?.screenId;
+    if (displayId) displays.set(displayId, (displays.get(displayId) ?? 0) + 1);
     if (!isPictureDevice(doc, part)) continue;
     const id = pictureData(part)?.screenId;
     if (id) screenIds.set(id, (screenIds.get(id) ?? 0) + 1);
@@ -67,6 +72,7 @@ export function snapshot(
     anchor,
     bounds,
     screenIds,
+    displays,
     count,
   };
 }
@@ -90,7 +96,18 @@ export function preparePaste(doc: Document, circuit: Circuit, copy: Copy) {
   // display was copied with it. Never redirect existing pointers on the sheet.
   const screens = new Map<string, string>();
   const changed = new Map<string, Record<string, string>>();
+  const copiedDisplays = new Map<string, string>();
   for (const part of copy.components) {
+    const drawing = displayDefinition(part);
+    if (drawing?.screenId) {
+      const screenId = crypto.randomUUID();
+      if (copy.displays.get(drawing.screenId) === 1)
+        copiedDisplays.set(drawing.screenId, screenId);
+      changed.set(part.id, {
+        [DISPLAY_DEFINITION_ATTRIBUTE]: displaySource({ ...drawing, screenId }),
+      });
+      continue;
+    }
     if (!isPictureDevice(doc, part)) continue;
     const data = pictureData(part);
     if (!data?.screenId) continue;
@@ -103,8 +120,20 @@ export function preparePaste(doc: Document, circuit: Circuit, copy: Copy) {
   }
   for (const { x, data } of mouseGroups(doc, copy.components)) {
     const target = data.target && screens.get(data.target);
-    if (target)
-      changed.set(x.id, { vibeMouse: JSON.stringify({ ...data, target }) });
+    if (target || data.attachment) {
+      const screenId =
+        data.attachment && copiedDisplays.get(data.attachment.screenId);
+      const attachment = screenId
+        ? { ...data.attachment, screenId }
+        : undefined;
+      changed.set(x.id, {
+        vibeMouse: JSON.stringify({
+          ...data,
+          target: target ?? data.target,
+          attachment,
+        }),
+      });
+    }
   }
   const components = copy.components.map((component) => {
     const patch = changed.get(component.id);

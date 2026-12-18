@@ -1,4 +1,8 @@
-import { validPlacement, type ScreenPlacement } from "../screenLayout.ts";
+import {
+  validScreenId,
+  validPlacement,
+  type ScreenPlacement,
+} from "../screenLayout.ts";
 import { compileText } from "./text.ts";
 import {
   compile,
@@ -64,6 +68,7 @@ export interface DisplayDefinition {
   version: 1;
   size: [number, number];
   screen?: ScreenPlacement;
+  screenId?: string;
   inputs: Input[];
   update: "live" | { onChange: string };
   layers: DisplayLayer[];
@@ -97,6 +102,7 @@ export function validateDisplay(
       d.size.every((n) => integer(n, 65535)),
     "分辨率需要 1 至 65535 之间的两个整数",
   );
+  check(d.screenId === undefined || validScreenId(d.screenId), "屏幕标识无效");
   check(
     d.screen === undefined || validPlacement(d.screen),
     "屏幕位置或大小无效",

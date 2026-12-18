@@ -12,6 +12,8 @@ import {
 } from "../../../apps/workbench/src/peripherals/profile";
 
 import {
+  mouseSample,
+  type MousePorts,
   pointerStream,
   mouseButtons,
   packMouse,
@@ -273,12 +275,14 @@ export async function verifyPeripheralRecovery(base: Document) {
     assert.throws(() => parseProfile(JSON.stringify(bad)));
 
   const rect = { left: 10.25, top: 12.5, width: 360, height: 180 };
-  const ports = {
+  const ports: MousePorts = {
     y: "y",
     buttons: "keys",
     valid: "valid",
-    maxX: 127,
-    maxY: 63,
+    axes: [
+      { start: 0, end: 127, width: 8 },
+      { start: 0, end: 63, width: 8 },
+    ],
   };
   for (const [dom, bus] of [
     [1, 1],
@@ -295,12 +299,15 @@ export async function verifyPeripheralRecovery(base: Document) {
       pointerWord(rect, 190.25, 102.5, Boolean(dom & 1)),
       dom,
     );
-    assert.deepEqual(pointerValues("x", word, ports), {
-      x: "01000000",
-      y: "00100000",
-      keys: bus.toString(2).padStart(5, "0"),
-      valid: "1",
-    });
+    assert.deepEqual(
+      pointerValues("x", mouseSample(rect, 190.25, 102.5, dom, ports), ports),
+      {
+        x: "01000000",
+        y: "00100000",
+        keys: bus.toString(2).padStart(5, "0"),
+        valid: "1",
+      },
+    );
     assert.equal(word & 0x3ffff, dom & 1 ? 0x38080 : 0x28080);
     assert.equal(
       pointerValues("in", word).in,
@@ -319,10 +326,77 @@ export async function verifyPeripheralRecovery(base: Document) {
   assert.equal(pointerWord(rect, -10, 200, false), 0x2ff00);
   assert.equal(pointerWord({ ...rect, width: 0 }, 160, 100, true), 0);
 
+  // A 60-column grid and a reversed signed range. Quantizing to a
+  // byte first would lose column 1, and truncating the range would lose -128.
+  const grid: MousePorts = {
+    ...ports,
+    axes: [
+      { start: 0, end: 59, width: 6 },
+      { start: 127, end: -128, width: 8 },
+    ],
+  };
+  const sample = (p: MousePorts, x: number, y: number, buttons = 0) =>
+    pointerValues(
+      "x",
+      mouseSample(
+        { left: 0, top: 0, width: 720, height: 256 },
+        x,
+        y,
+        buttons,
+        p,
+      ),
+      p,
+    );
+  assert.deepEqual(sample(grid, 13, 128), {
+    x: "000001",
+    y: "11111111",
+    keys: "00000",
+    valid: "1",
+  });
+  assert.deepEqual(sample(grid, 721, 260, 3), {
+    x: "111011",
+    y: "10000000",
+    keys: "00101",
+    valid: "1",
+  });
+  const wide: MousePorts = {
+    ...ports,
+    axes: [
+      { start: 0, end: 2 ** 32 - 1, width: 32 },
+      { start: 2 ** 31 - 1, end: -(2 ** 31), width: 32 },
+    ],
+  };
+  assert.deepEqual(sample(wide, 720, 256), {
+    x: "1".repeat(32),
+    y: "1" + "0".repeat(31),
+    keys: "00000",
+    valid: "1",
+  });
+  assert.deepEqual(pointerValues("x", 0, wide), {
+    x: "0".repeat(32),
+    y: "0".repeat(32),
+    keys: "00000",
+    valid: "0",
+  });
+  const fixed: MousePorts = {
+    ...ports,
+    axes: [
+      { start: -1, end: -1, width: 1 },
+      { start: 1, end: 0, width: 1 },
+    ],
+  };
+  assert.deepEqual(sample(fixed, -1, 256), {
+    x: "1",
+    y: "0",
+    keys: "00000",
+    valid: "1",
+  });
+
   // A slow host must never let an old drag overtake a release or cancel.
   const pending: number[] = [];
   const gate = Promise.withResolvers<number>();
   const stream = pointerStream((word) => {
+    assert(typeof word === "number");
     pending.push(word);
     return gate.promise;
   });

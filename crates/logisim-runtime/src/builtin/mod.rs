@@ -91,7 +91,20 @@ impl Library {
     // The 2.7.1 reader supplies historical sizes only for parts read
     // from the file. New tools in that same drawing use current defaults.
     fn placed(&self, c: &vibe_circuit_document::Component) -> Result<Part> {
-        self.resolve(c.library.as_deref(), &c.name, &c.attributes, self.classic)
+        // Native Logisim ignores pointer mappings on loaded pins. Keep
+        // strict template validation and all electrical attributes intact.
+        let mut attrs;
+        let attributes = if c.library.is_some()
+            && c.name == "Pin"
+            && c.attributes.contains_key(vibe_circuit_document::mouse::KEY)
+        {
+            attrs = c.attributes.clone();
+            attrs.remove(vibe_circuit_document::mouse::KEY);
+            &attrs
+        } else {
+            &c.attributes
+        };
+        self.resolve(c.library.as_deref(), &c.name, attributes, self.classic)
     }
 
     fn resolve(

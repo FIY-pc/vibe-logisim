@@ -6,7 +6,12 @@ import type { MemoryPage } from "../generated/MemoryPage";
 import type { ObservationRecord } from "../generated/ObservationRecord";
 import type { PaintEvent } from "../generated/PaintEvent";
 import type { Request } from "../generated/Request";
-import { pointerValues, type MousePorts } from "../peripherals/pointer";
+import {
+  pointerValues,
+  type MousePorts,
+  type PointerValue,
+  type WritePointer,
+} from "../peripherals/pointer";
 import type { RunInfo } from "../generated/RunInfo";
 import type { SimulationEvent } from "../generated/SimulationEvent";
 import { observeAssignment, type AssignmentReceipt } from "./assignment";
@@ -648,33 +653,125 @@ export function createSimulationActions(stores: Stores) {
     });
   };
 
-  // A screen can disappear after the active document has already changed.
-  // Only the zero for the last accepted input may follow its original owner.
-  let lastPointer:
-    | {
-        owner: RunInfo;
-        generation: number;
-        id: string;
-        opening: symbol;
-        ports?: MousePorts;
-      }
-    | undefined;
-  const cancelPointer = async (owner: RunInfo) => {
-    const last = lastPointer;
-    if (!last || !sameRun(last.owner, owner)) return null;
-    const { generation, id, opening } = last;
+  type PointerChange = {
+    kind: "pointer";
+    generation: number;
+    id: string;
+    word: PointerValue;
+    ports?: MousePorts;
+  };
+  type Binding = Extract<Command, { kind: "peripheral" }>;
+
+  // Multiple pads can retain a valid last position. Only their cancellations
+  // may follow the old run after a page change. Two views of the same pad
+  // must not cancel one another after the second one has taken over.
+  const pointers = new Map<
+    string,
+    {
+      owner: RunInfo;
+      generation: number;
+      opening: symbol;
+      ports?: MousePorts;
+      surface?: symbol;
+    }
+  >();
+  const cancelPointer = async (
+    owner: RunInfo,
+    id?: string,
+    surface?: symbol,
+  ) => {
+    const opening = documents.getState().opening(owner.documentId);
+    const generation = state().peripheral?.generation;
+    if (!opening || generation === undefined) return null;
+    const values: Record<string, string> = {};
+    const ids: string[] = [];
+    for (const [key, last] of pointers) {
+      if (
+        (id !== undefined && (key !== id || last.surface !== surface)) ||
+        !sameRun(last.owner, owner) ||
+        last.opening !== opening ||
+        last.generation !== generation
+      )
+        continue;
+      ids.push(key);
+      Object.assign(values, pointerValues(key, 0, last.ports));
+    }
+    if (!ids.length) return null;
     const result = await send(
-      { kind: "drive", generation, values: pointerValues(id, 0, last.ports) },
+      { kind: "drive", generation, values },
       owner,
       false,
       () =>
         sameRun(state().run, owner) &&
         documents.getState().opening(owner.documentId) === opening &&
         state().peripheral?.generation === generation &&
-        !!state().peripheral?.pins[id]?.input,
+        Object.keys(values).every(
+          (key) => state().peripheral?.pins[key]?.input,
+        ),
     );
-    if (result !== null) lastPointer = undefined;
+    if (result !== null) for (const key of ids) pointers.delete(key);
     return result;
+  };
+
+  const sendPointer = async (
+    owner: RunInfo,
+    { generation, id, word, ports }: PointerChange,
+    opening: symbol,
+    valid: () => boolean,
+    surface?: symbol,
+  ) => {
+    if (!valid() || !state().frame?.clock.automatic) return null;
+    const values = pointerValues(id, word, ports);
+    const keys = Object.keys(values);
+    if (
+      keys.length !== (ports ? 4 : 1) ||
+      keys.some((key) => !state().peripheral?.pins[key]?.input)
+    )
+      return null;
+    for (const key of keys) stimuli?.transient(key);
+    const sequence = await send(
+      { kind: "drive", generation, values },
+      owner,
+      false,
+      valid,
+    );
+    if (sequence !== null && sameRun(state().run, owner))
+      pointers.set(id, { owner, generation, opening, ports, surface });
+    return sequence;
+  };
+
+  // A command acknowledgement can arrive before or after its frame.
+  // Do not drive newly bound pins until the host reports the new generation.
+  const bind = async (
+    owner: RunInfo,
+    change: Binding,
+    opening: symbol,
+    valid: () => boolean,
+  ) => {
+    const sequence = await send(change, owner, false, valid);
+    if (sequence === null) return null;
+    return new Promise<number | null>((resolve) => {
+      const finish = (result: number | null) => {
+        clearTimeout(timer);
+        unsubscribe();
+        resolve(result);
+      };
+      const inspect = () => {
+        const { frame, run, peripheral } = state();
+        if (
+          !sameRun(run, owner) ||
+          documents.getState().opening(owner.documentId) !== opening
+        )
+          return finish(null);
+        if (!frame || frame.commandSequence < sequence) return;
+        finish(
+          peripheral?.generation === change.generation + 1 ? sequence : null,
+        );
+      };
+      const unsubscribe = simulation.subscribe(inspect);
+      const timer = setTimeout(() => finish(null), PAGE_TIMEOUT);
+      inspect();
+    });
   };
 
   // Panel actions belong to a root, never to the child the camera happens to show.
@@ -685,13 +782,7 @@ export function createSimulationActions(stores: Stores) {
           Command,
           { kind: "drive" | "pin-pulse" | "next-frame" | "peripheral" }
         >
-      | {
-          kind: "pointer";
-          generation: number;
-          id: string;
-          word: number;
-          ports?: MousePorts;
-        },
+      | PointerChange,
   ) => {
     const opening = documents.getState().opening(owner.documentId);
     const valid = () => {
@@ -706,70 +797,122 @@ export function createSimulationActions(stores: Stores) {
       );
     };
     return ordered(async () => {
-      if (change.kind === "pointer") {
-        const { generation, id, word, ports } = change;
-        if (!word) {
-          if (lastPointer?.generation !== generation || lastPointer.id !== id)
-            return null;
-          return cancelPointer(owner);
-        }
-        if (
-          !opening ||
-          !valid() ||
-          !state().peripheral?.pins[id]?.input ||
-          !state().frame?.clock.automatic
-        )
+      if (change.kind === "pointer" && !change.word) {
+        if (pointers.get(change.id)?.generation !== change.generation)
           return null;
-        const values = pointerValues(id, word, ports);
-        const keys = Object.keys(values);
-        if (
-          keys.length !== (ports ? 4 : 1) ||
-          keys.some((key) => !state().peripheral?.pins[key]?.input)
-        )
-          return null;
-        for (const key of keys) stimuli?.transient(key);
-        const sequence = await send(
-          {
-            kind: "drive",
-            generation,
-            values,
-          },
-          owner,
-          false,
-          valid,
-        );
-        if (sequence !== null)
-          lastPointer = { owner, generation, id, opening, ports };
-        return sequence;
+        return cancelPointer(owner, change.id);
       }
-      if (change.kind === "peripheral" && valid()) await cancelPointer(owner);
-      const sequence = await send(change, owner, false, valid);
-      if (sequence === null || change.kind !== "peripheral") return sequence;
-      // A command acknowledgement can arrive before or after its frame.
-      // Persist input permissions only once the live panel has caught up.
-      return new Promise<number | null>((resolve) => {
-        const finish = (result: number | null) => {
-          clearTimeout(timer);
-          unsubscribe();
-          resolve(result);
-        };
-        const inspect = () => {
-          const { frame, run, peripheral } = state();
-          if (
-            !sameRun(run, owner) ||
-            documents.getState().opening(owner.documentId) !== opening
-          )
-            return finish(null);
-          if (!frame || frame.commandSequence < sequence) return;
-          finish(
-            peripheral?.generation === change.generation + 1 ? sequence : null,
-          );
-        };
-        const unsubscribe = simulation.subscribe(inspect);
-        const timer = setTimeout(() => finish(null), PAGE_TIMEOUT);
-        inspect();
-      });
+      if (!opening || !valid()) return null;
+      if (change.kind === "pointer")
+        return sendPointer(owner, change, opening, valid);
+      if (change.kind === "peripheral") {
+        await cancelPointer(owner);
+        return bind(owner, change, opening, valid);
+      }
+      return send(change, owner, false, valid);
     });
+  };
+
+  // A hover can aim in an existing run. Only an actual press may start one.
+  // Reserve its place in the same queue as the release, clock and panel
+  // commands, including the time needed to bind the four root pins.
+  const canvasPointer = (
+    view: View,
+    id: string,
+    ports: MousePorts,
+  ): WritePointer => {
+    const opening = view.doc && documents.getState().opening(view.doc.id);
+    const surface = Symbol();
+    const ids = [id, ports.y, ports.buttons, ports.valid];
+    let gesture: Promise<RunInfo | null> | null = null;
+    const here = () =>
+      !!view.doc &&
+      !view.instance.length &&
+      documents.getState().opening(view.doc.id) === opening &&
+      stillHere(view) &&
+      canRun(view);
+    const cancel = async () => {
+      const last = pointers.get(id);
+      return last?.surface === surface
+        ? cancelPointer(last.owner, id, surface)
+        : null;
+    };
+    return async (word, press) => {
+      if (!word) {
+        gesture = null;
+        return ordered(cancel);
+      }
+      const releasing = !!gesture && typeof word !== "number" && !word.buttons;
+      const available =
+        opening && here() && view.root === panelRoot(state(), view);
+      const other = state().run && !ofView(state(), view);
+      if (!available || other) {
+        if (press && available && other) askToReplace(view, "start", true);
+        if (press || releasing) gesture = null;
+        return releasing ? ordered(cancel) : null;
+      }
+      // The run announcement can precede its first frame. A quick release
+      // in that interval still belongs to the very first press.
+      if (press) gesture = ensureRun(view);
+      const target = gesture ?? live(state(), view)?.run;
+      if (releasing) gesture = null;
+      if (!target) return null;
+      const submit = async () => {
+        const owner = await target;
+        if (
+          !owner ||
+          owner.rootCircuit !== view.root ||
+          !here() ||
+          !(await ready(view, owner))
+        )
+          return null;
+        const current = () =>
+          here() &&
+          sameRun(live(state(), view)?.run ?? null, owner) &&
+          !!state().frame?.clock.automatic;
+        if (!current()) {
+          if (press && here()) toast("请先开启自动传播，再操作鼠标。");
+          return null;
+        }
+        const panel = state().peripheral;
+        if (!panel) return null;
+        if (!ids.every((key) => panel.pins[key]?.input)) {
+          const pins = [...new Set([...Object.keys(panel.pins), ...ids])];
+          if (pins.length > 32) {
+            if (press) toast("已接入的外设过多，请先释放其他输入。");
+            return null;
+          }
+          const { generation, display, commit } = panel;
+          const accepted = await bind(
+            owner,
+            { kind: "peripheral", generation, display, commit, pins },
+            opening,
+            current,
+          );
+          if (accepted === null) return null;
+          // Extending the pin set kept all existing permissions and values.
+          for (const last of pointers.values())
+            if (last.generation === generation && sameRun(last.owner, owner))
+              last.generation++;
+        }
+        const generation = state().peripheral?.generation;
+        if (generation === undefined) return null;
+        return sendPointer(
+          owner,
+          { kind: "pointer", generation, id, word, ports },
+          opening,
+          () => current() && state().peripheral?.generation === generation,
+          surface,
+        );
+      };
+      return ordered(async () => {
+        const result = await submit();
+        // Saving can briefly block new inputs. A previously accepted press
+        // must still be cleared, even if the final point was rejected.
+        if (result === null && releasing) return cancel();
+        return result;
+      });
+    };
   };
 
   /** Marks an input as not yet shown by a frame. */
@@ -1332,7 +1475,7 @@ export function createSimulationActions(stores: Stores) {
             doc.id === event.run.documentId &&
             doc.revision === event.run.revision,
         );
-      lastPointer = undefined;
+      pointers.clear();
       stimuli = source ? rootStimuli(source, event.run) : null;
       patch({ ...initialRun(), run: event.run });
       if (reset) toast("电路已更新，时序状态和波形已重置。");
@@ -1718,6 +1861,7 @@ export function createSimulationActions(stores: Stores) {
     setInput,
     setInputs,
     panelCommand,
+    canvasPointer,
     openPanel(view: View, display?: string, add?: string[]) {
       if (!view.doc || !view.root || !stillHere(view)) return;
       const root = panelRoot(state(), view);

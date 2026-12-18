@@ -1,8 +1,10 @@
+import { initialPad } from "./mouseLayout";
 import { placeDisplay } from "../display/device";
 import { mousePlacement, mousePitch, mousePorts } from "../peripherals/mouse";
 import { initialPicture } from "../peripherals/picture";
 import { useEffect, useLayoutEffect, useRef, useState, useMemo } from "react";
 import type {
+  Bounds,
   CatalogTool,
   Circuit,
   Document,
@@ -16,6 +18,7 @@ export interface PlacementPreview {
   name: string;
   point: Point;
   template: PlacementTemplate | null;
+  pad?: Bounds;
   /** The revision the placement made, once committed. */
   committed: string | null;
 }
@@ -57,6 +60,7 @@ export type PlaceDrawing = (
 export function usePlacementQueue({
   doc,
   circuit,
+  visible,
   place,
   placement,
   onPlace,
@@ -64,6 +68,7 @@ export function usePlacementQueue({
   onError,
 }: {
   doc: Document;
+  visible: Bounds;
   circuit: Circuit;
   place: CatalogTool | null;
   placement: PlacementState;
@@ -194,6 +199,7 @@ export function usePlacementQueue({
   const enqueue = (point: Point, drop = false) => {
     const { template, readTemplate } = placement;
     if (!place || (!template && !readTemplate)) return;
+    const pad = place.mouse ? initialPad(point, visible) : undefined;
     const display = place.display && placeDisplay(point);
     const name =
       display && display.kind === "place" ? display.name : place.name;
@@ -225,7 +231,7 @@ export function usePlacementQueue({
       display
         ? display
         : place.mouse
-          ? mousePlacement(place.library, point)
+          ? mousePlacement(place.library, point, pad)
           : {
               ...(shape.preview
                 ? {
@@ -261,7 +267,7 @@ export function usePlacementQueue({
     });
     setPreviews((previous) => [
       ...previous,
-      { key, name, point, template, committed: null },
+      { key, name, point, template, pad, committed: null },
     ]);
     if (!drop && !placement.repeat) onCancelPlace();
     void drain();

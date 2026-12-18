@@ -71,7 +71,11 @@ export function Inspector(props: Props) {
   return (
     <div className="inspector">
       {mouse ? (
-        <MouseInspector group={mouse} edit={props.edit} key={mouse.x.id} />
+        <MouseInspector
+          group={mouse}
+          edit={props.edit}
+          key={JSON.stringify([doc.id, circuit.name, mouse.x.id])}
+        />
       ) : selected && isDisplay(selected) ? (
         <DisplayInspector
           key={JSON.stringify([doc.id, circuit.name, selected.id])}

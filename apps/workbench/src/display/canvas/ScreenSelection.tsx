@@ -6,10 +6,12 @@ export function ScreenSelection({
   area,
   scale,
   resize,
+  mouse,
 }: {
   area: Bounds;
   scale: number;
   resize: boolean;
+  mouse?: boolean;
 }) {
   const unit = 1 / scale;
   const { x, y, width, height } = area;
@@ -44,7 +46,8 @@ export function ScreenSelection({
                 strokeWidth={1.4}
               />
               <rect
-                data-display-resize={corner}
+                data-display-resize={mouse ? undefined : corner}
+                data-mouse-resize={mouse ? corner : undefined}
                 x={-8}
                 y={-8}
                 width={16}
