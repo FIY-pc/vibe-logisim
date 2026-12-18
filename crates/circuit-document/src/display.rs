@@ -49,8 +49,18 @@ pub(crate) fn attribute(tree: &Tree, part: usize) -> Result<Option<usize>> {
     Ok(first)
 }
 
+pub(crate) fn valid_screen_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+}
+
 #[derive(Deserialize)]
 struct Definition {
+    #[serde(
+        rename = "screenId",
+        default,
+        deserialize_with = "crate::mouse::present"
+    )]
+    screen_id: Option<String>,
     version: u8,
     size: [u16; 2],
     inputs: Vec<Input>,
@@ -87,6 +97,7 @@ impl Display {
             return Err(Error::InvalidCommand("显示器定义超过 2 MiB".into()));
         }
         let Definition {
+            screen_id,
             version,
             size,
             inputs,
@@ -95,6 +106,7 @@ impl Display {
         } = serde_json::from_str(raw).map_err(|_| invalid())?;
         let mut names = BTreeSet::new();
         if version != 1
+            || screen_id.is_some_and(|id| !valid_screen_id(&id))
             || size.contains(&0)
             || inputs.len() > 64
             || inputs.iter().any(|p| {
@@ -195,27 +207,26 @@ pub(crate) fn only_drawings(before: &Tree, after: &Tree) -> bool {
     }
 }
 
-fn interface(tree: &Tree, attr: usize) -> Option<serde_json::Value> {
+#[derive(PartialEq)]
+enum Interface {
+    Mouse,
+    Display(serde_json::Value),
+}
+
+fn interface(tree: &Tree, attr: usize) -> Option<Interface> {
     let comp = tree.parent(attr)?;
     let sheet = tree.parent(comp)?;
     if tree.tag(comp) != "comp"
         || tree.tag(sheet) != "circuit"
         || tree.parent(sheet) != Some(tree.root())
-        || attribute(tree, comp).ok()?? != attr
-        || tree
-            .named(comp, "a")
-            .any(|a| tree.get(a, "name") == "facing" && tree.property(a) != "east")
     {
+        return None;
+    }
+    let key = tree.get(attr, "name");
+    if !matches!(key.as_ref(), KEY | LEGACY_KEY | crate::mouse::KEY) {
         return None;
     }
     let name = tree.get(comp, "name");
-    let raw = tree.property(attr);
-    let display = Display::parse(&raw).ok()?;
-    if display.carrier() != name
-        || !crate::editing::display::is_carrier(tree, crate::editing::find(tree, &name).ok()?)
-    {
-        return None;
-    }
     // Equal-name parts stacked at the same anchor get their ids by sorting
     // all attributes, including the drawing. An edit could swap their ids.
     let point = crate::Point::parse(&tree.get(comp, "loc")).ok()?;
@@ -226,12 +237,30 @@ fn interface(tree: &Tree, attr: usize) -> Option<serde_json::Value> {
     }) {
         return None;
     }
+    if key == crate::mouse::KEY {
+        crate::mouse::mapping(tree, comp)?;
+        return Some(Interface::Mouse);
+    }
+    if attribute(tree, comp).ok()?? != attr
+        || tree
+            .named(comp, "a")
+            .any(|a| tree.get(a, "name") == "facing" && tree.property(a) != "east")
+    {
+        return None;
+    }
+    let raw = tree.property(attr);
+    let display = Display::parse(&raw).ok()?;
+    if display.carrier() != name
+        || !crate::editing::display::is_carrier(tree, crate::editing::find(tree, &name).ok()?)
+    {
+        return None;
+    }
     // Compare the ordered inputs (names included), the latch condition and
     // any future fields. Ignore only known visual properties.
     let mut value: serde_json::Value = serde_json::from_str(&raw).ok()?;
     let fields = value.as_object_mut()?;
-    for key in ["size", "layers", "assets", "screen"] {
+    for key in ["size", "layers", "assets", "screen", "screenId"] {
         fields.remove(key);
     }
-    Some(value)
+    Some(Interface::Display(value))
 }

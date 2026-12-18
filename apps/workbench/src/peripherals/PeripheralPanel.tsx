@@ -1,3 +1,4 @@
+import { mousePortsFor, type PointerValue } from "./pointer";
 import { mouseIndex, type MouseGroup } from "./mouse";
 import { isPictureDevice, pictureData } from "./picture";
 import type { MouseControl } from "./MouseSurface";
@@ -115,7 +116,13 @@ function Board({ doc, root }: { doc: Document; root: string }) {
     [doc, eligible],
   );
   const mice = useMemo(() => mouseIndex(doc, parts), [doc, parts]);
-  const forHost = (b: Binding) => ({ ...b, pins: mice.expand(b.pins) });
+  const forHost = (b: Binding) => {
+    const pins = mice.expand(b.pins);
+    // The canvas also drives root pins. Reserve room for those pads when
+    // possible, without adding them to the saved artwork or its controls.
+    const all = mice.expand([...pins, ...mice.groups.map((g) => g.x.id)]);
+    return { ...b, pins: all.length <= 32 ? all : pins };
+  };
   const pins = useMemo(
     () =>
       eligible.filter(
@@ -511,21 +518,15 @@ function Board({ doc, root }: { doc: Document; root: string }) {
       busy
     )
       return;
+    const ports = activeMouse ? mousePortsFor(activeMouse) : undefined;
     return {
-      write: (word: number) =>
+      ports,
+      write: (word: PointerValue) =>
         sim.panelCommand(run, {
           kind: "pointer",
           generation,
           id: pointId,
-          ports: activeMouse
-            ? {
-                y: activeMouse.y.id,
-                buttons: activeMouse.buttons.id,
-                valid: activeMouse.valid.id,
-                maxX: activeMouse.data.maxX ?? 255,
-                maxY: activeMouse.data.maxY ?? 255,
-              }
-            : undefined,
+          ports,
           word,
         }),
       focusKeys: () => controls.current?.focus({ preventScroll: true }),

@@ -1,4 +1,3 @@
-import type { PointerTarget } from "../display/canvas/MouseControl";
 import {
   type CircuitPages,
   navigatePage,
@@ -65,8 +64,6 @@ export interface DisplayTarget {
   mode: "edit" | "inspect";
 }
 export interface EditorState extends CircuitPath {
-  pointer: PointerTarget | null;
-  setPointer(target: PointerTarget | null): void;
   display: DisplayTarget | null;
   setDisplay(target: DisplayTarget | null): void;
   pages: CircuitPages;
@@ -156,8 +153,6 @@ function savedGrid() {
 export function createEditorStore() {
   return createStore<EditorState>()((set) => ({
     ...pageFields(onePage("main")),
-    pointer: null,
-    setPointer: (pointer) => set({ pointer }),
     display: null,
     setDisplay: (display) => set({ display }),
     tool: "select",

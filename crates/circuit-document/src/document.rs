@@ -1070,7 +1070,9 @@ impl Document {
             return Ok(outcome);
         };
         let previous = self.source.clone();
-        let mut outcome = self.change(text.into_bytes(), outcome)?;
+        let source = self.source.derive(text.into_bytes())?;
+        crate::mouse::check_edit(&source.tree, circuit, &edit)?;
+        let mut outcome = self.commit(source, outcome);
         outcome.changed_circuits = changed_circuits(&previous.tree, &self.source.tree);
         if selecting {
             let tree = &self.source.tree;
@@ -1120,8 +1122,12 @@ impl Document {
         if bytes == self.bytes() {
             return Ok(outcome);
         }
-        let source = Arc::new(self.source.derive(bytes)?);
-        let previous = std::mem::replace(&mut self.source, source);
+        let source = self.source.derive(bytes)?;
+        Ok(self.commit(source, outcome))
+    }
+
+    fn commit(&mut self, source: Source, outcome: EditOutcome) -> EditOutcome {
+        let previous = std::mem::replace(&mut self.source, Arc::new(source));
         let title = if outcome.title.is_empty() {
             "编辑电路".to_string()
         } else {
@@ -1143,7 +1149,7 @@ impl Document {
             },
         );
         self.redo.clear();
-        Ok(outcome)
+        outcome
     }
     pub fn undo(&mut self, expected: &str) -> Result<EditOutcome> {
         self.check(expected)?;
@@ -1504,6 +1510,13 @@ fn edit_title(edit: &Edit, circuit: &str, doc: &Document) -> String {
                 .map(|title| format!("显示器 · {title}"))
                 .unwrap_or_else(|| "修改显示器".into())
         }
+        Edit::Attributes { values, .. } if values.contains_key(crate::mouse::KEY) => {
+            if values.contains_key("width") {
+                "调整鼠标输出位宽".into()
+            } else {
+                "修改鼠标".into()
+            }
+        }
         Edit::Place { name, .. } => format!("放置 {name}"),
         Edit::PlaceBuiltin { name, library, .. } => {
             let desc = library.descriptor();
@@ -1536,6 +1549,7 @@ fn edit_title(edit: &Edit, circuit: &str, doc: &Document) -> String {
         Edit::Replace { title, .. } => title.clone().unwrap_or_else(|| "替换电路内容".into()),
         Edit::Batch { edits } => match edits.as_slice() {
             [one] => edit_title(one, circuit, doc),
+            all if let Some(title) = crate::mouse::batch_title(all) => title.into(),
             all if all.iter().all(|e| matches!(e, Edit::Place { .. })) => {
                 format!("放置 {} 个元件", all.len())
             }

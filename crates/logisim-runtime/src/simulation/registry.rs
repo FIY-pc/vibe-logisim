@@ -1228,8 +1228,8 @@ impl SimulationRegistry {
             }
             return run.end(EndReason::RevisionChanged, None, None);
         }
-        // Neither a relocation nor changing only a display's drawing affects
-        // electrical state. Both still require the original dependencies.
+        // Relocations, display drawings and mouse mappings preserve the
+        // electrical state. They still require the original dependencies.
         drop(guard);
         let checked = tokio::time::timeout(Duration::from_secs(10), fingerprint(&revision))
             .await

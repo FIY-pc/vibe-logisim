@@ -139,7 +139,7 @@ impl Waveform {
         let cause = match action {
             Action::Command(Command::Tick) | Action::Elapsed(_) => "tick",
             Action::Command(Command::Poke { .. }) => "poke",
-            Action::Command(Command::Input { .. }) => "input",
+            Action::Command(Command::Input { .. } | Command::Drive { .. }) => "input",
             Action::Vector(_) => "inputs",
             _ => return None,
         };

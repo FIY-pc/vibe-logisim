@@ -1,7 +1,5 @@
 import { DefinitionButton, InputsButton } from "./DefinitionDialog";
 import { Resolution } from "./Resolution";
-import { MouseControl } from "./MouseControl";
-import { mouseGroups } from "../../peripherals/mouse";
 import { useContext, useMemo } from "react";
 import { ChevronRight, Maximize2, Pencil } from "lucide-react";
 import { useEditor, useSimulation, useView } from "../../app/hooks";
@@ -18,12 +16,7 @@ import {
   displaySymbol,
   displayValues,
 } from "../device";
-import {
-  DisplaySurface,
-  displayFrame,
-  parseDisplay,
-  type DisplayDefinition,
-} from "../studio";
+import { DisplaySurface, displayFrame, parseDisplay } from "../studio";
 import { useDisplayResources } from "./resources";
 import { drawn } from "../studio/designFrame";
 import type { ScreenPlacement } from "../screenLayout";
@@ -209,40 +202,6 @@ export function Screen({
   );
 }
 
-export function ScreenMouse({
-  part,
-  definition,
-  enlarged = false,
-}: {
-  part: Component;
-  definition: DisplayDefinition;
-  enlarged?: boolean;
-}) {
-  const { doc, circuit } = useView();
-  if (!doc || !circuit) return null;
-  const area = displaySymbol(definition).screen;
-  return mouseGroups(doc, circuit.components).map((group, i, groups) => (
-    <MouseControl
-      key={group.x.id}
-      group={group}
-      label={
-        groups.length > 1
-          ? "启用 " + (group.data.label || "鼠标 " + (i + 1))
-          : "启用鼠标"
-      }
-      area={
-        enlarged
-          ? "zoom"
-          : {
-              ...area,
-              x: part.location.x + area.x,
-              y: part.location.y + area.y,
-            }
-      }
-    />
-  ));
-}
-
 function received(bits: string | null) {
   if (!bits) return "—";
   if (bits.length <= 8 || !/^[01]+$/.test(bits)) return bits;
@@ -297,7 +256,6 @@ export function DisplayInspector({ part }: { part: Component }) {
               part={part}
             />
             <InputsButton part={part} definition={definition} />
-            <ScreenMouse part={part} definition={definition} />
             {!!definition.inputs.length && (
               <details
                 className="display-readings"

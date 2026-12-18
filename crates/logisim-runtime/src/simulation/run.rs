@@ -899,10 +899,18 @@ async fn propagate(
                 current.frame(frame);
             }
             let Some(command) = &request else { continue };
-            if let Some(frame) = inputs.apply(&command.action) {
-                current.frame(frame);
-                current.acknowledge(Ok(inputs.sequence));
-                continue;
+            let standalone = resume.is_none().then(|| current.circuits());
+            match inputs.request(&command.action, standalone) {
+                Ok(Some(frame)) => {
+                    current.frame(frame);
+                    current.acknowledge(Ok(inputs.sequence));
+                    continue;
+                }
+                Err(error) => {
+                    current.acknowledge(Err(error));
+                    continue;
+                }
+                Ok(None) => {}
             }
             if resume.is_none() {
                 current.acknowledge(Err(SimError::new(Code::InputNotOperable)

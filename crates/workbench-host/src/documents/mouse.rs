@@ -1,65 +1,20 @@
-//! The four outputs are ordinary native input pins. Strip the workbench
-//! metadata before asking Logisim to validate the underlying factory.
+//! Strip workbench metadata before Logisim validates the underlying Pin.
 use crate::Result;
-use serde::Deserialize;
 use std::collections::BTreeMap;
-use vibe_circuit_document::Revision;
+use vibe_circuit_document::{
+    Component, Revision,
+    mouse::{Role, role},
+};
 
-pub(crate) const KEY: &str = "vibeMouse";
+pub(crate) use vibe_circuit_document::mouse::KEY;
 type Attributes = BTreeMap<String, String>;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Mouse {
-    version: u8,
-    role: String,
-    label: Option<String>,
-    target: Option<String>,
-    max_x: Option<u8>,
-    max_y: Option<u8>,
-}
-
-fn validate(raw: &str, attrs: &Attributes) -> Result<Mouse> {
-    let bad = "鼠标输入的端口或属性无效";
-    if raw.len() > 1024 {
-        return Err(bad.into());
-    }
-    let m: Mouse = serde_json::from_str(raw).map_err(|_| bad)?;
-    let width = match m.role.as_str() {
-        "x" | "y" => "8",
-        "buttons" => "5",
-        "valid" => "1",
-        _ => return Err(bad.into()),
-    };
-    if m.version != 1
-        || attrs.get("width").map_or("1", String::as_str) != width
-        || attrs.get("output").is_some_and(|v| v != "false")
-        || attrs.get("facing").is_some_and(|v| v != "east")
-        || attrs.get("tristate").is_none_or(|v| v != "false")
-        || m.label
-            .as_ref()
-            .is_some_and(|s| s.chars().count() > 80 || s.chars().any(char::is_control))
-        || m.target.as_ref().is_some_and(|s| {
-            s.is_empty()
-                || s.len() > 64
-                || !s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
-        })
-        || m.max_x == Some(0)
-        || m.max_y == Some(0)
-        || (m.role != "x"
-            && (m.label.is_some() || m.target.is_some() || m.max_x.is_some() || m.max_y.is_some()))
-    {
-        return Err(bad.into());
-    }
-    Ok(m)
-}
 
 pub(crate) fn take(
     source: &Revision,
     library: Option<&str>,
     name: &str,
     attrs: &mut Attributes,
-) -> Result<Option<String>> {
+) -> Result<Option<(String, Role)>> {
     let Some(raw) = attrs.remove(KEY) else {
         return Ok(None);
     };
@@ -71,19 +26,27 @@ pub(crate) fn take(
     {
         return Err("鼠标输入需要原生输入引脚".into());
     }
-    validate(&raw, attrs)?;
-    Ok(Some(raw))
+    let role = role(&raw, attrs)?;
+    Ok(Some((raw, role)))
 }
 
-pub(crate) fn update(
-    source: &Revision,
-    part: &vibe_circuit_document::Component,
-    raw: &str,
-) -> Result<()> {
+pub(crate) fn update(source: &Revision, part: &Component, values: &mut Attributes) -> Result<()> {
+    if values.keys().any(|k| k != KEY && k != "width") {
+        return Err("鼠标输入的端口不能单独修改".into());
+    }
     let mut attrs = part.attributes.clone();
-    let old =
+    let (_, previous) =
         take(source, part.library.as_deref(), &part.name, &mut attrs)?.ok_or("鼠标输入已不存在")?;
-    if validate(&old, &attrs)?.role != "x" || validate(raw, &attrs)?.role != "x" {
+    // A default one-bit pin often omits width in the saved file. Do not
+    // turn a mapping change into an electrical edit by inserting a default.
+    if let Some(width) = values.get("width") {
+        if attrs.get("width").map_or("1", String::as_str) == width {
+            values.remove("width");
+        } else {
+            attrs.insert("width".into(), width.clone());
+        }
+    }
+    if !matches!(previous, Role::X | Role::Y) || role(&values[KEY], &attrs)? != previous {
         return Err("无法更改鼠标端口的用途".into());
     }
     Ok(())
@@ -92,24 +55,136 @@ pub(crate) fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{ErrorCode, Host, Request};
+    use serde_json::{Value, json};
+    use vibe_circuit_document::Document;
+
     #[test]
-    fn validate_mouse_pin_contract() {
-        let mut attrs = Attributes::from([
-            ("width".into(), "8".into()),
-            ("tristate".into(), "false".into()),
+    fn redundant_width_one_preserves_the_implicit_native_default() {
+        let xml = br##"<project version="1.0"><lib name="0" desc="#Wiring"/>
+            <circuit name="main"><comp lib="0" name="Pin" loc="(200,100)">
+            <a name="tristate" val="false"/>
+            <a name="vibeMouse">{"version":1,"role":"x","maxX":1}</a>
+            </comp></circuit></project>"##;
+        let doc = Document::from_bytes("mouse.circ".into(), None, xml.to_vec(), true).unwrap();
+        let pin = &doc.view().unwrap().circuits[0].components[0];
+        let mut values = Attributes::from([
+            (KEY.into(), r#"{"version":1,"role":"x","maxX":0}"#.into()),
+            ("width".into(), "1".into()),
         ]);
-        let x = r#"{"version":1,"role":"x","label":"Pad","maxX":120,"maxY":60}"#;
-        assert!(validate(x, &attrs).is_ok());
-        for raw in [
-            r#"{"version":1,"role":"buttons"}"#,
-            r#"{"version":1,"role":"y","label":"pad"}"#,
-            r#"{"version":1,"role":"x","maxY":256}"#,
-            r#"{"version":1,"role":"x","maxX":0}"#,
-            r#"{"version":1,"role":"x","target":"../screen"}"#,
+        update(&doc.snapshot(), pin, &mut values).unwrap();
+        assert!(!values.contains_key("width"));
+    }
+
+    #[tokio::test]
+    async fn standalone_mouse_edits_keep_a_live_binding_and_apply_one_input_sample() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("product.json"),
+            br#"{"schema":1,"standalone":true}"#,
+        )
+        .unwrap();
+        let host = Host::new(dir.path().into(), dir.path().join("state"), None).unwrap();
+        let send = |body: Value| host.dispatch(Request::from_value(body).unwrap());
+        let doc = send(json!({"op":"new","name":"board.circ"})).await.unwrap();
+        let edit = |rev: &Value, edits: Value| {
+            send(json!({"op":"edit","id":doc["id"],"revision":rev,
+            "circuit":"main","edit":{"kind":"batch","edits":edits}}))
+        };
+        let pin = |y, role, width| {
+            json!({
+                "kind":"place","library":"0","name":"Pin","location":{"x":300,"y":y},
+                "attributes":{"width":format!("{width}"),"tristate":"false",
+                    "vibeMouse":json!({"version":1,"role":role}).to_string()}
+            })
+        };
+        let group = json!([pin(100,"x",8),pin(130,"y",8),pin(160,"buttons",5),pin(190,"valid",1),
+            {"kind":"place","library":"0","name":"Clock","location":{"x":500,"y":300}}]);
+        let placed = edit(&doc["revision"], group.clone()).await.unwrap();
+        let rev = &placed["revision"];
+        assert!(edit(rev, group).await.is_err());
+        let set = |y, values: Value| json!({"kind":"attributes","id":format!("c300_{y}"),"values":values});
+        let y = r#"{"version":1,"role":"y"}"#;
+        let x = |min| json!({"version":1,"role":"x","minX":min,"maxX":1023,"maxY":1}).to_string();
+        for bad in [
+            set(100, json!({"vibeMouse":y})),
+            set(100, json!({"vibeMouse":x(0),"output":"true","width":"10"})),
+            set(130, json!({"vibeMouse":y,"width":"1"})),
         ] {
-            assert!(validate(raw, &attrs).is_err());
+            assert!(edit(rev, json!([bad])).await.is_err());
         }
-        attrs.insert("output".into(), "true".into());
-        assert!(validate(x, &attrs).is_err());
+        let edited = edit(
+            rev,
+            json!([
+                set(100, json!({"vibeMouse":x(0),"width":"10"})),
+                set(130, json!({"vibeMouse":y,"width":"1"}))
+            ]),
+        )
+        .await
+        .unwrap();
+        let run = send(json!({"op":"simulationStart","documentId":doc["id"],
+            "revision":edited["revision"],"circuit":"main","engine":"auto"}))
+        .await
+        .unwrap();
+        assert_eq!(run["engine"], "rust");
+        let command =
+            |c: Value| send(json!({"op":"simulationCommand","runId":run["runId"],"command":c}));
+        let bind = |pins: Value| json!({"kind":"peripheral","display":"","commit":"","generation":0,"pins":pins});
+        assert_eq!(
+            command(bind(json!(["c300_100", "c300_100"])))
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::PeripheralInterface
+        );
+        command(bind(json!([
+            "c300_100", "c300_130", "c300_160", "c300_190"
+        ])))
+        .await
+        .unwrap();
+        command(json!({"kind":"tick"})).await.unwrap();
+        command(json!({"kind":"trace","signals":[
+            {"componentId":"c300_100","port":0},{"componentId":"c300_130","port":0}
+        ]}))
+        .await
+        .unwrap();
+        let drive = |generation, bits| {
+            command(json!({"kind":"drive","generation":generation,
+            "values":{"c300_100":"1111111111","c300_130":bits,"c300_160":"10101","c300_190":"1"}}))
+        };
+        let before = host.simulation.frame().unwrap();
+        assert_eq!(
+            drive(1, "00").await.unwrap_err().code,
+            ErrorCode::InputFormat
+        );
+        assert_eq!(
+            drive(0, "1").await.unwrap_err().code,
+            ErrorCode::PeripheralChanged
+        );
+        assert_eq!(host.simulation.frame().unwrap(), before);
+        drive(1, "!").await.unwrap();
+        let (owner, frame, trace) = host.simulation.frame().unwrap();
+        assert_eq!(trace.samples.len(), 2);
+        assert_eq!(trace.samples[1].values, ["1111111111", "1"]);
+        assert_eq!(frame.clock.ticks, 1);
+        let changed = edit(
+            &edited["revision"],
+            json!([set(100, json!({"vibeMouse":x(1)}))]),
+        )
+        .await
+        .unwrap();
+        let (after, current, wave) = host.simulation.frame().unwrap();
+        assert_eq!(after.run_id, owner.run_id);
+        assert_eq!(after.revision, changed["revision"]);
+        assert_eq!(current, frame);
+        assert_eq!(wave, trace);
+        drive(1, "0").await.unwrap();
+        command(json!({"kind":"reset"})).await.unwrap();
+        assert_eq!(
+            drive(1, "1").await.unwrap_err().code,
+            ErrorCode::PeripheralChanged
+        );
+        drive(2, "1").await.unwrap();
+        host.shutdown().await;
     }
 }

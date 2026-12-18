@@ -5,12 +5,13 @@
 mod builtin;
 mod eligibility;
 mod instances;
+mod panel;
 pub(super) mod playback;
 mod prediction;
 mod samples;
 mod waveform;
 use super::{
-    model::{ClockState, Command, Control, LiveComponent, Timing},
+    model::{ClockState, Command, Control, LiveComponent, Peripheral, Timing},
     paint::RawPaint,
     protocol::{self, Line, RawFrame, RawMirror},
 };
@@ -107,6 +108,7 @@ pub(super) struct Inputs {
     root: String,
     views: Views,
     waveform: Waveform,
+    panel: Option<Peripheral>,
     pub resume_trace: bool,
     resume_reset: bool,
     pub path: Vec<String>,
@@ -306,6 +308,7 @@ impl Inputs {
             views: reader.views,
             loose: reader.loose.unwrap_or_default(),
             waveform: Waveform::default(),
+            panel: None,
             resume_trace: plan.resume_trace,
             resume_reset,
             path: Vec::new(),
@@ -412,6 +415,16 @@ impl Inputs {
                         .entry(i)
                         .or_insert_with(|| Change::phase(region.index));
                     change.set(region, id, if high { "1" } else { "0" })?;
+                }
+            }
+            Action::Command(Command::Drive { values, .. }) if self.panel.is_some() => {
+                for (id, bits) in values {
+                    let i = *self.pin_regions.get(id)?;
+                    let region = &self.regions[i];
+                    changes
+                        .entry(i)
+                        .or_insert_with(|| Change::phase(region.index))
+                        .set(region, id, bits)?;
                 }
             }
             Action::Command(Command::Input { component_id, bits }) => {
@@ -549,7 +562,7 @@ impl Inputs {
 
     // None hands the still untouched command and the previous settled
     // assignment to the compatibility runtime.
-    pub fn apply(&mut self, action: &Action) -> Option<RawFrame> {
+    fn apply(&mut self, action: &Action) -> Option<RawFrame> {
         let start = Instant::now();
         let mut mirror = Update::default();
         let ((changed, paint), trace) = match action {
@@ -566,8 +579,14 @@ impl Inputs {
                 (Update::default(), None)
             }
             Action::Compatibility => return None,
+            Action::Command(Command::Peripheral { .. }) if self.panel.is_some() => {
+                (Update::default(), None)
+            }
             Action::Command(Command::Reset) => {
                 let update = self.propagate(action, &mut mirror)?;
+                if let Some(panel) = &mut self.panel {
+                    panel.generation = panel.generation.wrapping_add(1);
+                }
                 self.clock.ticks = 0;
                 self.clock.actual_frequency = 0.0;
                 if let Some(timer) = &mut self.playback {
@@ -619,7 +638,7 @@ impl Inputs {
         }
         Some(RawFrame {
             full,
-            peripheral: Default::default(),
+            peripheral: self.panel_snapshot(),
             root_circuit: None,
             mirror: self.mirror.as_ref().map(|path| RawMirror {
                 full: matches!(action, Action::Mirror(_)),

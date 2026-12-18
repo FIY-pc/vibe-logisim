@@ -7,7 +7,8 @@ import { Select } from "../../shared/Select";
 import { fullText, tip } from "../../shared/Tooltips";
 import { DialogBody, DialogFrame } from "../../shared/Dialog";
 import type { Component } from "../../shared/types";
-import { displayAttribute, editDisplay } from "../device";
+import { displayAttribute } from "../device";
+import { editScreen } from "./editScreen";
 import {
   parseDisplay,
   validateDisplay,
@@ -183,7 +184,7 @@ function DefinitionDialog({
     if (!next || stale || saving) return;
     save(true);
     try {
-      await actions.editor.edit(view, editDisplay(part, next));
+      await actions.editor.edit(view, editScreen(view, part, next));
       close();
     } catch (e) {
       report(e instanceof Error ? e.message : String(e));

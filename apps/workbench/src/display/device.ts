@@ -2,6 +2,7 @@ import {
   adjustScreen,
   screenLayout,
   validPlacement,
+  validScreenId,
   type Corner,
   type ScreenPlacement,
 } from "./screenLayout.ts";
@@ -18,6 +19,7 @@ export interface DisplayDefinition {
   version: 1;
   size: [number, number];
   screen?: ScreenPlacement;
+  screenId?: string;
   inputs: { name: string; width: number }[];
   update: "live" | { onChange: string };
   layers: unknown[];
@@ -74,6 +76,7 @@ export function displayDefinition(c: Component): DisplayDefinition | null {
       Array.isArray(d.size) &&
       d.size.length === 2 &&
       d.size.every((n) => Number.isInteger(n) && n > 0 && n <= 65535) &&
+      (d.screenId === undefined || validScreenId(d.screenId)) &&
       (d.screen === undefined || validPlacement(d.screen)) &&
       Array.isArray(d.layers) &&
       Array.isArray(d.inputs) &&

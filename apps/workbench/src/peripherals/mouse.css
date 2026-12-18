@@ -1,28 +1,120 @@
-.mouse-properties .mouse-range {
+.mouse-properties {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  font-variant-numeric: tabular-nums;
+  flex-direction: column;
+  gap: var(--space-2);
+  font-size: var(--font-size-2);
+  container-type: inline-size;
 }
-.mouse-range .rt-TextFieldRoot {
-  flex: 1;
-  min-width: 64px;
-}
-.mouse-map {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 3px;
-}
-.mouse-map span {
-  text-align: center;
-  white-space: nowrap;
-}
-.mouse-map b {
-  display: block;
+.mouse-title {
+  background: transparent;
+  min-width: 0;
+  width: 100%;
+  font: inherit;
   color: var(--text);
+  border-radius: var(--radius-2);
+  padding: 3px;
+  border: 1px solid transparent;
+}
+.mouse-title::placeholder {
+  color: var(--text);
+}
+.mouse-title:hover {
+  border-color: var(--border);
+}
+.mouse-title:focus {
+  outline: 1px solid var(--accent);
+}
+.mouse-axes {
+  display: grid;
+  gap: var(--space-2);
+}
+.mouse-axis {
+  display: grid;
+  grid-template-columns: 1em minmax(0, 1fr) minmax(0, 1fr) 52px;
+  align-items: center;
+  gap: 6px;
+}
+.mouse-axis label {
+  display: flex;
+  gap: 4px;
+  align-items: center;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: var(--radius-2);
+  padding: 0 6px;
+  height: 32px;
+  min-width: 0;
+  color: var(--muted);
+}
+.mouse-axis label:has([aria-invalid="true"]) {
+  border-color: var(--danger);
+}
+.mouse-axis label:focus-within {
+  outline: 1.5px solid var(--accent);
+  outline-offset: -1px;
+}
+.mouse-axis input {
+  width: 100%;
+  min-width: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  padding: 0;
+  border: none;
+  outline: none;
+}
+.mouse-axis input:focus-visible {
+  outline: none;
+}
+.mouse-bits input {
+  text-align: center;
+}
+.mouse-properties .property-error .ui-button {
+  margin: 0;
+}
+.mouse-readings {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  padding-top: 12px;
+  margin-top: 4px;
+}
+.mouse-readings > div {
+  display: flex;
+  gap: 4px;
+  justify-content: space-between;
+}
+.mouse-readings output {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+@container (min-width: 254px) {
+  .mouse-axis {
+    grid-template-columns: 1em minmax(0, 1fr) 1em minmax(0, 1fr) 55px;
+  }
+  .mouse-axis::before {
+    content: "→";
+    grid-column: 3;
+    grid-row: 1;
+    color: var(--muted);
+  }
+}
+@container (max-width: 219px) {
+  .mouse-axis {
+    grid-template-columns: 10px minmax(0, 1fr) minmax(0, 1fr) 42px;
+    gap: 4px;
+  }
+  .mouse-axis label {
+    padding: 0 3px;
+    gap: 2px;
+  }
+  .mouse-readings {
+    grid-template-columns: 1fr;
+  }
 }
 .mouse-viewport {
   position: relative;

@@ -18,20 +18,6 @@ pub(super) struct Panel {
     last: Option<u32>,
 }
 
-fn unique(root: &Circuit, id: &str) -> Result<(), SimError> {
-    let mut matches = root.components.iter().filter(|p| p.id == id);
-    let part = matches.next().ok_or(Code::PeripheralInterface)?;
-    if matches.next().is_some()
-        || root
-            .components
-            .iter()
-            .any(|p| p.id != id && p.name == part.name && p.location == part.location)
-    {
-        return Err(Code::PeripheralInterface.into());
-    }
-    Ok(())
-}
-
 fn bits(value: logisim_core::Value) -> String {
     value.binary().replace('X', "x")
 }
@@ -80,7 +66,7 @@ impl Panel {
             ..Peripheral::default()
         };
         if !display.is_empty() {
-            unique(root, display)?;
+            Peripheral::unique(root, display)?;
             let ports = sim
                 .display_ports(display)
                 .ok_or(Code::PeripheralInterface)?;
@@ -118,7 +104,7 @@ impl Panel {
             )
         };
         for id in pins {
-            unique(root, id)?;
+            Peripheral::unique(root, id)?;
             let kind = sim.instrument(id).ok_or(Code::PeripheralInterface)?;
             let pin = PeripheralPin {
                 input: kind == "Input",

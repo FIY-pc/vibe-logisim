@@ -1,10 +1,15 @@
-import type { Component, Document, Edit, Point } from "../shared/types";
+import type { Bounds, Component, Document, Edit, Point } from "../shared/types";
 
 export interface MouseData {
   version: 1;
   role: "x";
   label?: string;
   target?: string;
+  // Directed endpoints. "max" is the value at the right/bottom edge.
+  minX?: number;
+  minY?: number;
+  pad?: Bounds;
+  attachment?: Bounds & { screenId: string };
   maxX?: number;
   maxY?: number;
 }
@@ -19,7 +24,65 @@ export type MouseGroup = Record<Role, Component> & { data: MouseData };
 export const mouseBounds = { x: -110, y: -15, width: 110, height: 120 };
 export const mousePitch = 30;
 
-export function mousePlacement(library: string, point: Point): Edit {
+export interface MouseAxis {
+  start: number;
+  end: number;
+  width: number;
+}
+
+function pinWidth(pin: Component) {
+  return Number(pin.attributes.width ?? 1);
+}
+
+export function mouseAxes({ data, x, y }: MouseGroup): [MouseAxis, MouseAxis] {
+  return [
+    { start: data.minX ?? 0, end: data.maxX ?? 255, width: pinWidth(x) },
+    { start: data.minY ?? 0, end: data.maxY ?? 255, width: pinWidth(y) },
+  ];
+}
+
+/** Both endpoints participate. A negative endpoint selects two's complement. */
+export function axisBits(a: number, b: number) {
+  const lo = Math.min(a, b),
+    hi = Math.max(a, b);
+  for (let width = 1; width <= 32; width++) {
+    const limit = 2 ** (width - 1);
+    if (lo < 0 ? lo >= -limit && hi < limit : hi < 2 * limit) return width;
+  }
+  return Infinity;
+}
+
+export function mouseEdit(
+  group: MouseGroup,
+  data: MouseData,
+  widths?: [number, number],
+): Edit {
+  const values: Record<string, string> = { vibeMouse: JSON.stringify(data) };
+  if (widths && widths[0] !== pinWidth(group.x))
+    values.width = String(widths[0]);
+  const x: Edit = { kind: "attributes", id: group.x.id, values };
+  if (!widths || widths[1] === pinWidth(group.y)) return x;
+  return {
+    kind: "batch",
+    edits: [
+      x,
+      {
+        kind: "attributes",
+        id: group.y.id,
+        values: {
+          vibeMouse: group.y.attributes.vibeMouse,
+          width: String(widths[1]),
+        },
+      },
+    ],
+  };
+}
+
+export function mousePlacement(
+  library: string,
+  point: Point,
+  pad?: Bounds,
+): Edit {
   return {
     kind: "batch",
     edits: mousePorts.map(({ role, width }, i) => ({
@@ -32,10 +95,33 @@ export function mousePlacement(library: string, point: Point): Edit {
         facing: "east",
         width: String(width),
         tristate: "false",
-        vibeMouse: JSON.stringify({ version: 1, role }),
+        vibeMouse: JSON.stringify({
+          version: 1,
+          role,
+          pad: role === "x" ? pad : undefined,
+        }),
       },
     })),
   };
+}
+
+function validBox(area: Bounds, attached: boolean) {
+  if (
+    !area ||
+    typeof area !== "object" ||
+    Object.keys(area).length !== (attached ? 5 : 4)
+  )
+    return false;
+  const { x, y, width, height } = area;
+  return (
+    [x, y, width, height].every(
+      (n) => Number.isInteger(n) && n >= -2147483648 && n <= 2147483647,
+    ) &&
+    width > 0 &&
+    height > 0 &&
+    (!attached ||
+      (x >= 0 && y >= 0 && x + width <= 65535 && y + height <= 65535))
+  );
 }
 
 function readPort(c: Component, { role, width }: (typeof mousePorts)[number]) {
@@ -45,7 +131,9 @@ function readPort(c: Component, { role, width }: (typeof mousePorts)[number]) {
     a.vibeMouse.length > 1024 ||
     (a.output ?? "false") !== "false" ||
     (a.facing ?? "east") !== "east" ||
-    (a.width ?? "1") !== String(width) ||
+    (role === "x" || role === "y"
+      ? !/^(?:[1-9]|[12][0-9]|3[0-2])$/.test(a.width ?? "1")
+      : (a.width ?? "1") !== String(width)) ||
     a.tristate !== "false"
   )
     return;
@@ -56,7 +144,18 @@ function readPort(c: Component, { role, width }: (typeof mousePorts)[number]) {
     if (
       Object.keys(m).some(
         (key) =>
-          !["version", "role", "label", "target", "maxX", "maxY"].includes(key),
+          ![
+            "version",
+            "role",
+            "label",
+            "target",
+            "minX",
+            "minY",
+            "maxX",
+            "maxY",
+            "pad",
+            "attachment",
+          ].includes(key),
       ) ||
       (m.label !== undefined &&
         (typeof m.label !== "string" ||
@@ -65,8 +164,13 @@ function readPort(c: Component, { role, width }: (typeof mousePorts)[number]) {
       (m.target !== undefined &&
         (typeof m.target !== "string" ||
           !/^[A-Za-z0-9-]{1,64}$/.test(m.target))) ||
-      [m.maxX, m.maxY].some(
-        (n) => n !== undefined && (!Number.isInteger(n) || n < 1 || n > 255),
+      (m.pad !== undefined && !validBox(m.pad, false)) ||
+      (m.attachment !== undefined &&
+        (!validBox(m.attachment, true) ||
+          typeof m.attachment.screenId !== "string" ||
+          !/^[A-Za-z0-9-]{1,64}$/.test(m.attachment.screenId))) ||
+      [m.minX, m.maxX, m.minY, m.maxY].some(
+        (n) => n !== undefined && !Number.isSafeInteger(n),
       )
     )
       return;
@@ -104,7 +208,15 @@ export function mouseGroups(doc: Document, parts: Component[]): MouseGroup[] {
       if (p && p.library === x.library && readPort(p, port)) return p;
     });
     const [y, buttons, valid] = pins;
-    if (y && buttons && valid) groups.push({ x, y, buttons, valid, data });
+    if (y && buttons && valid) {
+      const group = { x, y, buttons, valid, data };
+      if (
+        mouseAxes(group).every(
+          ({ start, end, width }) => axisBits(start, end) <= width,
+        )
+      )
+        groups.push(group);
+    }
   }
   return groups;
 }

@@ -263,6 +263,22 @@ pub struct Peripheral {
     pub pins: BTreeMap<String, PeripheralPin>,
 }
 
+impl Peripheral {
+    pub(super) fn unique(root: &vibe_circuit_document::Circuit, id: &str) -> Result<(), SimError> {
+        let mut matches = root.components.iter().filter(|p| p.id == id);
+        let part = matches.next().ok_or(super::Code::PeripheralInterface)?;
+        if matches.next().is_some()
+            || root
+                .components
+                .iter()
+                .any(|p| p.id != id && p.name == part.name && p.location == part.location)
+        {
+            return Err(super::Code::PeripheralInterface.into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]
 pub struct PeripheralPort {
     pub name: String,

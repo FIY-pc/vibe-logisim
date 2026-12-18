@@ -210,6 +210,7 @@ impl Inputs {
             views,
             loose,
             waveform: Waveform::default(),
+            panel: None,
             resume_trace: true,
             resume_reset: true,
             path: Vec::new(),
