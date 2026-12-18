@@ -22,6 +22,8 @@ export const blankButton: ButtonDefinition = {
   label: "",
 };
 
+// Match the document reader before activating a key from an external file.
+const buttonFields = new Set([...Object.keys(blankButton), "key", "icon"]);
 const definitions = new WeakMap<Component, ButtonDefinition>();
 export function buttonData(
   doc: Pick<Document, "libraries">,
@@ -40,6 +42,7 @@ export function buttonData(
     const d = JSON.parse(c.attributes.buttonDefinition);
     if (
       d?.version !== 1 ||
+      Object.keys(d).some((field) => !buttonFields.has(field)) ||
       !Number.isInteger(d.width) ||
       d.width % 10 ||
       d.width < 60 ||

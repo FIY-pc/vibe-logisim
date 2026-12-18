@@ -28,6 +28,17 @@ export const testButtons = [
   button(600, "c", "KeyZ"),
   button(750, "d", "KeyZ"),
   button(900, "native"),
+  // An unsupported definition must not compete for the valid KeyA binding.
+  {
+    ...button(1050, "unknown"),
+    attributes: {
+      buttonDefinition: JSON.stringify({
+        ...blankButton,
+        key: "KeyA",
+        pressed: true,
+      }),
+    },
+  },
 ];
 
 /** Run the real canvas, keyboard shortcuts and simulation queue against
@@ -92,6 +103,7 @@ export async function verifyButtonInput(
   };
   try {
     await act(async () => show(true));
+    assert.equal(host.querySelector('[data-keycap="unknown"]'), null);
     await act(async () => actions.editor.chooseTool("poke"));
     await act(async () => {
       key("KeyA");
@@ -185,6 +197,7 @@ export async function verifyButtonInput(
     assert.deepEqual(down(), []);
     assert(!key("Space"));
     await act(async () => show(true));
+    assert.equal(host.querySelector('[data-keycap="unknown"]'), null);
     await act(async () => {
       key("Space");
     });
