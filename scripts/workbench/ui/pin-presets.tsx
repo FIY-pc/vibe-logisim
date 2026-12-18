@@ -177,12 +177,7 @@ export async function verifyPinPresets(doc: Document) {
               began++;
             }}
             catalog={[external, loading ? { ...builtIn, tools: [] } : builtIn]}
-            ttl={{
-              error,
-              loading,
-              group: loading ? undefined : builtIn,
-              load: () => {},
-            }}
+            previews={{ TTL: { error, loading, load: () => {} } }}
             inputRef={searchId}
             search="7402"
             onSearch={() => {}}

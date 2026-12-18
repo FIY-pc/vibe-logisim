@@ -30,10 +30,17 @@ export async function verifyMouse(
   await page.getByLabel("鼠标名称").waitFor();
   await page.locator("[data-mouse-pad]").waitFor();
   await key("Escape");
-  await search.fill("数字读数");
+  await search.fill("探针");
   await search.press("Enter");
   await page.locator(".canvas:focus").waitFor();
-  await commit(() => click(390, 190));
+  // The native probe faces east by default. Place its body beyond the wire.
+  await button("旋转 90°").click();
+  await button("旋转 90°").click();
+  const probe = await commit(() => click(390, 190));
+  assert.equal(
+    probe.components.find((p) => p.name === "Probe")?.attributes.facing,
+    "west",
+  );
   await key("Escape");
   await key("2");
   await click(250, 190);

@@ -1,0 +1,101 @@
+.button-label-editor {
+  width: 100%;
+  height: 100%;
+  text-align: center;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1.5px solid var(--accent);
+  border-radius: var(--radius-2);
+  outline: none;
+  cursor: text;
+  user-select: text;
+}
+
+.button-properties {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  color: var(--muted);
+  font-size: var(--font-size-2);
+}
+.button-key,
+.button-actions,
+.button-colors {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.button-key {
+  justify-content: space-between;
+  gap: var(--space-1);
+}
+.button-key > div {
+  display: grid;
+  grid-template-columns: 92px var(--control-height);
+}
+.button-colors {
+  gap: var(--space-2);
+  padding: var(--space-1) 0;
+}
+.button-colors > button,
+.button-custom-color {
+  width: 23px;
+  height: 23px;
+  min-height: 0;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--gray-a5);
+}
+.button-colors > button[aria-pressed="true"],
+.button-custom-color[data-current="true"] {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.button-colors > button:is(:hover, :focus-visible),
+.button-custom-color:is(:hover, :focus-within) {
+  box-shadow: 0 0 0 3px var(--gray-a5);
+}
+.button-custom-color {
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  position: relative;
+  background: conic-gradient(
+    #fb5978,
+    #f7ce59,
+    #50d4aa,
+    #5d98ff,
+    #b478ff,
+    #fb5978
+  );
+}
+.button-custom-color > span {
+  width: 15px;
+  height: 15px;
+  border: 1px solid white;
+  border-radius: 50%;
+}
+.button-custom-color > input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  cursor: pointer;
+}
+.button-actions {
+  --button-padding-inline: var(--space-1);
+  margin-inline: calc(-1 * var(--space-1));
+}
+.button-actions > button:last-child {
+  margin-left: auto;
+}
+
+/* The press is immediate. Only soften the return to rest. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-button-face][data-pressed="false"] .button-pressed-shading {
+    transition: opacity 95ms ease-out;
+  }
+}

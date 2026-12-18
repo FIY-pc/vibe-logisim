@@ -1,4 +1,5 @@
 //! Documents and editing independent of desktop, simulation, and AI runtimes.
+pub mod button;
 pub mod display;
 mod document;
 mod editing;

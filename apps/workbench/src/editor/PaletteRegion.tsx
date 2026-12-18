@@ -20,7 +20,8 @@ const available: BuiltinLibrary[] = ["Wiring", "Gates"];
 
 /** Declared parts come directly from the document catalog. Only ask for
  * additional tools when the student expands the group or searches. */
-function useTtlCatalog(
+function useOptionalCatalog(
+  library: NonNullable<CatalogTool["builtin"]>,
   doc: Document | null,
   circuit: Circuit | undefined,
   query: string,
@@ -33,7 +34,7 @@ function useTtlCatalog(
     error?: string;
   }>();
   const missing =
-    !!doc && !doc.libraries.some((lib) => lib.descriptor === "#TTL");
+    !!doc && !doc.libraries.some((lib) => lib.descriptor === "#" + library);
   const needed = missing && (!!query || expanded === scope);
   const result = answer?.scope === scope ? answer : undefined;
   useEffect(() => {
@@ -41,13 +42,14 @@ function useTtlCatalog(
     let live = true;
     void command<XmlNode>({
       op: "builtinCatalog",
-      library: "TTL",
+      library,
       id: doc.id,
       revision: doc.revision,
       circuit: circuit.name,
     })
       .then((group) => {
-        if (live) setAnswer({ scope, group: catalogGroup(doc, group, "TTL") });
+        if (live)
+          setAnswer({ scope, group: catalogGroup(doc, group, library) });
       })
       .catch((error) => {
         if (live)
@@ -59,10 +61,15 @@ function useTtlCatalog(
     return () => {
       live = false;
     };
-  }, [scope, needed, doc?.revision, result]);
+  }, [scope, needed, doc?.revision, result, library]);
   if (!missing) return;
   return {
-    group: result?.group,
+    group: result?.group ?? {
+      id: "",
+      builtin: library,
+      label: libraryLabels[library],
+      tools: [],
+    },
     loading: needed && !result,
     error: result?.error,
     load: () => {
@@ -89,20 +96,11 @@ export function PaletteRegion({
   const { setSearch, searchInput } = stores.editor.getState();
   const { doc, circuit } = view;
   const query = search.trim().toLowerCase();
-  const ttl = useTtlCatalog(doc, circuit, query);
-  // Keep the group in the same position after the first drop and undo.
-  const groups = catalog.filter((group) => group.builtin !== "TTL");
-  const chips = ttl
-    ? [
-        ttl.group ?? {
-          id: "",
-          builtin: "TTL" as const,
-          label: libraryLabels.TTL,
-          tools: [],
-        },
-      ]
-    : catalog.filter((group) => group.builtin === "TTL");
-  groups.push(...chips);
+  const io = useOptionalCatalog("I/O", doc, circuit, query);
+  const ttl = useOptionalCatalog("TTL", doc, circuit, query);
+  const groups = [...catalog];
+  if (io) groups.push(io.group);
+  if (ttl) groups.push(ttl.group);
   const missing = doc
     ? available.filter(
         (library) =>
@@ -154,7 +152,7 @@ export function PaletteRegion({
       key={doc?.id}
       scope={JSON.stringify([doc?.id, doc?.revision, circuit?.name])}
       catalog={doc ? instrumentGroups(doc, groups) : groups}
-      ttl={ttl}
+      previews={{ TTL: ttl, "I/O": io }}
       additions={
         insert
           ? null

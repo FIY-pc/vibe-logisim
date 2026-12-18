@@ -1,7 +1,7 @@
+import { blankButton, buttonAttributes } from "../peripherals/button";
 import { initialPad } from "./mouseLayout";
 import { placeDisplay } from "../display/device";
 import { mousePlacement, mousePitch, mousePorts } from "../peripherals/mouse";
-import { initialPicture } from "../peripherals/picture";
 import { useEffect, useLayoutEffect, useRef, useState, useMemo } from "react";
 import type {
   Bounds,
@@ -228,26 +228,29 @@ export function usePlacementQueue({
     if (!placing.current && !queue.current.length)
       queueRevision.current = ownRevision.current ?? doc.revision;
     const change = (shape: PlacementTemplate): Edit =>
-      display
-        ? display
-        : place.mouse
-          ? mousePlacement(place.library, point, pad)
-          : {
-              ...(shape.preview
-                ? {
-                    kind: "placeBuiltin" as const,
-                    library: shape.preview.library,
-                  }
-                : { kind: "place" as const, library: place.library || null }),
-              name: place.name,
-              location: point,
-              attributes: {
-                ...placement.attributes,
-                ...(place.picture
-                  ? { vibePicture: JSON.stringify(initialPicture) }
-                  : {}),
-              },
-            };
+      place.button
+        ? {
+            kind: "placeBuiltin",
+            library: "I/O",
+            name: place.name,
+            location: point,
+            attributes: buttonAttributes(blankButton),
+          }
+        : display
+          ? display
+          : place.mouse
+            ? mousePlacement(place.library, point, pad)
+            : {
+                ...(shape.preview
+                  ? {
+                      kind: "placeBuiltin" as const,
+                      library: shape.preview.library,
+                    }
+                  : { kind: "place" as const, library: place.library || null }),
+                name: place.name,
+                location: point,
+                attributes: placement.attributes,
+              };
     queue.current.push({
       key,
       revision: doc.revision,

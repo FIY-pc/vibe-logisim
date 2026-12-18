@@ -1,3 +1,4 @@
+import { buttonData } from "../peripherals/button";
 import { isDisplay } from "../display/device";
 /**
  * The pictures of the kinds of components a document's canvas draws. The
@@ -233,7 +234,7 @@ export function useSymbols(
         wanted.set(id, "id" in item ? componentKey(item) : item);
     };
     circuit.components.forEach((c) => {
-      if (!isDisplay(c)) want(c);
+      if (!isDisplay(c) && !buttonData(doc, c)) want(c);
     });
     extra.forEach(want);
     // A circuit whose conflicts no edit reported is asked once, even with nothing missing.
@@ -289,7 +290,7 @@ export function useSymbols(
     // `extraIds` stands for `extra`; answers re-run this through `version`.
   }, [cache, doc, circuit, extraIds, version]);
   const ready = circuit.components.every((component) => {
-    if (isDisplay(component)) return true;
+    if (isDisplay(component) || buttonData(doc, component)) return true;
     const id = symbolId(component);
     return (
       Boolean(get(component)) ||

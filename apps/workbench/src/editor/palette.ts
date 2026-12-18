@@ -21,21 +21,30 @@ export const paletteKey = (tool: CatalogTool | null) =>
     tool.name,
     tool.pinRole,
     tool.builtin,
-    tool.defaults,
     tool.display,
-    tool.picture,
     tool.mouse,
+    tool.button,
   ]);
+
+// Old palette terms still find the corresponding ordinary native tool.
+function nativeSearchTerms(library: string | undefined, name: string) {
+  if (library === "Wiring" && name === "Probe") return { keywords: "数字读数" };
+  if (library === "I/O" && name === "LED") return { keywords: "指示灯 LED" };
+  if (library === "I/O" && name === "Button") return { keywords: "按键" };
+  return {};
+}
 
 export function catalogGroup(
   doc: Pick<Document, "libraries">,
   group: XmlNode,
-  preview?: "TTL",
+  preview?: CatalogTool["builtin"],
 ): CatalogGroup {
   const { id, label } = group.attributes;
   const descriptor = libraryDescriptor(doc, id);
   const builtin = preview ?? builtinName(descriptor);
-  const optional = builtin === "TTL" ? { builtin: "TTL" as const } : {};
+  // Keep the group identity stable across the first drop and its undo.
+  const optional: Pick<CatalogGroup, "builtin"> =
+    builtin === "TTL" || builtin === "I/O" ? { builtin } : {};
   return {
     id,
     ...optional,
@@ -52,6 +61,7 @@ export function catalogGroup(
             ? componentLabels[attributes.name]
             : attributes.label,
         nativeLabel: attributes.label,
+        ...nativeSearchTerms(builtin, attributes.name),
         library: id,
       };
       if (builtin === "Wiring" && tool.name === "Pin") {
@@ -85,64 +95,27 @@ export function quickParts(
   ].filter((tool): tool is CatalogTool => !!tool);
 }
 
-/** Present native controls together. In compact imported files the I/O
- * library is projected privately and declared only by an actual drop. */
+/** Keep native controls in their libraries. Only tools with their own
+ * peripheral behavior belong in the instruments group. */
 export function instrumentGroups(doc: Document, catalog: CatalogGroup[]) {
-  const instrumentNames = ["Button", "LED", "Hex Digit Display"];
-  const io = doc.libraries.find((l) => l.descriptor === "#I/O");
   const wiring = doc.libraries.find((l) => l.descriptor === "#Wiring");
-  const source = io && catalog.find((g) => g.id === io.id);
-  const probe =
-    wiring &&
-    catalog
-      .find((g) => g.id === wiring.id)
-      ?.tools.find((t) => t.name === "Probe");
-  const tools: CatalogTool[] = [];
-  for (const name of instrumentNames) {
-    const part =
-      source?.tools.find((t) => t.name === name) ??
-      (!io
-        ? {
-            name,
-            library: "",
-            builtin: "I/O" as const,
-            label: componentLabels[name],
-          }
-        : null);
-    if (part)
-      tools.push({
-        ...part,
-        label: name === "LED" ? "指示灯 LED" : part.label,
-        keywords: "输入/输出 " + (name === "Button" ? "按键" : "显示"),
-      });
-  }
-  if (probe)
-    tools.splice(2, 0, {
-      ...probe,
-      label: "数字读数",
-      keywords: "十进制 数值 显示 探针",
-      defaults: { radix: "10unsigned", facing: "west" },
-    });
-  tools.push({
-    library: "",
-    name: "Display",
-    label: "显示器",
-    display: true,
-    keywords: "屏幕 画面 图像 数字 文字 图形 Screen",
-  });
-  const matrix = source?.tools.find((part) => part.name === "DotMatrix");
-  if (matrix || !io)
-    tools.push({
-      ...(matrix ?? {
-        library: "",
-        name: "DotMatrix",
-        builtin: "I/O" as const,
-      }),
-      label: "图片显示器",
-      picture: true,
-      keywords: "图像 画面 照片 PNG X Y 坐标",
-      defaults: { matrixcols: "4", matrixrows: "2", inputtype: "row" },
-    });
+  const tools: CatalogTool[] = [
+    {
+      library: doc.libraries.find((l) => l.descriptor === "#I/O")?.id ?? "",
+      name: "Button",
+      label: "按钮",
+      button: true,
+      builtin: "I/O",
+      keywords: "键盘 按键 键帽 热键 Keyboard Keycap",
+    },
+    {
+      library: "",
+      name: "Display",
+      label: "显示器",
+      display: true,
+      keywords: "屏幕 画面 图像 数字 文字 图形 Screen",
+    },
+  ];
   if (
     wiring &&
     catalog.find((g) => g.id === wiring.id)?.tools.some((t) => t.name === "Pin")
@@ -168,17 +141,19 @@ export function instrumentGroups(doc: Document, catalog: CatalogGroup[]) {
         : item;
     if (group.builtin === "TTL")
       extension.push({ ...group, section: "extension" });
-    else if (libraryDescriptor(doc, group.id)?.startsWith("#"))
+    else if (
+      group.builtin === "I/O" ||
+      libraryDescriptor(doc, group.id)?.startsWith("#")
+    )
       native.push(group);
     else project.push({ ...group, section: "project" });
   }
-  if (tools.length)
-    extension.push({
-      id: "@instruments",
-      section: "extension",
-      label: "外设",
-      tools,
-    });
+  extension.push({
+    id: "@instruments",
+    section: "extension",
+    label: "外设",
+    tools,
+  });
   return [
     ...native,
     ...extension.map((group) => ({

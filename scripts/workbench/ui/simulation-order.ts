@@ -8,6 +8,7 @@ import type {
 } from "../../../apps/workbench/src/shared/types";
 import type { RunInfo } from "../../../apps/workbench/src/generated/RunInfo";
 import type { Request } from "../../../apps/workbench/src/generated/Request";
+import { testButtons, verifyButtonInput } from "./button-input";
 
 const documentDefaults = {
   paletteIdentity: "pins",
@@ -40,7 +41,8 @@ export async function verifySimulationOrder() {
   verifyEngineChoice();
   const g = globalThis as any;
   const previous = g.__command;
-  const { actions, stores } = createWorkbench();
+  const workbench = createWorkbench();
+  const { actions, stores } = workbench;
   const sim = actions.simulation;
   const pin: Component = {
     id: "c100_100",
@@ -57,10 +59,28 @@ export async function verifySimulationOrder() {
         name: id + ".circ",
         main: "main",
         path: null,
-        libraries: [],
+        libraries: [{ id: "6", descriptor: "#I/O" }],
         revision: "same",
         circuits: [
-          { name: "main", components: [pin], wires: [] },
+          {
+            name: "main",
+            components: [
+              pin,
+              ...testButtons,
+              ...["left", "right"].map((id) => ({
+                ...pin,
+                id,
+                name: "child",
+                library: null,
+              })),
+            ],
+            wires: [],
+          },
+          {
+            name: "child",
+            components: [{ ...pin, name: "Button" }],
+            wires: [],
+          },
           { name: "other", components: [pin], wires: [] },
         ],
       }) as Document,
@@ -74,6 +94,8 @@ export async function verifySimulationOrder() {
   const point = { x: 100, y: 100 };
   const log: string[] = [];
   const writes: string[] = [];
+  const edges: string[] = [];
+  let instance: string[] = [];
   let active: RunInfo | null = null;
   let startCount = 0;
   let failStart = false;
@@ -109,8 +131,8 @@ export async function verifySimulationOrder() {
         pins: { mouse: { input: true, bits: "0".repeat(32) } },
       },
       full: true,
-      circuit: "main",
-      instancePath: [],
+      circuit: instance.length ? "child" : "main",
+      instancePath: instance,
       commandSequence: sequence,
       clock: {
         ticks: 1,
@@ -131,6 +153,19 @@ export async function verifySimulationOrder() {
   const prepared: string[] = [];
   const dismissed = Promise.withResolvers<void>();
   g.__command = async (request: Request) => {
+    if (request.op === "symbols") {
+      const bounds = { x: -20, y: -10, width: 20, height: 20 };
+      return {
+        symbols: request.symbols.map(() => ({
+          bounds,
+          ink: bounds,
+          ports: [],
+          ops: [],
+        })),
+        widthErrors: [],
+      };
+    }
+    if (request.op === "connections") return {};
     if (request.op === "simulationPrepare") {
       assert.equal(request.documentId, "first");
       assert.equal(request.revision, "same");
@@ -152,6 +187,7 @@ export async function verifySimulationOrder() {
       if (failStart) throw new Error("start refused");
       end();
       sequence = 0;
+      instance = [];
       active = {
         runId: "run-" + startCount,
         documentId: request.documentId,
@@ -191,11 +227,25 @@ export async function verifySimulationOrder() {
       assert.equal(request.imageData, "green");
       return { id: "retained" };
     }
+    if (request.op === "simulationNavigate") {
+      instance = request.instancePath;
+      sequence++;
+      frame();
+      return { commandSequence: sequence };
+    }
     assert.equal(request.op, "simulationCommand");
     assert(active);
     assert.equal(request.runId, active.runId);
     if (request.command.kind === "drive")
       writes.push(request.command.values.mouse);
+    if (request.command.kind === "button")
+      edges.push(
+        [
+          instance[0] || "main",
+          request.command.componentId,
+          request.command.value,
+        ].join(" "),
+      );
     log.push(
       (request.command.kind === "button"
         ? "button " + request.command.value
@@ -236,14 +286,24 @@ export async function verifySimulationOrder() {
     assert.match(notices.getState().notice, /正在启动/);
     show("first");
     const secondClick = sim.poke(shown(), pin, point);
+    // Let go before the host has even acknowledged the initial start.
+    const release = sim.press(shown(), testButtons[0]);
+    release();
     resume.resolve();
-    await Promise.all([firstClick, secondClick]);
+    await Promise.all([firstClick, secondClick, sim.run(shown(), "tick")]);
     assert.equal(simulation.getState().engineChoice, "compatibility");
     simulation.setState({ engineChoice: "auto" });
     documents.setState({ compatibilityIssue: undefined });
     assert.equal(sim.prepareStart(), undefined);
     assert.deepEqual(hints, [true, false, true]);
-    assert.deepEqual(log, ["start first", "poke first", "poke first"]);
+    assert.deepEqual(log, [
+      "start first",
+      "poke first",
+      "poke first",
+      "button 1 first",
+      "button 0 first",
+      "tick first",
+    ]);
     log.length = 0;
     await Promise.all([
       sim.poke(shown(), pin, point),
@@ -355,6 +415,61 @@ export async function verifySimulationOrder() {
       "tick second",
     ]);
 
+    // Overlapping physical sources share an edge. A stale pointer-up must
+    // not release a later press, and blur must let go of every button.
+    edges.length = 0;
+    const [a, b] = testButtons;
+    const keyUp = sim.press(shown(), a);
+    const pointerUp = sim.press(shown(), a, 17);
+    sim.press(shown(), b, 23);
+    document.dispatchEvent(new PointerEvent("pointerup", { pointerId: 17 }));
+    await sim.run(shown(), "tick");
+    assert.deepEqual(edges, ["main a 1", "main b 1"]);
+    keyUp();
+    sim.press(shown(), a, 17);
+    pointerUp();
+    keyUp();
+    await sim.run(shown(), "tick");
+    assert.deepEqual(edges, ["main a 1", "main b 1", "main a 0", "main a 1"]);
+    window.dispatchEvent(new Event("blur"));
+    await sim.run(shown(), "tick");
+    assert.deepEqual(edges.slice(4).sort(), ["main a 0", "main b 0"]);
+
+    // The old and new instances reuse the same component id. A press
+    // arriving before navigation's frame belongs to the new instance.
+    edges.length = 0;
+    const enter = (id: string) =>
+      stores.editor.getState().showPath({
+        circuitName: "child",
+        ancestors: [{ circuit: "main", id }],
+      });
+    enter("left");
+    const leaveLeft = sim.press(shown(), button);
+    await sim.run(shown(), "tick");
+    assert.deepEqual(edges, ["left c100_100 1"]);
+    enter("right");
+    const leaveRight = sim.press(shown(), button);
+    leaveLeft();
+    await sim.run(shown(), "tick");
+    assert.deepEqual(
+      edges.filter((edge) => edge.startsWith("right ")),
+      ["right c100_100 1"],
+    );
+    leaveRight();
+    await sim.run(shown(), "tick");
+    assert.equal(edges.at(-1), "right c100_100 0");
+    stores.editor.getState().showPath({ circuitName: "main", ancestors: [] });
+    await sim.run(shown(), "tick");
+    edges.length = 0;
+    await verifyButtonInput(workbench, edges, () => {
+      // An appearance edit retargets the live run instead of ending it.
+      active = { ...saved, revision: "edited" };
+      sim.onEvent({ kind: "run", run: active });
+      documents
+        .getState()
+        .mergeDocument({ ...shown().doc!, revision: active.revision });
+    });
+
     // F6 immediately after a tick waits for its frame, then draws the
     // prepared picture, even though the visible frame has no green dot.
     log.length = 0;
@@ -383,7 +498,7 @@ export async function verifySimulationOrder() {
     sim.setRecorder(null);
 
     // A restart within the same millisecond has a distinct owner.
-    active = { ...saved, runId: "replacement" };
+    active = { ...active!, runId: "replacement" };
     sim.onEvent({ kind: "run", run: active });
     assert.equal(simulation.getState().frame, null);
     end();

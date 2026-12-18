@@ -209,6 +209,7 @@ pub(crate) fn only_drawings(before: &Tree, after: &Tree) -> bool {
 
 #[derive(PartialEq)]
 enum Interface {
+    Button,
     Mouse,
     Display(serde_json::Value),
 }
@@ -223,7 +224,10 @@ fn interface(tree: &Tree, attr: usize) -> Option<Interface> {
         return None;
     }
     let key = tree.get(attr, "name");
-    if !matches!(key.as_ref(), KEY | LEGACY_KEY | crate::mouse::KEY) {
+    if !matches!(
+        key.as_ref(),
+        KEY | LEGACY_KEY | crate::mouse::KEY | crate::button::KEY
+    ) {
         return None;
     }
     let name = tree.get(comp, "name");
@@ -236,6 +240,13 @@ fn interface(tree: &Tree, attr: usize) -> Option<Interface> {
             && crate::Point::parse(&tree.get(n, "loc")).ok() == Some(point)
     }) {
         return None;
+    }
+    if key == crate::button::KEY {
+        if crate::button::attribute(tree, comp).ok()?? != attr {
+            return None;
+        }
+        crate::button::icon(&tree.property(attr)).ok()?;
+        return Some(Interface::Button);
     }
     if key == crate::mouse::KEY {
         crate::mouse::mapping(tree, comp)?;

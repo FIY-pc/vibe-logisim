@@ -1,3 +1,4 @@
+import { blankButton, buttonBounds } from "../peripherals/button";
 import { displayCarrierOffset } from "../display/device";
 import { mouseBounds } from "../peripherals/mouse";
 import { paletteKey } from "./palette";
@@ -12,6 +13,7 @@ import type { SymbolPicture } from "./symbols";
 export type PlacementTemplate = XmlNode & {
   display?: boolean;
   mouse?: boolean;
+  button?: boolean;
   preview?: { library: "TTL" | "I/O"; picture: SymbolPicture };
 };
 export interface PlacementState {
@@ -40,7 +42,7 @@ export function usePlacement(
   // Subcircuit ports and bounds are part of its definition. A revision
   // can change them without changing the document's library palette.
   const definition =
-    tool && !tool.library && !tool.display
+    tool && !tool.library && !tool.display && !tool.button
       ? doc?.circuits.find((c) => c.name === tool.name)
       : undefined;
   const preference = JSON.stringify([doc?.id, paletteKey(tool)]);
@@ -59,7 +61,6 @@ export function usePlacement(
   }>();
   const editing = draft?.scope === scope && draft.definition === definition;
   const attributes: Record<string, string> = {
-    ...tool?.defaults,
     ...(tool?.pinRole && {
       facing: tool.pinRole === "output" ? "west" : "east",
       output: String(tool.pinRole === "output"),
@@ -105,10 +106,15 @@ export function usePlacement(
   // finish the same read, or read against its own next revision after an edit.
   const lookup = useMemo(() => {
     if (!doc || !circuit || !tool) return;
-    if (tool.mouse || tool.display) {
-      const bounds = tool.display ? displayCarrierOffset : mouseBounds;
+    if (tool.mouse || tool.display || tool.button) {
+      const bounds = tool.button
+        ? buttonBounds(blankButton)
+        : tool.display
+          ? displayCarrierOffset
+          : mouseBounds;
       const template: PlacementTemplate = {
         mouse: tool.mouse,
+        button: tool.button,
         display: tool.display,
         tag: "template",
         attributes: {},
@@ -242,7 +248,8 @@ export function usePlacement(
       status.attributes === attributeKey
         ? status.error
         : "",
-    repeat: repeat ?? !(tool?.quick || tool?.mouse || tool?.display),
+    repeat:
+      repeat ?? !(tool?.quick || tool?.button || tool?.mouse || tool?.display),
     setRepeat,
     change,
     rotate,

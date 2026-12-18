@@ -322,3 +322,252 @@ async fn library_images_resolve_beside_their_own_circuits_and_collisions_stop_ex
     fs::write(&other, different.into_inner()).unwrap();
     assert!(export().await.is_err());
 }
+
+fn button() -> Value {
+    json!({"version":1,"width":100,"height":60,"radius":0.32,"label":"","color":"#e7edf6"})
+}
+
+fn button_text(key: &Value) -> String {
+    format!("\n{}\n", serde_json::to_string_pretty(key).unwrap())
+}
+
+#[test]
+fn only_an_unambiguous_io_button_can_reference_an_icon() {
+    let mut key = button();
+    key["icon"] = json!("private.png");
+    let attr = format!(r#"<a name="buttonDefinition">{key}</a>"#);
+    let read = |lib: &str, attrs: &str| {
+        let part = format!(r#"<comp {lib} name="Button" loc="(200,100)">{attrs}</comp>"#);
+        let xml = EMPTY_CIRCUIT.replace("</circuit>", &format!("{part}</circuit>"));
+        let doc = Document::from_bytes("board.circ".into(), None, xml.into_bytes(), true).unwrap();
+        references(&doc)
+    };
+    for lib in ["", r#"lib="0""#, r#"lib="missing""#] {
+        assert!(read(lib, &attr).unwrap().is_empty());
+    }
+    assert!(read(r#"lib="5""#, &attr.repeat(2)).is_err());
+}
+
+#[tokio::test]
+async fn button_icons_follow_the_keycap_through_undo_save_and_project_export() {
+    let temp = tempfile::tempdir().unwrap();
+    let host = Host::new(temp.path().into(), temp.path().join("state"), None).unwrap();
+    let source = temp.path().join("keys.circ");
+    let native = r#"<comp lib="5" name="Button" loc="(200,200)"/>"#;
+    let xml = EMPTY_CIRCUIT.replace(
+        "</circuit>",
+        &format!(
+            r#"{native}<comp lib="5" name="Button" loc="(200,100)">
+            <a name="buttonDefinition" val="{}"/></comp></circuit>"#,
+            button().to_string().replace('"', "&quot;")
+        ),
+    );
+    fs::write(&source, xml).unwrap();
+    let doc = host
+        .dispatch(DocumentRequest::Open {
+            path: source.clone(),
+        })
+        .await
+        .unwrap();
+    let path = import(&host, &doc).await;
+    let fetch = json!({"op":"readDisplayImage","path":path});
+    let edit = |id: &str, data: &Value| {
+        json!({"op":"edit","circuit":"main","edit":{
+            "kind":"attributes","id":id,"values":{"buttonDefinition":button_text(data)}
+        }})
+    };
+    let mut key = button();
+    key["icon"] = json!("../private.png");
+    assert!(request(&host, &doc, edit("c200_100", &key)).await.is_err());
+    key["icon"] = json!(path);
+    key["label"] = json!("A & B");
+    key["key"] = json!("Space");
+    assert!(request(&host, &doc, edit("c200_200", &key)).await.is_err());
+    let changed = request(&host, &doc, edit("c200_100", &key)).await.unwrap()["change"].clone();
+    assert!(request(&host, &doc, fetch.clone()).await.is_err());
+    let image = request(&host, &changed, fetch.clone()).await.unwrap();
+    let undone = request(&host, &changed, json!({"op":"undo"}))
+        .await
+        .unwrap()["change"]
+        .clone();
+    assert!(request(&host, &undone, fetch.clone()).await.is_err());
+    let edited = request(&host, &undone, json!({"op":"redo"})).await.unwrap()["change"].clone();
+    let zip = request(&host, &edited, json!({"op":"projectExport"}))
+        .await
+        .unwrap();
+    let archive = BASE64.decode(zip["data"].as_str().unwrap()).unwrap();
+    let copy = temp.path().join("copy");
+    zip::ZipArchive::new(Cursor::new(archive))
+        .unwrap()
+        .extract(&copy)
+        .unwrap();
+    assert!(!temp.path().join(&path).exists());
+    request(&host, &edited, json!({"op":"save"})).await.unwrap();
+    assert_eq!(
+        fs::read(temp.path().join(&path)).unwrap(),
+        picture(ImageFormat::Png)
+    );
+    let saved = fs::read_to_string(&source).unwrap();
+    assert!(saved.contains(native));
+    assert!(saved.contains("<a name=\"buttonDefinition\">\n{\n"));
+    assert!(saved.contains(r#""label": "A &amp; B""#));
+    let reopened = host
+        .dispatch(DocumentRequest::Open {
+            path: copy.join("project/keys.circ"),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        reopened["circuits"][0]["components"][1]["attributes"]["buttonDefinition"],
+        button_text(&key)
+    );
+    assert_eq!(request(&host, &reopened, fetch).await.unwrap(), image);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+#[ignore = "requires the installed compatibility JAR and JDK (npm run setup)"]
+async fn button_placement_and_live_edit_preserve_the_native_output() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let host = Host::new(root, temp.path().join("state"), None).unwrap();
+    let send = |body| host.dispatch(Request::from_value(body).unwrap());
+    let xml = EMPTY_CIRCUIT
+        .replace(r##"<lib desc="#I/O" name="5"/>"##, "")
+        .replace(
+            "</circuit>",
+            r#"
+            <comp lib="0" name="Pin" loc="(300,100)">
+              <a name="output" val="true"/><a name="facing" val="west"/>
+            </comp><wire from="(200,100)" to="(300,100)"/>
+            <comp lib="4" name="Counter" loc="(300,300)">
+              <a name="width" val="2"/><a name="max" val="0x3"/>
+            </comp><comp lib="0" name="Clock" loc="(280,320)"/></circuit>"#,
+        );
+    let doc = send(json!({"op":"import","name":"board.circ","xml":xml}))
+        .await
+        .unwrap();
+    let mut cap = button();
+    cap["key"] = json!("Space");
+    let attrs = json!({"buttonDefinition":button_text(&cap)});
+    let template = |op: &str, library: &str| {
+        json!({
+            "op":op,"circuit":"main","name":"Button","library":library,"attributes":attrs
+        })
+    };
+    request(&host, &doc, template("builtinTemplate", "I/O"))
+        .await
+        .unwrap();
+    let edit = |kind, lib: &str, y| {
+        json!({"op":"edit","circuit":"main","edit":{
+            "kind":kind,"name":"Button","library":lib,"location":{"x":200,"y":y},"attributes":attrs
+        }})
+    };
+    let placed = request(&host, &doc, edit("placeBuiltin", "I/O", 100))
+        .await
+        .unwrap()["change"]
+        .clone();
+    let part = placed["circuits"][0]["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "c200_100")
+        .unwrap();
+    assert_eq!(
+        part["attributes"]["buttonDefinition"],
+        attrs["buttonDefinition"]
+    );
+    let lib = part["library"].as_str().unwrap();
+    request(&host, &placed, template("template", lib))
+        .await
+        .unwrap();
+    assert!(
+        request(&host, &placed, edit("place", lib, 100))
+            .await
+            .is_err()
+    );
+    // Clipboard paste submits the entire saved native property set.
+    let mut copy = json!({"kind":"place","name":"Button","library":lib,
+        "location":{"x":200,"y":200},"attributes":part["attributes"]});
+    copy["attributes"]["buttonDefinition"] = button_text(&button()).into();
+    let board = request(
+        &host,
+        &placed,
+        json!({"op":"edit","circuit":"main",
+        "edit":{"kind":"batch","edits":[copy]}}),
+    )
+    .await
+    .unwrap()["change"]
+        .clone();
+    let run = send(json!({"op":"simulationStart","documentId":doc["id"],
+        "revision":board["revision"],"circuit":"main","engine":"compatibility"}))
+    .await
+    .unwrap();
+    let command = async |command: Value| {
+        let mut frames = host.simulation.subscribe();
+        let ack = send(json!({"op":"simulationCommand","runId":run["runId"],"command":command}))
+            .await
+            .unwrap();
+        // The Java worker acknowledges a command before publishing its frame.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let sequence = ack["commandSequence"].as_u64().unwrap();
+            while host.simulation.frame().unwrap().1.command_sequence < sequence {
+                frames.next().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+    };
+    let level = |id: &str| {
+        host.simulation
+            .frame()
+            .unwrap()
+            .1
+            .components
+            .into_iter()
+            .find(|p| p.id == id)
+            .unwrap()
+            .ports[0]
+            .signal
+            .value
+            .unwrap()
+    };
+    let modify = |data: &Value| {
+        json!({"op":"edit","circuit":"main","edit":{
+            "kind":"attributes","id":"c200_100","values":{"buttonDefinition":button_text(data)}
+        }})
+    };
+    command(json!({"kind":"trace","signals":[{"componentId":"c300_300","port":0}]})).await;
+    command(json!({"kind":"tick"})).await;
+    assert_eq!(level("c300_300"), 1);
+    let (_, before, trace) = host.simulation.frame().unwrap();
+    assert_eq!(before.clock.ticks, 1);
+    cap["color"] = json!("#abcdef");
+    let changed = request(&host, &board, modify(&cap)).await.unwrap()["change"].clone();
+    let (owner, after, wave) = host.simulation.frame().unwrap();
+    assert_eq!(owner.run_id, run["runId"]);
+    assert_eq!(owner.revision, changed["revision"]);
+    assert_eq!(after, before);
+    assert_eq!(wave, trace);
+    assert_eq!(level("c300_100"), 0);
+    command(json!({"kind":"button","componentId":"c200_100","value":"1"})).await;
+    assert_eq!(level("c300_100"), 1);
+    assert_eq!(level("c200_200"), 0);
+    cap["key"] = json!("ArrowLeft");
+    let edited = request(&host, &changed, modify(&cap)).await.unwrap();
+    let current = host.simulation.frame().unwrap().0;
+    assert_eq!(current.run_id, run["runId"]);
+    assert_eq!(current.revision, edited["revision"]);
+    assert_eq!(level("c300_100"), 1);
+    // A release queued by the original binding still reaches the same run.
+    command(json!({"kind":"button","componentId":"c200_100","value":"0"})).await;
+    assert_eq!(level("c300_100"), 0);
+    assert_eq!(level("c300_300"), 1);
+    command(json!({"kind":"tick"})).await;
+    command(json!({"kind":"tick"})).await;
+    assert_eq!(level("c300_300"), 2);
+    host.shutdown().await;
+}

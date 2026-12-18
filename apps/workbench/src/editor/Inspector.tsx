@@ -1,3 +1,5 @@
+import { buttonData, buttonEdit } from "../peripherals/button";
+import { ButtonInspector } from "../peripherals/ButtonInspector";
 import { isDisplay } from "../display/device";
 import { DisplayInspector } from "../display/canvas/Screen";
 import { mouseGroups } from "../peripherals/mouse";
@@ -51,6 +53,7 @@ export function Inspector(props: Props) {
     selection.length === 1
       ? circuit.components.find((c) => c.id === selection[0])
       : undefined;
+  const button = selected && buttonData(doc, selected);
   const mice = mouseGroups(doc, circuit.components);
   const mouse = selected && mice.find((g) => g.x === selected);
   const wires = circuit.wires.filter((w) => selection.includes(w.id));
@@ -70,7 +73,15 @@ export function Inspector(props: Props) {
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   return (
     <div className="inspector">
-      {mouse ? (
+      {selected && button ? (
+        <ButtonInspector
+          key={JSON.stringify([doc.id, circuit.name, selected.id])}
+          component={selected}
+          definition={button}
+          onChange={(next) => props.edit(buttonEdit(selected, next))}
+          onDelete={() => props.edit({ kind: "delete", ids: [selected.id] })}
+        />
+      ) : mouse ? (
         <MouseInspector
           group={mouse}
           edit={props.edit}

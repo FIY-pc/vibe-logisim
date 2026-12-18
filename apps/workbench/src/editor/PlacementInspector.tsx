@@ -26,7 +26,6 @@ export function PlacementInspector({
         .filter(
           (n) =>
             n.tag === "attribute" &&
-            (!placement.tool?.picture || n.attributes.name === "matrixcols") &&
             n.attributes.editable === "true" &&
             // Choose the role in the palette. Placed pins still expose it.
             !(placement.tool?.pinRole && n.attributes.name === "output"),
@@ -42,14 +41,7 @@ export function PlacementInspector({
   const renderField = (field: XmlNode) => (
     <PropertyField
       key={`${field.attributes.name}:${field.attributes.value}`}
-      field={
-        placement.tool?.picture
-          ? {
-              ...field,
-              attributes: { ...field.attributes, label: "X / Y 位宽" },
-            }
-          : field
-      }
+      field={field}
       previewOnBlur
       disabled={placement.loading}
       error={lastField === field.attributes.name ? placement.error : undefined}
@@ -70,9 +62,11 @@ export function PlacementInspector({
   );
   const ports = placement.tool?.display
     ? blankDisplay().inputs
-    : placement.tool?.mouse
-      ? mousePorts.map(({ label, width }) => ({ name: label, width }))
-      : null;
+    : placement.tool?.button
+      ? [{ name: "按下", width: 1 }]
+      : placement.tool?.mouse
+        ? mousePorts.map(({ label, width }) => ({ name: label, width }))
+        : null;
   return (
     <div className="inspector placement-inspector">
       <div className="panel-heading">

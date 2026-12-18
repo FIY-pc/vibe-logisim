@@ -17,6 +17,7 @@ import type {
   Point,
 } from "../shared/types";
 import { useClipboardMenu } from "../shared/useClipboardMenu";
+import { buttonAttributes, buttonData } from "../peripherals/button";
 import { mouseGroups } from "../peripherals/mouse";
 import { isPictureDevice, pictureData } from "../peripherals/picture";
 import type { Scene } from "./paint";
@@ -98,6 +99,10 @@ export function preparePaste(doc: Document, circuit: Circuit, copy: Copy) {
   const changed = new Map<string, Record<string, string>>();
   const copiedDisplays = new Map<string, string>();
   for (const part of copy.components) {
+    const button = buttonData(doc, part);
+    // A duplicated control must not steal or share the original shortcut.
+    if (button?.key)
+      changed.set(part.id, buttonAttributes({ ...button, key: undefined }));
     const drawing = displayDefinition(part);
     if (drawing?.screenId) {
       const screenId = crypto.randomUUID();
