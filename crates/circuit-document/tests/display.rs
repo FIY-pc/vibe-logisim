@@ -317,6 +317,39 @@ fn change_drawing(id: &str, value: String) -> Edit {
 }
 
 #[test]
+fn screen_placement_is_visual_and_saved_per_instance() {
+    let mut doc = document("");
+    doc.edit(&doc.revision(), "main", place(4, 300)).unwrap();
+    doc.edit(&doc.revision(), "main", place(4, 600)).unwrap();
+    let before = doc.snapshot();
+    let original = doc.bytes().to_vec();
+    let mut drawing: serde_json::Value = serde_json::from_str(&definition(4)).unwrap();
+    drawing["screen"] = serde_json::json!({"x":-120.5,"y":100,"extent":360});
+    let edit = change_drawing("c300_100", drawing.to_string());
+    let change = doc.edit(&doc.revision(), "main", edit).unwrap();
+    let adjusted = doc.snapshot();
+    assert!(before.display_only_change(&adjusted));
+    assert_eq!(change.title, "显示器 · 调整屏幕");
+    doc.undo(&doc.revision()).unwrap();
+    assert!(adjusted.display_only_change(&doc.snapshot()));
+    assert_eq!(doc.bytes(), original);
+    doc.redo(&doc.revision()).unwrap();
+    assert!(before.display_only_change(&doc.snapshot()));
+
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("screens.circ");
+    doc.save(&doc.revision(), Some(&file)).unwrap();
+    let view = Document::open(&file).unwrap().view().unwrap();
+    let parts = &view.circuits[0].components;
+    assert_eq!(parts[0].location, Point { x: 300, y: 100 });
+    assert_eq!(parts[0].attributes[KEY], drawing.to_string());
+    assert_eq!(parts[1].attributes[KEY], definition(4));
+    assert_eq!(parts[0].name, parts[1].name);
+    assert_eq!(view.circuits.len(), 2);
+    assert_eq!(view.circuits[1].display_carrier, Some(true));
+}
+
+#[test]
 fn drawing_only_changes_survive_batch_undo_redo_and_legacy_xml() {
     let mut doc =
         Document::from_bytes("old.circ".into(), None, legacy().into_bytes(), true).unwrap();

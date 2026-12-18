@@ -26,6 +26,8 @@ import {
 } from "../studio";
 import { useDisplayResources } from "./resources";
 import { drawn } from "../studio/designFrame";
+import type { ScreenPlacement } from "../screenLayout";
+import { ScreenSelection } from "./ScreenSelection";
 
 // The device understands the electrical interface. Only the studio can
 // validate every layer and expression. Never replace a bad drawing on read.
@@ -71,23 +73,30 @@ export function Screen({
   part,
   at,
   preview,
+  position,
+  selection,
 }: {
   doc: Document;
   part?: Component;
   at: Point;
   preview?: boolean;
+  position?: ScreenPlacement;
+  selection?: { scale: number; resize: boolean };
 }) {
   const { definition, values, device } = useScreen(part, preview);
   const { images } = useDisplayResources(doc, definition);
   const {
-    bounds: b,
+    dock,
     ports,
     labels,
     screen: area,
-  } = useMemo(() => displaySymbol(device ?? undefined), [device]);
+  } = useMemo(
+    () => displaySymbol(device ?? undefined, position),
+    [device, position],
+  );
   const select = useEditor((s) => s.tool === "select");
   const running = useSimulation((s) => s.frame?.clock.running);
-  let hint;
+  let hint: string | undefined;
   if (!definition) hint = "画面定义无效";
   else if (!part) hint = "显示器";
   else if (!definition.layers.length)
@@ -97,8 +106,11 @@ export function Screen({
       definition.inputs.length && Object.values(values).every((v) => v == null);
     hint = waiting ? "等待输入" : "本帧无可见图层";
   }
-  // Prefer the free strip below the picture while leaving the last pin clear.
-  const footer = b.y + b.height - area.y - area.height >= 20 && b.width >= 162;
+  const fontSize = Math.min(
+    11,
+    area.height * 0.55,
+    area.width / ((hint?.length ?? 0) + 1),
+  );
   return (
     <g
       transform={`translate(${at.x},${at.y})`}
@@ -106,43 +118,56 @@ export function Screen({
       data-display={part?.id}
       opacity={part ? 1 : 0.65}
     >
+      {selection && dock && (
+        <line
+          x1={dock.width / 2}
+          y1={dock.y + dock.height / 2}
+          x2={area.x + area.width / 2}
+          y2={area.y + area.height / 2}
+          stroke="var(--accent)"
+          strokeDasharray={3 / selection.scale}
+          strokeWidth={1 / selection.scale}
+        />
+      )}
+      {dock && (
+        <rect
+          data-display-dock=""
+          pointerEvents={part && !preview ? "all" : "none"}
+          cursor={selection?.resize ? "grab" : undefined}
+          x={dock.x + 4}
+          y={dock.y}
+          width={dock.width - 4}
+          height={dock.height}
+          rx={2.5}
+          fill="#eff3f8"
+          stroke={selection ? "var(--accent)" : "#43556b"}
+          strokeWidth={selection ? 1.5 / selection.scale : 1}
+        />
+      )}
       <rect
-        x={b.x + 4}
-        y={b.y + 1}
-        width={b.width - 5}
-        height={b.height - 2}
-        rx={3}
-        fill="#f3f6fa"
-        stroke="#26384c"
-        strokeWidth={1.4}
+        {...area}
+        data-display-face=""
+        pointerEvents={part && !preview ? "all" : "none"}
+        cursor={selection?.resize ? "move" : undefined}
+        fill="white"
+        style={{ filter: "drop-shadow(0 1px 3px rgb(25 43 70 / 17%))" }}
       />
       {definition && (
-        <>
-          <rect
-            x={area.x - 0.5}
-            y={area.y - 0.5}
-            width={area.width + 1}
-            height={area.height + 1}
-            fill="white"
-            stroke="#98a8bb"
-            strokeWidth={1}
-          />
-          <DisplaySurface
-            {...area}
-            definition={definition}
-            values={values}
-            images={images}
-          />
-        </>
+        <DisplaySurface
+          {...area}
+          definition={definition}
+          values={values}
+          images={images}
+        />
       )}
       {hint && (
         <text
-          x={footer ? b.width - 9 : area.x + area.width / 2}
-          y={footer ? b.y + b.height - 11 : area.y + area.height / 2}
+          x={area.x + area.width / 2}
+          y={area.y + area.height / 2}
           dominantBaseline="central"
-          textAnchor={footer ? "end" : "middle"}
+          textAnchor="middle"
           fill={definition ? "#53647a" : "#ae342c"}
-          fontSize={11}
+          fontSize={fontSize}
         >
           {hint}
         </text>
@@ -173,6 +198,13 @@ export function Screen({
           </g>
         );
       })}
+      {selection && (
+        <ScreenSelection
+          {...selection}
+          area={area}
+          resize={selection.resize && !!definition}
+        />
+      )}
     </g>
   );
 }

@@ -82,6 +82,49 @@ export async function verifyDisplay(
     await page.mouse.up();
   });
   assert.equal(wired.wires.length, 1);
+
+  // Adjust the picture while its first input stays wired to the button.
+  const screen = part.locator(":scope > svg");
+  await screen.click({ force: true });
+  const originalScreen = await screen.boundingBox();
+  assert(originalScreen);
+  async function dragScreen(target: Locator) {
+    const box = await target.boundingBox();
+    assert(box);
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 24, y + 16, { steps: 5 });
+    const edited = await commit(() => page.mouse.up());
+    assert.deepEqual(edited.wires, wired.wires);
+    const receiver = edited.components.find(
+      (p) => p.attributes.displayDefinition,
+    );
+    assert(receiver);
+    assert.deepEqual(receiver.location, { x: 260, y: 170 });
+    const definition = JSON.parse(receiver.attributes.displayDefinition);
+    assert.deepEqual(definition.inputs, [{ name: "Key", width: 1 }]);
+    assert.deepEqual(definition.size, [640, 360]);
+    assert(definition.screen.extent > 0);
+    const area = await screen.boundingBox();
+    assert(area);
+    return { edited, area };
+  }
+  const larger = await dragScreen(canvas.locator('[data-display-resize="se"]'));
+  assert(
+    larger.area.width > originalScreen.width &&
+      larger.area.height > originalScreen.height,
+  );
+  const { area } = await dragScreen(screen);
+  assert(area.x > larger.area.x && area.y > larger.area.y);
+  assert(Math.abs(area.width - larger.area.width) < 0.01);
+  assert(Math.abs(area.height - larger.area.height) < 0.01);
+  const undoScreen = () => commit(() => key("Control+z"), "undo");
+  assert.deepEqual(await undoScreen(), larger.edited);
+  assert.deepEqual(await undoScreen(), wired);
+  assert.deepEqual(await screen.boundingBox(), originalScreen);
+
   const camera = await surface.getAttribute("viewBox");
   await part.dblclick({ force: true });
   assert.equal(await button("读数").count(), 0);

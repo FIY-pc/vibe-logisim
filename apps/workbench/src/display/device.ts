@@ -1,4 +1,11 @@
 import {
+  adjustScreen,
+  screenLayout,
+  validPlacement,
+  type Corner,
+  type ScreenPlacement,
+} from "./screenLayout.ts";
+import {
   DISPLAY_DEFINITION_ATTRIBUTE,
   LEGACY_DISPLAY_DEFINITION_ATTRIBUTE,
   MAX_DISPLAY_DEFINITION_BYTES,
@@ -10,6 +17,7 @@ import type { Circuit, Component, Edit, Point } from "../shared/types";
 export interface DisplayDefinition {
   version: 1;
   size: [number, number];
+  screen?: ScreenPlacement;
   inputs: { name: string; width: number }[];
   update: "live" | { onChange: string };
   layers: unknown[];
@@ -66,6 +74,7 @@ export function displayDefinition(c: Component): DisplayDefinition | null {
       Array.isArray(d.size) &&
       d.size.length === 2 &&
       d.size.every((n) => Number.isInteger(n) && n > 0 && n <= 65535) &&
+      (d.screen === undefined || validPlacement(d.screen)) &&
       Array.isArray(d.layers) &&
       Array.isArray(d.inputs) &&
       d.inputs.length <= 64 &&
@@ -117,8 +126,7 @@ export function editDisplay(c: Component, next: DisplayDefinition): Edit {
   };
 }
 
-// The native carrier still occupies its full rectangle when placing a new
-// instance, even when its drawing fits in less space on the canvas.
+// Logisim reserves this space above the anchor regardless of screen size.
 export const displayCarrierOffset = { x: 0, y: -60 };
 
 function pinLabel(name: string) {
@@ -133,7 +141,10 @@ function pinLabel(name: string) {
   return { text: glyphs.join(""), width };
 }
 
-export function displaySymbol(definition: DisplayDefinition = blankDisplay()) {
+export function displaySymbol(
+  definition: DisplayDefinition = blankDisplay(),
+  position = definition.screen,
+) {
   const ports = definition.inputs.map(({ width }, index) => ({
     index,
     width,
@@ -143,56 +154,29 @@ export function displaySymbol(definition: DisplayDefinition = blankDisplay()) {
   }));
   const labels = definition.inputs.map(({ name }) => pinLabel(name));
 
-  // Stay inside the native carrier (220 wide, starting 60 above pin 0).
-  // Hug the actual screen and pins so the selection box matches the outline.
-  const [w, h] = definition.size;
-  const height = Math.max(130, 20 * ports.length - displayCarrierOffset.y);
-  const mid = height / 2 + displayCarrierOffset.y;
-  const inset = 5;
-  const edge = 220 - inset;
-  const maxHeight = Math.min(height - 2 * inset, ((edge - 9) * h) / w);
-  // The pins above and below the screen have an entire row for their names.
-  const left = ports.reduce(
-    (x, { y }, i) =>
-      Math.abs(y - mid) > Math.max(10, maxHeight / 2) + 7
-        ? x
-        : Math.max(x, 9 + labels[i].width + inset),
-    9,
-  );
-  const scale = Math.min((edge - left) / w, (height - 2 * inset) / h);
-  // Leave room for the empty-state hint on tall or very wide displays.
-  const half = Math.max(10, (scale * h) / 2);
-  const width = Math.min(
-    220,
-    Math.ceil(left + Math.max(90, scale * w) + inset),
-  );
-  const top = Math.min(
-    -10,
-    Math.max(displayCarrierOffset.y, Math.floor(mid - half - inset)),
-  );
-  const bottom = Math.max(
-    20 * ports.length - 10,
-    Math.min(height + displayCarrierOffset.y, Math.ceil(mid + half + inset)),
-  );
-  const bounds = {
-    x: 0,
-    y: top,
-    width,
-    height: bottom - top,
-  };
+  const layout = screenLayout(definition.size, labels, position);
   return {
-    bounds,
-    ink: bounds,
+    ...layout,
+    ink: layout.bounds,
+    regions: layout.dock ? [layout.dock, layout.screen] : [layout.screen],
     fixed: true,
     ops: [],
     ports,
     labels,
-    screen: {
-      x: (width - inset + left - scale * w) / 2,
-      y: mid - (scale * h) / 2,
-      width: scale * w,
-      height: scale * h,
-    },
+  };
+}
+
+/** Dragging the connector (or a selection of several parts) is a normal
+ * circuit move. A screen drag only changes this occurrence's artwork. */
+export function screenDrag(part: Component, corner?: Corner) {
+  const definition = displayDefinition(part);
+  if (!definition) return;
+  const { screen, dock } = displaySymbol(definition);
+  if (!corner && !dock) return;
+  return {
+    part,
+    definition,
+    at: (delta: Point) => adjustScreen(screen, dock, delta, corner),
   };
 }
 

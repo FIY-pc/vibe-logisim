@@ -227,10 +227,10 @@ fn interface(tree: &Tree, attr: usize) -> Option<serde_json::Value> {
         return None;
     }
     // Compare the ordered inputs (names included), the latch condition and
-    // any future fields. Only these three fields are known to be visual.
+    // any future fields. Ignore only known visual properties.
     let mut value: serde_json::Value = serde_json::from_str(&raw).ok()?;
     let fields = value.as_object_mut()?;
-    for key in ["size", "layers", "assets"] {
+    for key in ["size", "layers", "assets", "screen"] {
         fields.remove(key);
     }
     Some(value)
