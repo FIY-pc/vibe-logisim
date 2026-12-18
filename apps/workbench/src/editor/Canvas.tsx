@@ -1,3 +1,15 @@
+import {
+  blankButton,
+  buttonData,
+  buttonEdit,
+  resizeButton,
+  type ButtonDefinition,
+  type ButtonGrip,
+} from "../peripherals/button";
+import { useButtonInput } from "../peripherals/useButtonInput";
+import { useImageDrop } from "../shared/useImageDrop";
+import { CanvasButton } from "./CanvasButton";
+import { buttonSymbol } from "./buttonSymbol";
 import type { Corner, ScreenPlacement } from "../display/screenLayout";
 import {
   displayDefinition,
@@ -143,6 +155,7 @@ interface Props {
   onCancelPlace: () => void;
   focusTarget?: { id: string; token: number } | null;
   onOpenMemory: (id: string) => void;
+  onButtonIcon?: (part: Component, file: File | string) => Promise<void>;
   onOpenDisplay?: (id: string, mode: "edit" | "inspect") => void;
   onEnterCircuit: (name: string, id: string) => void;
   onSignalView?: (view: ReactNode) => void;
@@ -153,6 +166,7 @@ interface Props {
 interface Overlay {
   /** Objects not drawn where they are: moved, deleted or rerouted. */
   hide: string[];
+  button?: { id: string; definition: ButtonDefinition };
   screen?: { id: string; position: ScreenPlacement };
   pad?: PadPreview;
   /** Objects drawn displaced by `delta`. */
@@ -207,6 +221,7 @@ export function Canvas({
   onPlace,
   onCancelPlace,
   focusTarget,
+  onButtonIcon,
   onOpenDisplay,
   onEnterCircuit,
   onSignalView,
@@ -256,8 +271,9 @@ export function Canvas({
     const keys = new Map<string, SymbolKey>();
     for (const key of [
       ghostKey,
-      ...(preview?.components.filter((c) => !isDisplay(c)).map(componentKey) ??
-        []),
+      ...(preview?.components
+        .filter((c) => !isDisplay(c) && !buttonData(doc, c))
+        .map(componentKey) ?? []),
       ...previews.map((p) =>
         p.template?.preview ? null : templateKey(p.template),
       ),
@@ -274,6 +290,22 @@ export function Canvas({
     () => mouseIndex(doc, circuit.components),
     [doc, circuit],
   );
+  const keycaps = useMemo(() => {
+    const result = new Map<string, Component>();
+    for (const c of circuit.components)
+      if (buttonData(doc, c)) result.set(c.id, c);
+    return result;
+  }, [circuit, doc.libraries]);
+  const [writing, setWriting] = useState<string>();
+  const [dropKey, setDropKey] = useState<string>();
+  const buttons = useButtonInput({
+    active: active && tool === "poke" && !place && !preview,
+    container,
+    doc,
+    circuit,
+    onPress,
+    onRelease,
+  });
   const displays = useMemo(
     () =>
       circuit.components.filter((p) => isDisplay(p) || isPictureDevice(doc, p)),
@@ -298,6 +330,8 @@ export function Canvas({
     const built = buildScene(
       circuit,
       (component) => {
+        const button = buttonData(doc, component);
+        if (button) return buttonSymbol(button);
         const mouse = mice.byId.get(component.id);
         if (mouse) {
           const area = pads.get(mouse)!;
@@ -415,7 +449,12 @@ export function Canvas({
   const [cursor, setCursor] = useState<Point | null>(null);
   const [drag, setDrag] = useState<{
     pointerId: number;
-    mode: "pan" | "move" | "box" | "screen" | "pad";
+    mode: "pan" | "move" | "box" | "screen" | "pad" | "button";
+    button?: {
+      part: Component;
+      definition: ButtonDefinition;
+      grip: ButtonGrip;
+    };
     pad?: ReturnType<typeof padDrag>;
     screen?: ReturnType<typeof screenDrag>;
     axis?: "x" | "y";
@@ -432,7 +471,7 @@ export function Canvas({
     const dx = e.clientX - drag.client.x,
       dy = e.clientY - drag.client.y;
     if (Math.hypot(dx, dy) <= 3) return still;
-    if (drag.pad)
+    if (drag.pad || drag.button)
       return { x: dx / drag.origin.scale, y: dy / drag.origin.scale };
     if (drag.screen)
       return {
@@ -541,6 +580,7 @@ export function Canvas({
     awaitingDefaults.current = null;
     dropPress.current = null;
     releaseHeld();
+    buttons.cancel();
     wireGesture.current = null;
     setWire([]);
     stopDrag();
@@ -574,6 +614,7 @@ export function Canvas({
     releaseHeld();
     setSignal(null);
     setSignalHistory([]);
+    setWriting(undefined);
     setTraceRequest(null);
   }, [doc.id, doc.revision, circuit.name]);
   useEffect(() => {
@@ -654,7 +695,12 @@ export function Canvas({
       (part) => {
         const mouse = copied.byId.get(part.id);
         if (mouse) return mouseSymbol(mouse, part);
-        if (isDisplay(part) || isPictureDevice(doc, part)) return null;
+        if (
+          isDisplay(part) ||
+          isPictureDevice(doc, part) ||
+          buttonData(doc, part)
+        )
+          return null;
         return symbols.get(part);
       },
       new Set(),
@@ -692,7 +738,7 @@ export function Canvas({
           alpha: 0.65,
         });
     }
-    if (ghostAt && ghostProgram && !place?.picture)
+    if (ghostAt && ghostProgram)
       list.push({
         program: ghostProgram,
         x: ghostAt.x,
@@ -700,7 +746,7 @@ export function Canvas({
         alpha: 0.75,
       });
     return list.length ? list : none;
-  }, [previews, ghostAt, ghostProgram, symbols.version, place?.picture]);
+  }, [previews, ghostAt, ghostProgram, symbols.version]);
   const paintable = shown.current;
   useLayoutEffect(() => {
     const parent = container.current;
@@ -1107,7 +1153,7 @@ export function Canvas({
     setWire([]);
   };
   const hit = (p: Point, precise = p) => {
-    const id = hitTest(scene, circuit, p, precise);
+    const id = hitTest(scene, circuit, p, precise, doc);
     return id ? (mice.byId.get(id)?.x.id ?? id) : null;
   };
   const padTarget = (element: Element) =>
@@ -1134,6 +1180,21 @@ export function Canvas({
     }
   }
   const editingPads = tool === "select" && !heldSpace && !place && !preview;
+  useImageDrop(
+    container,
+    active && editingPads && keycaps.size > 0,
+    (_, clientX, clientY) => {
+      const p = point({ clientX, clientY }, false);
+      const id = hit(p);
+      return id ? keycaps.get(id) : undefined;
+    },
+    (file, part) => {
+      selectObjects([part.id]);
+      void onButtonIcon?.(part, file).catch((e) => onError(e, doc));
+    },
+    onError,
+    (part) => setDropKey(part?.id),
+  );
   const padPreview = drag?.pad?.at(delta) ?? overlay?.pad;
   const screenPosition = (p: Component) =>
     drag?.screen?.part === p
@@ -1307,6 +1368,7 @@ export function Canvas({
             (c) =>
               c.id === selection[0] &&
               c.name === "Button" &&
+              !buttonData(doc, c) &&
               doc.libraries.some(
                 (l) => l.id === c.library && l.descriptor === "#I/O",
               ),
@@ -1321,6 +1383,7 @@ export function Canvas({
             return;
           }
         }
+        if (buttons.keyDown(e.nativeEvent)) return;
         if (preview && e.key === "Shift") clipboard.setLock(true);
         const key = eventBinding(e.nativeEvent);
         if (
@@ -1351,6 +1414,28 @@ export function Canvas({
       }}
       onPointerDown={(e) => {
         if (e.button !== 0 && e.button !== 1) return;
+        if (
+          tool === "poke" &&
+          keycaps.size &&
+          e.button === 0 &&
+          !place &&
+          !preview &&
+          !spaceHeld.current &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !padTarget(e.target as Element)
+        ) {
+          const id = hit(point(e, false));
+          const part = id && keycaps.get(id);
+          if (part) {
+            e.preventDefault();
+            e.currentTarget.focus();
+            e.currentTarget.setPointerCapture(e.pointerId);
+            if (selection.length) selectObjects([]);
+            buttons.pointerDown(part, e.pointerId);
+            return;
+          }
+        }
         if (
           e.isPrimary === false ||
           wireGesture.current ||
@@ -1406,6 +1491,24 @@ export function Canvas({
         setSignal(null);
         if (place) {
           pressPreview(e);
+          return;
+        }
+        const grip = element.getAttribute(
+          "data-button-grip",
+        ) as ButtonGrip | null;
+        const cap = grip && keycaps.get(selection[0]);
+        if (grip && cap && tool === "select") {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          setDelta(still);
+          setDrag({
+            pointerId: e.pointerId,
+            mode: "button",
+            start: p,
+            client: { x: e.clientX, y: e.clientY },
+            ids: [cap.id],
+            origin: view,
+            button: { part: cap, definition: buttonData(doc, cap)!, grip },
+          });
           return;
         }
         const fromTerminal =
@@ -1626,6 +1729,23 @@ export function Canvas({
             pad: { ...pad, snap: false },
           });
         }
+        if (drag?.button) {
+          const { part, definition, grip } = drag.button;
+          const next = resizeButton(definition, part.location, grip, offset(e));
+          if (
+            next.width !== definition.width ||
+            next.height !== definition.height ||
+            next.radius !== definition.radius
+          )
+            commit(buttonEdit(part, next), {
+              hide: [],
+              move: [],
+              delta: still,
+              lines: [],
+              unconnected: [],
+              button: { id: part.id, definition: next },
+            });
+        }
         if (drag?.screen) {
           const { part, definition, at } = drag.screen;
           const position = at(offset(e));
@@ -1684,6 +1804,7 @@ export function Canvas({
       onPointerCancel={lostPointer}
       onDoubleClick={(e) => {
         if (
+          (e.target as Element).hasAttribute("data-button-grip") ||
           (e.target as Element).hasAttribute("data-display-resize") ||
           padTarget(e.target as Element)
         )
@@ -1694,7 +1815,9 @@ export function Canvas({
         }
         const id = hit(point(e), point(e, false));
         const c = circuit.components.find((c) => c.id === id);
-        if (c && isDisplay(c)) {
+        if (id && editingPads && keycaps.has(id)) {
+          setWriting(id);
+        } else if (c && isDisplay(c)) {
           if (!place && !preview && (tool === "select" || tool === "poke"))
             onOpenDisplay?.(c.id, tool === "select" ? "edit" : "inspect");
         } else if (
@@ -1743,6 +1866,45 @@ export function Canvas({
             );
           })}
         {!editingScreen && standalone}
+        {paintable &&
+          [...keycaps.values()].map((part) => {
+            const { id, location } = part;
+            if (pictureFrame.hidden.has(id) && !displaced?.has(id)) return null;
+            const d = buttonData(doc, part)!;
+            const next =
+              drag?.button?.part === part
+                ? resizeButton(d, location, drag.button.grip, delta)
+                : overlay?.button?.id === id
+                  ? overlay.button.definition
+                  : d;
+            const selected = selectionBoxes.has(id) && editingPads;
+            const offset = shift(id);
+            return (
+              <CanvasButton
+                key={id}
+                doc={doc}
+                at={{ x: location.x + offset.x, y: location.y + offset.y }}
+                id={id}
+                definition={next}
+                pressed={buttons.pressed.has(id)}
+                drop={dropKey === id}
+                selected={selected}
+                resize={selected && selection.length === 1 && !moving}
+                scale={view.scale}
+                finish={
+                  writing === id && selected
+                    ? (label) => {
+                        setWriting(undefined);
+                        if (label !== undefined && label !== d.label)
+                          void edit(buttonEdit(part, { ...d, label })).catch(
+                            onError,
+                          );
+                      }
+                    : undefined
+                }
+              />
+            );
+          })}
         {attached}
         {hintScreens &&
           targetsForPad.map(({ screen, bounds }) => (
@@ -1763,13 +1925,27 @@ export function Canvas({
               </g>
             ),
         )}
+        {place?.button && ghostAt && (
+          <g opacity={0.7}>
+            <CanvasButton doc={doc} definition={blankButton} at={ghostAt} />
+          </g>
+        )}
+        {previews
+          .filter((p) => p.template?.button)
+          .map((p) => (
+            <CanvasButton
+              key={p.key}
+              doc={doc}
+              definition={blankButton}
+              at={p.point}
+            />
+          ))}
         {place?.display && ghostAt && <Screen doc={doc} at={ghostAt} />}
         {previews
           .filter((p) => p.template?.display)
           .map((p) => (
             <Screen key={p.key} doc={doc} at={p.point} />
           ))}
-        {place?.picture && ghostAt && <CanvasDisplay at={ghostAt} />}
         {floating && preview && (
           <g
             opacity={0.7}
@@ -1780,6 +1956,19 @@ export function Canvas({
               return (
                 !area.screen && (
                   <PadFace key={group.x.id} bounds={area.bounds} />
+                )
+              );
+            })}
+            {preview.components.map((part) => {
+              const d = buttonData(doc, part);
+              return (
+                d && (
+                  <CanvasButton
+                    key={part.id}
+                    doc={doc}
+                    at={part.location}
+                    definition={d}
+                  />
                 )
               );
             })}
@@ -1861,14 +2050,14 @@ export function Canvas({
             transform={`translate(${preview.point.x} ${preview.point.y})`}
             pointerEvents="none"
           >
-            {!ghostOf(preview.template) && (
+            {!preview.template?.button && !ghostOf(preview.template) && (
               <circle r={5} fill="var(--accent)" opacity={0.65} />
             )}
           </g>
         ))}
         {[...new Set(pressed ? [pressed, ...pending] : pending)].map((id) => {
           const b = scene.bounds.get(id);
-          if (!b) return null;
+          if (!b || keycaps.has(id)) return null;
           return (
             <rect
               key={`operated-${id}`}
@@ -1892,7 +2081,12 @@ export function Canvas({
           );
         })}
         {[...selectionBoxes].map(([id, b]) => {
-          if (scene.bounds.get(id)?.regions || mice.byId.has(id)) return null;
+          if (
+            scene.bounds.get(id)?.regions ||
+            mice.byId.has(id) ||
+            keycaps.has(id)
+          )
+            return null;
           const offset = displaced?.has(id) ? overlay!.delta : still;
           return (
             <rect

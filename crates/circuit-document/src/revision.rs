@@ -109,6 +109,10 @@ impl Revision {
     pub fn bytes(&self) -> &[u8] {
         self.source.bytes()
     }
+    /// Resolve a unique built-in library in a placement snapshot.
+    pub fn builtin_id(&self, library: crate::BuiltinLibrary) -> Result<Option<String>> {
+        crate::editing::builtin_id(&self.source.tree, library.descriptor())
+    }
     /// Every `<lib>`'s name and descriptor, in file order.
     pub fn libraries(&self) -> Vec<(String, String)> {
         let tree = &self.source.tree;
@@ -299,7 +303,7 @@ impl Revision {
         text.push_str(">\n");
         Some(text)
     }
-    /// Only display drawings and mouse mappings on existing components in
+    /// Only artwork and input mappings on existing components in
     /// this same opening. External dependencies still need their own check.
     pub fn display_only_change(&self, next: &Revision) -> bool {
         if self.instance != next.instance

@@ -21,6 +21,27 @@ fn pin(x: i32, y: i32, width: u8) -> String {
 }
 
 #[test]
+fn keycap_metadata_leaves_the_native_button_independent() {
+    let revision = source(
+        r##"
+        <comp lib="i" name="Button" loc="(100,100)">
+          <a name="buttonDefinition">{"version":1,"width":100,"height":60,"radius":0.32,"color":"#e7edf6","label":"Go","key":"Space"}</a>
+        </comp>
+        <wire from="(100,100)" to="(200,100)"/>
+        <comp lib="i" name="LED" loc="(200,100)"/>
+        <comp lib="i" name="Button" loc="(100,200)"/>"##,
+    );
+    let mut run = Clocked::compile(&revision, "main", None).unwrap();
+    let read = |sim: &Clocked, name| sim.port(&[], name, 0).unwrap().number().unwrap();
+    assert_eq!(read(&run, "c200_100"), 0);
+    for down in [true, true, false] {
+        run.button(&[], "c100_100", down).unwrap();
+        assert_eq!(read(&run, "c200_100"), u32::from(down));
+        assert_eq!(read(&run, "c100_200"), 0);
+    }
+}
+
+#[test]
 fn explicit_register_file_has_two_reads_and_a_hardwired_zero() {
     let mut body = String::from(
         r#"<comp lib="b" name="RegisterFile" loc="(300,180)"><a name="trigger" val="rising"/></comp>

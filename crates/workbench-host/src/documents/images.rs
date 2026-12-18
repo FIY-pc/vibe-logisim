@@ -20,7 +20,7 @@ use vibe_circuit_document::{Document, FileStamp, Workspace, digest};
 
 pub const MAX_DISPLAY_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_IMPORTS: usize = 128 * 1024 * 1024;
-const TOO_LARGE: &str = "显示器图片不能超过 16 MiB";
+const TOO_LARGE: &str = "图片不能超过 16 MiB";
 const BAD_IMAGE: &str = "请使用有效的 PNG、JPEG 或 WebP 静态图片";
 
 #[derive(Clone)]
@@ -74,7 +74,7 @@ impl Image {
 
 // Check segments before Path can normalize them, including names which
 // would alias another file after extraction on Windows.
-fn check_path(name: &str) -> Result<ImageFormat> {
+pub(crate) fn check_path(name: &str) -> Result<ImageFormat> {
     if name.contains(['\\', ':'])
         || name
             .split('/')
@@ -114,7 +114,9 @@ fn read_file(root: &Path, name: &str) -> Result<Vec<u8>> {
 // Include every frame, even when hidden or inactive. Unused dictionary
 // entries must never authorize reading or exporting another file.
 pub(crate) fn references(doc: &Document) -> Result<BTreeSet<String>> {
-    let mut paths = BTreeSet::new();
+    let mut paths = doc
+        .button_icons()
+        .collect::<vibe_circuit_document::Result<BTreeSet<_>>>()?;
     for raw in doc.display_definitions() {
         let definition: Value = serde_json::from_str(&raw?).map_err(|_| "显示器定义无效")?;
         let layers = definition["layers"].as_array().ok_or("显示器图层无效")?;

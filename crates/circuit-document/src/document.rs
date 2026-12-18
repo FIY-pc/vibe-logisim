@@ -1510,6 +1510,14 @@ fn edit_title(edit: &Edit, circuit: &str, doc: &Document) -> String {
                 .map(|title| format!("显示器 · {title}"))
                 .unwrap_or_else(|| "修改显示器".into())
         }
+        Edit::Place { attributes, .. } | Edit::PlaceBuiltin { attributes, .. }
+            if attributes.contains_key(crate::button::KEY) =>
+        {
+            "放置按钮".into()
+        }
+        Edit::Attributes { values, .. } if values.contains_key(crate::button::KEY) => {
+            "修改按钮".into()
+        }
         Edit::Attributes { values, .. } if values.contains_key(crate::mouse::KEY) => {
             if values.contains_key("width") {
                 "调整鼠标输出位宽".into()

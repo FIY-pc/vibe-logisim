@@ -4,7 +4,15 @@
  * selection, marks and fitting all read these, so they never wait for an
  * observation of the circuit.
  */
-import type { Bounds, Circuit, Component, Edit, Point } from "../shared/types";
+import { buttonData, onKeycap } from "../peripherals/button.ts";
+import type {
+  Bounds,
+  Circuit,
+  Component,
+  Document,
+  Edit,
+  Point,
+} from "../shared/types";
 import type { Scene } from "./paint";
 
 export interface View {
@@ -70,7 +78,13 @@ export function pastedWires(circuit: Circuit, edits: Edit[], added: string[]) {
 }
 
 /** The object under `p`: the topmost component, else a wire. */
-export function hitTest(scene: Scene, circuit: Circuit, p: Point, precise = p) {
+export function hitTest(
+  scene: Scene,
+  circuit: Circuit,
+  p: Point,
+  precise = p,
+  doc?: Document,
+) {
   // The display overlay is painted above the circuit. Only its visible
   // pieces intercept clicks, even when wires or other parts cross the gap.
   let component: string | undefined;
@@ -78,7 +92,10 @@ export function hitTest(scene: Scene, circuit: Circuit, p: Point, precise = p) {
     const c = circuit.components[i];
     const b = scene.bounds.get(c.id);
     if (!b) continue;
-    if (b.regions) {
+    const button = doc && buttonData(doc, c);
+    if (button) {
+      if (onKeycap(button, c.location, precise)) return c.id;
+    } else if (b.regions) {
       if (b.regions.some((r) => within(r, precise, 1))) return c.id;
     } else if (!component && within(b, p, 3)) component = c.id;
   }

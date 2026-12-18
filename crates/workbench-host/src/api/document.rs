@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf};
 use vibe_circuit_document::{
-    BuiltinLibrary, Document, DocumentChange, DocumentView, Edit, EditOutcome, Point, display,
+    BuiltinLibrary, Document, DocumentChange, DocumentView, Edit, EditOutcome, Point, button,
+    display,
 };
 use vibe_logisim_runtime::{ConnectionSeeds, SymbolSource, Viewport, timing};
 
@@ -832,6 +833,29 @@ fn placed_values(template: &Value) -> Result<(String, BTreeMap<String, String>)>
     Ok((name, component_attributes(component).unwrap_or_default()))
 }
 
+/// Keep the keycap out of native factory validation. The runtime still
+/// checks the actual Button and its output against the rest of the sheet.
+fn take_button(
+    source: &vibe_circuit_document::Revision,
+    library: Option<&str>,
+    name: &str,
+    attributes: &mut BTreeMap<String, String>,
+) -> Result<Option<String>> {
+    let Some(raw) = attributes.remove(button::KEY) else {
+        return Ok(None);
+    };
+    if name != "Button"
+        || library.is_none()
+        || library != source.builtin_id(BuiltinLibrary::Io)?.as_deref()
+    {
+        return Err("外设按钮需要 I/O 库的按钮元件".into());
+    }
+    if let Some(icon) = button::icon(&raw)? {
+        crate::documents::images::check_path(&icon)?;
+    }
+    Ok(Some(raw))
+}
+
 /// Match both the library descriptor and its unique id. For a missing
 /// library use the document's normal allocator on a private snapshot.
 /// Its separate native cache slot leaves the open revision and run intact.
@@ -1043,6 +1067,7 @@ impl Host {
                 {
                     return Err("请从显示器元件放置，或复制已有显示器".into());
                 }
+                let cap = take_button(source, library.as_deref(), &name, &mut attributes)?;
                 let mouse = mouse::take(source, library.as_deref(), &name, &mut attributes)?;
                 let extra = picture::take(source, library.as_deref(), &name, &mut attributes)?;
                 let _template = timing::span("edit.template");
@@ -1062,6 +1087,9 @@ impl Host {
                 let (name, mut attributes) = placed_values(&template)?;
                 if let Some((raw, _)) = mouse {
                     attributes.insert(mouse::KEY.into(), raw);
+                }
+                if let Some(raw) = cap {
+                    attributes.insert(button::KEY.into(), raw);
                 }
                 if let Some(raw) = extra {
                     attributes.insert(picture::KEY.into(), raw);
@@ -1086,6 +1114,7 @@ impl Host {
                 crate::documents::interfaces::source_ready(&doc)?;
                 let (palette, lib) = builtin_palette(doc, circuit, library)?;
                 let snapshot = palette.snapshot();
+                let cap = take_button(&snapshot, Some(&lib), &name, &mut attributes)?;
                 let extra = picture::take(&snapshot, Some(&lib), &name, &mut attributes)?;
                 let _template = timing::span("edit.template");
                 let template = self
@@ -1102,6 +1131,9 @@ impl Host {
                     )
                     .await?;
                 let (name, mut attributes) = placed_values(&template)?;
+                if let Some(raw) = cap {
+                    attributes.insert(button::KEY.into(), raw);
+                }
                 if let Some(raw) = extra {
                     attributes.insert(picture::KEY.into(), raw);
                 }
@@ -1119,6 +1151,25 @@ impl Host {
                 id: component_id,
                 mut values,
             } => {
+                if values.contains_key(button::KEY) {
+                    let (revision, view) = self.revision_circuit(id, revision, circuit).await?;
+                    let part = view
+                        .and_then(|c| c.components.into_iter().find(|c| c.id == component_id))
+                        .ok_or("按钮已不存在")?;
+                    if !part.attributes.contains_key(button::KEY) || values.len() != 1 {
+                        return Err("请单独修改已有的外设按钮".into());
+                    }
+                    let raw =
+                        take_button(&revision, part.library.as_deref(), &part.name, &mut values)?
+                            .ok_or("按钮缺少属性")?;
+                    return Ok((
+                        Edit::Attributes {
+                            id: component_id,
+                            values: BTreeMap::from([(button::KEY.into(), raw)]),
+                        },
+                        None,
+                    ));
+                }
                 if display::definition(&values).is_some()
                     && self
                         .revision_at(id, revision)
@@ -1617,11 +1668,12 @@ impl Host {
                 circuit,
                 library,
                 name,
-                attributes,
+                mut attributes,
             } => {
                 let doc = self.checked_document(&id, &revision).await?;
                 let (palette, lib) = builtin_palette(doc, &circuit, library)?;
                 let snapshot = palette.snapshot();
+                take_button(&snapshot, Some(&lib), &name, &mut attributes)?;
                 let mut native = self.native.lock().await;
                 let template = native
                     .template(
@@ -1663,18 +1715,13 @@ impl Host {
                 attributes,
             } => {
                 let revision = self.revision_at(&id, &revision).await?;
+                let mut attributes = attributes.unwrap_or_default();
+                take_button(&revision, library.as_deref(), &name, &mut attributes)?;
                 Ok(self
                     .native
                     .lock()
                     .await
-                    .template(
-                        &revision,
-                        &circuit,
-                        library,
-                        name,
-                        None,
-                        attributes.unwrap_or_default(),
-                    )
+                    .template(&revision, &circuit, library, name, None, attributes)
                     .await?)
             }
             DocumentRequest::Properties {

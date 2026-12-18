@@ -56,6 +56,8 @@ export function useExtensionNotice(
         </p>
         {tool?.display ? (
           <p>请保留原文件。用原版覆盖保存会丢失画面设计。</p>
+        ) : tool?.button ? (
+          <p>用原版覆盖保存后，按钮仍能用鼠标按下，但会丢失键位和外观。</p>
         ) : tool?.mouse ? (
           <p>请保留原文件。用原版覆盖保存会把鼠标输入变成四个普通引脚。</p>
         ) : (

@@ -72,6 +72,18 @@ export async function verifyPartDrop(source: Document, wiring: CatalogGroup) {
   const host = (globalThis as any).__command;
   let gate = Promise.withResolvers<void>();
   (globalThis as any).__command = async (request: any) => {
+    if (request.op === "builtinCatalog" && request.library === "I/O")
+      return {
+        tag: "group",
+        attributes: { id: "6", label: "I/O" },
+        children: [
+          {
+            tag: "tool",
+            attributes: { name: "Button", label: "Button" },
+            children: [],
+          },
+        ],
+      };
     if (request.op === "template") await gate.promise;
     return host(request);
   };
@@ -187,6 +199,16 @@ export async function verifyPartDrop(source: Document, wiring: CatalogGroup) {
         )!.set!.call(field, value);
         field.dispatchEvent(new Event("input", { bubbles: true }));
       });
+    // Compact files can find the native button before declaring I/O.
+    await query("按钮");
+    const picker = field.closest('[role="dialog"]')!;
+    assert.match(picker.textContent!, /输入.输出/);
+    assert.equal(
+      picker.querySelectorAll('button[aria-label="按钮"]').length,
+      2,
+    );
+    assert.match(picker.textContent!, /外设/);
+    assert.equal(edits.length, 2);
     await query("missing-part");
     assert.match(field.closest('[role="dialog"]')!.textContent!, /找不到/);
     await query("input");

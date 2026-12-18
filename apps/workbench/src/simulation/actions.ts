@@ -987,41 +987,26 @@ export function createSimulationActions(stores: Stores) {
     );
   };
 
-  /** The button held down, and whether its press landed. */
-  let holding: {
+  // A pointer and a key can hold the same button. Each gets its own
+  // release handle; only the first press and the final release drive it.
+  type Source = { pointerId?: number };
+  type HeldButton = {
     view: View;
     componentId: string;
     pressed: Promise<RunInfo | null>;
-    pointerId?: number;
-  } | null = null;
-
-  /** Holds a button down; a press that starts the run first waits for it. */
-  const press = (view: View, component: Component, pointerId?: number) => {
-    release();
-    patch({ pressed: component.id });
-    holding = {
-      pointerId,
-      view,
-      componentId: component.id,
-      pressed: operate(view, component, {
-        kind: "button",
-        componentId: component.id,
-        value: "1",
-      }),
-    };
-    const owner = holding;
-    return () => {
-      if (holding === owner) release();
-    };
+    sources: Set<Source>;
   };
+  const holding = new Map<string, HeldButton>();
 
-  /** Lets go of the held button. The run ignores a release of a button it
-   * no longer holds (another instance shown, a reset). */
-  const release = () => {
-    const record = holding;
-    holding = null;
-    if (!record) return;
-    if (state().pressed === record.componentId) patch({ pressed: null });
+  /** Even a quick tap waits for its own press, including a cold start.
+   * The host also clears held buttons on navigation and reset. */
+  const releaseButton = (record: HeldButton, source?: Source) => {
+    if (holding.get(record.componentId) !== record) return;
+    if (source && (!record.sources.delete(source) || record.sources.size))
+      return;
+    holding.delete(record.componentId);
+    if (state().pressed === record.componentId)
+      patch({ pressed: [...holding.keys()].at(-1) ?? null });
     void ordered(async () => {
       const pressed = await record.pressed;
       if (!pressed) return;
@@ -1045,6 +1030,33 @@ export function createSimulationActions(stores: Stores) {
         ),
       );
     });
+  };
+
+  const release = () => {
+    for (const record of holding.values()) releaseButton(record);
+  };
+  const releaseOutside = (view: View) => {
+    for (const record of holding.values())
+      if (!sameView(record.view, view)) releaseButton(record);
+  };
+  const press = (view: View, component: Component, pointerId?: number) => {
+    if (!stillHere(view)) return () => {};
+    releaseOutside(view);
+    const source = { pointerId };
+    const record = holding.get(component.id) ?? {
+      view,
+      componentId: component.id,
+      pressed: operate(view, component, {
+        kind: "button",
+        componentId: component.id,
+        value: "1",
+      }),
+      sources: new Set<Source>(),
+    };
+    record.sources.add(source);
+    holding.set(component.id, record);
+    patch({ pressed: component.id });
+    return () => releaseButton(record, source);
   };
 
   /** Sets an input of the run to `bits` (`0`, `1` and `x` only, as wide as
@@ -1593,6 +1605,8 @@ export function createSimulationActions(stores: Stores) {
    * follows. A run the page did not start moves the page instead, once. */
   const follow = () => {
     const view = currentView(stores);
+    // A press in the new instance may already be waiting for its first frame.
+    releaseOutside(view);
     const current = state();
     const { run, frame } = current;
     if (rejectedView && !rejectedView()) rejectedView = undefined;
@@ -1640,7 +1654,6 @@ export function createSimulationActions(stores: Stores) {
       return;
     }
     if (live(state(), view) || !ofView(state(), view)) return;
-    release();
     // While a repeated definition awaits selection, move the input camera
     // off the previously shown graph. Only the machine and visible peer tick.
     const resolved = resolvedView(view, run);
@@ -1708,7 +1721,7 @@ export function createSimulationActions(stores: Stores) {
         (ended && closed(ended.documentId))
       ) {
         adopting = null;
-        holding = null;
+        holding.clear();
         patch(initialRun());
       }
       if (lastCapture && closed(lastCapture.documentId))
@@ -1831,9 +1844,12 @@ export function createSimulationActions(stores: Stores) {
     const letGo = () => release();
     window.addEventListener("blur", letGo);
     const up = (e: PointerEvent) => {
-      if (holding?.pointerId === e.pointerId) release();
+      for (const record of holding.values())
+        for (const source of record.sources)
+          if (source.pointerId === e.pointerId) releaseButton(record, source);
     };
     document.addEventListener("pointerup", up);
+    document.addEventListener("pointercancel", up);
     document.addEventListener("visibilitychange", letGo);
     return () => {
       refreshing();
@@ -1845,6 +1861,7 @@ export function createSimulationActions(stores: Stores) {
       watchMemory();
       window.removeEventListener("blur", letGo);
       document.removeEventListener("pointerup", up);
+      document.removeEventListener("pointercancel", up);
       document.removeEventListener("visibilitychange", letGo);
       release();
     };

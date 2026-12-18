@@ -17,14 +17,13 @@ export interface XmlNode {
   exited?: boolean;
 }
 export interface CatalogTool {
-  /** Selection came from the extensions section, including native shortcuts. */
+  /** Selection came from the extensions section. */
   extension?: boolean;
   display?: boolean;
-  picture?: boolean;
   mouse?: boolean;
+  button?: boolean;
   /** Optional library provided by the runtime, even before its first use. */
   builtin?: "TTL" | "I/O";
-  defaults?: Record<string, string>;
   keywords?: string;
   /** Palette preset only. Both roles place an ordinary Pin. */
   pinRole?: "input" | "output";
@@ -40,7 +39,7 @@ export interface CatalogTool {
 }
 export interface CatalogGroup {
   section?: "extension" | "project";
-  builtin?: "TTL";
+  builtin?: CatalogTool["builtin"];
   id: string;
   label: string;
   tools: CatalogTool[];

@@ -9,7 +9,6 @@ import {
   coordinates,
   pictureData,
   pictureTitle,
-  initialPicture,
 } from "./picture";
 
 export const PictureView = createContext<View | null>(null);
@@ -88,16 +87,15 @@ export function Display({
   );
 }
 
-export function CanvasDisplay({ part, at }: { part?: Component; at: Point }) {
-  const axes = usePictureInputs(part?.id ?? "");
-  const title = part ? pictureTitle(part)! : "图片显示器";
-  const data = part ? pictureData(part) : initialPicture;
+export function CanvasDisplay({ part, at }: { part: Component; at: Point }) {
+  const axes = usePictureInputs(part.id);
+  const title = pictureTitle(part)!;
+  const data = pictureData(part);
   return (
     <g
       transform={`translate(${at.x},${at.y})`}
       pointerEvents="none"
-      opacity={part ? 1 : 0.65}
-      data-picture-device={part?.id}
+      data-picture-device={part.id}
     >
       <rect
         x="2"

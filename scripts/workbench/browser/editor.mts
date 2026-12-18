@@ -104,10 +104,31 @@ async function extensionNotice({ page, read, key, button }: EditorControls) {
     exact: true,
   });
   const search = page.getByLabel("搜索元件", { exact: true });
+  await search.fill("外设");
+  const instruments = page
+    .locator(".palette details")
+    .filter({ has: page.locator("summary", { hasText: "外设" }) });
+  await instruments.waitFor();
+  assert.deepEqual(await instruments.getByRole("button").allTextContents(), [
+    "按钮",
+    "显示器",
+    "鼠标输入",
+  ]);
+  for (const [term, label] of [
+    ["数字读数", "探针"],
+    ["指示灯", "LED"],
+    ["LED 点阵", "LED 点阵"],
+    ["十六进制数码管", "十六进制数码管"],
+  ]) {
+    await search.fill(term);
+    await button(label).waitFor();
+    assert.equal(await button(label).count(), 1);
+  }
   await search.fill("按钮");
-  const nativeButton = button("按钮");
+  const nativeButton = button("按钮").first();
   await nativeButton.waitFor();
-  assert.equal(await nativeButton.count(), 1);
+  await instruments.getByRole("button", { name: "按钮" }).waitFor();
+  assert.equal(await button("按钮").count(), 2);
   await nativeButton.click();
   await page.locator(".canvas:focus").waitFor();
   assert.equal(await dialog.count(), 0);
@@ -127,7 +148,9 @@ async function extensionNotice({ page, read, key, button }: EditorControls) {
   await dialog.waitFor({ state: "hidden" });
   await key("Escape");
   await search.fill("图片显示器");
-  await button("图片显示器").click();
+  assert.equal(await button("图片显示器").count(), 0);
+  await search.fill("显示器");
+  await button("显示器").click();
   await page.locator(".canvas:focus").waitFor();
   assert.equal(await dialog.count(), 0);
   await key("Escape");

@@ -90,7 +90,7 @@ export function Setup({
         </>
       )}
       {!pins.length && !devices.length && (
-        <p>从「元件 → 外设」拖入按钮、指示灯或数字读数。</p>
+        <p>从「输入/输出」拖入按钮或 LED，或从「线路」拖入探针。</p>
       )}
       {pins.length > 0 && (
         <>

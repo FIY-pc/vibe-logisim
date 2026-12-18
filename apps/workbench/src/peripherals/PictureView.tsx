@@ -16,9 +16,6 @@ export function LegacyPicture({
   return (
     <details className="legacy-picture">
       <summary>旧版图片没有画布元件 · 查看来源</summary>
-      <p>
-        原图已保留。拖入「图片显示器」，在属性中沿用旧图，再按以下来源接线。
-      </p>
       <img src={value.image} alt="旧版图片" />
       {(["x", "y"] as const).map((key) => {
         const a = value[key],

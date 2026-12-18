@@ -1,9 +1,11 @@
+import { importButtonIcon } from "../peripherals/ButtonInspector";
+import { buttonData, buttonEdit } from "../peripherals/button";
 import { MouseSurface } from "../display/canvas/MouseControl";
 import { useLayoutEffect } from "react";
 import { isDisplay } from "../display/device";
 import { DisplayPage } from "../display/canvas/DisplayPage";
 import { PictureView } from "../peripherals/Display";
-import { viewOf } from "../app/view";
+import { currentView as selectedView, viewOf } from "../app/view";
 import type { CircuitPage } from "./circuitPages";
 import { CanvasCommands } from "./CanvasCommands";
 import { Canvas, type ZoomRequest } from "./Canvas";
@@ -102,6 +104,20 @@ export function CanvasRegion({
       ) : (
         <Canvas
           pointerSurface={(camera) => <MouseSurface camera={camera} />}
+          onButtonIcon={async (part, file) => {
+            const definition = buttonData(doc, part);
+            if (!definition) return;
+            const icon = await importButtonIcon(doc, file);
+            if (
+              current() &&
+              selectedView(stores).scope === view.scope &&
+              definition.icon !== icon
+            )
+              await editing.edit(
+                view,
+                buttonEdit(part, { ...definition, icon }),
+              );
+          }}
           onOpenDisplay={(id, mode) => editing.openDisplay(view, id, mode)}
           compatibilityIssue={issue}
           key={`${doc.id}:${circuit.name}`}

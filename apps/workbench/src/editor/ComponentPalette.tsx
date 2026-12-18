@@ -1,4 +1,4 @@
-import { Image as ImageIcon, Monitor, Mouse } from "lucide-react";
+import { Monitor, Mouse } from "lucide-react";
 import { fieldHistory } from "../shared/fieldHistory";
 import { isComposing } from "../shared/shortcuts";
 import {
@@ -42,7 +42,7 @@ export function ComponentPalette({
   scope,
   onBeginSearch,
   additions,
-  ttl,
+  previews,
   search,
   onSearch,
   inputRef,
@@ -56,12 +56,16 @@ export function ComponentPalette({
   scope?: string;
   onBeginSearch?: () => void;
   additions?: ReactNode;
-  ttl?: {
-    loading: boolean;
-    error?: string;
-    load: () => void;
-    group?: CatalogGroup;
-  };
+  previews?: Partial<
+    Record<
+      NonNullable<CatalogGroup["builtin"]>,
+      {
+        loading: boolean;
+        error?: string;
+        load: () => void;
+      }
+    >
+  >;
   search: string;
   onSearch: (s: string) => void;
   inputRef: RefObject<HTMLInputElement | null>;
@@ -81,6 +85,9 @@ export function ComponentPalette({
   const list = useRef<HTMLDivElement>(null);
   const query = search.trim().toLowerCase();
   const active = paletteKey(place);
+  const ttl = previews?.TTL;
+  const io = previews?.["I/O"];
+  const loading = ttl?.loading || io?.loading;
   const groups = catalog
     .map((group) => ({
       ...group,
@@ -97,28 +104,18 @@ export function ComponentPalette({
             ].some((value) => value?.toLowerCase().includes(query)),
           ),
     }))
-    .filter(
-      (group) =>
-        group.tools.length ||
-        (group.builtin === "TTL" &&
-          ttl &&
-          !ttl.group &&
-          (!query || ttl.error || /^(74|ttl)/.test(query))),
-    );
-  // A native alias should not double every hit in a component search.
-  if (query) {
-    const names = new Set(
-      groups.filter((g) => !g.section).flatMap((g) => g.tools.map(paletteKey)),
-    );
-    const shortcuts = groups.findIndex(
-      (g) => g.section === "extension" && !g.builtin,
-    );
-    if (shortcuts >= 0) {
-      const group = groups[shortcuts];
-      group.tools = group.tools.filter((t) => !names.has(paletteKey(t)));
-      if (!group.tools.length) groups.splice(shortcuts, 1);
-    }
-  }
+    .filter((group) => {
+      if (group.tools.length) return true;
+      const preview = group.builtin && previews?.[group.builtin];
+      return (
+        preview &&
+        (!query ||
+          preview.error ||
+          (preview.loading &&
+            group.builtin === "TTL" &&
+            /^(74|ttl)/.test(query)))
+      );
+    });
   const available = groups.flatMap((g) => g.tools).filter((t) => !t.disabled);
   // A failed lookup must not silently fall back to an external factory
   // with the same number. Explicit clicks on it are still allowed.
@@ -132,6 +129,7 @@ export function ComponentPalette({
     ) ??
     available[0];
 
+  const pending = waitForTtl || io?.loading;
   const buttons = () => [
     ...(list.current?.querySelectorAll<HTMLButtonElement>(
       "details[open] button:not(:disabled)",
@@ -149,9 +147,9 @@ export function ComponentPalette({
       document.activeElement !== inputRef.current
     ) {
       deferred.current = null;
-    } else if (match && !waitForTtl) choose(match);
-    else if (!ttl?.loading) deferred.current = null;
-  }, [query, match, ttl?.loading, scope, waitForTtl]);
+    } else if (match && !pending) choose(match);
+    else if (!loading) deferred.current = null;
+  }, [query, match, loading, scope, pending]);
   return (
     <>
       <div className="palette-search">
@@ -183,8 +181,8 @@ export function ComponentPalette({
                 ?.focus();
             } else if (e.key === "Enter" && query) {
               e.preventDefault();
-              if (match && !waitForTtl) choose(match);
-              else if (ttl?.loading) deferred.current = { query, scope };
+              if (match && !pending) choose(match);
+              else if (loading) deferred.current = { query, scope };
             }
           }}
         />
@@ -251,10 +249,10 @@ export function ComponentPalette({
                 });
                 if (
                   e.currentTarget.open &&
-                  group.builtin === "TTL" &&
-                  !ttl?.error
+                  group.builtin &&
+                  !previews?.[group.builtin]?.error
                 )
-                  ttl?.load();
+                  previews?.[group.builtin]?.load();
               }}
             >
               <summary>
@@ -263,15 +261,17 @@ export function ComponentPalette({
                   <span className="group-count">{group.tools.length}</span>
                 )}
               </summary>
-              {group.builtin === "TTL" && ttl?.loading && (
+              {group.builtin && previews?.[group.builtin]?.loading && (
                 <p role="status" className="quiet-empty">
-                  正在读取型号…
+                  正在读取元件…
                 </p>
               )}
-              {group.builtin === "TTL" && ttl?.error && (
+              {group.builtin && previews?.[group.builtin]?.error && (
                 <div className="palette-error" role="alert">
-                  {ttl.error}
-                  <button onClick={ttl.load}>重新读取</button>
+                  {previews[group.builtin]?.error}
+                  <button onClick={previews[group.builtin]?.load}>
+                    重新读取
+                  </button>
                 </div>
               )}
               {group.tools.map((t) => (
@@ -284,12 +284,24 @@ export function ComponentPalette({
                   className={active === paletteKey(t) ? "selected" : ""}
                   {...partButton(t, () => choose(t))}
                 >
-                  {t.mouse ? (
+                  {t.button ? (
+                    <svg
+                      aria-hidden="true"
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                    >
+                      <rect x="3" y="5" width="18" height="11" rx="3" />
+                      <path d="M3 13v3a3 3 0 0 0 3 3h12a3 3 0 0 0 3-3v-3M9 10.5h6" />
+                    </svg>
+                  ) : t.mouse ? (
                     <Mouse size={16} />
                   ) : t.display ? (
                     <Monitor size={16} />
-                  ) : t.picture ? (
-                    <ImageIcon size={16} />
                   ) : t.pinRole ? (
                     <PinIcon output={t.pinRole === "output"} />
                   ) : (
@@ -306,7 +318,7 @@ export function ComponentPalette({
           groups.length === 0 &&
           !Children.count(additions) && (
             <p className="quiet-empty" role="status">
-              {ttl?.loading ? "正在搜索…" : "找不到匹配的元件"}
+              {loading ? "正在搜索…" : "找不到匹配的元件"}
             </p>
           )}
         {additions}

@@ -41,6 +41,20 @@ async function decodedImage(file: File) {
   return url;
 }
 
+export async function importDisplayImage(
+  { id, revision }: Pick<Document, "id" | "revision">,
+  file: File,
+) {
+  const url = await decodedImage(file);
+  const { path } = await command<{ path: string }>({
+    op: "importDisplayImage",
+    id,
+    revision,
+    data: url.slice(url.indexOf(",") + 1),
+  });
+  return { path, url };
+}
+
 function imageKey(assets: Images, name: string, path: string) {
   const existing = Object.keys(assets).find((key) => assets[key] === path);
   if (existing) return existing;
@@ -50,22 +64,15 @@ function imageKey(assets: Images, name: string, path: string) {
   return key;
 }
 
-export function useDisplayResources(
+function useImageResources(
   doc: Document,
-  definition: DisplayDefinition | null,
+  entries: readonly (readonly [string, string])[],
 ) {
   const opening = useDocuments((s) => s.opening(doc.id));
   // A document id and revision can both recur after closing and reopening.
   const scope = useMemo(() => ({}), [opening, doc.id, doc.path]);
   const [loaded, setLoaded] = useState<{ scope: object; byPath: Images }>();
   const byPath = loaded?.scope === scope ? loaded.byPath : undefined;
-  const entries = useMemo(() => {
-    if (!definition?.assets) return [];
-    const assets = definition.assets;
-    return referencedAssets(definition).map(
-      (key) => [key, assets[key]] as const,
-    );
-  }, [definition]);
 
   useEffect(() => {
     const paths = new Set(entries.map(([, path]) => path));
@@ -109,15 +116,7 @@ export function useDisplayResources(
     return result;
   }, [entries, byPath]);
 
-  async function importImage(file: File, revision = doc.revision) {
-    const url = await decodedImage(file);
-    const { path } = await command<{ path: string }>({
-      op: "importDisplayImage",
-      id: doc.id,
-      revision,
-      data: url.slice(url.indexOf(",") + 1),
-    });
-    const key = imageKey(definition?.assets ?? {}, file.name, path);
+  function remember(path: string, url: string) {
     setLoaded((previous) => ({
       scope,
       byPath: {
@@ -125,6 +124,34 @@ export function useDisplayResources(
         [path]: url,
       },
     }));
+  }
+  return { images, remember };
+}
+
+export function useDisplayImage(doc: Document, path: string) {
+  const entries = useMemo(() => [[path, path]] as const, [path]);
+  return useImageResources(doc, entries).images[path];
+}
+
+export function useDisplayResources(
+  doc: Document,
+  definition: DisplayDefinition | null,
+) {
+  const entries = useMemo(() => {
+    if (!definition?.assets) return [];
+    const assets = definition.assets;
+    return referencedAssets(definition).map(
+      (key) => [key, assets[key]] as const,
+    );
+  }, [definition]);
+  const { images, remember } = useImageResources(doc, entries);
+  async function importImage(file: File, revision = doc.revision) {
+    const { path, url } = await importDisplayImage(
+      { id: doc.id, revision },
+      file,
+    );
+    const key = imageKey(definition?.assets ?? {}, file.name, path);
+    remember(path, url);
     return { key, path, url };
   }
   return { images, importImage };
