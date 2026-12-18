@@ -183,6 +183,10 @@ export async function verifyDisplays(
   const beforeDrawing = run.mirror().frame!.clock.ticks;
   await edit(editDisplay(first(), { ...definition, size: [640, 360] }));
   await followDrawing(true);
+  const placement = { x: 90, y: -35, extent: 340 };
+  await edit(editDisplay(second(), { ...latched, screen: placement }));
+  assert.deepEqual(displayDefinition(second())?.screen, placement);
+  await followDrawing(true);
   await run.until(
     (m) => (m.frame?.clock.ticks ?? 0) > beforeDrawing,
     "continued clock",
@@ -193,6 +197,10 @@ export async function verifyDisplays(
   assert(trace && trace.signals.length);
   for (const op of ["undo", "redo"]) {
     doc = view(await command({ op, ...target() }));
+    assert.deepEqual(
+      displayDefinition(second())?.screen,
+      op === "undo" ? undefined : placement,
+    );
     await followDrawing(false);
     assert.equal(run.mirror().frame!.clock.ticks, paused);
     assert.deepEqual(run.mirror().trace, trace);

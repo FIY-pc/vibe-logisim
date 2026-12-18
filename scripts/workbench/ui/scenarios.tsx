@@ -1,3 +1,4 @@
+import { verifyScreenLayout } from "./screen";
 import { verifyMouseEditor } from "./mouse";
 import { verifySimulationOrder } from "./simulation-order";
 import { verifyExternal } from "./external";
@@ -1128,6 +1129,7 @@ assert.ok(Math.abs(topAfter - topBefore + (120 * widthBefore) / 600) < 1e-7);
 assert.equal(edits.length, 0);
 await verifyPinPresets(cd as any);
 await verifyMemory(cd as any);
+verifyScreenLayout();
 verifyMouseEditor(cd as any);
 await verifyPeripheralRecovery(cd as any);
 await verifyInstanceNavigation(cd as any);

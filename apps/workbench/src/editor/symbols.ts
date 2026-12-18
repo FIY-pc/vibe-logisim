@@ -37,6 +37,8 @@ export interface SymbolPicture {
   /** Use the editor's drawing even when a running circuit supplies native ops. */
   fixed?: boolean;
   bounds: Bounds;
+  /** Separate hit areas inside a shared selection/fit box. */
+  regions?: Bounds[];
   ink: Bounds;
   ports: SymbolPort[];
   ops: Op[];

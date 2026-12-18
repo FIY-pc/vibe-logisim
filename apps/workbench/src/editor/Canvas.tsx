@@ -1,4 +1,11 @@
-import { displayDefinition, displaySymbol, isDisplay } from "../display/device";
+import type { Corner, ScreenPlacement } from "../display/screenLayout";
+import {
+  displayDefinition,
+  displaySymbol,
+  editDisplay,
+  isDisplay,
+  screenDrag,
+} from "../display/device";
 import { Screen } from "../display/canvas/Screen";
 import { useExtensionNotice } from "./ExtensionNotice";
 import { mouseIndex } from "../peripherals/mouse";
@@ -137,6 +144,7 @@ interface Props {
 interface Overlay {
   /** Objects not drawn where they are: moved, deleted or rerouted. */
   hide: string[];
+  screen?: { id: string; position: ScreenPlacement };
   /** Objects drawn displaced by `delta`. */
   move: string[];
   delta: Point;
@@ -366,7 +374,8 @@ export function Canvas({
   const [cursor, setCursor] = useState<Point | null>(null);
   const [drag, setDrag] = useState<{
     pointerId: number;
-    mode: "pan" | "move" | "box";
+    mode: "pan" | "move" | "box" | "screen";
+    screen?: ReturnType<typeof screenDrag>;
     axis?: "x" | "y";
     start: Point;
     client: Point;
@@ -381,6 +390,11 @@ export function Canvas({
     const dx = e.clientX - drag.client.x,
       dy = e.clientY - drag.client.y;
     if (Math.hypot(dx, dy) <= 3) return still;
+    if (drag.screen)
+      return {
+        x: Math.round(dx / drag.origin.scale),
+        y: Math.round(dy / drag.origin.scale),
+      };
     return {
       x: drag.axis === "x" ? 0 : snap(dx / drag.origin.scale) || 0,
       y: drag.axis === "y" ? 0 : snap(dy / drag.origin.scale) || 0,
@@ -1023,7 +1037,7 @@ export function Canvas({
     if (Math.hypot(raw.x - p.x, raw.y - p.y) > Math.min(5, 7 / view.scale))
       return false;
     if (selection.length > 1) {
-      const id = hit(p);
+      const id = hit(p, raw);
       if (
         id &&
         selection.includes(id) &&
@@ -1041,8 +1055,8 @@ export function Canvas({
     if (points.length > 1) commitWire(points);
     setWire([]);
   };
-  const hit = (p: Point) => {
-    const id = hitTest(scene, circuit, p);
+  const hit = (p: Point, precise = p) => {
+    const id = hitTest(scene, circuit, p, precise);
     return id ? (mice.byId.get(id)?.x.id ?? id) : null;
   };
   const pendingWire =
@@ -1118,7 +1132,7 @@ export function Canvas({
         };
         e.currentTarget.focus({ preventScroll: true });
         if (e.button === 2) {
-          const id = hit(point(e));
+          const id = hit(point(e), point(e, false));
           if (!id || !selection.includes(id))
             selectObjects(id ? (wireGroups.get(id) ?? [id]) : []);
         }
@@ -1239,7 +1253,12 @@ export function Canvas({
           pressPreview(e);
           return;
         }
-        const target = hit(p);
+        const element = e.target as Element;
+        const corner = element.getAttribute(
+          "data-display-resize",
+        ) as Corner | null;
+        const face = element.hasAttribute("data-display-face");
+        const target = corner ? selection[0] : hit(p, point(e, false));
         if (e.button === 0 && (e.ctrlKey || e.metaKey) && !spaceHeld.current) {
           if (wire.length) {
             onError("请先按 Esc 结束连线，再追踪信号");
@@ -1271,7 +1290,11 @@ export function Canvas({
           return;
         }
         const fromTerminal =
-          tool === "select" && !e.shiftKey && atWireStart(p, e);
+          tool === "select" &&
+          !corner &&
+          !face &&
+          !e.shiftKey &&
+          atWireStart(p, e);
         if (tool === "wire" || fromTerminal) {
           wireGesture.current = {
             x: e.clientX,
@@ -1325,6 +1348,15 @@ export function Canvas({
         selectObjects(ids);
         setDelta(still);
         e.currentTarget.setPointerCapture(e.pointerId);
+        const display =
+          tool === "select" &&
+          (face || corner) &&
+          target &&
+          ids.length === 1 &&
+          (!e.shiftKey || corner)
+            ? displays.find((c) => c.id === target && isDisplay(c))
+            : undefined;
+        const screen = display && screenDrag(display, corner ?? undefined);
         const selectedWire =
           ids.length && ids.every((id) => targets.includes(id))
             ? circuit.wires.find((wire) => wire.id === ids[0])
@@ -1336,7 +1368,8 @@ export function Canvas({
               : "y"
             : undefined,
           pointerId: e.pointerId,
-          mode: target ? "move" : "box",
+          mode: screen ? "screen" : target ? "move" : "box",
+          screen,
           start: p,
           client: { x: e.clientX, y: e.clientY },
           ids: mice.expand(ids),
@@ -1364,6 +1397,7 @@ export function Canvas({
               !e.shiftKey &&
               !e.ctrlKey &&
               !e.metaKey &&
+              !(e.target as Element).hasAttribute("data-display-face") &&
               atWireStart(p, e)
               ? p
               : null,
@@ -1429,6 +1463,20 @@ export function Canvas({
           }
         }
         releaseHeld();
+        if (drag?.screen) {
+          const { part, definition, at } = drag.screen;
+          const position = at(offset(e));
+          if (position) {
+            commit(editDisplay(part, { ...definition, screen: position }), {
+              hide: [],
+              move: [],
+              delta: still,
+              lines: [],
+              unconnected: [],
+              screen: { id: part.id, position },
+            });
+          }
+        }
         if (drag?.mode === "move") {
           // Webviews may coalesce pointer moves. Use the release point for
           // the commit, and never display an older route at a newer offset.
@@ -1472,11 +1520,12 @@ export function Canvas({
       onLostPointerCapture={lostPointer}
       onPointerCancel={lostPointer}
       onDoubleClick={(e) => {
+        if ((e.target as Element).hasAttribute("data-display-resize")) return;
         if (tool === "wire") {
           finishWire();
           return;
         }
-        const id = hit(point(e));
+        const id = hit(point(e), point(e, false));
         const c = circuit.components.find((c) => c.id === id);
         if (c && isDisplay(c)) {
           if (!place && !preview && (tool === "select" || tool === "poke"))
@@ -1504,7 +1553,33 @@ export function Canvas({
                   }
                 : p.location;
             return isDisplay(p) ? (
-              <Screen key={p.id} doc={doc} part={p} at={at} />
+              <Screen
+                key={p.id}
+                doc={doc}
+                part={p}
+                at={at}
+                position={
+                  drag?.screen?.part === p
+                    ? drag.screen.at(delta)
+                    : overlay?.screen?.id === p.id
+                      ? overlay.screen.position
+                      : undefined
+                }
+                selection={
+                  selectionBoxes.has(p.id)
+                    ? {
+                        scale: view.scale,
+                        resize:
+                          selection.length === 1 &&
+                          tool === "select" &&
+                          !heldSpace &&
+                          !place &&
+                          !preview &&
+                          !moving,
+                      }
+                    : undefined
+                }
+              />
             ) : (
               <CanvasDisplay key={p.id} part={p} at={at} />
             );
@@ -1630,6 +1705,7 @@ export function Canvas({
           );
         })}
         {[...selectionBoxes].map(([id, b]) => {
+          if (scene.bounds.get(id)?.regions) return null;
           const offset = displaced?.has(id) ? overlay!.delta : still;
           return (
             <rect

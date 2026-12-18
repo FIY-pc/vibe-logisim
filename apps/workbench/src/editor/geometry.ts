@@ -70,12 +70,19 @@ export function pastedWires(circuit: Circuit, edits: Edit[], added: string[]) {
 }
 
 /** The object under `p`: the topmost component, else a wire. */
-export function hitTest(scene: Scene, circuit: Circuit, p: Point) {
+export function hitTest(scene: Scene, circuit: Circuit, p: Point, precise = p) {
+  // The display overlay is painted above the circuit. Only its visible
+  // pieces intercept clicks, even when wires or other parts cross the gap.
+  let component: string | undefined;
   for (let i = circuit.components.length - 1; i >= 0; i--) {
     const c = circuit.components[i];
     const b = scene.bounds.get(c.id);
-    if (b && within(b, p, 3)) return c.id;
+    if (!b) continue;
+    if (b.regions) {
+      if (b.regions.some((r) => within(r, precise, 1))) return c.id;
+    } else if (!component && within(b, p, 3)) component = c.id;
   }
+  if (component) return component;
   for (const w of circuit.wires) {
     const b = scene.bounds.get(w.id);
     if (b && within(b, p, 4)) return w.id;

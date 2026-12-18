@@ -563,7 +563,7 @@ export interface Scene {
   /** Components the runtime could not draw: a marked box where they are. */
   broken: { id: string; bounds: Bounds }[];
   /** Every component's and wire's bounds, by id. */
-  bounds: Map<string, Bounds>;
+  bounds: Map<string, Bounds & { regions?: Bounds[] }>;
   /** Every drawn component's ends, in circuit coordinates. */
   ports: Point[];
   /** Component terminals and loose ends that start a drag in Select. */
@@ -630,7 +630,7 @@ export function buildScene(
   }
   const drawn: { component: Component; picture: SymbolPicture }[] = [];
   const broken: Scene["broken"] = [];
-  const bounds = new Map<string, Bounds>();
+  const bounds: Scene["bounds"] = new Map();
   const ports: Point[] = [];
   for (const component of circuit.components) {
     const entry = resolve(component);
@@ -648,6 +648,13 @@ export function buildScene(
       width: b.width,
       height: b.height,
     });
+    if (entry.picture.regions) {
+      bounds.get(component.id)!.regions = entry.picture.regions.map((r) => ({
+        ...r,
+        x: x + r.x,
+        y: y + r.y,
+      }));
+    }
     for (const port of entry.picture.ports) {
       at(x + port.x, y + port.y).ports++;
       ports.push({ x: x + port.x, y: y + port.y });

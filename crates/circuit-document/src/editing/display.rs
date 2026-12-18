@@ -1,5 +1,5 @@
 //! Keep the passive receiver and its occurrence in a single document edit.
-//! Geometry must agree with displaySymbol in the workbench.
+//! Pin offsets must agree with displaySymbol. Screen placement is per instance.
 use super::*;
 use crate::display::{Display, KEY, LEGACY_KEY, attribute, definition, duplicate, is_placement};
 
@@ -261,6 +261,9 @@ pub(crate) fn change_title(tree: &Tree, attr: usize, raw: &str) -> Option<String
     }
     if before["update"] != after["update"] {
         return Some("修改更新条件".into());
+    }
+    if before["screen"] != after["screen"] {
+        return Some("调整屏幕".into());
     }
     let old = before["layers"].as_array()?;
     let new = after["layers"].as_array()?;
