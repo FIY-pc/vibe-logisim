@@ -125,7 +125,12 @@ export async function verifyDisplay(
   assert.deepEqual(await undoScreen(), wired);
   assert.deepEqual(await screen.boundingBox(), originalScreen);
 
-  const camera = await surface.getAttribute("viewBox");
+  // The SVG mounts before ResizeObserver reports the pane's dimensions.
+  const cameraView = () =>
+    canvas
+      .locator(':scope > svg:not([viewBox$=" 0 0"])')
+      .getAttribute("viewBox");
+  const camera = await cameraView();
   await part.dblclick({ force: true });
   assert.equal(await button("读数").count(), 0);
   const content = page.getByRole("textbox", { name: "内容", exact: true });
@@ -243,7 +248,7 @@ export async function verifyDisplay(
   await button("返回电路").click();
   const value = part.locator("[data-layer] text");
   await value.waitFor();
-  assert.equal(await surface.getAttribute("viewBox"), camera);
+  assert.equal(await cameraView(), camera);
   const before = await revision();
   const see = (n: number) =>
     value.filter({ hasText: new RegExp("^" + n + "$") }).waitFor();
@@ -280,7 +285,7 @@ export async function verifyDisplay(
   assert.equal(await button("文字").count(), 0);
   await key("Escape");
   await see(0);
-  assert.equal(await surface.getAttribute("viewBox"), camera);
+  assert.equal(await cameraView(), camera);
   assert.equal(await revision(), before);
   await canvas.focus();
   await key("1");

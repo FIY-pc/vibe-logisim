@@ -23,8 +23,9 @@ export async function verifyEditing(command: Command, stream: Stream) {
     y: number,
     output = false,
     width = 1,
+    facing = "east",
   ) =>
-    `<comp lib="0" name="Pin" loc="(${x},${y})"><a name="label" val="${label}"/><a name="output" val="${output}"/><a name="width" val="${width}"/></comp>`;
+    `<comp lib="0" name="Pin" loc="(${x},${y})"><a name="label" val="${label}"/><a name="output" val="${output}"/><a name="width" val="${width}"/>${facing === "east" ? "" : `<a name="facing" val="${facing}"/>`}</comp>`;
   const wire = (x1: number, y1: number, x2: number, y2: number) =>
     `<wire from="(${x1},${y1})" to="(${x2},${y2})"/>`;
   const open = (body: string): Promise<Document> =>
@@ -65,6 +66,57 @@ export async function verifyEditing(command: Command, stream: Stream) {
       "Moving changed the circuit behavior",
     );
   };
+  // A move crosses both axes. The original wire must still carry each change.
+  for (const version of ["2.15.0.2", "2.16.2.2"]) {
+    const body =
+      pin("a", 100, 100) +
+      pin("out", 300, 100, true) +
+      wire(100, 100, 300, 100);
+    const start = await command({
+      op: "import",
+      name: "crossing.circ",
+      xml: project(body).replace("2.7.1", version),
+    });
+    const moved = await move(start, [component(start, "a")], -160, -160);
+    assert.equal(component(moved, "a"), "cm60_m60");
+    assert.equal(component(moved, "out"), component(start, "out"));
+    await signal(moved, "a", "1", ["out"]);
+    await signal(moved, "a", "0", ["out"]);
+    const restored = documentOf(
+      await command({ op: "undo", id: moved.id, revision: moved.revision }),
+    );
+    assert.equal(restored.revision, start.revision);
+
+    // Moving up past a third terminal must route around it on either side of zero.
+    for (const x of [-100, 100]) {
+      const crossing = project(
+        pin("A", x, 100, false, 1, "south") +
+          pin("Y", x, 300, true, 1, "north") +
+          pin("M", x, 0, true, 1, "west") +
+          wire(x, 100, x, 300),
+      ).replace("2.7.1", version);
+      const doc = await command({
+        op: "import",
+        name: "detour.circ",
+        xml: crossing,
+      });
+      const routed = await move(doc, [component(doc, "A")], 0, -200);
+      const { focus } = await command({
+        op: "observe",
+        id: routed.id,
+        revision: routed.revision,
+        circuit: "main",
+      });
+      const net = (name: string) =>
+        focus.components.find(
+          (part: { componentId: string }) =>
+            part.componentId === component(routed, name),
+        ).ends[0].netBits[0].netId;
+      assert(net("A"));
+      assert.equal(net("A"), net("Y"));
+      assert.notEqual(net("M"), net("A"));
+    }
+  }
   let fanout = await open(
     pin("input", 100, 100, false, 4) +
       pin("out", 300, 100, true, 4) +
@@ -128,7 +180,11 @@ export async function verifyEditing(command: Command, stream: Stream) {
   const restored = documentOf(
     await command({ op: "undo", id: dropped.id, revision: dropped.revision }),
   );
-  assert.equal(restored.revision, loose.revision, "Undo must restore the revision");
+  assert.equal(
+    restored.revision,
+    loose.revision,
+    "Undo must restore the revision",
+  );
   assert.equal(await source(restored), before, "Undo must restore the file");
   // Moves by different offsets are one change and one undo step.
   const moves = (doc: Document, edits: [string, number, number][]) =>

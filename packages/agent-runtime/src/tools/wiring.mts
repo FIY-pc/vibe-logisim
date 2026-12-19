@@ -67,12 +67,6 @@ export function netKey(bits: { bit: number; netId: string }[] | undefined) {
     .join(" ");
 }
 
-// Grid points as integers: x and y in grid steps, offset to stay positive.
-const OFFSET = 1 << 15;
-const pack = (x: number, y: number) =>
-  (x / GRID + OFFSET) * 65536 + (y / GRID + OFFSET);
-const unpackX = (k: number) => (Math.floor(k / 65536) - OFFSET) * GRID;
-const unpackY = (k: number) => ((k % 65536) - OFFSET) * GRID;
 const onGrid = (p: Point) => p.x % GRID === 0 && p.y % GRID === 0;
 
 // Directions: 0 east, 1 west, 2 south, 3 north; 4 = start, not moving yet.
@@ -115,7 +109,23 @@ function exitsOf(
  * the joined net so later routes of the same call can branch off it.
  */
 export class Router {
-  private cells = new Map<number, Cell>();
+  // The search uses small nonnegative state numbers (point id × 5 + direction).
+  // Index only visited positions. Packing two signed coordinates into 16 bits
+  // each used to alias points on distant rows and route to an unrelated net.
+  private columns = new Map<number, Map<number, number>>();
+  private points: Point[] = [];
+  private pointId(x: number, y: number) {
+    let column = this.columns.get(x);
+    if (!column) this.columns.set(x, (column = new Map()));
+    let id = column.get(y);
+    if (id === undefined) {
+      id = this.points.length;
+      column.set(y, id);
+      this.points.push({ x, y });
+    }
+    return id;
+  }
+  private cells: Cell[] = [];
   private parent: number[] = [];
   private members = new Map<number, number[]>();
   private keys = new Map<string, number>();
@@ -165,13 +175,13 @@ export class Router {
             y <= b.y + b.height;
             y += GRID
           )
-            this.cell(pack(x, y)).body = true;
+            this.cell(this.pointId(x, y)).body = true;
       }
     }
     for (const component of circuit.components)
       for (const end of component.ends) {
         if (!onGrid(end.location)) continue;
-        const k = pack(end.location.x, end.location.y);
+        const k = this.pointId(end.location.x, end.location.y);
         const c = this.cell(k);
         const key = netKey(end.netBits);
         let g = key ? this.group("net:" + key) : undefined;
@@ -195,9 +205,7 @@ export class Router {
   }
 
   private cell(k: number) {
-    let c = this.cells.get(k);
-    if (!c) this.cells.set(k, (c = {}));
-    return c;
+    return (this.cells[k] ??= {});
   }
   private group(key: string) {
     let g = this.keys.get(key);
@@ -234,12 +242,11 @@ export class Router {
     for (let i = 1; i < points.length; i += 1) {
       const p = points[i - 1],
         q = points[i];
-      const steps =
-        Math.max(Math.abs(q.x - p.x), Math.abs(q.y - p.y)) / GRID;
+      const steps = Math.max(Math.abs(q.x - p.x), Math.abs(q.y - p.y)) / GRID;
       const sx = Math.sign(q.x - p.x) * GRID,
         sy = Math.sign(q.y - p.y) * GRID;
       for (let j = 0; j <= steps; j += 1) {
-        const k = pack(p.x + sx * j, p.y + sy * j);
+        const k = this.pointId(p.x + sx * j, p.y + sy * j);
         const c = this.cell(k);
         if (j === 0 || j === steps) {
           // An end on another wire's interior or end joins it (Logisim splits there).
@@ -257,7 +264,7 @@ export class Router {
   }
   /** The group at a point a route may start or end on, or null. */
   private reachable(k: number, g: number) {
-    const c = this.cells.get(k);
+    const c = this.cells[k];
     if (!c) return false;
     if (c.joint !== undefined) return this.find(c.joint) === g;
     // A crossing of two nets cannot take an end without joining both.
@@ -267,7 +274,7 @@ export class Router {
     return (h ?? v) === g;
   }
   private groupOf(end: ObservedEnd) {
-    const c = this.cells.get(pack(end.location.x, end.location.y));
+    const c = this.cells[this.pointId(end.location.x, end.location.y)];
     return c?.joint === undefined ? null : this.find(c.joint);
   }
 
@@ -297,17 +304,14 @@ export class Router {
       this.reachable(k, source),
     );
     const targets = new Set(
-      (this.members.get(target) ?? []).filter((k) =>
-        this.reachable(k, target),
-      ),
+      (this.members.get(target) ?? []).filter((k) => this.reachable(k, target)),
     );
     let tx0 = Infinity,
       ty0 = Infinity,
       tx1 = -Infinity,
       ty1 = -Infinity;
     for (const k of targets) {
-      const x = unpackX(k),
-        y = unpackY(k);
+      const { x, y } = this.points[k];
       tx0 = Math.min(tx0, x);
       tx1 = Math.max(tx1, x);
       ty0 = Math.min(ty0, y);
@@ -321,23 +325,22 @@ export class Router {
     const heap = new Heap();
     for (const k of sources) {
       cost.set(k * 5 + START, 0);
-      heap.push(estimate(unpackX(k), unpackY(k)), k * 5 + START);
+      heap.push(estimate(this.points[k].x, this.points[k].y), k * 5 + START);
     }
     let found = -1;
-    for (let expanded = 0; heap.size && expanded < EXPANSIONS; ) {
+    for (let expanded = 0; heap.size && expanded < EXPANSIONS;) {
       const [priority, state] = heap.pop();
       const g = cost.get(state)!;
       const k = Math.floor(state / 5),
         d = state % 5;
-      const x = unpackX(k),
-        y = unpackY(k);
+      const { x, y } = this.points[k];
       if (priority > g + estimate(x, y) + 1e-9) continue;
       if (d !== START && targets.has(k)) {
         found = state;
         break;
       }
       expanded += 1;
-      const here = this.cells.get(k);
+      const here = this.cells[k];
       const across = here?.h !== undefined || here?.v !== undefined;
       const over = here?.body && here.joint === undefined;
       for (let nd = 0; nd < 4; nd += 1) {
@@ -355,8 +358,8 @@ export class Router {
         const nx = x + DX[nd],
           ny = y + DY[nd];
         if (nx < minX || nx > maxX || ny < minY || ny > maxY) continue;
-        const nk = pack(nx, ny);
-        const next = this.cells.get(nk);
+        const nk = this.pointId(nx, ny);
+        const next = this.cells[nk];
         let step = 1 + (turning ? BEND : 0);
         if (targets.has(nk)) {
           // End on a wire's interior only at a right angle to it, on a port only towards its body.
@@ -384,7 +387,7 @@ export class Router {
     const path: Point[] = [];
     for (let s: number | undefined = found; s !== undefined; s = back.get(s)) {
       const k = Math.floor(s / 5);
-      path.push({ x: unpackX(k), y: unpackY(k) });
+      path.push({ ...this.points[k] });
     }
     return corners(path.reverse());
   }
@@ -392,7 +395,7 @@ export class Router {
   /** Records a route as wire of the net it joined, so later routes can use it. */
   commit(points: Point[]) {
     if (points.length < 2) return;
-    const start = this.cells.get(pack(points[0].x, points[0].y));
+    const start = this.cells[this.pointId(points[0].x, points[0].y)];
     const g = start?.joint ?? start?.h ?? start?.v ?? this.group("route");
     this.paint(points, g);
   }
@@ -406,7 +409,7 @@ export function corners(nodes: Point[]): Point[] {
     const p = nodes[i - 1],
       c = nodes[i],
       n = nodes[i + 1];
-    if (p.x === c.x !== (n.x === c.x)) points.push(c);
+    if ((p.x === c.x) !== (n.x === c.x)) points.push(c);
   }
   points.push(nodes[nodes.length - 1]);
   return points;
@@ -435,7 +438,7 @@ class Heap {
     const last = items.pop()!;
     if (items.length) {
       items[0] = last;
-      for (let i = 0; ; ) {
+      for (let i = 0; ;) {
         const l = 2 * i + 1,
           r = l + 1;
         let m = i;

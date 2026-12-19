@@ -8,22 +8,27 @@ import { CanvasRegion } from "../../../apps/workbench/src/editor/CanvasRegion";
 import {
   buttonAttributes,
   blankButton,
+  resizeButton,
 } from "../../../apps/workbench/src/peripherals/button";
 import type { Component } from "../../../apps/workbench/src/shared/types";
 import { createRoot } from "./themed-root";
 
-function button(x: number, id: string, key?: string): Component {
+function button(
+  x: number,
+  id: string,
+  key?: string,
+  definition = blankButton,
+): Component {
   return {
     id,
     name: "Button",
     library: "6",
-    location: { x, y: 180 },
-    attributes:
-      id === "native" ? {} : buttonAttributes({ ...blankButton, key }),
+    location: { x, y: 60 },
+    attributes: id === "native" ? {} : buttonAttributes({ ...definition, key }),
   };
 }
 export const testButtons = [
-  button(300, "a", "KeyA"),
+  button(-40, "a", "KeyA", resizeButton(blankButton, "nw", { x: -30, y: -40 })),
   button(450, "b", "Space"),
   button(600, "c", "KeyZ"),
   button(750, "d", "KeyZ"),
@@ -148,8 +153,9 @@ export async function verifyButtonInput(
           bubbles: true,
           pointerId: 7,
           button: 0,
-          clientX: ((240 - vx) * 600) / width,
-          clientY: ((180 - vy) * 600) / width,
+          // Inside the expanded keycap, beyond both old edges and both axes.
+          clientX: ((-155 - vx) * 600) / width,
+          clientY: ((-5 - vy) * 600) / width,
         }),
       );
       up("KeyA");

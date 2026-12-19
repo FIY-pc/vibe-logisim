@@ -236,7 +236,7 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
     name: "place_component",
     label: "放置元件",
     description:
-      "Place components or subcircuit instances with their anchors at grid points; each is addressable as c<x>_<y> at once. The whole body, not just its anchor, must lie within nonnegative coordinates; describe_component returns its relative bounds. Validation failure identifies the offending edit and places nothing; correct it and resubmit the batch.",
+      "Place components or subcircuit instances with their anchors at grid points; each is addressable as c<x>_<y> at once. Negative coordinates are allowed. Use m for each minus sign in an id, e.g. (-30,20) gives cm30_20. Stock Logisim may clip parts above or left of the origin. Validation failure identifies the offending edit and places nothing; correct it and resubmit the batch.",
     parameters: object(
       { path: PATH, circuit: CIRCUIT, components: array(PART, 80) },
       ["components"],
@@ -292,7 +292,7 @@ export const TOOL_SPECS: Record<ToolName, ToolSpec> = {
     name: "move_components",
     label: "调整电路布局",
     description:
-      "Move components, either to final positions (positions) or all by one delta (componentIds + delta), as Logisim's select tool moves them: a moved port keeps what it touched connected through wires stretched or added around other parts, and a port dropped onto a wire or another port connects there. A port with no route back is left unconnected; the reply lists those places (before the move) in unconnected. Ids change with the position: a part moved to (x,y) is now c<x>_<y>.",
+      "Move components, either to final positions (positions) or all by one delta (componentIds + delta), as Logisim's select tool moves them: a moved port keeps what it touched connected through wires stretched or added around other parts, and a port dropped onto a wire or another port connects there. A port with no route back is left unconnected; the reply lists those places (before the move) in unconnected. Ids change with the position: a part moved to (x,y) is now c<x>_<y>, with m for each minus sign.",
     parameters: object({
       path: PATH,
       circuit: CIRCUIT,

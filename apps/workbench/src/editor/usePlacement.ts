@@ -1,6 +1,3 @@
-import { blankButton, buttonBounds } from "../peripherals/button";
-import { displayCarrierOffset } from "../display/device";
-import { mouseBounds } from "../peripherals/mouse";
 import { paletteKey } from "./palette";
 import { useEffect, useMemo, useState } from "react";
 import { command } from "../shared/transport";
@@ -107,11 +104,6 @@ export function usePlacement(
   const lookup = useMemo(() => {
     if (!doc || !circuit || !tool) return;
     if (tool.mouse || tool.display || tool.button) {
-      const bounds = tool.button
-        ? buttonBounds(blankButton)
-        : tool.display
-          ? displayCarrierOffset
-          : mouseBounds;
       const template: PlacementTemplate = {
         mouse: tool.mouse,
         button: tool.button,
@@ -119,14 +111,7 @@ export function usePlacement(
         tag: "template",
         attributes: {},
         text: null,
-        children: [
-          {
-            tag: "bounds",
-            attributes: { x: String(bounds.x), y: String(bounds.y) },
-            text: null,
-            children: [],
-          },
-        ],
+        children: [],
       };
       return async () => ({ template, declaredScope: undefined });
     }

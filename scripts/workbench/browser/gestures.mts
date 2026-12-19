@@ -276,3 +276,93 @@ async function pointerGestures(controls: EditorControls) {
     "Pan preview, release outside and return, Escape, multi-segment wire OK",
   );
 }
+
+export async function verifySignedCanvas(controls: EditorControls) {
+  const { page, key, button, commit, pointOnCanvas, read } = controls;
+  const { mouse } = page;
+  const canvas = page.locator(".canvas");
+  await canvas.waitFor();
+  const grid = button("网格");
+  if ((await grid.getAttribute("aria-pressed")) === "true") await grid.click();
+  await canvas.focus();
+  await key("1");
+  const pan = async () => {
+    await page.keyboard.down("Space");
+    await mouse.move(590, 300);
+    await mouse.down();
+    await mouse.move(810, 430, { steps: 6 });
+    await mouse.up();
+    await page.keyboard.up("Space");
+  };
+  await pan();
+  const [ox, oy] = await pointOnCanvas({ x: 0, y: 0 });
+  for (const [axis, coord, expected] of [
+    ["vertical", "x", ox],
+    ["horizontal", "y", oy],
+  ] as const) {
+    const guide = canvas.locator(".canvas-axis." + axis);
+    await guide.waitFor();
+    assert(Math.abs((await guide.boundingBox())![coord] - expected) < 1);
+  }
+  const dialog = page.getByRole("dialog", { name: "注意", exact: true });
+  assert(!(await dialog.isVisible()));
+  const drop = async (x: number, y: number) => {
+    await button("放置输入引脚").hover();
+    await mouse.down();
+    const [px, py] = await pointOnCanvas({ x, y });
+    await mouse.move(px, py, { steps: 5 });
+    return commit(() => mouse.up());
+  };
+  // A ghost crossing the guide is still cancellable.
+  const before = await controls.revision();
+  await button("放置输入引脚").hover();
+  await mouse.down();
+  await mouse.move(ox - 80, oy + 60, { steps: 5 });
+  await key("Escape");
+  await mouse.up();
+  assert.equal(await controls.revision(), before);
+  assert(!(await dialog.isVisible()));
+  const placed = await drop(-80, 60);
+  assert.equal(placed.components[0].id, "cm80_60");
+  await dialog.waitFor();
+  assert.match(await dialog.innerText(), /原版 Logisim.*竖虚线/);
+  await button("知道了").click();
+  await canvas.focus();
+  await key("Escape");
+  await key("1");
+  await mouse.click(ox - 92, oy + 60);
+  await key("Control+c");
+  await key("Control+v");
+  await mouse.move(ox + 80, oy - 60);
+  await canvas.locator(".copy-outline").waitFor();
+  const pasted = await commit(() => mouse.click(ox + 80, oy - 60));
+  assert(pasted.components.some((c) => c.location.y < 0));
+  assert(!(await dialog.isVisible()));
+  await key("Escape");
+  await key("2");
+  await mouse.click(ox - 80, oy + 60);
+  await mouse.move(ox + 40, oy + 60);
+  const wired = await commit(() => key("Enter"));
+  assert(
+    wired.wires.some(
+      (w) => Math.min(w.from.x, w.to.x) < 0 && Math.max(w.from.x, w.to.x) > 0,
+    ),
+  );
+  assert(!(await dialog.isVisible()));
+  await key("Escape");
+  await commit(() => key("Control+z"), "undo");
+  const restored = await commit(() => key("Control+y"), "redo");
+  assert.deepEqual(restored.wires, wired.wires);
+  assert(!(await dialog.isVisible()));
+  await page.reload();
+  await canvas.waitFor();
+  assert.equal((await read()).circuits[0].components.length, 2);
+  assert(!(await dialog.isVisible()));
+  await pan();
+  const again = await drop(-90, -40);
+  assert(again.components.some((c) => c.id === "cm90_m40"));
+  assert(!(await dialog.isVisible()));
+  console.log(
+    "Signed canvas: guides, drop, one notice, paste, wire across zero, undo, redo and reopen",
+  );
+}

@@ -31,6 +31,53 @@ fn place(width: u8, x: i32) -> Edit {
 }
 
 #[test]
+fn signed_display_anchors_keep_existing_parts_and_independent_limits() {
+    let mut d = document("");
+    d.edit(&d.revision(), "main", place(1, 300)).unwrap();
+    let original = d.bytes().to_vec();
+    let at = |x, y| {
+        let mut edit = place(1, x);
+        let Edit::Place { location, .. } = &mut edit else {
+            unreachable!()
+        };
+        location.y = y;
+        edit
+    };
+    let added = d
+        .edit(
+            &d.revision(),
+            "main",
+            Edit::Batch {
+                edits: vec![at(-400, -100), at(0, 0)],
+            },
+        )
+        .unwrap();
+    assert_eq!(added.components, ["cm400_m100", "c0_0"]);
+    let reopened =
+        Document::from_bytes("unit.circ".into(), None, d.bytes().to_vec(), true).unwrap();
+    let view = reopened.view().unwrap();
+    assert_eq!(view.circuits.len(), 2);
+    let parts = &view.circuits[0].components;
+    assert_eq!(parts[0].id, "c300_100");
+    assert_eq!(parts[1].location, Point { x: -400, y: -100 });
+    assert_eq!(Display::of(&parts[1]).unwrap().widths, [1]);
+    let revision = d.revision();
+    for invalid in [
+        at(-400, -100),
+        at(-10, -1),
+        at(-1, -10),
+        at(0, -2_147_483_640),
+        at(0, 2_147_483_640),
+        at(2_147_483_640, 0),
+    ] {
+        assert!(d.edit(&revision, "main", invalid).is_err());
+        assert_eq!(d.revision(), revision);
+    }
+    d.undo(&revision).unwrap();
+    assert_eq!(d.bytes(), original);
+}
+
+#[test]
 fn a_batch_shares_the_pinout_without_coupling_edits_or_undo() {
     let mut d = document("");
     let original = d.bytes().to_vec();

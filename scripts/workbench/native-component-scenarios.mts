@@ -85,10 +85,10 @@ async function verifyBuiltinPlacement(
   const change = {
     kind: "placeBuiltin",
     ...preset,
-    location: { x: 300, y: 200 },
+    location: { x: -300, y: -200 },
   };
   const place = (edit: any) => command({ op: "edit", ...scope(), edit });
-  await assert.rejects(place({ ...change, location: { x: 0, y: 0 } }));
+  await assert.rejects(place({ ...change, location: { x: 2147483640, y: 0 } }));
   await assert.rejects(place({ ...change, name: "Pin" }));
   await assert.rejects(place({ ...change, attributes: { facing: "invalid" } }));
   await assert.rejects(place({ kind: "batch", edits: [change] }));
@@ -120,6 +120,8 @@ async function verifyBuiltinPlacement(
   doc = await command({ op: "open", path: file });
   const placed = doc.circuits[0].components.find((c: any) => c.name === "7402");
   assert.equal(placed.library, lib);
+  assert.deepEqual(placed.location, change.location);
+  assert.equal(placed.id, "cm300_m200");
   const drawing = await command({
     op: "symbols",
     ...scope(),
@@ -216,7 +218,10 @@ export async function verifyNativeComponents(command: Command) {
         location: { x, y },
         attributes,
       });
-      const title = place("Text", 870, 10, { text: "Heading", font });
+      const title = place("Text", 870, -10, {
+        text: "Heading",
+        font: "SansSerif bold 0",
+      });
       const before = await source(),
         beforeRevision = doc.revision;
       const history = await command({ op: "historyList", id: doc.id });
@@ -237,12 +242,8 @@ export async function verifyNativeComponents(command: Command) {
       } catch (error) {
         failure = error;
       }
-      assert(
-        failure,
-        "Text's native bounds must reject a heading above the canvas",
-      );
-      assert.match(failure.message, /第 48 项.*Text.*870, 10/);
-      assert.match(failure.message, /实际边界.*向下至少移动/);
+      assert(failure, "The invalid font must reject the whole batch");
+      assert.match(failure.message, /第 48 项.*Text.*870, -10.*font/);
       assert.equal(
         await source(),
         before,
@@ -273,9 +274,7 @@ export async function verifyNativeComponents(command: Command) {
           history,
         );
       }
-      const suggested = failure.message.match(/可将锚点改为 \((\d+), (\d+)\)/);
-      assert(suggested, failure.message);
-      title.location = { x: Number(suggested[1]), y: Number(suggested[2]) };
+      title.attributes = { text: "Heading", font };
       await edit({ kind: "batch", edits: batch });
       assert.equal(
         doc.circuits.find((c: any) => c.name === "main").components.length,

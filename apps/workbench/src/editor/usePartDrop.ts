@@ -197,7 +197,7 @@ export function usePartDrop({
   });
   return {
     abort,
-    pendingDrop: !!drop,
+    pendingDrop: drop?.point,
     insert(tool: CatalogTool, location: Point) {
       cursor(location);
       setDrop({ tool: begin(tool), point: location, revision });

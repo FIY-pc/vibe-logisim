@@ -1,6 +1,8 @@
 package com.cburch.logisim.circuit;
 
 import com.cburch.logisim.comp.Component;
+import com.cburch.logisim.comp.EndData;
+import com.cburch.logisim.data.Bounds;
 import com.cburch.logisim.data.Location;
 import com.cburch.logisim.proj.Project;
 import com.cburch.logisim.tools.move.MoveGesture;
@@ -39,6 +41,30 @@ import org.w3c.dom.Element;
 public final class CircuitMoves {
     private CircuitMoves() {}
 
+    // Native factories use int arithmetic. Check offsets too: an edge or
+    // port could already have wrapped when the component was constructed.
+    public static void checkCoordinates(Component part, int dx, int dy) {
+        Location anchor = part.getLocation();
+        Bounds bounds = part.getBounds();
+        try {
+            Math.addExact(anchor.getX(), dx);
+            Math.addExact(anchor.getY(), dy);
+            Math.subtractExact(bounds.getX(), anchor.getX());
+            Math.subtractExact(bounds.getY(), anchor.getY());
+            Math.addExact(Math.addExact(bounds.getX(), dx), bounds.getWidth());
+            Math.addExact(Math.addExact(bounds.getY(), dy), bounds.getHeight());
+            for (EndData end : part.getEnds()) {
+                Location port = end.getLocation();
+                Math.subtractExact(port.getX(), anchor.getX());
+                Math.subtractExact(port.getY(), anchor.getY());
+                Math.addExact(port.getX(), dx);
+                Math.addExact(port.getY(), dy);
+            }
+        } catch (ArithmeticException error) {
+            throw new IllegalArgumentException("元件坐标越界");
+        }
+    }
+
     /** The reply, and whether the circuit's wires were split and restored on the way (its caches are stale). */
     public static final class Moved {
         public final byte[] reply;
@@ -55,10 +81,19 @@ public final class CircuitMoves {
         String[] componentIds = DocumentIds.split(request.getAttribute("components"));
         String[] wireIds = DocumentIds.split(request.getAttribute("wires"));
         Set<Component> selected = new LinkedHashSet<>(DocumentIds.components(sheet, Arrays.asList(componentIds)));
+        for (Component part : selected) checkCoordinates(part, dx, dy);
         boolean[] chosen = new boolean[sheet.wireCount()];
         for (String id : wireIds) {
             int k = sheet.wire(id);
             if (k < 0) throw new IllegalArgumentException("找不到导线: " + id);
+            try {
+                for (Location point : Arrays.asList(sheet.from(k), sheet.to(k))) {
+                    Math.addExact(point.getX(), dx);
+                    Math.addExact(point.getY(), dy);
+                }
+            } catch (ArithmeticException error) {
+                throw new IllegalArgumentException("导线坐标越界");
+            }
             chosen[k] = true;
         }
         Set<Location> ports = landingPorts(circuit, sheet, wireIds, selected, dx, dy);

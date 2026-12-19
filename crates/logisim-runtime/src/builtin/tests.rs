@@ -65,7 +65,7 @@ fn reader_defaults_do_not_override_the_current_tool() {
 }
 
 #[test]
-fn placement_respects_library_ids_conflicts_and_the_canvas() {
+fn placement_accepts_signed_coordinates_and_checks_bounds_and_conflicts() {
     let rev = doc("2.16.2.2", NOT).snapshot();
     let library = Library::new(&rev).unwrap();
     let add = |name: &str, x, y| {
@@ -77,10 +77,54 @@ fn placement_respects_library_ids_conflicts_and_the_canvas() {
         )
     };
     assert!(add("Pin", 300, 100).is_err());
-    assert!(add("AND Gate", 10, 10).is_err());
+    assert!(add("AND Gate", 10, 10).is_ok());
+    let gate = add("AND Gate", -100, -10).unwrap();
+    let stored = gate["children"].as_array().unwrap().last().unwrap();
+    assert_eq!(stored["attributes"]["loc"], "(-100,-10)");
+    assert!(add("AND Gate", i32::MIN, 0).is_err());
+    assert!(add("AND Gate", 0, i32::MIN).is_err());
+    assert!(add("AND Gate", 0, i32::MAX).is_err());
     assert!(add("AND Gate", 100, 100).is_err());
     assert!(add("NOT Gate", 200, 100).is_err());
     assert!(add("NOT Gate", 200, 200).is_ok());
+}
+
+#[test]
+fn moving_a_pin_across_both_axes_keeps_the_gate_connected_after_reopen() {
+    let mut drawing = doc("2.16.2.2", NOT);
+    let rev = drawing.snapshot();
+    let lib = Library::new(&rev).unwrap();
+    let ids = ["c100_100".into()];
+    let delta = Point { x: -160, y: -160 };
+    let routed = lib.moves(&rev, "main", &ids, delta, true).unwrap();
+    assert!(routed.unconnected.is_empty());
+    let moved = drawing
+        .translate_with_ports(
+            rev.revision(),
+            "main",
+            &ids,
+            delta,
+            routed.wires,
+            &routed.ports,
+        )
+        .unwrap();
+    assert_eq!(moved.components, ["cm60_m60"]);
+    let xml = drawing.bytes().to_vec();
+    let reopened = Document::from_bytes("logic.circ".into(), None, xml, true).unwrap();
+    let rev = reopened.snapshot();
+    let lib = Library::new(&rev).unwrap();
+    let nets = lib.sheet(&rev, "main").unwrap().nets().unwrap();
+    assert_eq!(nets.ports["cm60_m60"][0], nets.ports["c200_100"][1]);
+    assert_ne!(nets.ports["cm60_m60"][0], nets.ports["c280_100"][0]);
+    // The anchor fits, but the left edge of this pin would wrap around.
+    let too_far = Point {
+        x: i32::MIN + 60,
+        y: 0,
+    };
+    assert!(
+        lib.moves(&rev, "main", &moved.components, too_far, true)
+            .is_err()
+    );
 }
 
 #[test]

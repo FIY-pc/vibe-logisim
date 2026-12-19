@@ -19,6 +19,8 @@ import { verifyFiles } from "./browser/files.mts";
 import { verifyLogic } from "./browser/logic.mts";
 import { verifyCircuitPages, exampleSheets } from "./browser/circuit-pages.mts";
 import { verifyEditor } from "./browser/editor.mts";
+import { editorControls } from "./browser/controls.mts";
+import { verifySignedCanvas } from "./browser/gestures.mts";
 
 const root = path.resolve(import.meta.dirname, "../..");
 const app = path.join(root, "apps/workbench");
@@ -137,6 +139,11 @@ try {
   });
   await page.reload();
   await verifyButton(page, () => command({ op: "read", id: buttons.id }));
+  const signed = await command({ op: "new", name: "axes.circ" });
+  await page.reload();
+  await verifySignedCanvas(
+    editorControls(page, () => command({ op: "read", id: signed.id })),
+  );
   assert.deepEqual(errors, []);
 } finally {
   await browser?.close();

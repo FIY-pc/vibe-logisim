@@ -99,12 +99,17 @@ impl Library {
         let selected = ids.iter().collect::<BTreeSet<_>>();
         let mut result = MoveResult::default();
         for c in &sheet.circuit.components {
-            let moving = selected.contains(&c.id);
-            for p in sheet.parts[&c.id].at(c.location)? {
-                result
-                    .ports
-                    .push(point(if moving { shift(p, delta)? } else { p }));
-            }
+            let part = &sheet.parts[&c.id];
+            let location = if selected.contains(&c.id) {
+                let moved = point(shift(at(c.location), delta)?);
+                part.validate_bounds(moved)?;
+                moved
+            } else {
+                c.location
+            };
+            result
+                .ports
+                .extend(part.at(location)?.into_iter().map(point));
         }
         if !connect || delta == (Point { x: 0, y: 0 }) {
             return Ok(result);
