@@ -266,14 +266,19 @@ impl Library {
 }
 
 impl Part {
-    fn validate_placement(&self, sheet: &super::Sheet, at: Point) -> Result<()> {
+    pub(super) fn validate_bounds(&self, at: Point) -> Result<()> {
         let [x, y, w, h] = self.bounds();
         for (origin, offset, size) in [(at.x, x, w), (at.y, y, h)] {
-            let start = origin.checked_add(offset).ok_or("元件超出画布范围")?;
-            if start < 0 || start.checked_add(size).is_none() {
-                return Err("请将整个元件放在画布的非负坐标区域。".into());
-            }
+            origin
+                .checked_add(offset)
+                .and_then(|start| start.checked_add(size))
+                .ok_or("元件坐标越界")?;
         }
+        Ok(())
+    }
+
+    fn validate_placement(&self, sheet: &super::Sheet, at: Point) -> Result<()> {
+        self.validate_bounds(at)?;
         let ports = self.at(at)?;
         let outputs: std::collections::BTreeSet<_> = ports
             .iter()

@@ -25,22 +25,10 @@ export interface PlacementPreview {
 
 interface WaitingPart {
   kind: "waiting";
-  name: string;
-  location: Point;
   resolve: (
     revision: string,
   ) => Promise<{ template: PlacementTemplate; edit: Edit }>;
 }
-
-const withinOrigin = (template: PlacementTemplate, point: Point) => {
-  const bounds = template.children.find((n) => n.tag === "bounds");
-  return (
-    !bounds ||
-    (point.x + Number(bounds.attributes.x) >= 0 &&
-      point.y + Number(bounds.attributes.y) >= 0)
-  );
-};
-const outside = "请把整个元件放在坐标原点的右下方";
 
 interface WirePreview {
   key: number;
@@ -140,8 +128,6 @@ export function usePlacementQueue({
           // accept it on the revision from which we requested the shape.
           if ((ownRevision.current ?? shownRevision.current) !== base)
             throw new Error("电路已更改，请重新放置元件");
-          if (!withinOrigin(template, item.edit.location))
-            throw new Error(outside);
           item.edit = edit;
           setPreviews((previous) =>
             previous.map((p) => (p.key === item.key ? { ...p, template } : p)),
@@ -218,10 +204,6 @@ export function usePlacementQueue({
       onError("此位置已有相同元件");
       return;
     }
-    if (template && !withinOrigin(template, point)) {
-      onError(outside);
-      return;
-    }
     const key = ++sequence.current;
     // React may not have rendered the answer to the previous pointer-up
     // yet. Only our own acknowledged edit can advance the base in that gap.
@@ -260,8 +242,6 @@ export function usePlacementQueue({
         ? change(template)
         : {
             kind: "waiting",
-            name: place.name,
-            location: point,
             resolve: async (revision) => {
               const shape = await readTemplate!(revision);
               return { template: shape, edit: change(shape) };

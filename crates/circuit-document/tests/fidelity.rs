@@ -972,6 +972,28 @@ const STACKED: &str = r##"<project source="2.7.1" version="1.0">
 "##;
 
 #[test]
+fn signed_ids_preserve_both_axes_at_the_integer_limits() {
+    let mut d = open(&STACKED.replace("( -10 , 20 )", "(-2147483648,-2147483648)"));
+    let id = "cm2147483648_m2147483648";
+    let view = d.view().unwrap();
+    assert_eq!(view.circuits[0].components[3].id, id);
+    let original = text(&d);
+    for delta in [p(-1, 0), p(0, -1)] {
+        assert!(
+            d.translate(
+                &d.revision(),
+                "main",
+                &[id.into()],
+                delta,
+                WireEdit::default()
+            )
+            .is_err()
+        );
+        assert_eq!(text(&d), original);
+    }
+}
+
+#[test]
 fn ids_name_locations_and_order_stacks_like_the_observer() {
     let mut d = open(STACKED);
     let view = d.view().unwrap();

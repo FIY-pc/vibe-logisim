@@ -1,3 +1,4 @@
+import { recordDrawing } from "./origin";
 import { activePage } from "./circuitPages";
 import { isDisplay } from "../display/device";
 import { preparePictureEdit } from "../peripherals/binding";
@@ -40,13 +41,15 @@ export function createEditorActions(stores: Stores) {
         const prepared = preparePictureEdit(doc, change);
         if (prepared) await prepared;
       }
-      return command<EditResult>({
+      const result = await command<EditResult>({
         op: "edit",
         id: doc.id,
         revision,
         circuit,
         edit: change,
       });
+      recordDrawing(result, change);
+      return result;
     });
 
   const edit = async (

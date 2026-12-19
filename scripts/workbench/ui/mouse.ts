@@ -2,6 +2,7 @@ import {
   blankDisplay,
   displayDefinition,
   placeDisplay,
+  screenDrag,
 } from "../../../apps/workbench/src/display/device";
 import {
   mouseArea,
@@ -298,6 +299,19 @@ function verifyPadLayout(group: MouseGroup) {
     screenArea(screen, area.region, { x: 90, y: 10, extent: 320 }).bounds,
     { x: 514, y: 158, width: 120, height: 110 },
   );
+  // Moving just the screen or the entire display across both axes leaves
+  // the attached pad on the same pixels.
+  const drag = screenDrag(screen)!.at({ x: -600, y: -300 });
+  const projected = screenArea(screen, area.region, drag);
+  const shifted = { ...screen, location: { x: -200, y: -200 } };
+  assert.deepEqual(projected.bounds, {
+    x: -108,
+    y: -196,
+    width: 60,
+    height: 55,
+  });
+  assert.deepEqual(projected.region, area.region);
+  assert.deepEqual(mouseArea(group, [shifted]).bounds, projected.bounds);
   const corner = padDrag(group, area, area.bounds, 1, [], "nw");
   assert.deepEqual(corner.at({ x: 12, y: 5 })?.area.region, {
     x: 48,
@@ -325,8 +339,14 @@ function verifyPadLayout(group: MouseGroup) {
     width: 120,
     height: 110,
   });
-  const detached = grip.at({ x: -500, y: 220 })!;
+  const detached = grip.at({ x: -600, y: -300 })!;
   assert(!detached.area.screen);
+  assert.deepEqual(detached.area.bounds, {
+    x: -193,
+    y: -300,
+    width: 230,
+    height: 172,
+  });
   const change = padEdit(detached);
   assert(change?.kind === "attributes");
   const data = JSON.parse(change.values.vibeMouse);

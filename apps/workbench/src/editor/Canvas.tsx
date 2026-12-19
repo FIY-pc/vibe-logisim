@@ -19,7 +19,7 @@ import {
   screenDrag,
 } from "../display/device";
 import { Screen } from "../display/canvas/Screen";
-import { useExtensionNotice } from "./ExtensionNotice";
+import { useExtensionNotice, OriginNotice } from "./ExtensionNotice";
 import { mouseIndex } from "../peripherals/mouse";
 import { mouseArea, screenArea, translated } from "../peripherals/mouseArea";
 import {
@@ -1731,7 +1731,7 @@ export function Canvas({
         }
         if (drag?.button) {
           const { part, definition, grip } = drag.button;
-          const next = resizeButton(definition, part.location, grip, offset(e));
+          const next = resizeButton(definition, grip, offset(e));
           if (
             next.width !== definition.width ||
             next.height !== definition.height ||
@@ -1873,7 +1873,7 @@ export function Canvas({
             const d = buttonData(doc, part)!;
             const next =
               drag?.button?.part === part
-                ? resizeButton(d, location, drag.button.grip, delta)
+                ? resizeButton(d, drag.button.grip, delta)
                 : overlay?.button?.id === id
                   ? overlay.button.definition
                   : d;
@@ -2234,7 +2234,11 @@ export function Canvas({
           symbols={symbols}
         />
       )}
-      {(!place?.quick || parts.pendingDrop) && notice}
+      {(!place?.quick || parts.pendingDrop) &&
+        notice(parts.pendingDrop, template)}
+      {active && !deferDrop && symbols.ready && (
+        <OriginNotice doc={doc} circuit={circuit} symbols={symbols} />
+      )}
       {commands ? (
         <>
           <ContextMenu content={commands(() => setPicker(anchor.current))}>

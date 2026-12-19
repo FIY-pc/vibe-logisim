@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { paintGrid, type GridBitmap } from "./grid";
 import { CanvasRepaint, minimumParts } from "./canvasRepaint";
-import { onImageLoad, paintFrame, type Frame } from "./paint";
+import { deviceView, onImageLoad, paintFrame, type Frame } from "./paint";
 
 // Keep a slow picture off the React commit path. Eight milliseconds is
 // half of a 60 Hz frame, leaving time for layout and compositing.
@@ -147,8 +147,25 @@ export function CanvasPicture({ frame }: { frame: Frame }) {
       scheduled.current = null;
     };
   }, [schedule]);
+  // The grid bitmap repeats. Keep the two origin guides fixed to world zero.
+  const dpr = window.devicePixelRatio || 1;
+  const { ox, oy } = deviceView(frame.view, dpr);
   return (
     <>
+      {ox >= 0 && ox < frame.width * dpr && (
+        <div
+          className="canvas-axis vertical"
+          aria-hidden="true"
+          style={{ left: ox / dpr }}
+        />
+      )}
+      {oy >= 0 && oy < frame.height * dpr && (
+        <div
+          className="canvas-axis horizontal"
+          aria-hidden="true"
+          style={{ top: oy / dpr }}
+        />
+      )}
       {frame.showGrid && (
         <canvas ref={grid} className="canvas-grid" aria-hidden="true" />
       )}

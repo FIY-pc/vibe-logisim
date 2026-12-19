@@ -436,9 +436,34 @@
   width: 100%;
   height: 100%;
 }
+.canvas-axis,
 .canvas > canvas,
 .canvas > .canvas-grid {
   pointer-events: none;
+}
+.canvas-axis {
+  position: absolute;
+  color: #bbc6d4;
+}
+.canvas-axis.vertical {
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: repeating-linear-gradient(
+    to bottom,
+    currentColor 0 5px,
+    transparent 5px 10px
+  );
+}
+.canvas-axis.horizontal {
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: repeating-linear-gradient(
+    to right,
+    currentColor 0 5px,
+    transparent 5px 10px
+  );
 }
 .tool-wire {
   cursor: crosshair;

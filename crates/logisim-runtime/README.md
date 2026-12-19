@@ -130,7 +130,9 @@ Seed components come whole: every end, with `netBits`. Every other component wit
 
 `width-errors` takes `<circuit name/>` children and answers `[[[x, y], …] | null, …]` in their order: each circuit's width-conflict points as `symbols` reports them, null for a circuit the file does not have. The host asks it for the circuits an edit, undo or redo changed and puts the points in its answer.
 
-Java error texts are user-facing and the host passes them through unchanged, for example `组件库不在当前文件中: <id>`, `当前组件库没有这个可放置元件: <name>`, `请将整个元件放在画布的非负坐标区域`, `此位置与已有元件冲突，请换一个位置`, `此位置已有相同元件`, `不能放入自身或引用了当前电路的子电路`.
+Placement, wire routing and moves use signed coordinates. The bridge loads its [SearchNode](java/native/com/cburch/logisim/tools/move/SearchNode.java) and [AvoidanceMap](java/native/com/cburch/logisim/tools/move/AvoidanceMap.java) before the runtime's copies so a move can reconnect a pin across either axis and avoid other ports on the same grid. The document retains the actual coordinates. The original Logisim window can clip content to the left of or above the origin.
+
+Java error texts are user-facing and the host passes them through unchanged, for example `组件库不在当前文件中: <id>`, `当前组件库没有这个可放置元件: <name>`, `元件坐标越界`, `此位置与已有元件冲突，请换一个位置`, `此位置已有相同元件`, `不能放入自身或引用了当前电路的子电路`.
 
 ### The run
 

@@ -116,7 +116,6 @@ export function radiusTravel(d: ButtonDefinition) {
 // The only terminal is fixed. Grid steps at either vertical edge are mirrored.
 export function resizeButton(
   d: ButtonDefinition,
-  at: Point,
   grip: ButtonGrip,
   delta: Point,
 ) {
@@ -129,11 +128,7 @@ export function resizeButton(
         ) / 100,
     };
   const width = grip.includes("w")
-    ? Math.min(
-        1000,
-        Math.max(60, d.width - 10 * Math.round(delta.x / 10)),
-        Math.max(d.width, at.x - buttonPin),
-      )
+    ? Math.min(1000, Math.max(60, d.width - 10 * Math.round(delta.x / 10)))
     : d.width;
   const height =
     grip === "w"
@@ -145,7 +140,6 @@ export function resizeButton(
             d.height +
               (grip.includes("n") ? -20 : 20) * Math.round(delta.y / 10),
           ),
-          Math.max(d.height, 2 * at.y),
         );
   return { ...d, width, height };
 }

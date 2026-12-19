@@ -124,26 +124,33 @@ export async function verifyToolDiscovery(
     },
     {
       factory: "Text",
-      location: { x: 1000, y: 0 },
+      location: { x: 1000, y: -100 },
       attributes: { text: "Signal path", font: "SansSerif bold 18" },
     },
   ];
-  const outside = await call("place_component", { components: parts });
-  assert(outside.failed);
-  assert.match(outside.value.error.message, /Text/);
+  const invalid = await call("place_component", {
+    components: [
+      parts[0],
+      {
+        ...parts[1],
+        attributes: { text: "Signal path", font: "SansSerif bold 0" },
+      },
+    ],
+  });
+  assert(invalid.failed);
+  assert.match(invalid.value.error.message, /Text/);
   assert.equal(
     await readFile(file, "utf8"),
     source,
     "failed batch leaves every part unapplied",
   );
-  parts[1].location.y = 100;
   const placed = await call("place_component", { components: parts });
   assert(!placed.failed, JSON.stringify(placed.value));
   assert.equal(placed.value.ids.components.length, 2);
   assert.match(await readFile(file, "utf8"), /SansSerif bold 18/);
   const changed = await call("set_attributes", {
     edits: [
-      { componentId: "c1000_100", attributes: { font: "Dialog plain 16" } },
+      { componentId: "c1000_m100", attributes: { font: "Dialog plain 16" } },
     ],
   });
   assert(!changed.failed, JSON.stringify(changed.value));

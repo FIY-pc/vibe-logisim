@@ -1,5 +1,4 @@
 import {
-  displayCarrierOffset,
   displayDefinition,
   displaySource,
   isDisplay,
@@ -284,17 +283,6 @@ export function useCanvasClipboard({
     if (!preview || placing) return;
     const at = aligned(preview, point, shift);
     const delta = offset(preview, at);
-    if (
-      preview.bounds.x + delta.x < 0 ||
-      preview.bounds.y + delta.y < 0 ||
-      preview.components.some(
-        (c) =>
-          isDisplay(c) && c.location.y + delta.y + displayCarrierOffset.y < 0,
-      )
-    ) {
-      onError("请将整个副本放在非负坐标区域", doc);
-      return;
-    }
     setPlacing(at);
     edit(paste(preview, delta)).then(
       () => {

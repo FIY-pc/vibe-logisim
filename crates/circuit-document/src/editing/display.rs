@@ -125,19 +125,17 @@ pub(super) fn place(
     if display.carrier() != name || tree.get(node, "name") == name {
         return Err(Error::InvalidCommand("显示器的端口定义不匹配".into()));
     }
-    if location.x < 0
-        || location.y < 60
-        || location.x % 10 != 0
-        || location.y % 10 != 0
-        || location.x.checked_add(220).is_none()
+    if location.x % 10 != 0 || location.y % 10 != 0 {
+        return Err(Error::InvalidCommand("请把显示器放在网格上".into()));
+    }
+    if location.x.checked_add(220).is_none()
+        || location.y.checked_sub(60).is_none()
         || location
             .y
             .checked_add(20 * display.widths.len() as i32 + 70)
             .is_none()
     {
-        return Err(Error::InvalidCommand(
-            "请把显示器放在原点右下方的网格上".into(),
-        ));
+        return Err(Error::InvalidCommand("显示器坐标越界".into()));
     }
     if tree.named(node, "comp").any(|c| {
         tree.get(c, "loc") == location.xml()

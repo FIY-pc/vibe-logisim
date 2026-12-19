@@ -11,6 +11,8 @@
  */
 import type { Exchange, Script, Step } from "../scripted-model.mts";
 
+const anchor = ({ x, y }: { x: number; y: number }) =>
+  `c${x}_${y}`.replaceAll("-", "m");
 const round = (v: number) => Math.round(v / 10) * 10;
 const inspect = (args: Record<string, unknown> = {}): Step["tool"] => ({
   name: "inspect_circuit",
@@ -98,7 +100,7 @@ const script: Script = ({ calls }) => {
     case "place": {
       phase = "connect";
       const { a, b, gate, pin } = chosen!;
-      const g = `c${gate.x}_${gate.y}`;
+      const g = anchor(gate);
       return {
         text: "把两个已有输出接到与门，再接到引脚。",
         tool: {
@@ -115,7 +117,7 @@ const script: Script = ({ calls }) => {
               },
               {
                 from: { component: g, port: 0 },
-                to: { component: `c${pin.x}_${pin.y}`, port: 0 },
+                to: { component: anchor(pin), port: 0 },
               },
             ],
           },
@@ -130,7 +132,7 @@ const script: Script = ({ calls }) => {
         tool: {
           name: "move_components",
           args: {
-            componentIds: [`c${gate.x}_${gate.y}`],
+            componentIds: [anchor(gate)],
             delta: { x: 0, y: 40 },
           },
         },

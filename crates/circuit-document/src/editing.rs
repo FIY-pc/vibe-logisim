@@ -232,8 +232,7 @@ fn anchor(tree: &Tree, comps: &mut [Comp]) {
 
 fn coordinate(value: i32) -> String {
     if value < 0 {
-        // Java's `-value`, which keeps `Integer.MIN_VALUE` negative.
-        format!("m{}", value.wrapping_neg())
+        format!("m{}", value.unsigned_abs())
     } else {
         value.to_string()
     }
