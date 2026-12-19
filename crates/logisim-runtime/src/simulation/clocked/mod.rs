@@ -47,14 +47,14 @@ fn bank(source: &Revision, snapshot: &LibrarySnapshot) -> Option<String> {
 fn failure(detail: String) -> SimError {
     SimError::new(Code::ClockFailure)
         .with_message(
-            "内置引擎无法继续计算，仿真已停止。可在「仿真 → 仿真设置」选择原版并重新启动。",
+            "内置引擎无法继续计算，仿真已停止。可在「仿真 → 仿真引擎」选择原版并重新启动。",
         )
         .with_detail(detail)
 }
 
 fn compatibility() -> SimError {
     SimError::new(Code::InputNotOperable).with_message(
-        "这项操作需要原版 Logisim。当前仿真已保留。可在「仿真 → 仿真设置」选择原版，再重新启动仿真。",
+        "这项操作需要原版 Logisim。当前仿真已保留。可在「仿真 → 仿真引擎」选择原版，再重新启动仿真。",
     )
 }
 
@@ -276,9 +276,15 @@ impl Session {
         let Some(timer) = &mut self.timer else {
             return Ok(false);
         };
-        let count = timer.take(Instant::now(), &mut self.clock.actual_frequency);
+        let count = timer.take(Instant::now());
+        if count == 0 {
+            return Ok(false);
+        }
         self.ticks(count)?;
-        Ok(count != 0)
+        if let Some(timer) = &mut self.timer {
+            timer.completed(Instant::now(), count, &mut self.clock.actual_frequency);
+        }
+        Ok(true)
     }
 
     pub fn apply(&mut self, action: &Action, sheets: &[Circuit]) -> Result<(), SimError> {
@@ -344,7 +350,7 @@ impl Session {
                 self.limit_reached = false;
                 self.remaining = 0;
                 if let Some(timer) = &mut self.timer {
-                    timer.reset_rate(Instant::now());
+                    timer.reset_rate();
                 }
                 self.panel.reset();
                 self.trace.reset();

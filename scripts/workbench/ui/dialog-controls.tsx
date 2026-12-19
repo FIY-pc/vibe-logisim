@@ -5,6 +5,10 @@ import { InterfaceEditor } from "../../../apps/workbench/src/editor/InterfaceEdi
 import { TraceCheck } from "../../../apps/workbench/src/simulation/TraceCheck";
 import { VectorCheck } from "../../../apps/workbench/src/simulation/VectorCheck";
 import { SimulationMenu } from "../../../apps/workbench/src/simulation/SimulationControls";
+import {
+  SpeedControl,
+  SpeedPanel,
+} from "../../../apps/workbench/src/simulation/SpeedControl";
 import { FeedbackDialog } from "../../../apps/workbench/src/shell/Feedback";
 import { openMenu, clickMenuItem } from "./workbench";
 
@@ -105,7 +109,7 @@ export async function verifyDialogControls() {
     assert.equal(calls.at(-1).draft.ports[0].label, "DATA");
     assert.equal(button("应用").type, "button");
 
-    let frequency = 0;
+    let speedOpened = false;
     let engine = "compatibility";
     let preparing = false;
     await act(async () =>
@@ -117,7 +121,9 @@ export async function verifyDialogControls() {
           disabled={false}
           shortcuts={{}}
           run={() => {}}
-          frequency={2}
+          onSpeed={() => {
+            speedOpened = true;
+          }}
           engineChoice="compatibility"
           prepareStart={() => {
             preparing = true;
@@ -125,8 +131,7 @@ export async function verifyDialogControls() {
               preparing = false;
             };
           }}
-          onApply={async (value, selected) => {
-            frequency = value;
+          onApply={(selected) => {
             engine = selected;
           }}
           capture={async () => {}}
@@ -137,15 +142,12 @@ export async function verifyDialogControls() {
     );
     await openMenu("仿真");
     assert(preparing);
-    await clickMenuItem("仿真设置…");
+    await clickMenuItem("时钟调速…");
+    assert(speedOpened);
     assert(!preparing);
-    const number = document.querySelector<HTMLInputElement>(
-      ".simulation-settings input",
-    )!;
-    assert.equal(number.type, "number");
-    assert.equal(number.min, "0.25");
-    assert.equal(number.max, "");
-    assert(number.required);
+    await openMenu("仿真");
+    await clickMenuItem("仿真引擎…");
+    assert(!preparing);
     const auto = document.querySelector<HTMLButtonElement>(
       '.simulation-settings [role="radio"]',
     )!;
@@ -153,13 +155,77 @@ export async function verifyDialogControls() {
     assert.equal(auto.getAttribute("aria-checked"), "false");
     await act(async () => auto.click());
     assert.equal(engine, "compatibility");
-    await type(number, "65536.5");
-    assert.equal(button("应用").type, "submit");
-    assert.equal(button("取消").type, "button");
     await act(async () => button("应用").click());
-    assert.equal(frequency, 65536.5);
     assert.equal(engine, "auto");
     assert(!document.querySelector(".simulation-settings"));
+
+    // Verify unified speed control: inline cap editing, slider keyboard stepping
+    // into/out of MAX, and fractional live formatting.
+    let speed = { limit: 179.95, full: false };
+    const renderSpeed = async (
+      next = speed,
+      actual: number | undefined = undefined,
+      running = false,
+    ) => {
+      await act(async () =>
+        root.render(
+          <SpeedPanel
+            disabled={false}
+            active
+            running={running}
+            speed={next}
+            actual={actual}
+            change={async (limit, full) => {
+              speed = { limit, full };
+              return true;
+            }}
+          />,
+        ),
+      );
+    };
+    await renderSpeed(speed, undefined, false);
+    const slider = document.querySelector<HTMLDivElement>('[role="slider"]')!;
+    await act(async () => {
+      slider.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }),
+      );
+    });
+    assert.deepEqual(speed, { limit: 128, full: false });
+    await renderSpeed({ limit: 65536, full: false });
+    await act(async () => {
+      document
+        .querySelector<HTMLDivElement>('[role="slider"]')!
+        .dispatchEvent(
+          new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+        );
+    });
+    assert.deepEqual(speed, { limit: 65536, full: true });
+    await renderSpeed(speed, 16939.63, true);
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>(".speed-restore")!.click();
+    });
+    assert.deepEqual(speed, { limit: 65536, full: false });
+    await renderSpeed(speed);
+    const capInput = input("时钟上限");
+    await type(capInput, "65536.5");
+    await act(async () => capInput.blur());
+    assert.deepEqual(speed, { limit: 65536.5, full: false });
+
+    await act(async () =>
+      root.render(
+        <SpeedControl
+          open={false}
+          onOpenChange={() => {}}
+          disabled={false}
+          active
+          running
+          speed={{ limit: 132.8, full: false }}
+          actual={132.76}
+          change={async () => true}
+        />,
+      ),
+    );
+    assert.equal(document.querySelector(".speed-live")?.textContent, "132.76");
 
     await act(async () => root.render(<FeedbackDialog onClose={() => {}} />));
     const diagnostic = document.querySelector<HTMLTextAreaElement>(

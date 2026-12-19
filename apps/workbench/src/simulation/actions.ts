@@ -1,3 +1,4 @@
+import { defaultSpeed, requestedFrequency } from "./clockSpeed";
 import { MIN_CLOCK_FREQUENCY } from "../generated/clock";
 import type { MirrorFrame } from "../generated/MirrorFrame";
 import { otherPage, rootOf, simulationPath } from "../editor/circuitPages";
@@ -174,6 +175,10 @@ const QUICK_EDIT_PAUSE_MS = 100;
 export function createSimulationActions(stores: Stores) {
   const { documents, editor, notices, shell, simulation } = stores;
   const state = () => simulation.getState();
+  const speedFor = (id: string) => {
+    const opening = documents.getState().opening(id);
+    return opening ? state().speeds.get(opening) : undefined;
+  };
   const engine = () =>
     documents.getState().compatibilityIssue
       ? ("auto" as const)
@@ -507,7 +512,11 @@ export function createSimulationActions(stores: Stores) {
             automatic: job.automatic,
             pins: stimuli?.snapshot() ?? {},
           }
-        : { op: "simulationStart", ...target, frequency: state().frequency },
+        : {
+            op: "simulationStart",
+            ...target,
+            frequency: requestedFrequency(speedFor(doc.id)),
+          },
       () => !!job && (job !== refresh || !current()),
       () =>
         current() &&
@@ -1107,7 +1116,7 @@ export function createSimulationActions(stores: Stores) {
         revision: doc.revision,
         circuit: circuit.name,
         pins,
-        frequency: state().frequency,
+        frequency: requestedFrequency(speedFor(doc.id)),
       },
       false,
       () =>
@@ -1397,47 +1406,83 @@ export function createSimulationActions(stores: Stores) {
     }
   };
 
-  /** Sets the clock frequency of the run, and the one the next run starts
-   * with. */
+  /** A verified legacy artwork may initialize an untouched clock once. Play,
+   * pause and keyboard shortcuts never choose a speed. */
   const changeFrequency = async (
     view: View,
-    value: number,
+    limit: number,
+    mode: "limit" | "full" | "preset" = "limit",
   ): Promise<boolean> => {
-    if (!Number.isFinite(value) || value < MIN_CLOCK_FREQUENCY || !canRun(view))
+    const doc = view.doc;
+    if (
+      !doc ||
+      !Number.isFinite(limit) ||
+      limit < MIN_CLOCK_FREQUENCY ||
+      !canRun(view)
+    )
       return false;
+    const opening = documents.getState().opening(doc.id);
+    if (!opening) return false;
+    const speed = { limit, full: mode === "full" };
+    const value = requestedFrequency(speed);
+    const valid = () => {
+      if (documents.getState().opening(doc.id) !== opening) return false;
+      if (mode !== "preset") return true;
+      const { run, frame } = state();
+      const artwork = shell.getState().panelClock;
+      return (
+        ofView(state(), view) &&
+        !speedFor(doc.id) &&
+        !!frame &&
+        frame.commandSequence >= acknowledged &&
+        artwork?.runId === run?.runId &&
+        artwork?.frequency === limit &&
+        !frame.clock.running &&
+        !frame.clock.ticks &&
+        frame.clock.frequency === defaultSpeed.limit
+      );
+    };
+    if (!valid()) return false;
+    const remember = () => {
+      const current = documents.getState();
+      if (current.opening(doc.id) !== opening) return false;
+      const active = new Set(current.docs.map((d) => current.opening(d.id)));
+      const speeds = new Map(
+        [...state().speeds].filter(([id]) => active.has(id)),
+      );
+      speeds.set(opening, speed);
+      patch({ speeds });
+      return true;
+    };
     if (refresh && sameRoot(view, refresh.previous)) refresh.frequency = value;
     // Once the request has left, changing the refresh parameters is no
     // longer sufficient. Configure the exact run after its first frame.
     if (
       ofView(state(), view) ||
       (starting &&
-        view.doc &&
         view.root &&
         starting.scope ===
           runKey(
-            view.doc.id,
-            view.doc.revision,
-            refresh?.previous.rootCircuit ?? view.doc.main,
+            doc.id,
+            doc.revision,
+            refresh?.previous.rootCircuit ?? doc.main,
           ))
     ) {
       const target = ensureRun(view);
-      const configured = await ordered(async () => {
+      return ordered(async () => {
         const owner = await target;
-        return (
-          !!owner &&
-          (await ready(view, owner, true)) &&
-          (await send(
-            { kind: "configure", frequency: value },
-            owner,
-            false,
-            () => clockReady(view, owner),
-          )) !== null
+        if (!owner || !(await ready(view, owner, true))) return false;
+        const here = () => valid() && clockReady(view, owner);
+        const result = await send(
+          { kind: "configure", frequency: value },
+          owner,
+          false,
+          here,
         );
+        return result !== null && remember();
       });
-      if (!configured) return false;
     }
-    patch({ frequency: value });
-    return true;
+    return remember();
   };
 
   /** A run this page did not start (it was reloaded during the run): its
@@ -1919,6 +1964,7 @@ export function createSimulationActions(stores: Stores) {
     capture,
     setRecorder,
     changeFrequency,
+    speedFor,
     openMemory,
     closeMemory,
     onEvent,

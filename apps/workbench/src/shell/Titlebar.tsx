@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { useLegacyPanel } from "../peripherals/useLegacyPanel";
 import { Button } from "../design/ui";
 import { MessagesSquare, History, PanelsTopLeft } from "lucide-react";
@@ -29,6 +30,8 @@ export function Titlebar({ feedback }: { feedback: FeedbackController }) {
   const reading = useFiles(readingOnly);
   const right = useShell((state) => state.right);
   const setRight = useShell((state) => state.setRight);
+  const [speedOpen, setSpeedOpen] = useState(false);
+  useEffect(() => setSpeedOpen(false), [view.scope, reading]);
   const toggle = (tab: "chat" | "changes", trigger: HTMLButtonElement) => {
     // A pointer click on WebKit need not focus a button before opening a drawer.
     if (narrow) trigger.focus({ preventScroll: true });
@@ -49,14 +52,19 @@ export function Titlebar({ feedback }: { feedback: FeedbackController }) {
         <nav className="main-menus" aria-label="主菜单">
           <FileMenu />
           {!reading && <CircuitActions />}
-          {!reading && <SimulationMenuRegion />}
+          {!reading && (
+            <SimulationMenuRegion onSpeed={() => setSpeedOpen(true)} />
+          )}
         </nav>
         <FileTitle />
       </div>
       {doc && circuit && !reading && (
         <div className="simulation-tools">
           <InstanceStatus />
-          <SimulationTransportRegion />
+          <SimulationTransportRegion
+            open={speedOpen}
+            onOpenChange={setSpeedOpen}
+          />
         </div>
       )}
       <div className="title-actions">

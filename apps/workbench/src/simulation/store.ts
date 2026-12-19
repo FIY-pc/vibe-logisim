@@ -1,5 +1,5 @@
-import { DEFAULT_CLOCK_FREQUENCY } from "../generated/clock";
 import { createStore } from "zustand/vanilla";
+import type { ClockSpeed } from "./clockSpeed";
 import type { Peripheral } from "../generated/Peripheral";
 import type { CheckEngine } from "../generated/CheckEngine";
 import type { ClockState } from "../generated/ClockState";
@@ -106,8 +106,8 @@ export interface SimulationState {
   /** Changing this preference never interrupts the active run. */
   engineChoice: CheckEngine;
   chooseEngine(engine: CheckEngine): void;
-  /** The clock frequency a new run starts with. */
-  frequency: number;
+  /** Clock limit per opened document, discarded when that document closes. */
+  speeds: Map<symbol, ClockSpeed>;
   /** The memory component whose panel is open. */
   memory: MemoryTarget | null;
   /** The last kept observation, offered in a notice. */
@@ -147,7 +147,7 @@ function savedEngine(): CheckEngine {
 export function createSimulationStore() {
   return createStore<SimulationState>()((set) => ({
     ...initialRun(),
-    frequency: DEFAULT_CLOCK_FREQUENCY,
+    speeds: new Map(),
     engineChoice: savedEngine(),
     chooseEngine(engineChoice) {
       try {
