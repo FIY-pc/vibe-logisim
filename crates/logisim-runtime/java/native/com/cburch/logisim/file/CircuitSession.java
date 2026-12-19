@@ -217,7 +217,7 @@ public final class CircuitSession {
     }
 
     private long clockIntervalNanos() {
-        return Math.max(1L, (long)(1e9 / frequency));
+        return Math.max(1L, (long)Math.ceil(1e9 / frequency));
     }
 
     private void setFrequency(String text) {
@@ -227,8 +227,13 @@ public final class CircuitSession {
         // The host validates the requested rate before forwarding it.
         if (!Double.isFinite(value) || value <= 0)
             throw new SessionError("FREQUENCY_RANGE", "Expected a finite positive clock frequency");
-        frequency = value; nextTick = System.nanoTime() + clockIntervalNanos();
+        frequency = value;
+        restartClockInterval();
+    }
+
+    private void restartClockInterval() {
         rateStart = System.nanoTime(); rateTicks = 0; actualFrequency = 0;
+        nextTick = rateStart + clockIntervalNanos();
     }
 
     private void cancelFrameStep() {
@@ -279,7 +284,9 @@ public final class CircuitSession {
         roots.computeIfAbsent(view.root, this::createRoot);
         if (mirror != null) roots.computeIfAbsent(mirror.view.root, this::createRoot);
         refreshActive();
-        rateStart = System.nanoTime(); rateTicks = 0; actualFrequency = 0;
+        // Preserve the pending edge and count its entire interval.
+        rateStart = running ? nextTick - clockIntervalNanos() : System.nanoTime();
+        rateTicks = 0; actualFrequency = 0;
         if (peripheral != null) {
             peripheral.reset();
             capturePeripheral();
@@ -371,8 +378,7 @@ public final class CircuitSession {
         if (oscillating()) throw new SessionError("OSCILLATING", "Circuit is oscillating; reset or edit it first");
         automatic = true; settle();
         running = !oscillating();
-        nextTick = System.nanoTime() + clockIntervalNanos();
-        rateStart = System.nanoTime(); rateTicks = 0; actualFrequency = 0;
+        restartClockInterval();
     }
 
     private void setAutomatic(boolean value) {
@@ -593,7 +599,7 @@ public final class CircuitSession {
         root.setAttribute("automatic", String.valueOf(automatic));
         root.setAttribute("pending", String.valueOf(pending));
         root.setAttribute("frequency", String.valueOf(frequency));
-        root.setAttribute("actualFrequency", String.valueOf(actualFrequency));
+        root.setAttribute("actualFrequency", String.valueOf(running && ticksLeft == 0 ? actualFrequency : 0));
         root.setAttribute("oscillating", String.valueOf(oscillating()));
         if (failure != null) root.setAttribute("failure", failure);
         if (failureCode != null) root.setAttribute("failureCode", failureCode);
@@ -722,14 +728,22 @@ public final class CircuitSession {
         long interval = ticksLeft > 0 ? 0 : clockIntervalNanos();
         // A pause or input should only have to wait for the current tick.
         boolean idle = version == rendered;
+        // Keep individual, observable edges apart. For faster clocks retain
+        // fractional phase, but never replay a queue of overdue batches.
+        boolean single = interval >= 16_000_000L;
+        if (!single && interval > 0 && now - nextTick > 32_000_000L)
+            nextTick = now + interval - 16_000_000L;
         for (int count = 0; running && now >= nextTick && count < 32 && !commandWaiting; count++) {
             tick();
-            nextTick += interval;
+            nextTick = (single ? now : nextTick) + interval;
         }
         if (idle && version != rendered) notifyAll();
-        if (now - nextTick > 100_000_000L) nextTick = now + interval;
-        if (now - rateStart >= 1_000_000_000L) {
+        if (interval > 0 && now >= nextTick) nextTick = now + interval;
+        now = System.nanoTime();
+        if (interval > 0 && rateTicks > 0 && now - rateStart >= 1_000_000_000L) {
             actualFrequency = rateTicks * 1e9 / (now - rateStart); rateTicks = 0; rateStart = now;
+            // The last batch's execution time belongs to the completed window.
+            nextTick = now + interval;
         }
         // A command can wake this wait to change frequency or stop the run.
         // Keep the previous minimum yield between catch-up batches.

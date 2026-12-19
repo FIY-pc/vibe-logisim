@@ -339,7 +339,7 @@ impl Inputs {
         let Some(timer) = &mut self.playback else {
             return Ok(None);
         };
-        let ticks = timer.take(Instant::now(), &mut self.clock.actual_frequency);
+        let ticks = timer.take(Instant::now());
         if ticks == 0 {
             return Ok(None);
         }
@@ -590,7 +590,7 @@ impl Inputs {
                 self.clock.ticks = 0;
                 self.clock.actual_frequency = 0.0;
                 if let Some(timer) = &mut self.playback {
-                    timer.reset_rate(start);
+                    timer.reset_rate();
                 }
                 (update, Some(self.waveform.reset(&self.regions)))
             }
@@ -633,6 +633,11 @@ impl Inputs {
             _ => {}
         }
         self.clock.running = self.playback.is_some();
+        if !self.clock.running {
+            self.clock.actual_frequency = 0.;
+        } else if let (Action::Elapsed(ticks), Some(timer)) = (action, &mut self.playback) {
+            timer.completed(Instant::now(), *ticks, &mut self.clock.actual_frequency);
+        }
         if !matches!(action, Action::Elapsed(_)) {
             self.sequence += 1;
         }

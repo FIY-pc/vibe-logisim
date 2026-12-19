@@ -811,7 +811,7 @@ async function verifyAutomaticRefresh() {
         command: { kind: "configure", frequency: 16 },
       },
     ]);
-    assert.equal(simulation.getState().frequency, 16);
+    assert.deepEqual(sim.speedFor("root"), { limit: 16, full: false });
 
     // Undo restores the content hash but not the host's source snapshot.
     calls.length = 0;

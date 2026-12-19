@@ -17,7 +17,7 @@ import {
 import { useWorkbench } from "../app/provider";
 
 /** The titlebar's simulation menu for the shown circuit. */
-export function SimulationMenuRegion() {
+export function SimulationMenuRegion({ onSpeed }: { onSpeed: () => void }) {
   const { stores, actions } = useWorkbench();
   const view = useView();
   const { doc, circuit, scope } = view;
@@ -25,7 +25,6 @@ export function SimulationMenuRegion() {
   const docs = useDocuments((state) => state.docs);
   const catalog = useEditor((state) => state.catalog);
   const state = useSimulationState();
-  const frequency = useSimulation((simulation) => simulation.frequency);
   const engineChoice = useSimulation((simulation) => simulation.engineChoice);
   const pending = useShell((shell) => shell.pending);
   const shortcuts = useSettings((settings) => settings.labels);
@@ -53,7 +52,7 @@ export function SimulationMenuRegion() {
         contextKey={scope}
         circuitName={circuit.name}
         status={status}
-        frequency={status.frequency ?? frequency}
+        onSpeed={onSpeed}
         shortcuts={shortcuts}
         disabled={Boolean(pending)}
         run={(action) => void simulation.run(view, action).catch(onError)}
@@ -66,12 +65,7 @@ export function SimulationMenuRegion() {
         }
         engineChoice={engineChoice}
         activeEngine={run?.engine}
-        onApply={async (value, engine) => {
-          if (
-            value !== (status.frequency ?? frequency) &&
-            !(await simulation.changeFrequency(view, value))
-          )
-            throw new Error("未能更新时钟频率，请检查当前仿真。");
+        onApply={(engine) => {
           if (!issue) stores.simulation.getState().chooseEngine(engine);
         }}
         onReturnToSimulation={

@@ -1,6 +1,5 @@
-import { MIN_CLOCK_FREQUENCY } from "../generated/clock";
-import { Button, IconButton, TextField } from "../design/ui";
-import { useContext, useEffect, useRef, useState } from "react";
+import { Button, IconButton } from "../design/ui";
+import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   ChevronDown,
@@ -35,10 +34,10 @@ interface SimulationProps {
 interface MenuProps extends SimulationProps {
   contextKey: string;
   circuitName: string | null;
-  frequency: number;
+  onSpeed: () => void;
   engineChoice: CheckEngine;
   activeEngine?: LiveEngine;
-  onApply: (frequency: number, engine: CheckEngine) => Promise<void>;
+  onApply: (engine: CheckEngine) => void;
   capture: () => Promise<void>;
   onObservations: () => void;
   prepareStart?: () => (() => void) | undefined;
@@ -59,7 +58,7 @@ export function SimulationMenu({
   prepareStart,
   onReturnToSimulation,
   onError,
-  frequency,
+  onSpeed,
   engineChoice,
   activeEngine,
   onApply,
@@ -128,6 +127,9 @@ export function SimulationMenu({
           "toggle-clock",
           shortcuts.clock,
         )}
+        <MenuItem disabled={disabled || !!status.refreshing} onSelect={onSpeed}>
+          时钟调速…
+        </MenuItem>
         {action(
           "时钟一步",
           "tick",
@@ -166,7 +168,7 @@ export function SimulationMenu({
           disabled={!circuitName || disabled}
           onSelect={() => setSettings(true)}
         >
-          仿真设置…
+          仿真引擎…
         </MenuItem>
         <MenuItem
           disabled={
@@ -180,8 +182,7 @@ export function SimulationMenu({
       </Menu>
       {settings &&
         createPortal(
-          <SimulationSettings
-            frequency={status.frequency || frequency}
+          <SimulationEngine
             engineChoice={engineChoice}
             onApply={onApply}
             onClose={() => {
@@ -195,127 +196,64 @@ export function SimulationMenu({
   );
 }
 
-function SimulationSettings({
-  frequency,
+function SimulationEngine({
   engineChoice,
   onApply,
   onClose,
 }: {
-  frequency: number;
   engineChoice: CheckEngine;
-  onApply: (frequency: number, engine: CheckEngine) => Promise<void>;
+  onApply: (engine: CheckEngine) => void;
   onClose: () => void;
 }) {
-  const alive = useRef(true);
-  const [value, setValue] = useState(String(frequency));
   const issue = useContext(CompatibilityProblem);
   const [engine, setEngine] = useState(engineChoice);
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState("");
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
   return (
     <DialogFrame
-      title="仿真设置"
+      title="仿真引擎"
       className="simulation-settings"
       maxWidth="380px"
-      aria-label="仿真设置"
-      closeLabel="关闭仿真设置"
-      closeDisabled={pending}
+      aria-label="仿真引擎"
+      closeLabel="关闭仿真引擎"
       onClose={onClose}
     >
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (pending) return;
-          setPending(true);
-          setError("");
-          void onApply(Number(value), engine)
-            .then(() => {
-              if (alive.current) onClose();
-            })
-            .catch((reason: unknown) => {
-              if (alive.current)
-                setError(
-                  reason instanceof Error ? reason.message : String(reason),
-                );
-            })
-            .finally(() => {
-              if (alive.current) setPending(false);
-            });
-        }}
-      >
-        <DialogBody>
-          <label className="simulation-frequency">
-            时钟频率{" "}
-            <span>
-              <TextField.Root
-                data-autofocus
-                type="number"
-                min={MIN_CLOCK_FREQUENCY}
-                step="any"
-                required
-                disabled={pending}
-                value={value}
-                onChange={(event) => setValue(event.target.value)}
-              />
-              tick/s
-            </span>
-          </label>
-          <p>
-            高、低电平各 1 tick 时，2 tick/s 为每秒一个完整周期。
-            实际频率取决于电路复杂度和设备性能。
-          </p>
-          {!issue ? (
-            <>
-              <div className="simulation-engine">
-                交互仿真
-                <CheckEngineChoice
-                  value={engine}
-                  onChange={setEngine}
-                  disabled={pending}
-                />
-              </div>
-              <p>
-                自动模式优先使用内置引擎，遇到不支持的电路时用原版
-                Logisim。下次启动仿真或改图后生效。
-              </p>
-            </>
-          ) : (
+      <DialogBody>
+        {!issue ? (
+          <>
+            <div className="simulation-engine">
+              交互仿真
+              <CheckEngineChoice value={engine} onChange={setEngine} />
+            </div>
             <p>
-              当前使用内置引擎。
-              {issue === "incomplete"
-                ? "兼容包不完整或版本不匹配，请重新安装后重启。"
-                : issue === "missing"
-                  ? "如需原版 Logisim，便携版可加装同版本兼容包，也可直接使用完整版。"
-                  : "需要原版 Logisim 的电路，请使用完整版打开。"}
+              自动模式优先使用内置引擎，遇到不支持的电路时用原版
+              Logisim。下次启动仿真或改图后生效。
             </p>
-          )}
-          {error && (
-            <p className="dialog-error" role="alert">
-              {error}
-            </p>
-          )}
-        </DialogBody>
-        <DialogFooter>
+          </>
+        ) : (
+          <p>
+            当前使用内置引擎。
+            {issue === "incomplete"
+              ? "兼容包不完整或版本不匹配，请重新安装后重启。"
+              : issue === "missing"
+                ? "如需原版 Logisim，便携版可加装同版本兼容包，也可直接使用完整版。"
+                : "需要原版 Logisim 的电路，请使用完整版打开。"}
+          </p>
+        )}
+      </DialogBody>
+      <DialogFooter>
+        <Button variant="soft" color="gray" onClick={onClose}>
+          {issue ? "关闭" : "取消"}
+        </Button>
+        {!issue && (
           <Button
-            variant="soft"
-            color="gray"
-            type="button"
-            disabled={pending}
-            onClick={onClose}
+            onClick={() => {
+              onApply(engine);
+              onClose();
+            }}
           >
-            取消
+            应用
           </Button>
-          <Button type="submit" disabled={pending}>
-            {pending ? "应用中…" : "应用"}
-          </Button>
-        </DialogFooter>
-      </form>
+        )}
+      </DialogFooter>
     </DialogFrame>
   );
 }
@@ -325,20 +263,23 @@ export function SimulationTransport({
   disabled,
   shortcuts,
   run,
-  startFrequency,
-}: SimulationProps & { startFrequency?: number }) {
+  speed,
+}: SimulationProps & { speed: ReactNode }) {
   const active = status.current;
   if (!active && !status.refreshing)
     return (
-      <Button
-        variant="soft"
-        className="static-state"
-        disabled={disabled}
-        onClick={() => run("start")}
-      >
-        <Play aria-hidden />
-        启动仿真
-      </Button>
+      <>
+        <Button
+          variant="soft"
+          className="static-state"
+          disabled={disabled}
+          onClick={() => run("start")}
+        >
+          <Play aria-hidden />
+          启动仿真
+        </Button>
+        {speed}
+      </>
     );
   const running = status.running;
   const automatic = status.automatic;
@@ -375,14 +316,7 @@ export function SimulationTransport({
         <>
           <IconButton
             aria-label={running ? "暂停时钟" : "运行时钟"}
-            {...tip(
-              running
-                ? "暂停时钟"
-                : startFrequency
-                  ? "运行时钟 · " + startFrequency + " tick/s"
-                  : "运行时钟",
-              shortcuts.clock,
-            )}
+            {...tip(running ? "暂停时钟" : "运行时钟", shortcuts.clock)}
             disabled={disabled}
             onClick={() => dispatch("toggle-clock")}
           >
@@ -406,6 +340,7 @@ export function SimulationTransport({
           >
             <RotateCcw size={16} />
           </IconButton>
+          {speed}
         </>
       )}
     </div>
