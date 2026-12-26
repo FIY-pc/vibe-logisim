@@ -107,6 +107,8 @@ Paste a screenshot, choose **添加附件**, or drop files into the composer. PN
 
 Codex drafts stay in the workspace window. Submissions use the original conversation's queue with up to eight inline pictures (6 MiB total encoded) and 12,000 UTF-16 code units of text including quoted material. Unsupported submissions keep the draft. During an answer the list icon queues the next message. Commands and additional permissions identify their scope separately. Only registered local location links can navigate to a circuit, on an explicit click.
 
+The panel reads history and the pending queue separately. When Codex supports deferred images, it loads a picture as it scrolls into view. Large inline pages are read in smaller pieces. An individual attachment may need to be viewed in Codex. Omitting a preview leaves the original message intact. You can still withdraw a pending message by its original ID without starting the conversation.
+
 `ChatReferences` adapts immutable reference snapshots to assistant-ui's `ExternalStoreRuntime`. Its composer owns the live text and attachments, including send failure restoration. Local storage persists only text and reference summaries, keyed by workspace/conversation. Project references retain their staging/retry UI; the existing Pi transcript and Virtuoso presentation remain authoritative for history. The previous custom composer input and acknowledgement helpers have been removed.
 
 ### Interrupted answers and recovery

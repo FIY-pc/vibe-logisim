@@ -4,6 +4,7 @@ mod bindings;
 mod choice;
 mod discovery;
 mod models;
+pub mod pictures;
 mod queue;
 mod reply;
 mod search;
@@ -59,7 +60,7 @@ struct Message {
     role: &'static str,
     text: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    images: Vec<String>,
+    images: Vec<pictures::Picture>,
 }
 
 #[derive(Serialize)]
@@ -72,20 +73,23 @@ pub struct Transcript {
     next_cursor: Option<String>,
 }
 
-// Never fetch images or open a path from a transcript.
-fn inline_images(content: &Value) -> Vec<String> {
-    let images: Vec<_> = content
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|part| part["type"] == "image")
-        .filter_map(|part| part["url"].as_str().map(str::to_owned))
-        .collect();
-    if queue::check_images(&images).is_ok() {
-        images
-    } else {
-        Vec::new()
-    }
+fn omitted_turn(title: String, page: Value) -> Result<Transcript, &'static str> {
+    let [turn] = page["data"].as_array().ok_or(VERSION)?.as_slice() else {
+        return Err(VERSION);
+    };
+    let id = turn["id"].as_str().ok_or(VERSION)?;
+    queue::check_id(id).map_err(|_| VERSION)?;
+    Ok(Transcript {
+        settings: None,
+        title,
+        messages: vec![Message {
+            id: format!("omitted:{id}"),
+            role: "notice",
+            text: "这轮内容过大，请在 Codex 中查看。".into(),
+            images: vec![],
+        }],
+        next_cursor: page["nextCursor"].as_str().map(str::to_owned),
+    })
 }
 
 fn user_text(content: &Value) -> Option<String> {
@@ -122,7 +126,7 @@ fn transcript(title: String, page: Value) -> Result<Transcript, &'static str> {
                     role,
                     text,
                     images: if role == "user" {
-                        inline_images(&item["content"])
+                        pictures::pictures(turn, item)
                     } else {
                         vec![]
                     },

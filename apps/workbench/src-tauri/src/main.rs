@@ -137,6 +137,7 @@ fn main() {
             codex::codex_workspace_threads,
             codex::codex_thread_list,
             codex::codex_thread_read,
+            codex::pictures::codex_thread_image,
             codex::codex_thread_queue,
             codex::codex_queue_list,
             codex::codex_queue_start,

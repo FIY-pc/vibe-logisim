@@ -2,11 +2,21 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { CodexChoice } from "../conversation/store";
 import { Channel, invoke } from "@tauri-apps/api/core";
 
+export type CodexPicture =
+  | string
+  | null
+  | {
+      turnId: string;
+      itemId: string;
+      index: number;
+      sourceKey?: string;
+    };
+
 export type CodexMessage = {
   id: string;
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "notice";
   text: string;
-  images?: string[];
+  images?: CodexPicture[];
 };
 
 type Transcript = {
@@ -46,6 +56,7 @@ function merge(previous: Transcript | null, page: Transcript, older: boolean) {
 // transcript conveys no reliable information about execution or approvals.
 export function useTranscript(link: string, visible: boolean) {
   const [page, setPage] = useState<Transcript | null>(null);
+  const latest = useRef<Transcript | null>(null);
   const [error, setError] = useState("");
   const [loadingOlder, setLoadingOlder] = useState(false);
   const request = useRef<(cursor?: string) => void>(() => {});
@@ -54,11 +65,17 @@ export function useTranscript(link: string, visible: boolean) {
     let disposed = false;
     let pending = false;
     let refreshAfter = false;
+    let olderAfter = false;
     let timer: ReturnType<typeof setTimeout>;
+    const fetchPage = (cursor?: string) =>
+      invoke<Transcript>("codex_thread_read", { link, cursor });
     async function read(cursor?: string) {
       if (disposed || document.visibilityState === "hidden") return;
       if (pending) {
-        if (!cursor) refreshAfter = true;
+        if (cursor) {
+          olderAfter = true;
+          setLoadingOlder(true);
+        } else refreshAfter = true;
         return;
       }
       clearTimeout(timer);
@@ -66,12 +83,24 @@ export function useTranscript(link: string, visible: boolean) {
       if (cursor) setLoadingOlder(true);
       let success = false;
       try {
-        const result = await invoke<Transcript>("codex_thread_read", {
-          link,
-          cursor,
-        });
+        const previous = latest.current;
+        let result = await fetchPage(cursor);
         if (disposed) return;
-        setPage((previous) => merge(previous, result, !!cursor));
+        // Large inline histories can arrive one turn at a time. Look back
+        // one adjacent page to reconnect a new turn to the visible history.
+        // Never stitch across an unknown gap or chase an unbounded cursor.
+        if (
+          !cursor &&
+          previous?.messages.length &&
+          result.nextCursor &&
+          !previous.messages.some((m) => m.id === result.messages[0]?.id)
+        ) {
+          const adjacent = await fetchPage(result.nextCursor).catch(() => null);
+          if (adjacent) result = merge(result, adjacent, true);
+        }
+        if (disposed) return;
+        latest.current = merge(previous, result, !!cursor);
+        setPage(latest.current);
         setError("");
         success = true;
       } catch (err) {
@@ -80,7 +109,11 @@ export function useTranscript(link: string, visible: boolean) {
         pending = false;
         if (!disposed) {
           setLoadingOlder(false);
-          if (refreshAfter) {
+          const older = olderAfter && latest.current?.nextCursor;
+          olderAfter = false;
+          if (older) {
+            void read(older);
+          } else if (refreshAfter) {
             refreshAfter = false;
             void read();
           } else if (success) timer = setTimeout(read, 2400);

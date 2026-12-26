@@ -48,6 +48,27 @@ async fn check_session(connection: Option<String>) {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            // The client refuses a public registry before resolving any
+            // windows, references or attachments.
+            fs::set_permissions(&registry, fs::Permissions::from_mode(0o755)).unwrap();
+            for request in [
+                json!({"op":"windows","sdkVersion":1}),
+                json!({"op":"reference","id":"a01234567890","sdkVersion":1}),
+                json!({"op":"change","id":"a01234567890","sdkVersion":1}),
+                json!({"op":"attach","target":{"window":"absent"},"sdkVersion":1}),
+            ] {
+                input
+                    .write_all(format!("{request}\n").as_bytes())
+                    .await
+                    .unwrap();
+                let line = output.next_line().await.unwrap().unwrap();
+                let reply: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(reply["sdkVersion"], 1);
+                assert_eq!(reply["error"]["code"], "ACCESS_DENIED");
+                assert!(reply.get("result").is_none());
+                let reason = reply["error"]["message"].as_str().unwrap();
+                assert!(reason.contains("当前进程") && reason.contains("只读查询"));
+            }
             fs::set_permissions(&registry, fs::Permissions::from_mode(0o700)).unwrap();
         }
         let id = Uuid::new_v4();

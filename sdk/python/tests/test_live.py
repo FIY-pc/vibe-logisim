@@ -15,6 +15,33 @@ from vibelogisim.live import _select
 
 
 class DesktopTarget(TestCase):
+    def test_live_queries_distinguish_process_denial_from_no_visible_window(self):
+        denied = SDKError("当前进程无权连接本机工作台。", code="ACCESS_DENIED")
+        with patch.dict(os.environ, {"VIBE_WORKSPACE_CONNECTION": "test"}):
+            for args, request in (
+                (["list"], call("windows")),
+                (["inspect"], call("windows")),
+                (["reference", "VL#c0ffee123abc"], call("reference", id="c0ffee123abc", image=False)),
+            ):
+                with self.subTest(args=args), patch("vibelogisim.live.Pipe") as child:
+                    pipe = child.return_value
+                    pipe.request.side_effect = denied
+                    with redirect_stdout(StringIO()) as out:
+                        self.assertEqual(main(["live", *args, "--json"]), 2)
+                    self.assertEqual(json.loads(out.getvalue())["error"],
+                                     dict(code=denied.code, message=str(denied)))
+                    child.assert_called_once_with(desktop=True)
+                    self.assertEqual(pipe.request.call_args_list, [request])
+            with patch("vibelogisim.live.Pipe") as child:
+                child.return_value.request.return_value = []
+                with redirect_stdout(StringIO()) as out:
+                    self.assertIsNone(main(["live", "list", "--json"]))
+                self.assertEqual(json.loads(out.getvalue()), [])
+                with self.assertRaises(SDKError) as missing:
+                    Project.attach()
+                self.assertEqual(missing.exception.code, "NOT_FOUND")
+                self.assertIn("助手设置", str(missing.exception))
+
     def test_window_attach_verifies_opening_even_without_reference(self):
         target = dict(document="one", window="w", revision="same", path=None)
         for changed in (dict(document="two"), dict(revision="new")):
@@ -105,6 +132,16 @@ class DesktopLocation(TestCase):
         self.assertEqual(self.client.show(wire, part, mark=out), self.url)
         pipe.request.assert_called_with("show", **payload)
         self.assertEqual(doc.revision, "same")
+
+    def test_denied_edit_is_never_replayed_or_redirected(self):
+        doc, _, pipe = self.attach("one")
+        pipe.request.side_effect = SDKError("denied", code="ACCESS_DENIED")
+        with self.assertRaises(SDKError) as error:
+            doc.replace("xml")
+        self.assertEqual(error.exception.code, "ACCESS_DENIED")
+        pipe.request.assert_called_once()
+        self.assertEqual(pipe.request.call_args.args[0], "replace")
+        self.child.assert_called_once_with(desktop=True)
 
     def test_committed_edit_survives_loss_of_the_branch_and_is_never_retried(self):
         applied = dict(state="applied", revision="new", dirty=True, saved=False, change="VL#c0ffee123abc")

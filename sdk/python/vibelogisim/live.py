@@ -257,7 +257,7 @@ def _select(targets, path, window):
     if not targets:
         menu = ("助手 → 助手设置 → Codex" if "VIBE_WORKSPACE_CONNECTION" in os.environ
                 else "文件 → 外部连接")
-        raise SDKError(f"找不到对应的当前电路。请查看工作台的「{menu}」。", code="NOT_FOUND")
+        raise SDKError(f"找不到对应的当前电路。请确认电路已打开，再核对工作台「{menu}」里的访问设置。", code="NOT_FOUND")
     if len(targets) != 1:
         raise SDKError("找到多个工作区，请通过 Project.windows() 选择对应窗口。", code="AMBIGUOUS")
     return targets[0]

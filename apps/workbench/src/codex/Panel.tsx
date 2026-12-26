@@ -1,7 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowUp, ListPlus, Play, Square } from "lucide-react";
 import type { ReactNode, ComponentProps } from "react";
-import { DialogFrame, DialogBody } from "../shared/Dialog";
+import { Pictures } from "./Pictures";
 import { useWorkbench } from "../app/provider";
 import { ChatEmpty } from "../conversation/ChatEmpty";
 import type { Quotation } from "../conversation/references";
@@ -53,39 +53,6 @@ function Answer({ text }: { text: string }) {
   );
 }
 
-function Pictures({ images }: { images: string[] }) {
-  const [open, setOpen] = useState<string>();
-  return (
-    <div className="codex-pictures">
-      {images.map((image, i) => (
-        <button
-          key={i}
-          type="button"
-          aria-label={"查看附图 " + (i + 1)}
-          onClick={() => setOpen(image)}
-        >
-          <img alt="" src={image} />
-        </button>
-      ))}
-      {open && (
-        <DialogFrame
-          title="附图"
-          aria-label="附图"
-          closeLabel="关闭附图"
-          className="reference-preview"
-          maxWidth="850px"
-          maxHeight="88dvh"
-          onClose={() => setOpen(undefined)}
-        >
-          <DialogBody>
-            <img alt="消息附图" src={open} />
-          </DialogBody>
-        </DialogFrame>
-      )}
-    </div>
-  );
-}
-
 // Match only complete, canonical quotations. This changes presentation
 // alone: the copy action still carries the original cross-app reference.
 function references(text: string) {
@@ -130,19 +97,26 @@ function userText(text: string) {
 }
 
 const Message = memo(function Message({
+  link,
   id,
   role,
   text,
   images,
-}: CodexMessage) {
+}: CodexMessage & { link: string }) {
   const [copyError, setCopyError] = useState(false);
+  if (role === "notice")
+    return (
+      <article className="codex-progress" data-message={id}>
+        {text}
+      </article>
+    );
   return (
     <article
       data-message={id}
       className={"message " + role}
       aria-label={role === "user" ? "我" : "Codex"}
     >
-      {!!images?.length && <Pictures images={images} />}
+      {!!images?.length && <Pictures images={images} link={link} />}
       {role === "assistant" ? <Answer text={text} /> : userText(text)}
       {navigator.clipboard && (
         <div
@@ -214,14 +188,14 @@ export function CodexPanel({
     page,
     refresh,
   );
-  const queue = useQueue(thread, visible && !blank && !error ? page : null);
+  // A failed history read must not hide an independently withdrawable item.
+  const queue = useQueue(
+    thread,
+    visible && !blank && readable ? error || page : null,
+  );
   const head = thread.queue?.[0];
   const waitingHere =
-    !!head &&
-    ready &&
-    execution.canResume &&
-    !queue.readError &&
-    !queue.unsupported;
+    !!head && ready && execution.canResume && !error && queue.confirmed;
   const openByQueue = !waitingHere && queue.waiting && execution.idleHere;
   const input = useRef<HTMLTextAreaElement>(null);
   const feed = useRef<HTMLDivElement>(null);
@@ -618,9 +592,9 @@ export function CodexPanel({
           )}
 
           {page?.messages.map((message) => (
-            <Message key={message.id} {...message} />
+            <Message key={message.id} link={link} {...message} />
           ))}
-          {reply && <Message key={reply.id} {...reply} />}
+          {reply && <Message key={reply.id} link={link} {...reply} />}
         </div>
       </div>
       {away && <FollowLatest onClick={latest} />}

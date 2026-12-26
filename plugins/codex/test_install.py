@@ -142,7 +142,7 @@ class LocalSkill(unittest.TestCase):
     def test_relocate_update_and_remove(self):
         self.installer()
         self.installer()
-        self.assertTrue((self.skill / "SKILL.md").is_file())
+        self.assertIn("ACCESS_DENIED", (self.skill / "SKILL.md").read_text(encoding="utf-8"))
         # A local module in the assignment must not shadow the bundled SDK.
         (self.home / "vibelogisim.py").write_text("raise RuntimeError()")
         self.assertIn("README", json.loads(self.call(self.launcher, "guide", "--json"))["guides"])
@@ -150,6 +150,7 @@ class LocalSkill(unittest.TestCase):
         script.write_text("import sys\nfrom vibelogisim import Client, Project\n"
                           "with Client() as client: print(sys.argv[1])\n")
         guide = self.call(self.launcher, "guide", "desktop").decode("utf-8")
+        self.assertIn("ACCESS_DENIED", guide)
         self.assertIn("client.location(", guide)
         self.assertIn("client.show(", guide)
         self.assertEqual(self.call(self.launcher, "run", script.name, "hello world").strip(), b"hello world")

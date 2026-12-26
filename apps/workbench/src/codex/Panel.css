@@ -177,6 +177,24 @@
   overflow: hidden;
   background: var(--color-panel-solid);
 }
+.codex-pictures button:disabled {
+  cursor: default;
+}
+.codex-pictures button:has(span):enabled {
+  cursor: pointer;
+}
+.codex-pictures .codex-image-unavailable {
+  color: var(--gray-11);
+  font-size: var(--font-size-1);
+}
+.codex-pictures button span {
+  display: grid;
+  place-items: center;
+  width: 90px;
+  height: 60px;
+  color: var(--gray-11);
+  font-size: var(--font-size-1);
+}
 .codex-pictures img {
   display: block;
   object-fit: contain;

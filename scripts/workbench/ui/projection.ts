@@ -106,6 +106,15 @@ export async function verifyProjection(
   const visits: string[] = [];
   let stale = false;
   let fail = false;
+  let unavailable = false;
+  let holding: Promise<void> | undefined;
+  let shortPage = false;
+  let preview = false;
+  let imageLoads = 0;
+  const imageRef = { turnId: "t", itemId: "1", index: 1, sourceKey: "first:0" };
+  const oversize = { ...imageRef, index: 2, sourceKey: "second:1" };
+  let oversizeLoads = 0;
+  const png = "data:image/png;base64,iVBORw0KGgo=";
   let historyIssue: string | undefined;
   let running = true;
   let canResume = false;
@@ -188,6 +197,7 @@ export async function verifyProjection(
       url?: string;
       show?: boolean;
       id?: string;
+      image?: typeof imageRef;
     },
   ) => {
     calls.push({ name, ...args });
@@ -263,7 +273,32 @@ export async function verifyProjection(
       pending = pending.filter((q) => q.id !== args.id);
       return;
     }
+    if (name === "codex_thread_image") {
+      assert.equal(args.link, link);
+      if (args.image?.index === oversize.index) {
+        assert.deepEqual(args.image, oversize);
+        oversizeLoads++;
+        return null;
+      }
+      assert.deepEqual(args.image, imageRef);
+      if (++imageLoads === 1) throw "附图暂时无法载入。";
+      return png;
+    }
     if (name === "codex_thread_read") {
+      if (unavailable) throw "暂时无法读取历史";
+      if (!args.cursor && holding) await holding;
+      if (shortPage && !args.cursor)
+        return {
+          title: project.title,
+          nextCursor: "adjacent",
+          messages: [{ id: "3", role: "assistant", text: "新的一轮" }],
+        };
+      if (args.cursor === "adjacent")
+        return {
+          title: project.title,
+          nextCursor: "older",
+          messages: [{ id: "2", role: "assistant", text: "最新回答" }],
+        };
       if (args.cursor)
         return {
           title: "课设",
@@ -274,7 +309,14 @@ export async function verifyProjection(
         title: args.link === link ? project.title : report.title,
         nextCursor: "older",
         messages: [
-          { id: "1", role: "user", text: message },
+          {
+            id: "1",
+            role: "user",
+            text: message,
+            images: preview
+              ? [{ ...imageRef }, { ...oversize }, null]
+              : undefined,
+          },
           ...(persisted
             ? [{ id: "live", role: "assistant", text: "输出为一。" }]
             : []),
@@ -595,8 +637,36 @@ export async function verifyProjection(
     assert.deepEqual(searches(), [], "pasting a link opens just that thread");
     assert.equal(local.value, "原来的草稿");
     await input(local, "");
+    unavailable = true;
+    pending = [{ id: "still-queued", text: "原来的图片", editable: false }];
+    assert.equal(await paste(local, link), true);
+    await input(remote(), "保留这句");
+    assert.match(view.textContent!, /暂时无法读取历史/);
+    await click('[aria-label="撤回第 1 条"]');
+    assert.equal(pending.length, 0);
+    assert.equal(remote().value, "保留这句");
+    assert.equal(queued().length, 0);
+    await input(remote(), "");
+    await leave();
+    unavailable = false;
+    preview = true;
     calls.length = 0;
     assert.equal(await paste(local, link), true);
+    assert.equal(imageLoads, 1);
+    assert.match(view.textContent!, /附图 2 过大，请在 Codex 中查看/);
+    assert.match(view.textContent!, /附图 3 无法预览，请在 Codex 中查看/);
+    await click('[aria-label="重新载入附图 1"]');
+    assert.equal(
+      view.querySelector(".codex-pictures img")?.getAttribute("src"),
+      png,
+    );
+    await statusChanged();
+    assert.equal(
+      imageLoads,
+      2,
+      "polling must not re-download unchanged images",
+    );
+    assert.equal(oversizeLoads, 1, "no retry loop for a permanent limit");
     assert.equal(calls[0].link, link);
     assert.deepEqual(searches(), []);
     assert(remote());
@@ -648,7 +718,16 @@ export async function verifyProjection(
           },
         },
       });
+      let release!: () => void;
+      holding = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await statusChanged();
       await click(".codex-feed button");
+      assert.match(view.textContent!, /读取中…/);
+      holding = undefined;
+      await act(async () => release());
+      await settle();
       const older = view.querySelector(
         '.codex-panel article[data-message="0"]',
       )!;
@@ -664,6 +743,16 @@ export async function verifyProjection(
         '.codex-panel article[data-message="0"] [aria-label="复制消息"]',
       );
       assert.equal(copied, original);
+      shortPage = true;
+      await statusChanged();
+      assert.equal(view.querySelector('[data-message="0"]'), older);
+      assert.equal(
+        view.querySelector('[data-message="3"]')?.textContent,
+        "新的一轮",
+      );
+      shortPage = false;
+      preview = false;
+      await statusChanged();
     } finally {
       if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
       else Reflect.deleteProperty(navigator, "clipboard");

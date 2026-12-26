@@ -10,6 +10,10 @@
 ./vibelogisim live render diagram.png --file example.circ --circuit main
 ```
 
+如果 `live list --json` 成功返回 `[]`，请确认电路已在工作台打开，并核对相应的访问设置。
+
+`ACCESS_DENIED` 表示当前进程无权连接本机工作台，无法据此判断电路访问开关的状态。在 Codex 中遇到这个错误时，按客户端规则为失败的只读查询申请本次连接权限。获准后只重查这一项。无法申请、未获准或仍受限时请停止。不要改用磁盘副本，也不要重跑包含 `apply` 或 `replace` 的脚本。
+
 将下例保存为脚本，在反相器示例的副本上运行 `./vibelogisim run example.py`。脚本读到同一份文档和实际选区，可以沿用普通工程的草稿、接线和独立实验接口。
 
 ```python
