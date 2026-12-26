@@ -31,7 +31,7 @@ pub async fn receive<T: DeserializeOwned>(
 
 fn name(id: Uuid) -> String {
     let digest = Sha256::digest(id.as_bytes());
-    format!("vibe-mcp-{:.32}", format!("{digest:x}"))
+    format!("vibe-mcp-{}", hex::encode(&digest[..16]))
 }
 
 #[cfg(unix)]
