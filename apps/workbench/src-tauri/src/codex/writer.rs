@@ -4,7 +4,7 @@ use super::{ClientPool, TIMEOUT, discovery::Availability, server::Client};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -285,6 +285,7 @@ impl WriterPool {
         rx: &mut mpsc::Receiver<Control>,
         owner: Option<Client>,
     ) -> Result<()> {
+        let mut following = HashSet::new();
         let prepared = timeout(TIMEOUT, async {
             if let Some(client) = owner {
                 return Ok(Some((client, None)));
@@ -305,6 +306,10 @@ impl WriterPool {
             {
                 return Result::Ok(None);
             }
+            // Continuing one paused head also resumes native draining of
+            // its successors. Observe them without granting queue/start
+            // permission for any of them, even if the head is withdrawn.
+            following.extend(queue.into_iter().skip(1).filter_map(|item| item.client_id));
             let resume = client
                 .begin("thread/resume", json!({"threadId":id,"excludeTurns":true}))
                 .await
@@ -321,6 +326,7 @@ impl WriterPool {
             cwd,
             pool: self,
             receipts,
+            following,
             requests: VecDeque::new(),
             files: HashMap::new(),
         };
@@ -335,6 +341,7 @@ struct Owner<'a> {
     cwd: &'a Path,
     pool: &'a WriterPool,
     receipts: Receipts,
+    following: HashSet<String>,
     requests: VecDeque<Request>,
     files: HashMap<String, Vec<Value>>,
 }
@@ -488,12 +495,20 @@ impl Owner<'_> {
     }
 
     fn user_message(&mut self, id: &str) {
+        self.following.remove(id);
         self.receipts
             .retain(|_, candidate| candidate.as_deref() != Some(id));
         self.pool.update(self.id, |job| {
             job.pending
                 .retain(|_, candidate| candidate.as_deref() != Some(id));
         });
+    }
+
+    fn awaiting_messages(&self) -> bool {
+        let mut pending = !self.receipts.is_empty() || !self.following.is_empty();
+        self.pool
+            .update(self.id, |job| pending |= !job.pending.is_empty());
+        pending
     }
 
     async fn serve(
@@ -585,9 +600,10 @@ impl Owner<'_> {
                             .map_err(|_| CONNECT)?;
                         starting = Some((request, id.to_owned()));
                     } else if items.as_array().is_some_and(|list| !list.is_empty()) {
-                        // A change in ordering is not permission to skip the
-                        // new head. The queue remains available to its user.
-                        return Ok(());
+                        // The old head may already be starting. Never start
+                        // the new one ourselves or disconnect mid-dequeue.
+                        drained = true;
+                        deadline = Instant::now() + std::time::Duration::from_secs(2);
                     }
                 } else if starting
                     .as_ref()
@@ -608,10 +624,7 @@ impl Owner<'_> {
                         // still says "idle". Wait for outstanding user messages.
                         // A withdrawn message has no such event, hence the bound.
                         drained = true;
-                        let mut pending = !self.receipts.is_empty();
-                        self.pool
-                            .update(self.id, |job| pending |= !job.pending.is_empty());
-                        if !pending {
+                        if !self.awaiting_messages() {
                             return Ok(());
                         }
                         deadline = Instant::now() + std::time::Duration::from_secs(2);
@@ -943,6 +956,7 @@ mod tests {
             cwd: Path::new("."),
             pool: &pool,
             receipts: HashMap::from([("q1".into(), Some("m1".into()))]),
+            following: HashSet::new(),
             requests: VecDeque::new(),
             files: HashMap::new(),
         };
@@ -960,5 +974,40 @@ mod tests {
         assert_eq!(pool.0.lock().unwrap()[&id].pending.len(), 1);
         owner.user_message("m2");
         assert!(pool.0.lock().unwrap()[&id].pending.is_empty());
+        assert!(!owner.awaiting_messages());
+    }
+
+    #[test]
+    fn resumed_writer_waits_for_dequeued_successors_without_starting_them() {
+        let pool = WriterPool::default();
+        let id = Uuid::new_v4();
+        let (tx, _rx) = mpsc::channel(4);
+        pool.0.lock().unwrap().insert(
+            id,
+            Job {
+                reply: Default::default(),
+                pending: HashMap::new(),
+                status: Default::default(),
+                tx,
+            },
+        );
+        let mut owner = Owner {
+            id,
+            cwd: Path::new("."),
+            pool: &pool,
+            receipts: HashMap::from([("q1".into(), Some("first".into()))]),
+            following: HashSet::from(["next".into()]),
+            requests: VecDeque::new(),
+            files: HashMap::new(),
+        };
+        let next = json!([{"id":"q2","clientUserMessageId":"next"}]);
+        assert_eq!(resumable_head(&next, &owner.receipts), None);
+        owner.user_message("first");
+        // queue/list can now be empty before the second turn starts.
+        assert!(owner.awaiting_messages());
+        owner.user_message("q2");
+        assert!(owner.awaiting_messages());
+        owner.user_message("next");
+        assert!(!owner.awaiting_messages());
     }
 }

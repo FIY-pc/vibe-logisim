@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -24,7 +24,11 @@ import { launchCommand } from "../../../apps/workbench/src/external/commands";
 // The selected path and untouched arguments go to a trusted argument recorder.
 // Only this test's synthetic invitation is ever included in the command.
 async function verifyWindowsPython(command: string, args: string[]) {
-  const cwd = await mkdtemp(path.join(tmpdir(), "电路 & 100% ' "));
+  // Windows can give Node an 8.3 TEMP path. PowerShell expands it when
+  // resolving an executable, so build the fixture under the same long path.
+  const cwd = await mkdtemp(
+    path.join(await realpath(tmpdir()), "电路 & 100% ' "),
+  );
   try {
     const bin = path.join(cwd, "Python 安装");
     await mkdir(bin);
