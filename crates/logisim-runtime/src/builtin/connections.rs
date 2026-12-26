@@ -1,4 +1,7 @@
-use super::{Facing, Kind, Nets, Part, Result, Sheet, nets::point};
+use super::{
+    Facing, Kind, Nets, Part, Result, Sheet,
+    nets::{at, point},
+};
 use crate::ConnectionSeeds;
 use serde_json::{
     Value, json,
@@ -68,6 +71,13 @@ impl Part {
     // The unpainted project uses an estimated text box for tunnels.
     // The canvas instead uses font metrics when drawing a symbol.
     fn connection_bounds(&self) -> [i32; 4] {
+        if self.spec.kind == Kind::Button {
+            return [-20, -10, 20, 20];
+        }
+        if vibe_circuit_document::display::definition(&self.attrs).is_some() {
+            let (min, max) = (self.spec.interface.min, self.spec.interface.max);
+            return [min.x, min.y, max.x - min.x, max.y - min.y];
+        }
         if self.spec.kind != Kind::Tunnel {
             return self.bounds();
         }
@@ -84,6 +94,15 @@ impl Part {
 impl Sheet {
     pub fn connections(&self, seeds: &ConnectionSeeds) -> Result<Box<RawValue>> {
         let nets = self.nets()?;
+        to_raw_value(&self.describe(&nets, seeds, false)?).map_err(|e| e.to_string())
+    }
+
+    pub(super) fn describe(
+        &self,
+        nets: &Nets,
+        seeds: &ConnectionSeeds,
+        full_sheet: bool,
+    ) -> Result<Value> {
         let mut full = seeds.components.iter().collect::<BTreeSet<_>>();
         if let Some((at, radius)) = seeds.point {
             for (p, c) in &nets.points {
@@ -114,12 +133,12 @@ impl Sheet {
             .map(|(id, _)| nets.ports[id][0])
             .filter(|net| focus.contains(net))
             .collect();
-        let names = identities(&nets, &focus, &tunnels);
+        let names = identities(nets, &focus, &tunnels);
         if names.len() != focus.len() {
             return Err("未能确认全部连接点".into());
         }
         let mut components = Vec::new();
-        let mut contacts: BTreeMap<u32, Vec<(&str, usize)>> = BTreeMap::new();
+        let mut contacts: BTreeMap<u32, Vec<_>> = BTreeMap::new();
         // Match observer order. Wire IDs remain in document order, while
         // terminals, bundles and bit nets have their own stable keys.
         let mut ordered: Vec<_> = self.circuit.components.iter().collect();
@@ -136,7 +155,7 @@ impl Sheet {
                 if !focus.contains(&net) {
                     continue;
                 }
-                contacts.entry(net).or_default().push((&c.id, index));
+                contacts.entry(net).or_default().push((&c.id, index, at));
                 let mut end = json!({"index":index,"location":point(at),"width":part.width(index),"direction":part.direction(index)});
                 if !partial {
                     end["netBits"] = names[&net].bits();
@@ -167,7 +186,11 @@ impl Sheet {
                 ends.push(end);
             }
             if !partial || !ends.is_empty() {
-                let [x, y, width, height] = part.connection_bounds();
+                let [x, y, width, height] = if full_sheet && part.spec.kind == Kind::Tunnel {
+                    part.bounds()
+                } else {
+                    part.connection_bounds()
+                };
                 let bounds = json!({"x":i64::from(c.location.x)+i64::from(x),"y":i64::from(c.location.y)+i64::from(y),"width":width,"height":height});
                 let mut component = json!({"componentId":c.id,"factoryName":c.name,
                     "location":c.location,"bounds":bounds,"ends":ends});
@@ -177,21 +200,66 @@ impl Sheet {
                 if !part.spec.label.is_empty() {
                     component["selector"] = json!({"label":&part.spec.label});
                 }
+                if full_sheet
+                    && part.spec.kind == Kind::Pin
+                    && let Some([x, y, width, height]) = part.label_bounds()
+                {
+                    component["labelBounds"] = json!({
+                        "x": i64::from(c.location.x) + i64::from(x),
+                        "y": i64::from(c.location.y) + i64::from(y),
+                        "width": width, "height": height
+                    });
+                }
                 components.push(component);
             }
         }
         let mut wires = Vec::new();
         let mut bundles: BTreeMap<u32, Vec<&str>> = tunnels
             .into_iter()
-            .filter(|n| nets.widths.get(n) != Some(&0))
+            .filter(|n| full_sheet || nets.widths.get(n) != Some(&0))
             .map(|net| (net, vec![]))
             .collect();
-        for (w, &net) in self.circuit.wires.iter().zip(&nets.wires) {
-            if focus.contains(&net) && nets.widths.get(&net) != Some(&0) {
+        // A branch must stop at the first real contact, including a T in
+        // the middle of a document wire. Keep its document ID on each
+        // span. A repaired crossing has no through contacts.
+        let mut cuts = BTreeMap::<usize, Vec<_>>::new();
+        let mut unresolved = BTreeMap::<_, Vec<_>>::new();
+        if full_sheet {
+            for (&p, contact) in &nets.points {
+                for &i in &contact.through {
+                    cuts.entry(i).or_default().push(p);
+                }
+                // Protect the complete extent of loose or conflicting copper.
+                if !contact.repaired
+                    && let Some(&i) = contact.ends.first()
+                {
+                    let net = nets.wires[i];
+                    if nets.widths.get(&net).is_none_or(|&w| w == 0) {
+                        unresolved.entry(net).or_default().push(point(p));
+                    }
+                }
+            }
+        }
+        for (i, (w, &net)) in self.circuit.wires.iter().zip(&nets.wires).enumerate() {
+            if focus.contains(&net) && (full_sheet || nets.widths.get(&net) != Some(&0)) {
                 bundles.entry(net).or_default().push(&w.id);
-                wires.push(
-                    json!({"wireId":w.id,"bundleId":names[&net].bundle,"from":w.from,"to":w.to}),
-                );
+                let mut from = w.from;
+                let mut span = |to| {
+                    wires.push(
+                        json!({"wireId":w.id,"bundleId":names[&net].bundle,"from":from,"to":to}),
+                    );
+                    from = to;
+                };
+                if let Some(mut points) = cuts.remove(&i) {
+                    // Ordered by (x, y), independent of file direction.
+                    if at(w.from) > at(w.to) {
+                        points.reverse();
+                    }
+                    for p in points {
+                        span(point(p));
+                    }
+                }
+                span(w.to);
             }
         }
         let mut bundles: Vec<_> = bundles.into_iter().collect();
@@ -200,8 +268,14 @@ impl Sheet {
             .into_iter()
             .map(|(net, ids)| {
                 let width = nets.widths.get(&net);
-                json!({"bundleId":names[&net].bundle,"valid":true,"width":width,"wireIds":ids,
-                "bitNets":if width.is_some(){names[&net].bits()}else{json!([])}})
+                let mut bundle = json!({"bundleId":names[&net].bundle,"valid":true,"width":width,"wireIds":ids,
+                "bitNets":if width.is_some(){names[&net].bits()}else{json!([])}});
+                if full_sheet && (width.is_none() || width == Some(&0)) {
+                    bundle["width"] = json!(-1);
+                    bundle["valid"] = json!(width.is_none());
+                    bundle["points"] = json!(unresolved.remove(&net).unwrap_or_default());
+                }
+                bundle
             })
             .collect();
         let mut bit_nets = BTreeMap::new();
@@ -210,12 +284,21 @@ impl Sheet {
             for (bit, key) in names[&net].nets.iter().enumerate() {
                 let terminals: Vec<_> = ends
                     .iter()
-                    .map(|(id, index)| json!({"componentId":id,"endIndex":index,"bit":bit}))
+                    .map(|(id, index, at)| {
+                        let mut contact = json!({"componentId":id,"endIndex":index,"bit":bit});
+                        if full_sheet {
+                            contact["location"] = json!(point(*at));
+                            contact["direction"] = json!(self.parts[*id].direction(*index));
+                        }
+                        contact
+                    })
                     .collect();
                 bit_nets.insert(key, json!({"netId":key,"contacts":terminals}));
             }
         }
         let nets: Vec<_> = bit_nets.into_values().collect();
-        to_raw_value(&json!({"focus":{"components":components,"wires":wires,"wireBundles":bundles,"bitNets":nets}})).map_err(|e|e.to_string())
+        Ok(
+            json!({"focus":{"components":components,"wires":wires,"wireBundles":bundles,"bitNets":nets}}),
+        )
     }
 }

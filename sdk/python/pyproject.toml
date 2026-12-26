@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vibelogisim"
+version = "0.1.0.dev0"
+description = "Edit and test Logisim circuits with a local Vibe Logisim runtime"
+readme = "README.md"
+requires-python = ">=3.10"
+
+[project.scripts]
+vibelogisim = "vibelogisim.__main__:main"
+
+[tool.setuptools]
+packages = ["vibelogisim"]
+
+[tool.setuptools.data-files]
+"share/vibelogisim/sdk/python" = [
+    "README.md", "projects.md", "timing.md", "api.md", "changes.md", "construction.md", "partial.md", "reuse.md", "fragments.md", "peripherals.md", "events.md",
+    "sequence.md", "continuity.md", "evidence.md", "export.md", "desktop.md",
+]
+"share/vibelogisim/sdk/python/examples" = [
+    "examples/clock.py", "examples/rows.py", "examples/register.circ",
+    "examples/batch.py", "examples/inverter.py", "examples/inverter.circ", "examples/repair.py",
+    "examples/peripherals.py", "examples/ram.py", "examples/register_bank.py", "examples/reuse.py",
+    "examples/handshake.py", "examples/continuity.py",
+]

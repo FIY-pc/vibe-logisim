@@ -192,16 +192,6 @@ impl Host {
         }
         Ok(files)
     }
-    /// The kept frames of a document, newest first.
-    pub(crate) async fn observation_records(&self, id: &str) -> Result<Vec<ObservationRecord>> {
-        let mut records: Vec<_> = self
-            .observation_files(id)?
-            .into_iter()
-            .filter_map(|(_, record)| record.ok())
-            .collect();
-        records.sort_by(|a, b| b.created_at.total_cmp(&a.created_at));
-        Ok(records)
-    }
     /// Rows of the kept list; a damaged file is a row that only offers
     /// deletion instead of failing the list.
     pub(crate) async fn observations(&self, id: &str) -> Result<Value> {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createWorkbench } from "../../../apps/workbench/src/app/createWorkbench";
 import { currentView } from "../../../apps/workbench/src/app/view";
-import type { LogicRead } from "../../../apps/workbench/src/generated/LogicRead";
+import type { LogicRead } from "../../../sdk/typescript/index.ts";
 import type { Document } from "../../../apps/workbench/src/shared/types";
 import { suggestedPinNames } from "../../../apps/workbench/src/editor/logicPinNames";
 import { emptyLogic } from "../../../apps/workbench/src/editor/logicDraft";

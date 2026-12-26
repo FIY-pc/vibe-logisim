@@ -5,7 +5,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
 } from "react";
-import type { LogicDraft } from "../generated/LogicDraft";
+import type { LogicDraft } from "../../../../sdk/typescript/index.ts";
 
 const pageSize = 16;
 

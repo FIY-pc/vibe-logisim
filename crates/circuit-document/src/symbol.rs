@@ -248,13 +248,10 @@ fn set_setting(e: &mut Element, name: &str, val: String) {
     }
 }
 
-/// Modify an unpublished XML tree; no document revision, history or file is changed here.
-pub fn write(
-    root: &mut Element,
-    name: &str,
+fn compose(
     baseline: &Symbol,
     draft: &SymbolDraft,
-) -> Result<BTreeMap<String, SymbolPort>> {
+) -> Result<(Element, BTreeMap<String, SymbolPort>)> {
     if draft.ports.len() > 128 || draft.shapes.len() > 512 {
         return Err(invalid("封装对象过多"));
     }
@@ -374,6 +371,53 @@ pub fn write(
         "circ-anchor",
         baseline.anchor.clone(),
     )));
+    Ok((appearance, updated))
+}
+
+/// Build only the validated appearance. The document splice encoder has a
+/// closed vocabulary and preserves the rest of the file without reformatting.
+pub(crate) fn drawing(baseline: &Symbol, draft: &SymbolDraft) -> Result<crate::splice::Element> {
+    let (node, _) = compose(baseline, draft)?;
+    let mut appearance = crate::splice::Element::new("appear");
+    let extra_tags = ["circ-anchor", "circ-port"];
+    let extra_props = ["pin", "facing"];
+    for shape in children(&node) {
+        let tag = SHAPES
+            .iter()
+            .chain(&extra_tags)
+            .find(|&&name| name == shape.name)
+            .ok_or_else(|| invalid("不支持的封装图形"))?;
+        let mut part = crate::splice::Element::new(tag);
+        for (key, value) in shape.attributes.iter().collect::<BTreeMap<_, _>>() {
+            let name = ATTRS
+                .iter()
+                .chain(&extra_props)
+                .find(|&&name| name == key)
+                .ok_or_else(|| invalid("不支持的封装图形属性"))?;
+            part = part.attr(name, value);
+        }
+        if let Some(text) = shape.get_text() {
+            part = part.text(text);
+        }
+        appearance = appearance.child(part);
+    }
+    Ok(appearance)
+}
+
+/// Modify an unpublished XML tree; no document revision, history or file is changed here.
+pub fn write(
+    root: &mut Element,
+    name: &str,
+    baseline: &Symbol,
+    draft: &SymbolDraft,
+) -> Result<BTreeMap<String, SymbolPort>> {
+    let (appearance, updated) = compose(baseline, draft)?;
+    let old: BTreeMap<_, _> = baseline
+        .draft
+        .ports
+        .iter()
+        .map(|p| (p.id.as_str(), p))
+        .collect();
     let wiring = children(root)
         .find(|e| e.name == "lib" && attr(e, "desc") == "#Wiring")
         .map(|e| attr(e, "name").to_owned())

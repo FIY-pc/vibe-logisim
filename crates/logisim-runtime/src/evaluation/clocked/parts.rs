@@ -16,27 +16,7 @@ fn facing(value: &str) -> Result<Facing> {
 }
 
 fn rom(text: &str, address: u8, data: u8) -> Result<logisim_core::MemoryContents> {
-    let mut tokens = text.split_whitespace();
-    if tokens.next() != Some("addr/data:")
-        || tokens.next().and_then(|s| s.parse().ok()) != Some(address)
-        || tokens.next().and_then(|s| s.parse().ok()) != Some(data)
-    {
-        return Err("ROM 内容与位宽不一致".into());
-    }
-    let mut words = vec![];
-    for token in tokens {
-        let (count, value) = match token.split_once('*') {
-            Some((n, v)) => (n.parse::<usize>().map_err(|_| "无效 ROM 重复次数")?, v),
-            None => (1, token),
-        };
-        if count == 0 || count > (1usize << address) - words.len() {
-            return Err("ROM 内容超出容量".into());
-        }
-        words.resize(
-            words.len() + count,
-            u32::from_str_radix(value, 16).map_err(|_| "无效 ROM 字")?,
-        );
-    }
+    let words = crate::rom_words(text, address, data)?;
     super::super::model::memory_image(&words, data)
 }
 
@@ -103,6 +83,10 @@ pub(super) fn read(p: &Placed, library: &str, bank: Option<&str>) -> Result<Devi
     c.facing = facing(attr("facing").unwrap_or("east"))?;
     c.bits = if attr("width").is_some() {
         width("width")?
+    } else if matches!(kind, Kind::Register | Kind::Counter | Kind::Arithmetic(_)) {
+        // In 2.15 these components default to an 8-bit word, even when
+        // placed without the palette tool's width attribute.
+        8
     } else {
         1
     };
@@ -262,7 +246,14 @@ pub(super) fn read(p: &Placed, library: &str, bank: Option<&str>) -> Result<Devi
             if !(2..=16).contains(&c.memory.address_bits) {
                 return Err("存储器容量超限".into());
             }
-            c.memory.select_high = level()?;
+            // The supported 2.15 reader initializes RomAttributes to
+            // SEL_LOW when Select is absent. An explicit unknown value
+            // (or missing RAM configuration) is still unsupported.
+            c.memory.select_high = if kind == Kind::Rom && attr("Select").is_none() {
+                false
+            } else {
+                level()?
+            };
             if kind == Kind::Rom {
                 c.memory.contents = rom(
                     attr("contents").ok_or("未提供 ROM 镜像")?,

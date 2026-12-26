@@ -4,11 +4,13 @@ export interface ReferenceRegion {
   width: number;
   height: number;
 }
+type Target = { documentId: string; circuit: string; selection: string[] };
 export type ReferenceInput =
   | {
       kind: "material";
       label: string;
       path: string;
+      target?: Target;
       revision?: string;
       folderId?: string;
       pathVersion?: number;
@@ -26,6 +28,7 @@ export interface ReferenceSummary {
   kind: "material" | "observation";
   label: string;
   path?: string;
+  target?: Target;
   revision?: string;
   folderId?: string;
   pathVersion?: number;

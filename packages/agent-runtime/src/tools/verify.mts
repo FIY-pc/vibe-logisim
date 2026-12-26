@@ -15,10 +15,13 @@ import { pinSignature, recheckArgs, traceReceipt } from "./trace-history.mts";
 import { readTraceFile } from "./trace-file.mts";
 import { TOOL_DETAILS } from "./output.mts";
 import type { ToolContext } from "./context.mts";
-import type { InputEvent } from "../generated/InputEvent.ts";
+import type { InputEvent as TraceEvent } from "../generated/InputEvent.ts";
 import type { ButtonEvent } from "../generated/ButtonEvent.ts";
 import type { TraceWatch } from "../generated/TraceWatch.ts";
 import type { ObservedComponent } from "./observe.mts";
+
+// The clock expander emits individual assignments, one propagation each.
+type InputEvent = Extract<TraceEvent, { input: string }>;
 
 interface InputClock {
   name: string;

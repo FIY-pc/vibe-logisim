@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import type { DocumentView as Document } from "../../apps/workbench/src/generated/DocumentView.ts";
+import type { DocumentView as Document } from "../../sdk/typescript/index.ts";
 import {
   sameRun,
   simulationClient,

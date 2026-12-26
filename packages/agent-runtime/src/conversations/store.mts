@@ -176,6 +176,7 @@ class ConversationStore {
         .map((c) => ({
           id: c.id,
           title: c.title,
+          customTitle: c.customTitle,
           updatedAt: c.updatedAt,
           archived: Boolean(c.archived),
           preview: firstQuestion(c.messages).slice(0, 160),
@@ -221,6 +222,7 @@ class ConversationStore {
         record.customTitle = true;
       } else if (action === "archive" || action === "restore") {
         record.archived = action === "archive";
+        if (action === "restore" && request.activate) w.activeId = record.id;
         if (record.archived && w.activeId === record.id) {
           const next =
             Object.values(w.conversations)

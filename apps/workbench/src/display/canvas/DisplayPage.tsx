@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { useWorkbench } from "../../app/provider";
 import { currentView, type View, viewOf } from "../../app/view";
-import { useShell, useSimulation } from "../../app/hooks";
+import { useSettings, useShell, useSimulation } from "../../app/hooks";
 import type { DisplayTarget } from "../../editor/store";
 import type { Component, Document } from "../../shared/types";
 import { Button } from "../../design/ui";
@@ -37,6 +37,7 @@ export function DisplayPage({
   const [draft, setDraft] = useState<DisplayDefinition>();
   const drawing = draft ?? definition;
   const { images, importImage } = useDisplayResources(doc, drawing);
+  const saveKey = useSettings((s) => s.bindings.save);
   const busy = useShell((s) => s.pending);
   const running = useSimulation((s) => !!s.frame?.clock.running);
   const hasTicks = useSimulation((s) => !!s.frame?.clock.ticks);
@@ -122,6 +123,20 @@ export function DisplayPage({
             return importImage(file, revision);
           }}
           onChange={change}
+          saveKey={active ? saveKey : null}
+          onSave={async () => {
+            // A text commit starts a native edit. Wait for this opening's
+            // accepted revision, and keep later edits behind its file write.
+            const applied = await editor.inOrder(
+              doc,
+              async (current) => {
+                await actions.workspace.save({ ...view, doc: current });
+                return current.revision;
+              },
+              target,
+            );
+            return applied !== undefined;
+          }}
           onBack={back}
           onUndo={
             !busy && doc.canUndo

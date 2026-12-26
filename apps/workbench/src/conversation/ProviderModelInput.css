@@ -1,0 +1,10 @@
+.provider-model-list {
+  width: var(--radix-popover-trigger-width);
+  /* A short loading row may fit below while the results need to flip.
+     Measure against the viewport, not the side chosen for that first row. */
+  max-height: min(156px, calc(50dvh - var(--control-height)));
+  padding: var(--space-1);
+  scroll-padding-block: var(--space-1);
+  overflow: auto;
+  overscroll-behavior: contain;
+}

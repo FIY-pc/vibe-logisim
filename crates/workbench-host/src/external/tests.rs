@@ -1,4 +1,9 @@
+mod assistant;
+mod changes;
 mod dependencies;
+mod experiments;
+mod preview;
+mod programs;
 mod review;
 mod saving;
 mod timing;
@@ -25,6 +30,7 @@ async fn view(host: &Host, sequence: u64) -> View {
         instance: vec![],
         selection: vec![],
         sequence,
+        editing: false,
     }
 }
 

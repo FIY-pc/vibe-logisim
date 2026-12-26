@@ -113,6 +113,7 @@ const server = createServer((req, res) => {
             visibility: "list",
             context_window: 160000,
             input_modalities: ["text", "image"],
+            default_reasoning_level: "medium",
             supported_reasoning_levels: [{ effort: "medium" }],
           },
         ],
@@ -317,6 +318,9 @@ try {
   });
   await runner.resume("local-workspace");
   assert.equal(runner.snapshot().customProvider?.id, id);
+  await runner.selectModel({ model: "fixture-chatgpt", effort: "none" });
+  assert.equal(runner.snapshot().effort, null);
+  assert.equal(runner.snapshot().defaultEffort, "medium");
   await runner.selectModel({ model: "fixture-chatgpt", effort: "medium" });
   await runner.defaultService({ id: api.id });
   assert.equal(
@@ -337,6 +341,35 @@ try {
     conversationId: runner.conversationId!,
     baseUrl: api.baseUrl,
     api: api.api,
+  });
+  assert.equal(runner.snapshot().customProvider?.id, api.id);
+  // A draft with no messages yet may already hold a private attachment in
+  // the editor. Another workspace's preference must not move it.
+  await runner.resume("attachment-draft");
+  const materialDraft = runner.conversationId!;
+  await runner.resume("text-draft");
+  await runner.defaultService({ codex: true });
+  assert.equal(new ServiceStore(temp, auth).registry().preferCodex, true);
+  assert.equal(runner.snapshot().defaultServiceId, api.id);
+  assert.equal(runner.snapshot().customProvider?.id, api.id);
+  await assert.rejects(
+    runner.defaultService({ id, draftId: materialDraft }),
+    /对话已变化/,
+  );
+  assert.equal(runner.snapshot().preferCodex, true);
+  await runner.defaultService({ id, draftId: runner.conversationId! });
+  assert.equal(runner.snapshot().preferCodex, false);
+  assert.equal(runner.snapshot().customProvider?.id, id);
+  await runner.resume("attachment-draft");
+  assert.equal(runner.snapshot().customProvider?.id, api.id);
+  await runner.changeConversation("attachment-draft", "new", {
+    reuseEmpty: false,
+  });
+  assert.equal(runner.snapshot().customProvider?.id, id);
+  await runner.defaultService({ id: api.id });
+  assert.equal(runner.snapshot().customProvider?.id, id);
+  await runner.changeConversation("attachment-draft", "new", {
+    reuseEmpty: true,
   });
   assert.equal(runner.snapshot().customProvider?.id, api.id);
   const savedConversation = await readFile(

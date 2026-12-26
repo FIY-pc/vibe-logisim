@@ -1,5 +1,7 @@
-import type { LogicDraft } from "../generated/LogicDraft";
-import type { LogicOutput } from "../generated/LogicOutput";
+import type {
+  LogicDraft,
+  LogicOutput,
+} from "../../../../sdk/typescript/index.ts";
 
 import type { GateOptions } from "../shared/settings";
 export interface LogicFields extends GateOptions {

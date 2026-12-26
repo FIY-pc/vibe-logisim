@@ -1,0 +1,122 @@
+.ai-model-trigger .ai-effort-name {
+  flex: none;
+  max-width: 58%;
+  color: var(--gray-11);
+}
+.ai-model-trigger .ai-choice-name {
+  color: var(--gray-12);
+}
+.ai-model-popover.ai-quick-choice {
+  padding: 10px 12px 12px;
+  overflow: auto;
+}
+.ai-model-popover .ai-model-list {
+  max-height: min(
+    282px,
+    max(90px, calc(var(--radix-popover-content-available-height) - 150px))
+  );
+}
+.ai-quick-header,
+.ai-reasoning {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.ai-quick-header {
+  justify-content: space-between;
+  --button-padding-inline: 7px;
+}
+.ai-quick-header .ai-model-trigger {
+  font-weight: var(--font-weight-medium);
+  max-width: 100%;
+}
+.ai-reasoning {
+  margin-top: 4px;
+  gap: 12px;
+}
+.ai-effort-scale {
+  flex: 1;
+  box-sizing: border-box;
+  min-width: 0;
+  height: 54px;
+  padding: 15px 19px 0;
+  touch-action: none;
+  user-select: none;
+  cursor: pointer;
+  border-radius: var(--radius-3);
+}
+:root[data-keyboard-focus="true"] .ai-effort-scale:focus {
+  outline: 2px solid var(--focus-8);
+}
+.ai-effort-track,
+.ai-effort-fill {
+  position: relative;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--gray-5);
+}
+.ai-effort-fill {
+  background: var(--accent-9);
+}
+.ai-effort-stop,
+.ai-effort-thumb {
+  position: absolute;
+  transform: translateX(-50%);
+}
+.ai-effort-stop {
+  top: 15px;
+  white-space: nowrap;
+  font-size: var(--font-size-1);
+  color: var(--gray-11);
+}
+.ai-effort-stop::before {
+  content: "";
+  position: absolute;
+  width: 4px;
+  height: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  top: -14px;
+  background: var(--gray-8);
+  border-radius: 50%;
+}
+.ai-effort-stop[data-reached]::before {
+  background: var(--accent-5);
+}
+.ai-effort-stop[data-active] {
+  color: var(--accent-11);
+  font-weight: var(--font-weight-bold);
+}
+.ai-effort-thumb {
+  top: -6px;
+  height: 18px;
+  width: 18px;
+  border-radius: 50%;
+  background: var(--accent-9);
+  box-shadow: 0 1px 4px var(--black-a5);
+}
+.ai-effort-thumb::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  background: white;
+}
+.ai-effort-scale:hover .ai-effort-thumb {
+  box-shadow: 0 0 0 5px var(--accent-a3);
+}
+.ai-reasoning .ui-icon-button {
+  align-self: flex-start;
+  margin-top: 2px;
+}
+.ai-reasoning-actions .ui-button {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  height: auto;
+  min-height: var(--space-6);
+}
+.ai-reasoning-budget > :first-child {
+  min-width: 0;
+  flex: 1;
+}

@@ -32,6 +32,12 @@ fn outputs(sim: &Clocked, state: &mut Peripheral, tick: u64) {
 }
 
 impl Panel {
+    pub(super) fn affected(&self, change: &super::OutputChange) -> bool {
+        self.bound
+            && self.trigger.is_some()
+            && (0..self.state.ports.len()).any(|i| change.affects(&[], &self.state.display, i))
+    }
+
     fn check(&self, generation: u32) -> Result<(), SimError> {
         if generation != self.state.generation {
             return Err(Code::PeripheralChanged.into());

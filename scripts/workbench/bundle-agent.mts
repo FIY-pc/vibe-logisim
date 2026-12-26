@@ -6,11 +6,11 @@ import {
   writeFile,
   copyFile,
   readdir,
-  stat,
   rm,
   cp,
 } from "node:fs/promises";
 import path from "node:path";
+import { copyPackageNotices } from "./package-notices.mts";
 const root = path.resolve(import.meta.dirname, "../..");
 const output = path.resolve(
   process.argv[2] || path.join(root, ".workbench-cache", "agent-product"),
@@ -117,23 +117,20 @@ for (const name of [
   });
 }
 for (const input of inputs) {
-  if (!input.includes("node_modules/")) continue;
-  let directory = path.dirname(path.resolve(root, input));
-  for (;;) {
-    try {
-      await stat(path.join(directory, "package.json"));
-      break;
-    } catch {}
-    const parent = path.dirname(directory);
-    if (parent === directory) throw new Error("Package metadata unavailable");
-    directory = parent;
-  }
-  packages.add(directory);
+  // A package can have nested package.json files that only select ESM or
+  // CommonJS. Use the installed package root for its identity and notices.
+  const parts = input.split(/[\\/]/);
+  const modules = parts.lastIndexOf("node_modules");
+  if (modules < 0) continue;
+  const end = modules + (parts[modules + 1]?.startsWith("@") ? 3 : 2);
+  packages.add(path.resolve(root, parts.slice(0, end).join("/")));
 }
 for (const directory of packages) {
   const pkg = JSON.parse(
     await readFile(path.join(directory, "package.json"), "utf8"),
   );
+  if (!pkg.name || !pkg.version)
+    throw new Error("Missing package name or version in " + directory);
   index.push({
     name: pkg.name,
     version: pkg.version,
@@ -146,12 +143,28 @@ for (const directory of packages) {
     pkg.name + "@" + pkg.version,
   );
   await mkdir(destination, { recursive: true });
-  for (const file of await readdir(directory))
-    if (
-      /^(licen[sc]e|copying|notice)/i.test(file) &&
-      (await stat(path.join(directory, file))).isFile()
+  await copyPackageNotices(
+    pkg.name + "@" + pkg.version,
+    directory,
+    destination,
+  );
+  for (const file of await readdir(directory, { withFileTypes: true })) {
+    const source = path.join(directory, file.name);
+    if (file.isDirectory() && /^licen[sc]es$/i.test(file.name)) {
+      // Some dependencies ship third-party notices in a separate directory.
+      for (const entry of await readdir(source, { withFileTypes: true }))
+        if (entry.isFile())
+          await cp(
+            path.join(source, entry.name),
+            path.join(destination, file.name, entry.name),
+          );
+    } else if (
+      file.isFile() &&
+      (/^(licen[sc]e|copying|notice)/i.test(file.name) ||
+        (pkg.name === "data-uri-to-buffer" && file.name === "README.md"))
     )
-      await copyFile(path.join(directory, file), path.join(destination, file));
+      await copyFile(source, path.join(destination, file.name));
+  }
 }
 await writeFile(
   path.join(output, "third-party/node/packages.json"),

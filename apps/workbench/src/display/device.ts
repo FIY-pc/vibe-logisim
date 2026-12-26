@@ -10,8 +10,8 @@ import {
   DISPLAY_DEFINITION_ATTRIBUTE,
   LEGACY_DISPLAY_DEFINITION_ATTRIBUTE,
   MAX_DISPLAY_DEFINITION_BYTES,
-} from "../generated/display.ts";
-import type { LiveComponent } from "../generated/LiveComponent";
+} from "../../../../sdk/typescript/index.ts";
+import type { LiveComponent } from "../../../../sdk/typescript/index.ts";
 import type { Circuit, Component, Edit, Point } from "../shared/types";
 
 /** Electrical envelope only. The drawing editor validates the layer language. */

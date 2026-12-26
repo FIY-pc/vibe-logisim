@@ -31,7 +31,7 @@ use waveform::Waveform;
 pub(super) enum Action {
     Command(Command),
     Vector(BTreeMap<String, bool>),
-    Navigate(Vec<String>),
+    Navigate { path: Vec<String>, keep_trace: bool },
     Mirror(Option<Vec<String>>),
     Compatibility,
     Elapsed(usize),
@@ -560,16 +560,20 @@ impl Inputs {
         Some(update)
     }
 
+    pub(super) fn hidden_trace_path(&self) -> Option<&[String]> {
+        self.waveform.path().filter(|path| *path != self.path)
+    }
+
     // None hands the still untouched command and the previous settled
     // assignment to the compatibility runtime.
     fn apply(&mut self, action: &Action) -> Option<RawFrame> {
         let start = Instant::now();
         let mut mirror = Update::default();
         let ((changed, paint), trace) = match action {
-            Action::Navigate(path) => {
+            Action::Navigate { path, keep_trace } => {
                 let picture = self.picture(path)?;
                 self.path.clone_from(path);
-                (picture, Some(self.waveform.clear()))
+                (picture, (!keep_trace).then(|| self.waveform.clear()))
             }
             Action::Mirror(path) => {
                 if let Some(path) = path {
@@ -611,7 +615,7 @@ impl Inputs {
                 (update, trace)
             }
         };
-        let full = matches!(action, Action::Navigate(_));
+        let full = matches!(action, Action::Navigate { .. });
         self.clock.ticks += action.ticks() as u64;
         match action {
             Action::Command(Command::Pause | Command::Tick) => self.playback = None,
@@ -660,6 +664,7 @@ impl Inputs {
             components: changed,
             paint,
             memory: None,
+            trace_hidden: self.hidden_trace_path().is_some(),
             trace,
             timing: Timing {
                 capture_ms: start.elapsed().as_secs_f64() * 1000.0,

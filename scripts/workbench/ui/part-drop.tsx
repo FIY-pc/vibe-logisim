@@ -186,11 +186,13 @@ export async function verifyPartDrop(source: Document, wiring: CatalogGroup) {
       ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
     ].find((item) => item.textContent?.includes("在此添加元件"));
     assert.ok(command);
+    assert.equal(editor.getState().canvasBusy, true);
     await act(async () => command.click());
     const field = document.querySelector<HTMLInputElement>(
       '[role="dialog"] input[aria-label="搜索元件"]',
     )!;
     assert.ok(field && field === document.activeElement);
+    assert.equal(editor.getState().canvasBusy, true);
     const query = async (value: string) =>
       act(async () => {
         Object.getOwnPropertyDescriptor(
@@ -222,6 +224,7 @@ export async function verifyPartDrop(source: Document, wiring: CatalogGroup) {
       );
     });
     assert.equal(editor.getState().search, "output");
+    assert.equal(editor.getState().canvasBusy, false);
     assert.equal(edits.length, 3);
     assert.deepEqual(edits[2], {
       kind: "place",

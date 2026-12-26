@@ -1,6 +1,13 @@
 import { Button, Text } from "../design/ui";
 import { memo, useEffect, useId, useRef, useState } from "react";
-import { Check, ChevronRight, Play, Settings2, Files } from "lucide-react";
+import {
+  Check,
+  ChevronRight,
+  Play,
+  RotateCcw,
+  Settings2,
+  Files,
+} from "lucide-react";
 import { ChatMarkdown, CopyButton, type Message } from "./ConversationContent";
 import {
   formatDuration,
@@ -43,6 +50,8 @@ interface Props {
   onReview: (change: TurnChange, warning?: string) => void;
   /** Continues from retained progress; only on the latest unfinished turn. */
   onContinue?: () => void;
+  onRetry?: () => void;
+  onEdit?: () => void;
   onConfigure?: () => void;
   onError: (error: unknown) => void;
   onFollowReference?: (href: string, message: Message) => void;
@@ -58,6 +67,8 @@ export function Turn({
   locked,
   onReview,
   onContinue,
+  onRetry,
+  onEdit,
   onConfigure,
   onError,
   onFollowReference,
@@ -80,9 +91,47 @@ export function Turn({
       handlers.current.onFollowReference?.(href, message),
   }));
   const change = turn?.change as TurnChange | undefined;
+  const summary = (
+    <>
+      <span
+        className={
+          live ? "turn-summary-label turn-working" : "turn-summary-label"
+        }
+      >
+        {label}
+      </span>
+      <ElapsedTime
+        live={live}
+        since={typeof turn?.startedAt === "number" ? turn.startedAt : null}
+        elapsedMs={turn?.elapsedMs}
+      />
+    </>
+  );
+  // Older histories embedded the raw response in the error line.
+  const error = turn?.error || "回答没有完成";
+  const legacy =
+    !turn?.detail && status === "failed"
+      ? /^([^（]+)（([\s\S]+)）$/.exec(error)
+      : null;
+  const raw = !legacy && !turn?.detail && /(?:\{|\[)\s*"|^\d{3}\b/.test(error);
+  const reason = raw ? "模型服务未能完成回答" : (legacy?.[1] ?? error);
+  const detail = raw ? error : (legacy?.[2] ?? turn?.detail);
+  const unknown = process.some(
+    (item) => item.type === "activity" && toolState(item) === "unknown",
+  );
   return (
     <div className="turn" data-status={status}>
-      {(live || process.length > 0) && (
+      {turn?.retryOf && (
+        <Text kind="meta" color="gray">
+          重试原问题
+        </Text>
+      )}
+      {live && !process.length && (
+        <div role="status" className="turn-summary turn-waiting">
+          {summary}
+        </div>
+      )}
+      {process.length > 0 && (
         <div className="turn-process">
           <Button
             variant="ghost"
@@ -93,26 +142,9 @@ export function Turn({
             onClick={() => setOpen(!open)}
           >
             <ChevronRight size={14} aria-hidden />
-            <span
-              className={
-                live ? "turn-summary-label turn-working" : "turn-summary-label"
-              }
-            >
-              {label}
-            </span>
-            <ElapsedTime
-              live={live}
-              since={
-                typeof turn?.startedAt === "number" ? turn.startedAt : null
-              }
-              elapsedMs={turn?.elapsedMs}
-            />
+            {summary}
           </Button>
-          <div
-            id={processId}
-            className="turn-process-body"
-            hidden={!open || !process.length}
-          >
+          <div id={processId} className="turn-process-body" hidden={!open}>
             {open &&
               process.map((item) => (
                 <TurnItem
@@ -154,41 +186,6 @@ export function Turn({
           {notice}
         </Text>
       )}
-      {["failed", "interrupted", "unfinished"].includes(status) && (
-        <div
-          className="turn-end"
-          data-status={status === "failed" ? "failed" : "interrupted"}
-        >
-          <span>{turn?.error || "回答没有完成"}</span>
-          {onConfigure && (
-            <Button
-              variant="ghost"
-              color="gray"
-              disabled={locked}
-              onClick={onConfigure}
-            >
-              <Settings2 size={16} aria-hidden />
-              检查 AI 设置
-            </Button>
-          )}
-          {onContinue && (
-            <Button
-              variant="ghost"
-              color="gray"
-              disabled={locked}
-              onClick={onContinue}
-              data-tip={
-                onConfigure
-                  ? "修复服务设置后，保留已有进度继续"
-                  : "保留已有内容和执行记录，继续完成任务"
-              }
-            >
-              <Play size={16} aria-hidden />
-              继续
-            </Button>
-          )}
-        </div>
-      )}
       {turn?.fileHistoryWarning && (
         <p className="turn-history-warning" role="note">
           {turn.fileHistoryWarning}
@@ -229,6 +226,69 @@ export function Turn({
             <Files size={16} aria-hidden />
             查看改动
           </Button>
+        </div>
+      )}
+      {["failed", "interrupted", "unfinished"].includes(status) && (
+        <div
+          className="turn-end"
+          data-status={status === "failed" ? "failed" : "interrupted"}
+        >
+          <span role="status">{reason}</span>
+          {unknown || change?.files.length || turn?.fileHistoryWarning ? (
+            <Text kind="meta" color="gray">
+              操作可能已经生效，请先核对改动。
+            </Text>
+          ) : null}
+          {onConfigure && (
+            <Button
+              variant="ghost"
+              color="gray"
+              disabled={locked}
+              onClick={onConfigure}
+            >
+              <Settings2 size={16} aria-hidden />
+              {turn?.recovery === "model" ? "换模型" : "检查助手设置"}
+            </Button>
+          )}
+          {onEdit && (
+            <Button
+              variant="ghost"
+              color="gray"
+              disabled={locked}
+              onClick={onEdit}
+            >
+              改写后追问
+            </Button>
+          )}
+          {onRetry && (
+            <Button
+              variant="ghost"
+              color="gray"
+              disabled={locked}
+              onClick={onRetry}
+            >
+              <RotateCcw size={16} aria-hidden />
+              重试原问题
+            </Button>
+          )}
+          {onContinue && (
+            <Button
+              variant="ghost"
+              color="gray"
+              disabled={locked}
+              onClick={onContinue}
+              data-tip="发送「继续」，接着上次的进度回答"
+            >
+              <Play size={16} aria-hidden />
+              继续
+            </Button>
+          )}
+          {detail && (
+            <details className="turn-diagnostics">
+              <summary>错误详情</summary>
+              <pre>{detail}</pre>
+            </details>
+          )}
         </div>
       )}
     </div>

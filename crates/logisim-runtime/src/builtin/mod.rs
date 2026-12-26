@@ -8,6 +8,7 @@ mod graphics;
 mod hierarchy;
 mod moves;
 mod nets;
+mod observation;
 #[cfg(test)]
 mod tests;
 
@@ -59,6 +60,7 @@ pub(crate) struct Library {
     /// Offer extended controls only when the original reader can handle
     /// a change that takes the part outside the supported range.
     compatibility: bool,
+    electrical: bool,
 }
 
 impl Library {
@@ -81,6 +83,7 @@ impl Library {
             headers: Default::default(),
             symbols: Default::default(),
             compatibility: false,
+            electrical: false,
             classic: revision.source_version().as_deref() == Some("2.7.1"),
             legacy: revision
                 .source_version()
@@ -257,6 +260,10 @@ impl Library {
     }
 
     pub fn simulation(revision: &Revision, root: &str) -> Result<Design> {
+        Self::checked(revision)?.design(root)
+    }
+
+    fn checked(revision: &Revision) -> Result<Self> {
         if !Self::known_reader(revision) {
             return Err("这个文件的 Logisim 版本需要原版兼容运行时确认。".into());
         }
@@ -273,7 +280,7 @@ impl Library {
                 return Err(format!("仿真设置 {key} 需要 Logisim 兼容运行时。"));
             }
         }
-        Library::new(revision)?.design(root)
+        Self::new(revision)
     }
 
     pub fn sheet(&self, revision: &Revision, name: &str) -> Result<Sheet> {
@@ -286,7 +293,11 @@ impl Library {
     fn compile(&self, circuit: Circuit) -> Result<Sheet> {
         let mut parts = BTreeMap::new();
         for component in &circuit.components {
-            let part = self.placed(component)?;
+            let part = if self.electrical {
+                self.electrical_part(component)?
+            } else {
+                self.placed(component)?
+            };
             if parts.insert(component.id.clone(), part).is_some() {
                 return Err("元件标识重复".into());
             }

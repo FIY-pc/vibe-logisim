@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import type { TraceDelta } from "../generated/TraceDelta";
+import type { TraceDelta } from "../../../../sdk/typescript/index.ts";
 import { fullText } from "../shared/Tooltips";
 
 const CELL = 28,

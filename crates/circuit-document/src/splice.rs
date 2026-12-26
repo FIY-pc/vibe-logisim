@@ -850,6 +850,22 @@ impl<'t> Splices<'t> {
             .push((at..at, format!(" {name}=\"{}\"", escape(value, '"'))));
     }
 
+    /// Properties can store their value as text instead of a val attribute.
+    /// Preserve the opening tag and reject mixed content rather than replacing it.
+    pub(crate) fn set_property(&mut self, n: usize, value: &str) -> Result<()> {
+        if self.tree.find(n, "val").is_some() {
+            self.set(n, "val", value);
+        } else {
+            let node = &self.tree.nodes[n];
+            let body = node.open_end..node.close_start;
+            if node.open_end == node.span.end || self.tree.text[body.clone()].contains('<') {
+                return Err(Error::InvalidCommand("无法保留属性中的附加内容".into()));
+            }
+            self.edits.push((body, escape_text(value).into_owned()));
+        }
+        Ok(())
+    }
+
     /// Removes an element together with the whitespace before it.
     pub(crate) fn remove(&mut self, n: usize) {
         let range = self.tree.lead(n)..self.tree.nodes[n].span.end;
@@ -933,23 +949,39 @@ impl<'t> Splices<'t> {
         }
     }
 
-    pub(crate) fn finish(mut self) -> Result<String> {
+    /// Insert a copy of a subtree, applying the supplied changes only to
+    /// the copy. Unrecognised markup and formatting survive byte for byte.
+    pub(crate) fn insert_copy_after(&mut self, n: usize, source: usize, copy: Self) -> Result<()> {
+        let at = self.tree.nodes[n].span.end;
+        let span = copy.tree.nodes[source].span.clone();
+        let text = copy.finish_in(span)?;
+        self.edits
+            .push((at..at, format!("{}{text}", self.tree.separator(n))));
+        Ok(())
+    }
+
+    pub(crate) fn finish(self) -> Result<String> {
+        let length = self.tree.text.len();
+        self.finish_in(0..length)
+    }
+
+    fn finish_in(mut self, span: Range<usize>) -> Result<String> {
         self.edits
             .sort_by_key(|(range, _)| (range.start, range.end));
         let text = &self.tree.text;
         let mut out = String::with_capacity(
-            text.len() + self.edits.iter().map(|(_, s)| s.len()).sum::<usize>(),
+            span.len() + self.edits.iter().map(|(_, s)| s.len()).sum::<usize>(),
         );
-        let mut at = 0;
+        let mut at = span.start;
         for (range, replacement) in &self.edits {
-            if range.start < at {
+            if range.start < at || range.end > span.end {
                 return Err(Error::InvalidCommand("修改范围重叠，文件未改变".into()));
             }
             out.push_str(&text[at..range.start]);
             out.push_str(replacement);
             at = range.end;
         }
-        out.push_str(&text[at..]);
+        out.push_str(&text[at..span.end]);
         Ok(out)
     }
 }

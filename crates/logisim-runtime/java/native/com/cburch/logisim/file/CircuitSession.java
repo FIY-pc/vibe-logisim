@@ -44,6 +44,7 @@ public final class CircuitSession {
     private long ticks;
     private Element memoryRequest;
     private final CircuitTrace trace = new CircuitTrace();
+    private CircuitSessionView traceView;
     private boolean running, automatic = true, pending;
     private double frequency, actualFrequency;
     private long version, commandSequence, nextTick, rateStart = System.nanoTime();
@@ -83,7 +84,12 @@ public final class CircuitSession {
         Element second = (Element) init.getElementsByTagName("mirror").item(0);
         if (second != null) navigate(second, true);
         Element waveform = (Element) init.getElementsByTagName("resumeTrace").item(0);
-        if (waveform != null) trace.restore(waveform, view.components, ticks);
+        if (waveform != null) {
+            Element owner = (Element) init.getElementsByTagName("traceView").item(0);
+            CircuitSessionView source = owner == null ? view.snapshot() : view.mirror(owner, state);
+            trace.restore(waveform, source.components, ticks);
+            if (!waveform.getAttribute("signals").isEmpty()) traceView = source;
+        }
         // The clock the run starts with, so no command has to set it before the first frame.
         setFrequency(init.getAttribute("frequency"));
     }
@@ -283,6 +289,7 @@ public final class CircuitSession {
         held.clear(); failure = null; failureCode = null;
         roots.computeIfAbsent(view.root, this::createRoot);
         if (mirror != null) roots.computeIfAbsent(mirror.view.root, this::createRoot);
+        if (traceView != null) roots.computeIfAbsent(traceView.root, this::createRoot);
         refreshActive();
         // Preserve the pending edge and count its entire interval.
         rateStart = running ? nextTick - clockIntervalNanos() : System.nanoTime();
@@ -344,7 +351,10 @@ public final class CircuitSession {
             if (secondary) mirror = new Camera(view.mirror(request, root));
             else {
                 view.navigate(request, root, this::release);
-                trace.clear();
+                if (!Boolean.parseBoolean(request.getAttribute("keepTrace"))) {
+                    trace.clear();
+                    traceView = null;
+                }
                 memoryRequest = null;
             }
         } catch (RuntimeException | LinkageError error) {
@@ -386,11 +396,18 @@ public final class CircuitSession {
         if (automatic) settle(); else running = false;
     }
 
+    private void captureTrace(String cause) {
+        // An independent root can be dormant behind a reader. Observing it
+        // must neither tick it nor invent samples for someone else's clock.
+        if (traceView != null && (active.contains(roots.get(traceView.root)) || cause.equals("reset")))
+            trace.capture(shown(traceView), ticks, cause);
+    }
+
     private void press(Component c, CircuitState local, Value value, String cause) {
         local.getInstanceState(c).setData(new InstanceDataSingleton(value));
         local.markComponentAsDirty(c);
         settle();
-        trace.capture(local, ticks, cause);
+        captureTrace(cause);
     }
 
     private void release() {
@@ -419,7 +436,7 @@ public final class CircuitSession {
         for (CircuitState root : active) root.getPropagator().tick();
         if (!automatic) dirty.addAll(active);
         ticks++; rateTicks++; settle();
-        trace.capture(shown(view), ticks, "tick"); version++;
+        captureTrace("tick"); version++;
         if (ticksLeft > 0 && --ticksLeft == 0) {
             limitReached = true;
             running = false;
@@ -487,10 +504,12 @@ public final class CircuitSession {
         Map<String, Component> components = view.components;
         CircuitState local = shown(view);
         if (op.equals("trace")) {
-            trace.configure(request.getAttribute("signals"), components);
-            trace.capture(local, ticks, "start");
+            String signals = request.getAttribute("signals");
+            trace.configure(signals, components);
+            traceView = signals.isEmpty() ? null : view.snapshot();
+            captureTrace("start");
         } else if (op.equals("trace-stop")) trace.stop();
-        else if (op.equals("reset")) { peripheralGeneration++; reset(null); trace.reset(); trace.capture(shown(view), ticks, "reset"); }
+        else if (op.equals("reset")) { peripheralGeneration++; reset(null); trace.reset(); captureTrace("reset"); }
         else if (op.equals("tick")) {
             cancelFrameStep(); running = false; tick();
         } else if (op.equals("play")) play();
@@ -531,12 +550,12 @@ public final class CircuitSession {
                 } else if (op.equals("pin-pulse")) {
                     peripheral.pulse(request.getAttribute("componentId"), state, () -> {
                         settle();
-                        trace.capture(local, ticks, "pulse");
+                        captureTrace("pulse");
                     });
                 } else {
                     peripheral.drive(request, state);
                     settle();
-                    trace.capture(local, ticks, "input");
+                    captureTrace("input");
                 }
             }
         } else if (op.equals("inputs")) {
@@ -584,7 +603,7 @@ public final class CircuitSession {
         } else if (!op.equals("sample")) throw new IllegalArgumentException("Unknown command");
         if (!running && ticksLeft > 0) cancelFrameStep();
         if (Arrays.asList("poke", "input", "inputs", "step", "memory-write").contains(op))
-            trace.capture(shown(view), ticks, op);
+            captureTrace(op);
         if (view.root == circuit && !view.nested()
                 && (op.equals("input") || op.equals("inputs") || op.equals("poke") || op.equals("reset") || op.equals("drive")))
             rootInputPending = true;
@@ -690,6 +709,8 @@ public final class CircuitSession {
         CircuitState local = shown(view);
         CircuitPaint.Recorded recorded = primary.capture(root, local);
         if (memoryRequest != null) root.appendChild(StudioMemory.page(view.components.get(memoryRequest.getAttribute("componentId")), local, memoryRequest, result));
+        if (traceView != null && (traceView.root != view.root || !traceView.ids.equals(view.ids)))
+            root.setAttribute("traceHidden", "true");
         Element waveform = trace.element(result, root.getAttribute("full").equals("true"));
         if (waveform != null) root.appendChild(waveform);
         return recorded;

@@ -1,4 +1,4 @@
-apps/workbench/src/generated/
+sdk/typescript/generated/
 packages/agent-runtime/src/generated/
 
 packages/arranger/test/fixtures/

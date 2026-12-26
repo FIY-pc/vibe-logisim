@@ -18,15 +18,33 @@
   overflow: auto;
   padding: 8px 12px;
 }
+.history-row {
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--border);
+}
+.history-copy {
+  opacity: 0;
+  flex: none;
+  color: var(--muted);
+}
+.history-row:is(:hover, :focus-within) .history-copy {
+  opacity: 1;
+}
+@media (hover: none) {
+  .history-copy {
+    opacity: 1;
+  }
+}
 .history-entry {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   gap: 7px;
   text-align: left;
   padding: 12px 8px;
-  border-bottom: 1px solid var(--border);
   border-radius: 0;
   white-space: normal;
 }

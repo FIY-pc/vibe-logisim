@@ -14,6 +14,17 @@ public final class StudioMemory {
             return ((Ram)c.getFactory()).getState(Instance.getInstanceFor(c), state).getContents();
         throw new SessionError("NOT_RAM", "RAM needs a running instance; only native RAM/ROM are supported");
     }
+    public static String readPage(Component c, CircuitState state, Element request) {
+        if (!(c.getFactory() instanceof Rom || c.getFactory() instanceof Ram)) return "unsupported";
+        MemContents mem = contents(c, state);
+        long offset = Long.parseLong(request.getAttribute("offset"));
+        int count = Integer.parseInt(request.getAttribute("count"));
+        if (offset < 0 || count < 1 || count > 128 || offset > mem.getLastOffset() - count + 1)
+            throw new SessionError("MEMORY_ADDRESS", "Memory page out of range");
+        StringBuilder result = new StringBuilder("memory");
+        for (int i = 0; i < count; i++) result.append(' ').append(Integer.toUnsignedString(mem.get(offset + i)));
+        return result.toString();
+    }
     public static Element page(Component c, CircuitState state, Element request, Document doc) {
         MemContents mem = contents(c, state);
         long offset = Long.parseLong(request.getAttribute("offset"));

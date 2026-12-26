@@ -11,7 +11,7 @@ function selectionFor(config: ServiceConfig | null): ServiceSelection | null {
         api: config.api,
         model: config.model,
         effort: config.effort,
-        vision: config.vision === true,
+        vision: config.vision,
         contextWindow: config.contextWindow,
         maxOutput: config.maxOutput,
       }
@@ -35,7 +35,7 @@ function configurationIssue(selection: any, config: any, hasHistory: any) {
     };
   if (config?.auth === "chatgpt") {
     if (!config.account?.connected)
-      return { code: "chatgpt-login", message: "请在 AI 设置中登录 ChatGPT" };
+      return { code: "chatgpt-login", message: "请在助手设置中登录 ChatGPT" };
     if (!config.account.planEnabled)
       return {
         code: "chatgpt-permission",

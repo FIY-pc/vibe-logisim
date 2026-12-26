@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { LogicRead } from "../generated/LogicRead";
+import type { LogicRead } from "../../../../sdk/typescript/index.ts";
 import { names, tableDraft, type LogicFields } from "./logicDraft";
 import { blankPage } from "./logicEntry";
 import { inspectTable, type TableSource } from "./parseLogicTable";

@@ -99,6 +99,68 @@ async fn only_the_window_can_commit_an_exact_review_once_and_undo_it() {
 
 #[tokio::test]
 #[ignore = "starts JVMs"]
+async fn applying_from_the_window_is_bound_to_the_reviewed_run() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("example.circ");
+    fs::write(&path, PAIR).unwrap();
+    let host = desktop(root.path());
+    open(&host, &path).await;
+    let ticket = connect(&host).await;
+    let id = ticket.id;
+    host.external_allow_proposals(id, true).unwrap();
+    let first = view(&host, 1).await;
+    let start = || {
+        host.dispatch(crate::SimulationRequest::SimulationInputs {
+            document_id: first.id.clone(),
+            revision: first.revision.clone(),
+            circuit: "main".into(),
+            pins: BTreeMap::from([("c100_100".into(), true)]),
+            frequency: None,
+        })
+    };
+    start().await.unwrap();
+    let old = host.simulation.run().unwrap();
+    let token = offer(&host, id).await;
+    host.dispatch(crate::SimulationRequest::SimulationStop {
+        run_id: Some(old.run_id.clone()),
+    })
+    .await
+    .unwrap();
+    assert!(
+        host.external_apply_reviewed(id, token, view(&host, 2).await, Some(&old.run_id))
+            .await
+            .is_err()
+    );
+    start().await.unwrap();
+    let now = host.simulation.run().unwrap();
+    assert_ne!(old.run_id, now.run_id);
+    assert!(
+        host.external_apply_reviewed(id, token, view(&host, 3).await, Some(&old.run_id))
+            .await
+            .is_err()
+    );
+    assert_eq!(host.simulation.run().unwrap(), now);
+    assert_eq!(view(&host, 4).await.revision, first.revision);
+    let action = host
+        .external_apply_reviewed(id, token, view(&host, 5).await, Some(&now.run_id))
+        .await
+        .unwrap();
+    assert!(action.dirty && !action.saved);
+    let changed = view(&host, 6).await;
+    assert_ne!(changed.revision, first.revision);
+    // A replaced machine is refreshed by the actual desktop. The host
+    // never leaves a simulation running against the obsolete revision.
+    assert!(
+        host.simulation
+            .run()
+            .is_none_or(|live| live.revision == changed.revision)
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), PAIR);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+#[ignore = "starts JVMs"]
 async fn pending_suggestions_cannot_replace_a_live_run_or_survive_human_edits() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("example.circ");
@@ -229,6 +291,7 @@ async fn invalid_patches_do_not_create_a_review_or_require_a_runtime() {
         json!({"wires":[[[10,10],[10,10]]]}),
         json!({"wires":[[[10,10],[200000,10]]]}),
         json!({"wires":[[[100,100],[200,100]]]}),
+        json!({"attributes":[{"component":"c100_100","values":{"trigger":"rising"}}]}),
         json!({"attributes":[{"component":"c100_100","values":{"path":"example.circ"}}]}),
         json!({"attributes":[{"component":"c100_100","values":{"label":"A\u{202e}B"}}]}),
         json!({"attributes":[{"component":"c100_100","values":{"value":"0xffff"}}]}),
@@ -518,5 +581,134 @@ async fn restoring_a_saved_suggestion_from_folder_history_retires_the_next_revie
     assert!(!current["dirty"].as_bool().unwrap());
     assert!(current["proposals"]["pending"].is_null());
     assert_eq!(fs::read_to_string(&path).unwrap(), PAIR);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+#[ignore = "starts JVMs"]
+async fn replace_input_uses_the_unsaved_source_and_same_review_boundary() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("example.circ");
+    fs::write(&path, PAIR).unwrap();
+    let host = desktop(root.path());
+    open(&host, &path).await;
+    {
+        let mut ws = host.workspace.lock().await;
+        let id = ws.active.clone().unwrap();
+        let doc = ws.get_mut(&id).unwrap();
+        doc.edit(
+            &doc.revision(),
+            "main",
+            Edit::Place {
+                name: "Pin".into(),
+                library: Some("0".into()),
+                location: Point { x: 100, y: 180 },
+                attributes: BTreeMap::from([("label".into(), "B".into())]),
+            },
+        )
+        .unwrap();
+    }
+    let id = connect(&host).await.id;
+    let initial = host.external_call(id, inspect()).await.unwrap();
+    let proposal = |extra: Vec<&str>| {
+        Call::Propose(
+            serde_json::from_value(json!({
+                "snapshot":initial["snapshot"], "reason":"Connect Y to B.",
+                "replaceInput":{"source":{"component":"c100_180","port":0},
+                                "target":{"component":"c200_100","port":0}},
+                "removeWires":extra,
+                "vectors":[{"inputs":{"A":0,"B":1},"expected":{"Y":1}},
+                           {"inputs":{"A":1,"B":0},"expected":{"Y":0}}]
+            }))
+            .unwrap(),
+        )
+    };
+    assert!(host.external_call(id, proposal(vec![])).await.is_err());
+    host.external_allow_proposals(id, true).unwrap();
+    assert!(host.external_call(id, proposal(vec!["w0"])).await.is_err());
+    let offered = host.external_call(id, proposal(vec![])).await.unwrap();
+    assert_eq!(offered["checks"]["before"]["passed"], 0);
+    assert_eq!(offered["checks"]["after"]["passed"], 2);
+    assert_eq!(offered["hadUnsavedChanges"], true);
+    let token = serde_json::from_value(offered["id"].clone()).unwrap();
+    let applied = host
+        .external_apply(id, token, view(&host, 2).await)
+        .await
+        .unwrap();
+    assert!(applied.dirty && !applied.saved);
+    let current = view(&host, 3).await;
+    host.dispatch(DocumentRequest::Undo {
+        id: current.id,
+        revision: current.revision,
+    })
+    .await
+    .unwrap();
+    host.external_view(id, view(&host, 4).await).unwrap();
+    assert!(host.external_call(id, proposal(vec![])).await.is_err());
+    let restored = host.external_call(id, inspect()).await.unwrap();
+    assert_eq!(initial["revision"], restored["revision"]);
+    assert_ne!(initial["snapshot"], restored["snapshot"]);
+    assert_eq!(fs::read_to_string(path).unwrap(), PAIR);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+#[ignore = "starts JVMs"]
+async fn register_edge_is_reviewable_with_a_live_before_after_check() {
+    const REGISTER: &str = r##"<project source="2.15.0.2" version="1.0">
+        <lib desc="#Wiring" name="0"/><lib desc="#Memory" name="4"/>
+        <main name="main"/><circuit name="main">
+        <comp lib="0" loc="(70,100)" name="Pin"><a name="label" val="D"/><a name="width" val="4"/></comp>
+        <comp lib="0" loc="(70,160)" name="Pin"><a name="label" val="Clock"/></comp>
+        <comp lib="4" loc="(230,100)" name="Register"><a name="Select" val="low"/><a name="trigger" val="falling"/><a name="width" val="4"/></comp>
+        <wire from="(70,100)" to="(200,100)"/><wire from="(70,160)" to="(210,160)"/><wire from="(210,160)" to="(210,120)"/>
+        </circuit></project>"##;
+    let root = tempfile::tempdir().unwrap();
+    let host = desktop(root.path());
+    let path = root.path().join("register.circ");
+    fs::write(&path, REGISTER).unwrap();
+    open(&host, &path).await;
+    let id = connect(&host).await.id;
+    host.external_allow_proposals(id, true).unwrap();
+    let before = host.external_call(id, inspect()).await.unwrap();
+    let snapshot = before["snapshot"].as_str().unwrap();
+    for invalid in [
+        json!({"trigger":"low"}),
+        json!({"trigger":"rising","width":"8"}),
+        json!({"trigger":"rising","label":"test"}),
+        json!({"contents":"42"}),
+    ] {
+        let call = patch(
+            snapshot,
+            json!({"attributes":[{"component":"c230_100","values": invalid}]}),
+        );
+        assert!(host.external_call(id, call).await.is_err());
+    }
+    let call = patch(
+        snapshot,
+        json!({
+            "attributes":[{"component":"c230_100","values":{"trigger":"rising"}}],
+            "sequence": {"ticks":3,"inputs":{"D":6,"Clock":0},
+                "events":[{"tick":1,"input":"Clock","value":1},{"tick":2,"input":"D","value":9},{"tick":3,"input":"Clock","value":0}],
+                "watches":[{"component":"c230_100","port":0,"expected":[{"tick":1,"value":6},{"tick":2,"value":6},{"tick":3,"value":6}]}]}
+        }),
+    );
+    let result = host.external_call(id, call).await.unwrap();
+    let token = serde_json::from_value(result["id"].clone()).unwrap();
+    let review = json!(host.external_review(id, token).await.unwrap());
+    assert_eq!(review["delta"]["attributes"][0]["from"], "falling");
+    assert_eq!(review["delta"]["attributes"][0]["to"], "rising");
+    let checks = &review["timing"];
+    assert_eq!(checks["before"]["checks"][2]["value"], 9, "{checks}");
+    for row in checks["after"]["checks"].as_array().unwrap() {
+        assert_eq!(row["value"], 6, "{row}");
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), REGISTER);
+    let applied = host
+        .external_apply(id, token, view(&host, 2).await)
+        .await
+        .unwrap();
+    assert!(applied.dirty && !applied.saved);
+    assert_eq!(fs::read_to_string(&path).unwrap(), REGISTER);
     host.shutdown().await;
 }

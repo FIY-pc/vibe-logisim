@@ -1,6 +1,11 @@
 /** A durable context projection over the intact transcript, using Pi's compactor. */
 import type { AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
-import type { Model, Message, ThinkingLevel } from "@earendil-works/pi-ai";
+import type {
+  ImageContent,
+  Model,
+  Message,
+  ThinkingLevel,
+} from "@earendil-works/pi-ai";
 import {
   estimateContextTokens,
   estimateTextTokens,
@@ -23,17 +28,29 @@ export type CompactionCheckpoint = CheckpointBoundary &
 export interface CompactionOptions {
   thinkingLevel?: ThinkingLevel | "off";
   question?: string;
+  maxInput?: number;
+  minOutput?: number;
 }
 export interface ContextUsage {
   tokens: number;
   contextWindow: number;
+  maxInput?: number;
   source: "usage" | "estimate";
   compactAt: number;
   status: "ready" | "compacting";
   compactions: number;
 }
-export const compactAt = (window: number) =>
-  Math.floor(window - Math.min(window * 0.25, Math.max(16_384, window * 0.15)));
+export function compactAt(window: number, maxInput?: number, minOutput = 1) {
+  const reserve = Math.min(window * 0.25, Math.max(16_384, window * 0.15));
+  // Input-only caps don't need to reserve output a second time, but leave
+  // room for estimation error and the next tool result.
+  const input =
+    maxInput == null ? Infinity : maxInput - Math.min(4096, maxInput * 0.05);
+  return Math.max(
+    1,
+    Math.floor(Math.min(input, window - Math.max(reserve, minOutput))),
+  );
+}
 
 const visible = (m: AgentMessage) =>
   !(
@@ -60,16 +77,16 @@ function replayFilter(messages: AgentMessage[]) {
 export class ConversationContext {
   checkpoints: CompactionCheckpoint[];
   compacting = false;
-  private reminder?: { checkpoint: CompactionCheckpoint; text: string };
+  private reminder?: {
+    checkpoint: CompactionCheckpoint;
+    text: string;
+    images: ImageContent[];
+  };
   constructor(checkpoints: CompactionCheckpoint[] = []) {
     this.checkpoints = checkpoints;
   }
   finishTurn() {
     this.reminder = undefined;
-  }
-  rewind(length: number) {
-    this.finishTurn();
-    this.checkpoints = this.checkpoints.filter((c) => c.through <= length);
   }
   checkpoint(messages: AgentMessage[], scope?: string) {
     return this.checkpoints.findLast(
@@ -98,18 +115,21 @@ export class ConversationContext {
     const include = replayFilter(messages);
     if (!checkpoint) return messages.filter(include);
     const reminder =
-      this.reminder?.checkpoint === checkpoint ? this.reminder.text : "";
+      this.reminder?.checkpoint === checkpoint ? this.reminder : undefined;
+    const prefix: AgentMessage[] = [];
+    if (checkpoint.kind !== "openai") {
+      const text = `<context-checkpoint>\nThe earlier conversation was summarized below. Continue the current task using this checkpoint and the recent messages.\n${checkpoint.summary}${reminder?.text ?? ""}\n</context-checkpoint>`;
+      prefix.push({
+        role: "user",
+        content: reminder?.images.length
+          ? [{ type: "text", text }, ...reminder.images]
+          : text,
+        timestamp: checkpoint.timestamp,
+      });
+    }
     return [
       ...messages.filter((m) => m.role === "system"),
-      ...(checkpoint.kind === "openai"
-        ? []
-        : [
-            {
-              role: "user" as const,
-              content: `<context-checkpoint>\nThe earlier conversation was summarized below. Continue the current task using this checkpoint and the recent messages.\n${checkpoint.summary}${reminder}\n</context-checkpoint>`,
-              timestamp: checkpoint.timestamp,
-            },
-          ]),
+      ...prefix,
       ...messages
         .slice(checkpoint.through)
         .filter((m) => m.role !== "system" && include(m)),
@@ -119,6 +139,8 @@ export class ConversationContext {
     messages: AgentMessage[],
     window: number,
     scope?: string,
+    maxInput?: number,
+    minOutput?: number,
   ): ContextUsage {
     const checkpoint = this.checkpoint(messages, scope);
     const projected = this.project(messages, scope);
@@ -138,8 +160,9 @@ export class ConversationContext {
     return {
       tokens: estimate.tokens + opaqueTokens,
       contextWindow: window,
+      ...(maxInput == null ? {} : { maxInput }),
       source: estimate.lastUsageIndex === null ? "estimate" : "usage",
-      compactAt: compactAt(window),
+      compactAt: compactAt(window, maxInput, minOutput),
       status: this.compacting ? "compacting" : "ready",
       compactions: this.checkpoints.length,
     };
@@ -153,7 +176,13 @@ export class ConversationContext {
     force = false,
     options: CompactionOptions = {},
   ): Promise<boolean> {
-    const before = this.usage(messages, model.contextWindow);
+    const before = this.usage(
+      messages,
+      model.contextWindow,
+      undefined,
+      options.maxInput,
+      options.minOutput,
+    );
     if (!force && before.tokens < before.compactAt) return false;
     const previous = this.checkpoint(messages);
     const start = previous?.through ?? (messages[0]?.role === "system" ? 1 : 0);
@@ -164,6 +193,20 @@ export class ConversationContext {
     const last = messages.findLastIndex(include);
     const end = messages[last]?.role === "user" ? last : last + 1;
     if (end <= start) return false;
+    if (end === last) {
+      // A summary cannot shrink the system instructions, tool definitions
+      // or unanswered user request. Avoid an extra model call when those
+      // alone exceed the budget. The normal send check reports the limit.
+      const required = messages.filter(
+        (m, i) => m.role === "system" || i === last,
+      );
+      const { tokens } = estimateContextTokens(required as Message[]);
+      if (
+        tokens > (options.maxInput ?? Infinity) ||
+        tokens + (options.minOutput ?? 1) > model.contextWindow
+      )
+        return false;
+    }
     const entries = messages.map((message, i) => ({
       type: "message" as const,
       id: String(i),
@@ -175,7 +218,7 @@ export class ConversationContext {
       entries,
       start,
       end,
-      Math.min(20_000, model.contextWindow * 0.2),
+      Math.min(20_000, model.contextWindow * 0.2, before.compactAt * 0.25),
     );
     // If a single tool batch fills the window, summarize that completed batch.
     const through =
@@ -215,15 +258,22 @@ export class ConversationContext {
         ...this.checkpoints,
         checkpoint,
       ]);
+      // A cut inside a tool turn must not discard the user's images. Keep
+      // them only in this turn's projection, never in the saved summary.
+      const user = messages.findLastIndex((m) => m.role === "user");
+      const prompt = messages[user];
+      const images =
+        user < through &&
+        prompt?.role === "user" &&
+        Array.isArray(prompt.content)
+          ? prompt.content.filter((part) => part.type === "image")
+          : [];
+      if (images.length) candidate.reminder = { checkpoint, text: "", images };
       const after = candidate.usage(messages, model.contextWindow).tokens;
       if (after >= before.tokens)
         throw new Error("上下文摘要没有缩短对话，原始记录已保留，请重试");
-      // A cut inside a tool turn can drop a short correction from every
-      // following request. Keep the question alone, without its attachments
-      // or stale workspace snapshot, and leave both history and summary intact.
-      const user = messages.findLastIndex((m) => m.role === "user");
+      // Keep short corrections verbatim without a stale workspace snapshot.
       const question = options.question;
-      let reminder;
       if (
         user >= 0 &&
         user < through &&
@@ -237,9 +287,10 @@ export class ConversationContext {
           before.tokens - after - 1,
           before.compactAt - after - 1,
         );
-        if (estimateTextTokens(text) <= budget) reminder = { checkpoint, text };
+        if (estimateTextTokens(text) <= budget)
+          candidate.reminder = { checkpoint, text, images };
       }
-      this.reminder = reminder;
+      this.reminder = candidate.reminder;
       this.checkpoints.push(checkpoint);
       return true;
     } finally {

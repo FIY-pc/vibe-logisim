@@ -2,7 +2,7 @@
  * unchanged verifier. Use real revisions and a paused interactive run. */
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import type { DocumentView } from "../../apps/workbench/src/generated/DocumentView.ts";
+import type { DocumentView } from "../../sdk/typescript/index.ts";
 import type { Transport, simulationClient } from "./simulation-client.mts";
 
 type Open = (name: string, xml: string) => Promise<DocumentView>;

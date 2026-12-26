@@ -1,8 +1,6 @@
 import type { Bounds, Point } from "../shared/types";
-
-/** Circuit units relative to pin 0. The long edge stays stable when the
- * author changes the pixel dimensions, even for very tall pictures. */
-export type ScreenPlacement = Point & { extent: number };
+import type { ScreenPlacement } from "../../../../sdk/typescript/index.ts";
+export type { ScreenPlacement };
 export type Corner = "nw" | "ne" | "sw" | "se";
 
 const minExtent = 40;
@@ -15,6 +13,8 @@ const gap = 10;
 export function validScreenId(id: unknown): id is string {
   return typeof id === "string" && /^[A-Za-z0-9-]{1,64}$/.test(id);
 }
+
+export const invalidPlacement = `屏幕位置或大小无效。请使用 "screen": {"x": 70, "y": -160, "extent": 680}。x 和 y 是左上角相对第一脚的偏移量，范围为 -${maxOffset} 至 ${maxOffset}。extent 是屏幕长边，范围为 ${minExtent} 至 ${maxExtent}。三者均用电路坐标。`;
 
 export function validPlacement(value: ScreenPlacement) {
   return (

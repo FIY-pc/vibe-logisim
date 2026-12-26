@@ -261,8 +261,10 @@ fn interface(tree: &Tree, attr: usize) -> Option<Interface> {
     }
     let raw = tree.property(attr);
     let display = Display::parse(&raw).ok()?;
+    let receiver = crate::editing::find(tree, &name).ok()?;
     if display.carrier() != name
-        || !crate::editing::display::is_carrier(tree, crate::editing::find(tree, &name).ok()?)
+        || (!crate::editing::display::is_carrier(tree, receiver)
+            && crate::editing::display::passive_receiver(tree, receiver, &display).is_none())
     {
         return None;
     }

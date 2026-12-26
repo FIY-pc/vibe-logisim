@@ -1,17 +1,27 @@
+import type { sharedUse } from "./location";
 import { useRef, useState } from "react";
 import {
   ReviewChecks,
   reviewWarnings,
+  reviewedCases,
   type CheckResults,
 } from "./ReviewChecks";
+import { caseFile, type LoadedCases } from "../simulation/caseFile";
 import { invoke } from "@tauri-apps/api/core";
 import { useSimulation } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 import { Button } from "../design/ui";
 import { LogicPicture } from "../editor/LogicPicture";
-import type { LogicArea } from "../generated/LogicArea";
-import type { Point } from "../generated/Point";
+import type { LogicArea, Point } from "../../../../sdk/typescript/index.ts";
 import { DialogBody, DialogFrame } from "../shared/Dialog";
+
+function edgeName(value: string | null) {
+  if (value === "rising") return "上升沿";
+  if (value === "falling") return "下降沿";
+  if (value === "high") return "高电平";
+  if (value === "low") return "低电平";
+  return value ?? "默认值";
+}
 
 interface Segment {
   from: Point;
@@ -56,6 +66,8 @@ export function ProposalReview({
   path,
   client,
   review,
+  shared,
+  rememberCases,
   current,
   view,
   onClose,
@@ -66,13 +78,15 @@ export function ProposalReview({
   path: string | null;
   client: string;
   review: Review;
+  shared: ReturnType<typeof sharedUse>;
+  rememberCases?: (value: LoadedCases) => void;
   current: boolean;
   view: () => unknown;
   onClose: () => void;
 }) {
   const { stores } = useWorkbench();
-  const running = useSimulation(
-    (state) => state.run?.documentId === documentId,
+  const runId = useSimulation((state) =>
+    state.run?.documentId === documentId ? state.run.runId : null,
   );
   const [after, setAfter] = useState(true);
   const [mark, setMark] = useState(true);
@@ -83,7 +97,7 @@ export function ProposalReview({
   const warning = reviewWarnings(review);
   const savesDraft = autoSave && review.hadUnsavedChanges;
   async function decide(apply: boolean) {
-    if (!current || busy || (apply && running)) return;
+    if (!current || busy) return;
     setBusy(true);
     setError("");
     const request = { id, token: review.id };
@@ -94,9 +108,18 @@ export function ProposalReview({
           .busy(() =>
             invoke<{ saved: boolean; dirty: boolean; warning?: string | null }>(
               "external_apply",
-              { ...request, view: view() },
+              { ...request, view: view(), runId },
             ),
           );
+        const cases = reviewedCases(review);
+        if (cases) {
+          rememberCases?.({
+            id: documentId,
+            circuit: review.circuit,
+            name: "已应用的建议",
+            input: caseFile(review.circuit, cases),
+          });
+        }
         const message = receipt.saved
           ? "已应用建议并写回工程文件"
           : receipt.dirty
@@ -134,11 +157,12 @@ export function ProposalReview({
               <span role="alert">这份建议已失效，请重新提交。</span>
             ) : (
               <>
-                {running ? (
-                  <span role="status">
-                    请先结束本次仿真。关闭预览会保留建议。
-                  </span>
-                ) : savesDraft ? (
+                {runId && (
+                  <div role="status">
+                    应用后仿真将更新，时序和波形可能重置。
+                  </div>
+                )}
+                {savesDraft ? (
                   <span role="alert">
                     这份文件还有未保存的改动，应用时会一同写回。撤销建议后，原有改动仍保存在磁盘上。
                   </span>
@@ -159,10 +183,7 @@ export function ProposalReview({
           >
             拒绝建议
           </Button>
-          <Button
-            disabled={busy || running || !current}
-            onClick={() => void decide(true)}
-          >
+          <Button disabled={busy || !current} onClick={() => void decide(true)}>
             {savesDraft
               ? "应用并保存整份文件"
               : autoSave
@@ -225,32 +246,45 @@ export function ProposalReview({
               </Button>
             </div>
           )}
-          <p>修改电路定义会影响它的所有实例。</p>
+          {shared && (
+            <p className="external-caution">
+              {shared.parent ? (
+                <>
+                  「<bdi>{shared.parent}</bdi>」中
+                </>
+              ) : (
+                <>{shared.sheets} 张电路中</>
+              )}
+              的 {shared.count} 处「<bdi>{shared.child}</bdi>」都会改变。
+            </p>
+          )}
           <p>
-            <bdi>{client}</bdi> 的说明
+            <bdi>{client}</bdi> 建议
           </p>
           <blockquote>
             <bdi>{review.reason}</bdi>
           </blockquote>
-          <h3>实际改动</h3>
-          <ul>
-            {delta.removed.map((line, i) => (
-              <li key={"r" + i}>
-                删除导线 {point(line.from)} → {point(line.to)}
-              </li>
-            ))}
-            {delta.added.map((line, i) => (
-              <li key={"a" + i}>
-                添加导线 {point(line.from)} → {point(line.to)}
-              </li>
-            ))}
-            {delta.attributes.map((a, i) => (
-              <li key={"v" + i}>
-                <bdi>{a.part}</bdi> {point(a.at)} · <bdi>{a.name}</bdi>{" "}
-                <bdi>{a.from ?? "默认值"}</bdi> → <bdi>{a.to || "空"}</bdi>
-              </li>
-            ))}
-          </ul>
+          {delta.attributes.length > 0 && (
+            <ul>
+              {delta.attributes.map((a, i) => (
+                <li key={"v" + i}>
+                  {a.name === "trigger" && a.part === "Register" ? (
+                    <>
+                      寄存器 {point(a.at)} · 触发方式{" "}
+                      <bdi>{edgeName(a.from)}</bdi> →{" "}
+                      <bdi>{edgeName(a.to)}</bdi>
+                    </>
+                  ) : (
+                    <>
+                      <bdi>{a.part}</bdi> {point(a.at)} · <bdi>{a.name}</bdi>{" "}
+                      <bdi>{a.from ?? "默认值"}</bdi> →{" "}
+                      <bdi>{a.to || "空"}</bdi>
+                    </>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
           {(pictures.widthBefore > 0 || pictures.widthAfter.length > 0) && (
             <p
               className={
@@ -263,8 +297,35 @@ export function ProposalReview({
             </p>
           )}
           <div ref={checks} tabIndex={-1}>
-            <ReviewChecks checks={review.checks} timing={review.timing} />
+            <ReviewChecks
+              circuit={review.circuit}
+              checks={review.checks}
+              timing={review.timing}
+            />
           </div>
+          {(delta.removed.length > 0 || delta.added.length > 0) && (
+            <details
+              className="external-wire-list"
+              open={!review.checks && !review.timing}
+            >
+              <summary>
+                导线改动　添加 {delta.added.length} 段，删除{" "}
+                {delta.removed.length} 段
+              </summary>
+              <ul>
+                {delta.removed.map((line, i) => (
+                  <li key={"r" + i}>
+                    删除导线 {point(line.from)} → {point(line.to)}
+                  </li>
+                ))}
+                {delta.added.map((line, i) => (
+                  <li key={"a" + i}>
+                    添加导线 {point(line.from)} → {point(line.to)}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
         </aside>
       </DialogBody>
     </DialogFrame>

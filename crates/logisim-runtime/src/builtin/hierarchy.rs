@@ -21,6 +21,12 @@ pub(crate) struct Design {
 
 impl Library {
     pub(super) fn design(&self, root: &str) -> Result<Design> {
+        self.resolve_design(root, false)
+    }
+
+    // A sheet under inspection can report its own conflicting nets. A
+    // simulation and every reachable child still need consistent widths.
+    pub(super) fn resolve_design(&self, root: &str, inspect: bool) -> Result<Design> {
         if self.definitions().iter().filter(|d| d.name == root).count() != 1 {
             return Err("找不到电路或电路名不唯一".into());
         }
@@ -51,7 +57,7 @@ impl Library {
                 }
             }
             let nets = sheet.nets()?;
-            if nets.widths.values().any(|&w| w == 0) {
+            if (!inspect || name != root) && nets.widths.values().any(|&w| w == 0) {
                 return Err(format!(
                     "电路“{name}”中有位宽不一致的连接，请检查标出的端口。"
                 ));

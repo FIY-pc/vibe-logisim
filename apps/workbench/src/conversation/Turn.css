@@ -1,3 +1,16 @@
+.composer-busy {
+  display: block;
+  padding: var(--space-1) var(--space-3) 0;
+}
+.dialog-body.message-edit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  overflow-wrap: anywhere;
+}
+.dialog-body.message-edit p {
+  margin: 0;
+}
 .turn {
   margin-bottom: var(--space-4);
 }
@@ -11,6 +24,12 @@
   text-align: left;
   font-size: var(--font-size-1);
   gap: var(--space-2);
+}
+.turn-waiting {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  margin-bottom: var(--space-3);
 }
 .turn-summary svg {
   flex: none;
@@ -125,6 +144,7 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.turn-diagnostics pre,
 .turn-tool-detail pre {
   margin: 0;
   max-height: 240px;
@@ -184,6 +204,16 @@
   gap: var(--space-2);
   margin: var(--space-1) 0 var(--space-3);
   overflow-wrap: anywhere;
+}
+.turn-diagnostics {
+  color: var(--muted);
+  width: 100%;
+  min-width: 0;
+  font-size: var(--font-size-1);
+}
+.turn-diagnostics summary {
+  cursor: pointer;
+  width: fit-content;
 }
 .turn-end[data-status="failed"] {
   color: var(--red-11);

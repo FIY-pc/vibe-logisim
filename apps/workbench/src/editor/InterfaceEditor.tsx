@@ -5,8 +5,10 @@ import { createElement, useEffect, useRef, useState } from "react";
 import { Maximize, Trash2, Undo2, X } from "lucide-react";
 import { command } from "../shared/transport";
 import type { Document } from "../shared/types";
-import type { SymbolDraft } from "../generated/SymbolDraft";
-import type { SymbolShape } from "../generated/SymbolShape";
+import type {
+  SymbolDraft,
+  SymbolShape,
+} from "../../../../sdk/typescript/index.ts";
 import {
   movePort,
   removePort,

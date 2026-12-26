@@ -14,7 +14,7 @@ use quick_xml::{
     reader::Reader,
 };
 use std::{borrow::Cow, fmt::Write as _, str::FromStr};
-use vibe_circuit_document::{Circuit, Component, display::Display};
+use vibe_circuit_document::{Circuit, Component};
 
 pub(crate) struct RawMirror {
     pub full: bool,
@@ -39,7 +39,9 @@ pub(crate) struct RawFrame {
     /// The components whose values changed, all of them when full.
     pub components: Vec<(String, LiveComponent)>,
     pub memory: Option<MemoryPage>,
-    /// Present when the waveform changed, always when full.
+    /// The run retains the owner's samples while a different pane has focus.
+    pub trace_hidden: bool,
+    /// Present when the waveform changed.
     pub trace: Option<TraceDelta>,
     /// What the picture changed, or all of it when full.
     pub paint: RawPaint,
@@ -166,6 +168,7 @@ pub(crate) fn parse(line: &str) -> Result<Line, String> {
                 },
                 components: Vec::new(),
                 memory: None,
+                trace_hidden: attrs.get("traceHidden") == Some("true"),
                 trace: None,
                 paint: RawPaint::default(),
             };
@@ -518,6 +521,7 @@ pub(crate) struct Restore<'a> {
     pub view: Option<&'a str>,
     pub mirror: Option<&'a str>,
     pub trace: Option<&'a TraceDelta>,
+    pub trace_view: Option<&'a str>,
 }
 
 /// Preserve channel boundaries when restoring the concatenated binary samples.
@@ -576,35 +580,14 @@ pub(crate) fn init_document(
         .collect::<Result<Vec<_>, _>>()?;
     for sheet in circuits {
         for part in &sheet.components {
-            let Some(display) = Display::of(part) else {
+            let Some(attributes) = super::display_binding(&sheet.name, part) else {
                 continue;
             };
-            if display.widths.is_empty() {
-                continue;
+            let mut node = Element::new("display");
+            for (key, value) in attributes {
+                node = node.attr(key, &value)?;
             }
-            children.push(
-                Element::new("display")
-                    .attr("circuit", &sheet.name)?
-                    .attr("factory", &part.name)?
-                    .attr("x", &part.location.x.to_string())?
-                    .attr("y", &part.location.y.to_string())?
-                    .attr(
-                        "trigger",
-                        &display
-                            .trigger
-                            .map_or_else(|| "-1".into(), |i| i.to_string()),
-                    )?
-                    .attr(
-                        "widths",
-                        &display
-                            .widths
-                            .iter()
-                            .map(u8::to_string)
-                            .collect::<Vec<_>>()
-                            .join(","),
-                    )?
-                    .empty(),
-            );
+            children.push(node.empty());
         }
     }
     let mut session = Element::new("session")
@@ -620,6 +603,7 @@ pub(crate) fn init_document(
         view,
         mirror,
         trace,
+        trace_view,
     }) = restore
     {
         if let Some(view) = view {
@@ -627,6 +611,9 @@ pub(crate) fn init_document(
         }
         if let Some(mirror) = mirror {
             children.push(mirror.trim_end().into());
+        }
+        if let Some(trace_view) = trace_view {
+            children.push(trace_view.trim_end().into());
         }
         if let Some(trace) = trace {
             children.push(resume_trace(trace)?);
@@ -656,6 +643,13 @@ pub(crate) fn init_document(
     Ok(session.children(&children, "session"))
 }
 
+pub(super) enum View {
+    Navigate,
+    Focus,
+    Mirror,
+    Trace,
+}
+
 /// Shows a subcircuit instance: `instances` is the path from the root, and
 /// `components` the components of the instance's circuit.
 pub(crate) fn view_line(
@@ -663,7 +657,7 @@ pub(crate) fn view_line(
     circuit: &str,
     instances: &[&Component],
     components: &[Component],
-    mirror: bool,
+    view: View,
 ) -> Result<String, SimError> {
     let mut children = instances
         .iter()
@@ -672,8 +666,15 @@ pub(crate) fn view_line(
     for component in components {
         children.push(located("component", component)?);
     }
-    let tag = if mirror { "mirror" } else { "view" };
+    let tag = match view {
+        View::Navigate | View::Focus => "view",
+        View::Mirror => "mirror",
+        View::Trace => "traceView",
+    };
     let mut element = Element::new(tag).attr("circuit", circuit)?;
+    if matches!(view, View::Focus) {
+        element = element.attr("keepTrace", "true")?;
+    }
     if let Some(root) = root {
         element = element.attr("rootCircuit", root)?;
     }

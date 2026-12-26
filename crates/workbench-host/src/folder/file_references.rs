@@ -330,7 +330,9 @@ impl Host {
             }
             Ok((relative, Some(reviewed.cloned().unwrap_or(current))))
         };
-        target().inspect_err(|_| self.external.close_document(&doc.id))
+        target().inspect_err(|_| {
+            self.programs.each(|e| e.close_document(&doc.id));
+        })
     }
 
     /// A successful structural edit remains a success even if writing its source fails.
@@ -409,6 +411,12 @@ impl Host {
         } else {
             None
         };
+        if let Some(target) = path.filter(|p| Some(*p) != original.as_deref()) {
+            doc.check(revision)?;
+            // Saving a partial document does not require every library to
+            // load. Only prevent this file from becoming one of the libraries.
+            vibe_logisim_runtime::LibraryPaths::read(&doc.snapshot())?.check_save_target(target)?;
+        }
         let images = self.prepare_images(doc, revision, path)?;
         let saved = if let Some(stamp) = expected
             && (path.is_none() || path == original.as_deref())
@@ -420,8 +428,17 @@ impl Host {
             workspace.save_checked(id, revision, path, target_revision)?
         };
         images.commit(self, id);
-        drop(workspace);
         let mut result = serde_json::to_value(&saved).map_err(|e| e.to_string())?;
+        if guard.is_none()
+            && original.is_none()
+            && let Some(path) = saved.path.as_deref()
+            && self
+                .bind_first_save(id, path, target_revision.is_some())
+                .is_err()
+        {
+            result["referenceWarning"] = json!("电路已保存，但未能保留原对话的工作目录。");
+        }
+        drop(workspace);
         if let Some(path) = saved
             .path
             .as_ref()
@@ -655,3 +672,6 @@ mod autosave_tests {
         assert!(!report.to_string().contains(temp.path().to_str().unwrap()));
     }
 }
+
+#[cfg(test)]
+mod save_libraries;

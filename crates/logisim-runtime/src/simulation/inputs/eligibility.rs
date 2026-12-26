@@ -89,8 +89,14 @@ pub(super) fn select(root: &Circuit, circuits: &[Circuit]) -> Option<Selection> 
             let child = *by_name.get(c.name.as_str())?;
             let mut next = path.clone();
             next.push(c);
-            let line =
-                protocol::view_line(None, &child.name, &next, &child.components, false).ok()?;
+            let line = protocol::view_line(
+                None,
+                &child.name,
+                &next,
+                &child.components,
+                protocol::View::Navigate,
+            )
+            .ok()?;
             bytes += line.len();
             if bytes > MAX_BYTES {
                 return None;

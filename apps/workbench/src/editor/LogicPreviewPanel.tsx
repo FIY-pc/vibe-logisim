@@ -7,8 +7,10 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import { Button } from "../design/ui";
-import type { LogicPreview } from "../generated/LogicPreview";
-import type { LogicDraft } from "../generated/LogicDraft";
+import type {
+  LogicPreview,
+  LogicDraft,
+} from "../../../../sdk/typescript/index.ts";
 import { coverage } from "./logicTableDraft";
 import { LogicInputs } from "./LogicInputs";
 import { useTableCursor } from "./useTableCursor";

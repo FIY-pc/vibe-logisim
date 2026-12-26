@@ -80,6 +80,82 @@ pub(crate) fn is_carrier(tree: &Tree, node: usize) -> bool {
     carrier(&display, &wiring).matches(tree, node)
 }
 
+/// A hand-drawn receiver can expose the exact same passive interface. Prove
+/// the pin-to-port mapping, while leaving its artwork and pin locations alone.
+/// This does not grant permission to hide, reuse, retire or replace it.
+pub(crate) fn passive_receiver(tree: &Tree, node: usize, display: &Display) -> Option<()> {
+    let count = display.widths.len();
+    if count == 0
+        || tree.get(node, "name") != display.carrier()
+        || tree
+            .children(node)
+            .iter()
+            .any(|&n| !matches!(tree.tag(n), "a" | "appear" | "comp"))
+    {
+        return None;
+    }
+    let wiring = builtin_id(tree, "#Wiring").ok()??;
+    let mut pins = std::collections::HashMap::new();
+    for part in tree.named(node, "comp") {
+        if tree.get(part, "name") != "Pin" || tree.get(part, "lib") != wiring {
+            return None;
+        }
+        let mut attrs = BTreeMap::new();
+        for field in tree.named(part, "a") {
+            if attrs
+                .insert(tree.get(field, "name"), tree.property(field))
+                .is_some()
+            {
+                return None;
+            }
+        }
+        if attrs.get("output").is_some_and(|v| v != "false")
+            || attrs.contains_key(crate::mouse::KEY)
+        {
+            return None;
+        }
+        let label = attrs.get("label")?;
+        let index = label.strip_prefix('D')?.parse::<usize>().ok()?;
+        let width = attrs.get("width").map_or("1", String::as_str);
+        let point = Point::parse(&tree.get(part, "loc")).ok()?;
+        if label != &format!("D{index}")
+            || width != display.widths.get(index)?.to_string()
+            || pins.insert(point, index).is_some()
+        {
+            return None;
+        }
+    }
+    let [appearance] = tree.named(node, "appear").collect::<Vec<_>>()[..] else {
+        return None;
+    };
+    let [anchor] = tree.named(appearance, "circ-anchor").collect::<Vec<_>>()[..] else {
+        return None;
+    };
+    if tree.get(anchor, "facing") != "east" || pins.len() != count {
+        return None;
+    }
+    // Doubled centers avoid rounding when an appearance uses odd dimensions.
+    let center = |node, axis, extent| {
+        let pos = tree.get(node, axis).parse::<i32>().ok()?;
+        let size = tree.get(node, extent).parse::<u16>().ok()?;
+        (size > 0).then_some(i64::from(pos) * 2 + i64::from(size))
+    };
+    let x = center(anchor, "x", "width")?;
+    let y = center(anchor, "y", "height")?;
+    let mut seen = HashSet::new();
+    for port in tree.named(appearance, "circ-port") {
+        let point = Point::parse(&tree.get(port, "pin")).ok()?;
+        let index = pins.remove(&point)?;
+        if !seen.insert(index)
+            || center(port, "x", "width")? != x
+            || center(port, "y", "height")? != y + 40 * index as i64
+        {
+            return None;
+        }
+    }
+    pins.is_empty().then_some(())
+}
+
 fn ensure(tree: &Tree, display: &Display, out: &mut Splices<'_>) -> Result<()> {
     let name = display.carrier();
     let wiring =
@@ -162,12 +238,18 @@ pub(super) fn update(
     if tree.get(sheet.node, "name") == name {
         return Err(Error::InvalidCommand("请选择显示器修改画面".into()));
     }
-    if !find(tree, &c.name).is_ok_and(|node| is_carrier(tree, node)) {
+    let receiver = find(tree, &c.name)?;
+    if is_carrier(tree, receiver) {
+        ensure(tree, &display, out)?;
+    } else if c.name != name
+        || passive_receiver(tree, receiver, &display).is_none()
+        || !Display::parse(&tree.property(attr))
+            .is_ok_and(|previous| previous.widths == display.widths)
+    {
         return Err(Error::InvalidCommand(
             "显示器的接收电路已被改动，请检查原有接线".into(),
         ));
     }
-    ensure(tree, &display, out)?;
     if tree.property(attr) != raw {
         out.replace(attr, &property(KEY, raw));
     }

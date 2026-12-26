@@ -20,9 +20,20 @@ test("UI and documentation retain Linux and macOS ARM desktop checks", () => {
   );
 });
 
+test("exercise the published Windows installer on full builds with release notes", () => {
+  const notes = "docs/releases/v26.12.1.md";
+  assert.equal(desktopScope([notes]).migration, false);
+  assert.equal(desktopScope(["Cargo.lock"]).migration, false);
+  assert.equal(desktopScope([notes, "Cargo.lock"]).migration, true);
+  assert.equal(desktopScope().migration, true);
+});
+
 test("native, runtime, dependency, packaging and unknown changes require every desktop", () => {
   for (const file of [
     "crates/workbench-host/src/lib.rs",
+    "crates/circuit-sdk/src/lib.rs",
+    "sdk/python/vibelogisim/project.py",
+    "scripts/workbench/bundle-python.mts",
     "apps/workbench/src-tauri/src/lib.rs",
     "packages/agent-runtime/src/turn/runner.mts",
     "Cargo.lock",

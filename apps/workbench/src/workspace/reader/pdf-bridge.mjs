@@ -27,7 +27,7 @@ let position = {},
   drag = null;
 const quoteButton = document.createElement("button");
 quoteButton.className = "workbench-quote";
-quoteButton.textContent = "引用到对话";
+quoteButton.textContent = "引用到助手";
 quoteButton.hidden = true;
 document.body.append(quoteButton);
 const focusBox = document.createElement("div");

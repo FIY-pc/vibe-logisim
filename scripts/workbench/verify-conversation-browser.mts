@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { createServer } from "node:http";
 import { build } from "esbuild";
 import { chromium } from "playwright";
+import { verifyModelControls } from "./browser/model-controls.mts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const temp = await fs.mkdtemp(
@@ -33,7 +34,7 @@ await build({
         }));
         builder.onLoad({ filter: /[\\/]shared[\\/]transport\.ts$/ }, () => ({
           contents:
-            "export const command=(v)=>globalThis.__command(v);export const desktop=()=>false;export const openPath=async()=>null;export const savePath=async()=>null;",
+            "import {createClient} from '../../../../sdk/typescript/index.ts';export const workbench=createClient({request:(v)=>globalThis.__command(v)});export const command=workbench.request;export const desktop=()=>false;export const openPath=async()=>null;export const savePath=async()=>null;",
         }));
         builder.onLoad({ filter: /[\\/]shared[\\/]events\.ts$/ }, () => ({
           contents:
@@ -237,6 +238,10 @@ try {
   assert.equal(followed.message.context.circuit, "circuit-599");
   if (await page.locator(".follow-latest").count())
     await page.locator(".follow-latest").click();
+  await bottom();
+  await editor.fill("草稿会改变输入框的高度。\n".repeat(16));
+  await bottom();
+  await editor.fill("");
   await page.evaluate(() => (window as any).fixture.start());
   await page.evaluate(() => (window as any).fixture.stream(24));
 
@@ -276,6 +281,24 @@ try {
   await bottom();
   await page.evaluate(() => (window as any).fixture.finish());
   await bottom();
+  // A follow-up from deep in history returns to the newest turn, even
+  // after the original question has been virtualized out of the list.
+  await scroll(0);
+  const original = page.locator('[data-segment="q-0"]');
+  await original.getByRole("button", { name: "改写后追问" }).click();
+  const followUp = page.getByRole("textbox", { name: "追问内容" });
+  assert.equal(await followUp.inputValue(), "Question 0");
+  await followUp.fill("A follow-up");
+  await page.getByRole("button", { name: "发送追问" }).click();
+  await page.locator('[data-segment="live-user-2"]').waitFor();
+  await page.evaluate(() => (window as any).fixture.stream(5));
+  await bottom();
+  assert(
+    await editor.evaluate((node) => document.activeElement === node),
+    "After sending a follow-up, focus moves to the composer",
+  );
+  await page.evaluate(() => (window as any).fixture.finish());
+  await bottom();
   await choose("other");
   await page.getByText("Another answer", { exact: true }).waitFor();
   assert.equal(await page.locator('[data-segment="q-599"]').count(), 0);
@@ -285,7 +308,7 @@ try {
   await choose("long");
   await bottom();
   await page.evaluate(() => (window as any).fixture.remount());
-  await page.locator('[data-segment="live-user-1"]').waitFor();
+  await page.locator('[data-segment="live-user-2"]').waitFor();
   await bottom();
   assert((await page.locator("[data-segment]").count()) < 25);
   assert.deepEqual(
@@ -342,6 +365,12 @@ try {
     separated: true,
     noOverflow: true,
   });
+  await bottom();
+  assert.equal(
+    await page.locator(".follow-latest").count(),
+    0,
+    "No jump-to-bottom action when the whole turn fits",
+  );
   if (process.env.TURN_SCREENSHOT_DIR)
     await page.screenshot({
       path: path.join(process.env.TURN_SCREENSHOT_DIR, "expanded.png"),
@@ -354,6 +383,8 @@ try {
   console.log(
     "PASS: virtual row recycling preserves all disclosures and reference context; streaming follows only at bottom; history reading, hidden tabs, switching, empty state and remount work.",
   );
+  await verifyModelControls(page);
+  assert.deepEqual(errors, []);
 } catch (error) {
   await page.screenshot({
     path:

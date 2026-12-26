@@ -1,10 +1,14 @@
+import { Copy } from "lucide-react";
+import { copyHistory, copyRecordKey, copyTip } from "./copyHistory";
 import { Button } from "../design/ui";
 import { LogicPicture } from "../editor/LogicPicture";
 import { DecisionDialog } from "../shared/DecisionDialog";
 
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
-import type { HistoryEntry } from "../generated/HistoryEntry";
-import type { HistoryReview as Review } from "../generated/HistoryReview";
+import type {
+  HistoryEntry,
+  HistoryReview as Review,
+} from "../../../../sdk/typescript/index.ts";
 import { command } from "../shared/transport";
 import type { Document } from "../shared/types";
 import type { CodeEditorHandle } from "../shared/CodeEditor";
@@ -83,6 +87,8 @@ export function HistoryReview({
   const [after, setAfter] = useState(showAfter);
   const [data, setData] = useState<Review | null>(null);
   const [error, setError] = useState("");
+  const [copyError, setCopyError] = useState("");
+  const copy = () => copyHistory(doc, entry, setCopyError);
   const [retry, setRetry] = useState(0);
   const [confirming, setConfirming] = useState(false);
   const [selected, setSelected] = useState(circuit || doc.main);
@@ -218,6 +224,9 @@ export function HistoryReview({
       aria-label="历史版本"
       closeDisabled={confirming && ready}
       onClose={onClose}
+      onKeyDown={(event) => {
+        if (!confirming) copyRecordKey(event, copy);
+      }}
       onEscapeKeyDown={(event) => {
         if (editor.current?.closeSearch()) event.preventDefault();
       }}
@@ -244,6 +253,16 @@ export function HistoryReview({
             options={options}
             onChange={setSelected}
           />
+          <Button
+            type="button"
+            variant="ghost"
+            color="gray"
+            aria-label="复制这条记录"
+            data-tip={copyTip()}
+            onClick={copy}
+          >
+            <Copy size={15} />
+          </Button>
           <span className="history-static">
             {showSource ? "选中版本" : "静态预览"}
           </span>
@@ -266,6 +285,11 @@ export function HistoryReview({
             {afterLabel}
           </Button>
         </nav>
+        {copyError && (
+          <p className="dialog-error" role="alert">
+            {copyError}
+          </p>
+        )}
         {stale && (
           <p className="history-review-note" role="status">
             文件或保存范围已变化，请关闭后重新查看。

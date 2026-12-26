@@ -1,6 +1,6 @@
 import { displayCarrierOffset, isDisplay } from "../display/device";
 import { buttonData } from "../peripherals/button";
-import type { EditResult } from "../generated/EditResult";
+import type { EditResult } from "../../../../sdk/typescript/index.ts";
 import type { Circuit, Document, Edit, Point } from "../shared/types";
 import type { Symbols } from "./symbols";
 import type { PlacementTemplate } from "./usePlacement";

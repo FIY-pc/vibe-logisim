@@ -1,21 +1,42 @@
-import type { Request } from "../generated/Request";
-import { invoke } from "@tauri-apps/api/core";
-import { HostError } from "./host-error";
+import { Channel, invoke } from "@tauri-apps/api/core";
+import {
+  createClient,
+  httpTransport,
+  type Request,
+  type Transport,
+  type WorkbenchEvent,
+} from "../../../../sdk/typescript/index.ts";
+
 export const desktop = () => "__TAURI_INTERNALS__" in window;
-export async function command<T = unknown>(request: Request): Promise<T> {
-  if (desktop())
-    return invoke<T>("command", { request }).catch((reason: unknown) => {
-      throw HostError.from(reason);
+
+const ipc: Transport = {
+  request: (request) => invoke("command", { request }),
+  subscribe(listener) {
+    let closed = false;
+    const channel = new Channel<WorkbenchEvent>();
+    channel.onmessage = (event) => {
+      if (!closed) listener(event);
+    };
+    void invoke("events", { channel }).catch((error) => {
+      if (!closed) listener({ topic: "connection", data: String(error) });
     });
-  const response = await fetch("/api/command", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(request),
-  });
-  const data = await response.json();
-  if (!response.ok || data.error) throw HostError.from(data.error);
-  return data.result as T;
-}
+    return () => {
+      closed = true;
+    };
+  },
+};
+
+const browser = httpTransport("");
+const current = () => (desktop() ? ipc : browser);
+export const workbench = createClient({
+  request: (request) => current().request(request),
+  subscribe: (listener) => current().subscribe(listener),
+});
+
+// Non-circuit requests still use app-specific response types.
+export const command = workbench.request as <T = unknown>(
+  request: Request,
+) => Promise<T>;
 export async function openPath(): Promise<string | null> {
   const { open } = await import("@tauri-apps/plugin-dialog");
   const result = await open({

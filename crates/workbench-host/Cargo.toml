@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 [dependencies]
+vibe-circuit-services = { path = "../circuit-services", features = ["schemars"] }
 vibe-circuit-document = { path = "../circuit-document" }
 vibe-logisim-runtime = { path = "../logisim-runtime" }
 logisim-core.workspace = true

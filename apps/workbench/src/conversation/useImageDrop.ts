@@ -10,10 +10,11 @@ export function useImageDrop(
   addImage: (file: File) => Promise<void>,
   onError: (error: unknown) => void,
   scope = "",
+  addMaterial?: (file: File) => Promise<void>,
 ) {
   const [hovering, setHovering] = useState(false);
-  const latest = useRef({ addImage, onError });
-  latest.current = { addImage, onError };
+  const latest = useRef({ addImage, onError, addMaterial });
+  latest.current = { addImage, onError, addMaterial };
   useEffect(() => {
     if (!ready || !desktop()) return;
     let disposed = false;
@@ -33,9 +34,22 @@ export function useImageDrop(
           setHovering(Boolean(target) && payload.type !== "drop");
           if (!target || payload.type !== "drop") return;
           const add = latest.current.addImage;
-          for (const path of payload.paths.filter((value) =>
-            /\.(png|jpe?g|webp)$/i.test(value),
-          )) {
+          const attach = latest.current.addMaterial;
+          for (const path of payload.paths) {
+            if (!/\.(png|jpe?g|webp)$/i.test(path)) {
+              if (attach)
+                void invoke<ArrayBuffer>("read_chat_material", { path })
+                  .then(async (bytes) => {
+                    if (!disposed)
+                      await attach(
+                        new File([bytes], path.split(/[\\/]/).at(-1) || "附件"),
+                      );
+                  })
+                  .catch((e) => {
+                    if (!disposed) latest.current.onError(e);
+                  });
+              continue;
+            }
             void invoke<{ name: string; mime: string; data: string }>(
               "read_chat_image",
               { path },

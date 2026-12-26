@@ -5,6 +5,8 @@
 //! numbers each op and op list once, so a frame carries only the ones its
 //! subscribers have not had and a component that goes back to a look it had
 //! costs one number.
+mod routes;
+pub(crate) use routes::Routes;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::value::RawValue;
 use std::{
@@ -198,6 +200,7 @@ impl RawPaint {
 /// op and op list numbered since it started.
 #[derive(Debug, Default)]
 pub(crate) struct Picture {
+    pub(super) routes: Option<Arc<Routes>>,
     wires: HashMap<[i32; 4], Rgba>,
     dots: HashMap<[i32; 2], Rgba>,
     /// The number of the list each component paints.
@@ -216,17 +219,20 @@ impl Picture {
     /// numbered since the frame before.
     pub(crate) fn apply(&mut self, full: bool, raw: RawPaint) -> PaintEvent {
         if full {
-            *self = Self::default();
+            *self = Self {
+                routes: self.routes.take(),
+                ..Self::default()
+            };
         }
         let (ops, lists) = (self.ops.len(), self.lists.len());
         let mut event = PaintEvent::default();
         for (key, color) in raw.wires {
             self.wires.insert(key, color);
-            event.wires.entry(hex(color)).or_default().extend(key);
+            self.wire(&mut event, key, color);
         }
         for (key, color) in raw.dots {
             self.dots.insert(key, color);
-            event.dots.entry(hex(color)).or_default().extend(key);
+            self.dot(&mut event, key, color);
         }
         for Drawing(ids, items) in raw.components {
             let numbers = Arc::unwrap_or_clone(items)
@@ -256,10 +262,10 @@ impl Picture {
             ..PaintEvent::default()
         };
         for (key, &color) in &self.wires {
-            event.wires.entry(hex(color)).or_default().extend(key);
+            self.wire(&mut event, *key, color);
         }
         for (key, &color) in &self.dots {
-            event.dots.entry(hex(color)).or_default().extend(key);
+            self.dot(&mut event, *key, color);
         }
         for (id, &number) in &self.components {
             event.components.insert(id.clone(), number);

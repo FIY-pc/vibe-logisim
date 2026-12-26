@@ -1,15 +1,17 @@
 import { createStore } from "zustand/vanilla";
 import type { ClockSpeed } from "./clockSpeed";
-import type { Peripheral } from "../generated/Peripheral";
-import type { CheckEngine } from "../generated/CheckEngine";
-import type { ClockState } from "../generated/ClockState";
-import type { EndedInfo } from "../generated/EndedInfo";
-import type { LiveComponent } from "../generated/LiveComponent";
-import type { MemoryPage } from "../generated/MemoryPage";
-import type { ObservationRecord } from "../generated/ObservationRecord";
-import type { PaintEvent } from "../generated/PaintEvent";
-import type { RunInfo } from "../generated/RunInfo";
-import type { TraceDelta } from "../generated/TraceDelta";
+import type {
+  Peripheral,
+  CheckEngine,
+  ClockState,
+  EndedInfo,
+  LiveComponent,
+  MemoryPage,
+  ObservationRecord,
+  PaintEvent,
+  RunInfo,
+  TraceDelta,
+} from "../../../../sdk/typescript/index.ts";
 import { simulationPath } from "../editor/circuitPages";
 import type { View } from "../app/view";
 import { field, type Update } from "../shared/setter";

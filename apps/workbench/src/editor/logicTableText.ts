@@ -1,4 +1,4 @@
-import type { LogicDraft } from "../generated/LogicDraft";
+import type { LogicDraft } from "../../../../sdk/typescript/index.ts";
 import type { LogicFields } from "./logicDraft";
 
 type Format = NonNullable<LogicFields["tableSource"]>;

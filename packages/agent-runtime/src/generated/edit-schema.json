@@ -5,6 +5,10 @@
       "enum": [
         "Wiring",
         "Gates",
+        "Memory",
+        "Plexers",
+        "Arithmetic",
+        "Base",
         "I/O",
         "TTL"
       ],

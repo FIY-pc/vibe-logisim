@@ -112,8 +112,8 @@ export function traceReceipt(
   return { ...record, checksum: digest([plan, record]) };
 }
 
-/** The intact transcript already owns the call arguments. A rewind removes
- * their result too. A failed, orphaned or changed call is never a baseline. */
+/** A follow-up preserves the original call and result in the transcript.
+ * Failed, orphaned or changed calls are never baselines. */
 function* baselines(
   messages: AgentMessage[],
   include: (receipt: Receipt) => boolean,

@@ -1,13 +1,8 @@
+import type { AssignmentReceipt } from "../../../../sdk/typescript/index.ts";
 import type { Stores } from "../app/createWorkbench";
 import type { View } from "../app/view";
-import type { LiveComponent } from "../generated/LiveComponent";
+import type { LiveComponent } from "../../../../sdk/typescript/index.ts";
 import { live } from "./store";
-
-export interface AssignmentReceipt {
-  runId: string;
-  startedAt: number;
-  commandSequence: number;
-}
 
 /** An acknowledgement and its frame can arrive in either order. Read the
  * merged state, and reject a frame after an intervening command or restart.

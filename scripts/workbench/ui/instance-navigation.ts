@@ -21,9 +21,8 @@ import {
 } from "../../../apps/workbench/src/editor/circuitPages";
 import { standalone } from "../../../apps/workbench/src/editor/circuitPath";
 import { mirrorFrame } from "../../../apps/workbench/src/simulation/actions";
-import type { MirrorFrame } from "../../../apps/workbench/src/generated/MirrorFrame";
+import type { MirrorFrame, RunInfo } from "../../../sdk/typescript/index.ts";
 import { currentView } from "../../../apps/workbench/src/app/view";
-import type { RunInfo } from "../../../apps/workbench/src/generated/RunInfo";
 import type {
   Component,
   Document,
@@ -439,8 +438,11 @@ export async function verifyInstanceNavigation(doc: Document) {
 
     // Opening a second pane observes the original run, never a parallel one.
     const mirrors: (string[] | null)[] = [];
+    const keepTrace: boolean[] = [];
     (globalThis as any).__command = async (request: any) => {
       if (request.op === "simulationMirror") mirrors.push(request.instancePath);
+      if (request.op === "simulationNavigate")
+        keepTrace.push(!!request.keepTrace);
       return { commandSequence: ++sequence };
     };
     const pages = () => editor.getState().pages;
@@ -532,15 +534,47 @@ export async function verifyInstanceNavigation(doc: Document) {
     assert.deepEqual(mirrors, [[]]);
     frame("cell", ["right"], ++sequence);
     await flush();
+    const watch = () =>
+      simulation.setState({
+        trace: {
+          id: "watch",
+          full: true,
+          recording: true,
+          total: 2,
+          dropped: 0,
+          signals: [
+            { id: pin.id + ":0", componentId: pin.id, port: 0, width: 1 },
+          ],
+          samples: [0, 1].map((sample) => ({
+            sample,
+            tick: sample,
+            cause: "tick",
+            values: [String(sample)],
+          })),
+        },
+      });
+    watch();
+    keepTrace.length = 0;
     nav.showPages(shown(), navigatePage(pages(), pages().left.shown));
     await flush();
+    assert.deepEqual(
+      keepTrace,
+      [true],
+      "focus leaves the watched instance open",
+    );
     assert.deepEqual(mirrors, [[], ["right"]]);
     const camera = child().viewport;
     camera.current = { x: 1, y: 2, scale: 1.75 };
     assert.equal(activePage(pages()).viewport.current, undefined);
     frame("root", [], ++sequence);
+    watch();
     nav.enterCircuit(shown(), "cell", "left");
     await flush();
+    assert.deepEqual(
+      keepTrace,
+      [true, false],
+      "drilling into a child still changes the target",
+    );
     assert.notEqual(pageKey(activePage(pages())), pageKey(otherPage(pages())!));
     assert.deepEqual(
       activePage(pages()).ancestors.map((a) => a.id),
@@ -559,24 +593,7 @@ export async function verifyInstanceNavigation(doc: Document) {
     const host = document.createElement("div");
     const dock = createRoot(host);
     const before = simulation.getState();
-    simulation.setState({
-      trace: {
-        id: "watch",
-        full: true,
-        recording: true,
-        total: 2,
-        dropped: 0,
-        signals: [
-          { id: pin.id + ":0", componentId: pin.id, port: 0, width: 1 },
-        ],
-        samples: [0, 1].map((sample) => ({
-          sample,
-          tick: sample,
-          cause: "tick",
-          values: [String(sample)],
-        })),
-      },
-    });
+    watch();
     try {
       await act(async () =>
         dock.render(

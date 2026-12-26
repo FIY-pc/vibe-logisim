@@ -260,7 +260,7 @@ try {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(vite.resolvedUrls!.local[0]);
-  await page.getByRole("button", { name: "AI 助手", exact: true }).click();
+  await page.getByRole("button", { name: "助手", exact: true }).click();
   await page
     .locator('[data-segment="q-0-599"]')
     .waitFor()
@@ -347,6 +347,15 @@ try {
   await page.locator(".conversation-picker").click();
   await page.getByRole("button", { name: "导出会话…", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "导出会话", exact: true });
+  assert.equal(
+    await dialog.getByRole("checkbox", { checked: true }).count(),
+    1,
+  );
+  assert(
+    await dialog
+      .getByRole("checkbox", { name: "长记录：600 回合", exact: true })
+      .isChecked(),
+  );
   await dialog.getByRole("button", { name: "全选", exact: true }).click();
   assert.equal(
     await dialog.getByRole("checkbox", { checked: true }).count(),

@@ -20,7 +20,8 @@ use tokio::{
 };
 use uuid::Uuid;
 use vibe_workbench_host::external::{
-    Call, Connections, Inspect, Propose, Signals, Timing, Vectors,
+    Call, Connections, Experiment, FinishPreview, Inspect, PointTo, Ports, Propose, Signals,
+    Timing, Vectors,
 };
 
 struct Adapter {
@@ -165,6 +166,40 @@ impl Adapter {
         self.request(context, Call::Inspect(query)).await
     }
 
+    /// Page through ordered component terminals and bit nets for one circuit snapshot.
+    #[tool(annotations(read_only_hint = true, open_world_hint = false))]
+    async fn inspect_ports(
+        &self,
+        Parameters(query): Parameters<Ports>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        self.request(context, Call::Ports(query)).await
+    }
+
+    /// Offer one component or terminal to the user, without taking focus.
+    /// Include optional cases (vectors or a sequence for the target definition)
+    /// to let the user rerun a failing example without a proposed edit.
+    /// Use expected values from the requirement, not a copy of actual readings.
+    #[tool(annotations(destructive_hint = false, open_world_hint = false))]
+    async fn point_to(
+        &self,
+        Parameters(query): Parameters<PointTo>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        self.request(context, Call::PointTo(query)).await
+    }
+
+    /// Run an isolated experiment from the approved design. Use the scope
+    /// from inspect_circuit. Never drives the visible circuit or edits the file.
+    #[tool(annotations(destructive_hint = false, open_world_hint = false))]
+    async fn run_experiment(
+        &self,
+        Parameters(query): Parameters<Experiment>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        self.request(context, Call::Experiment(query)).await
+    }
+
     /// Trace electrical nets in Logisim from component/wire IDs or the current selection.
     /// Contacts sharing a net are joined at that bit. Match wireBit to wire via bundle.
     /// Partial peers only list connected ports. Width conflicts cover the whole page.
@@ -191,8 +226,10 @@ impl Adapter {
 
     /// Check port values over ticks from a fresh isolated state. Supply every named input pin.
     /// Tick 0 precedes any clock advance. Each later tick advances clocks before that tick's
-    /// ordered input events and sample. Discover component IDs and port indices with
-    /// trace_connections. A tick is not necessarily a rising edge. Live simulation is untouched.
+    /// ordered input events and sample. A values map sets all its inputs together.
+    /// Watch a unique output label via pin, its whole ordered source via driver,
+    /// or a component and port from trace_connections. Do not mix or repeat targets.
+    /// A tick is not necessarily a rising edge. Live simulation is untouched.
     #[tool(annotations(read_only_hint = true, open_world_hint = false))]
     async fn check_timing(
         &self,
@@ -202,8 +239,10 @@ impl Adapter {
         self.request(context, Call::Timing(query)).await
     }
 
-    /// Offer one preview on the visible page after the desktop user enables suggestions.
-    /// Include vectors or a timing sequence to compare both versions to the same expectations.
+    /// Prepare one change on the visible page after the user enables suggestions.
+    /// With previewOnly, use its id as candidate on reads and experiments, then finish_preview.
+    /// For one input branch use replaceInput with source and target {component, port}
+    /// instead of explicit wires. Include vectors or a timing sequence to compare both versions to the same expectations.
     /// No files or documents change. The user reviews and may apply or decline it in the
     /// originating window. Look in inspect_circuit.proposals for the pending ID or last decision.
     #[tool(annotations(
@@ -217,6 +256,21 @@ impl Adapter {
         context: RequestContext<RoleServer>,
     ) -> CallToolResult {
         self.request(context, Call::Propose(query)).await
+    }
+
+    /// Submit the exact private candidate for desktop review or discard it.
+    /// Both actions consume it. Only the user can apply the pending suggestion.
+    #[tool(annotations(
+        read_only_hint = false,
+        destructive_hint = false,
+        open_world_hint = false
+    ))]
+    async fn finish_preview(
+        &self,
+        Parameters(query): Parameters<FinishPreview>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        self.request(context, Call::FinishPreview(query)).await
     }
 
     /// Read one frame of port signals from the visible simulation instance without changing inputs, advancing time or starting a run. x is unknown, E is error, - is no width.
@@ -460,7 +514,15 @@ mod tests {
             ipc::send(&mut desktop, &true).await.unwrap();
             let response = receive(&mut client).await;
             let tools = response["result"]["tools"].as_array().unwrap();
-            assert!(tools.iter().any(|t| t["name"] == "inspect_circuit"));
+            for name in [
+                "inspect_circuit",
+                "inspect_ports",
+                "point_to",
+                "run_experiment",
+                "finish_preview",
+            ] {
+                assert!(tools.iter().any(|t| t["name"] == name));
+            }
             drop(desktop);
             service.await.unwrap().unwrap();
         })

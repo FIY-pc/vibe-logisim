@@ -44,8 +44,9 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import type { SymbolKey } from "../generated/SymbolKey";
+import type { SymbolKey } from "../../../../sdk/typescript/index.ts";
 import type {
+  Bounds,
   CatalogTool,
   Circuit,
   Component,
@@ -56,7 +57,16 @@ import type {
 } from "../shared/types";
 import type { DocumentRevision } from "../shared/notices";
 import { ContextMenu } from "../shared/ContextMenu";
+import {
+  canvasReference,
+  type ReferenceSource,
+  type CaptureSelection,
+} from "./canvasReference";
+import { referencePicture, type Painted } from "./referencePicture";
+import { publishReference } from "./publishReference";
 import { CanvasPicture } from "./CanvasPicture";
+import type { CircuitLocation } from "./location";
+import { LocationHalo, revealLocation } from "./LocationHalo";
 import { snap } from "./grid";
 import { Connections } from "./Connections";
 import { SelectionConnections } from "./SelectionConnections";
@@ -94,7 +104,11 @@ import { PartPicker } from "./PartPicker";
 import { type PartDrag, overCanvas, usePartDrop } from "./usePartDrop";
 import { usePlacementQueue, type PlaceDrawing } from "./usePlacementQueue";
 import { eventBinding, isComposing } from "../shared/shortcuts";
-import { type PastePreview, useCanvasClipboard } from "./useCanvasClipboard";
+import {
+  type PastePreview,
+  snapshot,
+  useCanvasClipboard,
+} from "./useCanvasClipboard";
 import type { CompatibilityIssue } from "../workspace/documents";
 import { CompatibilityNotice } from "./CompatibilityNotice";
 
@@ -108,6 +122,7 @@ interface Props {
   active?: boolean;
   viewport?: { current?: View; visible?: View };
   canvasRef?: RefObject<HTMLDivElement | null>;
+  onBusy?: (busy: boolean) => void;
   partDrag?: PartDrag;
   onStartPart?: (tool: CatalogTool) => void;
   accelerateCanvas?: boolean;
@@ -121,6 +136,8 @@ interface Props {
   /** The run's picture of the shown instance, as the runtime drew it, when
    * the canvas shows the run rather than the definition. */
   live: Live | null;
+  captureSelection?: React.RefObject<CaptureSelection | null>;
+  reference?: ReferenceSource;
   /** Draw a frozen run using the current viewport and document geometry. */
   onRecorder?: (draw: ((picture: Live) => string) | null) => void;
   /** Components of the run whose input the user changed, until a frame shows it. */
@@ -153,7 +170,8 @@ interface Props {
   placement: PlacementState;
   onPlace: PlaceDrawing;
   onCancelPlace: () => void;
-  focusTarget?: { id: string; token: number } | null;
+  location?: CircuitLocation | null;
+  focusTarget?: { id: string; token: number; point?: Point } | null;
   onOpenMemory: (id: string) => void;
   onButtonIcon?: (part: Component, file: File | string) => Promise<void>;
   onOpenDisplay?: (id: string, mode: "edit" | "inspect") => void;
@@ -191,6 +209,7 @@ export function Canvas({
   active = true,
   viewport,
   canvasRef,
+  onBusy,
   partDrag,
   onStartPart,
   accelerateCanvas = true,
@@ -202,6 +221,8 @@ export function Canvas({
   place,
   edit,
   live,
+  reference,
+  captureSelection,
   onRecorder,
   pending,
   pressed,
@@ -220,6 +241,7 @@ export function Canvas({
   placement,
   onPlace,
   onCancelPlace,
+  location,
   focusTarget,
   onButtonIcon,
   onOpenDisplay,
@@ -437,7 +459,24 @@ export function Canvas({
     if (internalSelection.current !== selection.join(",")) setSignal(null);
     internalSelection.current = null;
   }, [selection.join(",")]);
+  const [region, setRegion] = useState<Bounds | null>(null);
+  const instance = JSON.stringify(reference?.ancestors);
+  useLayoutEffect(() => {
+    setRegion(null);
+  }, [
+    active,
+    tool,
+    place,
+    preview,
+    doc.revision,
+    instance,
+    reference?.opening,
+  ]);
+  useLayoutEffect(() => {
+    if (selection.length) setRegion(null);
+  }, [selection.length]);
   const selectObjects = (ids: string[]) => {
+    setRegion(null);
     setSignal(null);
     setSelection(ids);
   };
@@ -663,6 +702,102 @@ export function Canvas({
     };
   }, [active]);
 
+  const painted = useRef<Painted | null>(null);
+  const screenPointer = useRef<{ clientX: number; clientY: number } | null>(
+    null,
+  );
+  useLayoutEffect(() => {
+    screenPointer.current = null;
+  }, [active, tool, instance, reference?.opening]);
+  const trackScreen = (e: PointerEvent<HTMLDivElement>) => {
+    if (tool === "poke" && e.isPrimary !== false)
+      screenPointer.current = { clientX: e.clientX, clientY: e.clientY };
+  };
+  // In interaction mode a click may fire a shot. Use the screen under the
+  // pointer without selecting, poking, pausing or switching tools.
+  const pointedScreen = () => {
+    if (!screenPointer.current) return;
+    const p = point(screenPointer.current, false);
+    const hits = displays.filter((part) => {
+      if (!displayDefinition(part)) return false;
+      const { x, y, width, height } = screenArea(part).bounds;
+      return p.x >= x && p.x < x + width && p.y >= y && p.y < y + height;
+    });
+    if (hits.length === 1) return hits[0].id;
+  };
+  const capture = (bounds?: Bounds, screenId?: string, whole?: string[]) => {
+    const area = bounds ?? region;
+    if (!area || !reference?.current()) return;
+    const picture = painted.current;
+    const frame = picture?.frame;
+    const surface = picture?.canvas.getContext("2d");
+    const matches =
+      picture &&
+      surface &&
+      !surface.isContextLost?.() &&
+      frame?.width &&
+      frame.height &&
+      frame?.scene === scene &&
+      picture.source?.opening === reference.opening &&
+      JSON.stringify(picture.source?.ancestors) === instance &&
+      !frame.hidden.size &&
+      !frame.moved &&
+      !frame.added.length &&
+      !frame.ghosts.length;
+    try {
+      // A clock update need not trigger another draw. Only refresh a sample
+      // if the store still identifies this exact displayed paint.
+      const captured = matches
+        ? {
+            ...picture,
+            readings: reference.read(picture.frame.live) ?? picture.readings,
+          }
+        : undefined;
+      const data = canvasReference(
+        doc,
+        circuit,
+        reference.ancestors,
+        screenId ? [screenId] : (whole ?? selectedParts),
+        area,
+        captured?.readings,
+        connections,
+      );
+      const image = captured
+        ? referencePicture(
+            captured,
+            area,
+            screenId
+              ? new Map([[screenId, area]])
+              : whole
+                ? new Map()
+                : selectionBoxes,
+          )
+        : Promise.resolve(null);
+      return { data, image };
+    } catch (error) {
+      onError(error);
+    }
+  };
+  useLayoutEffect(() => {
+    if (!captureSelection) return;
+    captureSelection.current = (wholeCircuit) => {
+      // Capture an explicit request about the sheet without changing selection.
+      const whole = wholeCircuit
+        ? [...circuit.components, ...circuit.wires].map((item) => item.id)
+        : undefined;
+      const copy = snapshot(doc, circuit, scene, whole ?? selectedParts);
+      if (copy) return capture(copy.bounds, undefined, whole);
+    };
+    return () => {
+      captureSelection.current = null;
+    };
+  });
+  const copyReference = (bounds?: Bounds, screenId?: string) => {
+    const selection = capture(bounds, screenId);
+    if (!selection) return false;
+    publishReference(selection.data, selection.image, onError);
+    return true;
+  };
   const clipboard = useCanvasClipboard({
     container,
     doc,
@@ -671,6 +806,17 @@ export function Canvas({
     preview,
     setPreview,
     selection: selectedParts,
+    copyReference,
+    pointedScreen:
+      active &&
+      tool === "poke" &&
+      !place &&
+      !preview &&
+      !drag &&
+      !heldSpace &&
+      displays.length
+        ? pointedScreen
+        : undefined,
     cursor,
     enabled:
       active &&
@@ -881,6 +1027,7 @@ export function Canvas({
       if (
         e.altKey &&
         e.key === "ArrowLeft" &&
+        !location &&
         signalHistory.length &&
         !document.querySelector('dialog[open],[aria-modal="true"]') &&
         !(e.target as HTMLElement).closest(
@@ -894,7 +1041,7 @@ export function Canvas({
     };
     window.addEventListener("keydown", listener, true);
     return () => window.removeEventListener("keydown", listener, true);
-  }, [signalHistory, active]);
+  }, [signalHistory, active, location]);
   const startSignal = (target: SignalTarget | null, jump = true) => {
     if (!connections || !target) {
       onError("未读取到此信号的连接信息");
@@ -1030,12 +1177,37 @@ export function Canvas({
     const bounds = focusTarget && scene.bounds.get(focusTarget.id);
     if (!bounds || !size.width || !size.height) return;
     setSignal(null);
-    setView((previous) => ({
-      ...previous,
-      x: bounds.x + bounds.width / 2 - size.width / previous.scale / 2,
-      y: bounds.y + bounds.height / 2 - size.height / previous.scale / 2,
-    }));
+    const point = focusTarget.point;
+    setView((previous) => {
+      const scale = point ? Math.max(1, previous.scale) : previous.scale;
+      return {
+        ...previous,
+        scale,
+        x: (point?.x ?? bounds.x + bounds.width / 2) - size.width / scale / 2,
+        y: (point?.y ?? bounds.y + bounds.height / 2) - size.height / scale / 2,
+      };
+    });
   }, [focusTarget?.id, focusTarget?.token, size.width, size.height, scene]);
+  useLayoutEffect(() => {
+    if (
+      !location ||
+      !viewport ||
+      location.restoreCamera ||
+      !symbols.ready ||
+      size.width < 2 ||
+      size.height < 2
+    )
+      return;
+    const manual = viewport.current;
+    const before = manual ?? fitted.current?.view ?? shownView.current;
+    location.restoreCamera = () => {
+      viewport.current = manual;
+      setView(before);
+    };
+    setView(
+      revealLocation(location.items, before, size, location.preview && !manual),
+    );
+  }, [location, viewport, symbols.ready, size]);
   const lastDelete = useRef(deleteRequest?.token);
   useEffect(() => {
     if (!deleteRequest || lastDelete.current === deleteRequest.token) return;
@@ -1123,6 +1295,27 @@ export function Canvas({
     revision: string;
   } | null>(null);
   const [picker, setPicker] = useState<typeof anchor.current>(null);
+  const [menu, setMenu] = useState(false);
+  // Pointer release can leave a bend, a pending placement or a context
+  // command open. Report the whole gesture, including keyboard entry.
+  const busy = !!(
+    drag ||
+    wire.length ||
+    preview ||
+    previews.length ||
+    pendingLines.length ||
+    writing ||
+    heldSpace ||
+    menu ||
+    picker?.revision === doc.revision ||
+    parts.pendingDrop ||
+    gesture
+  );
+  useLayoutEffect(() => {
+    if (!busy || !onBusy) return;
+    onBusy(true);
+    return () => onBusy(false);
+  }, [busy, onBusy]);
   // Preserve multi-object moves even when grabbed on a terminal. A group
   // of segments in one straight line still behaves as one wire.
   const atWireStart = (
@@ -1261,6 +1454,7 @@ export function Canvas({
       ref={container}
       data-background={!active || undefined}
       data-circuit={circuit.name}
+      data-canvas-busy={busy || undefined}
       className={
         "canvas tool-" +
         (heldSpace
@@ -1412,6 +1606,8 @@ export function Canvas({
           commitDelete(selection);
         }
       }}
+      onPointerDownCapture={trackScreen}
+      onPointerMoveCapture={trackScreen}
       onPointerDown={(e) => {
         if (e.button !== 0 && e.button !== 1) return;
         if (
@@ -1661,6 +1857,7 @@ export function Canvas({
         }
       }}
       onPointerLeave={() => {
+        screenPointer.current = null;
         setHoveredPad(null);
         setHoveredScreen(null);
         setTerminalHover(null);
@@ -1789,14 +1986,22 @@ export function Canvas({
         if (drag?.mode === "box") {
           const end = offset(e);
           const p = { x: drag.start.x + end.x, y: drag.start.y + end.y };
-          selectObjects(
-            insideBox(scene, circuit, {
-              x: Math.min(p.x, drag.start.x),
-              y: Math.min(p.y, drag.start.y),
-              right: Math.max(p.x, drag.start.x),
-              bottom: Math.max(p.y, drag.start.y),
-            }),
-          );
+          const box = {
+            x: Math.min(p.x, drag.start.x),
+            y: Math.min(p.y, drag.start.y),
+            right: Math.max(p.x, drag.start.x),
+            bottom: Math.max(p.y, drag.start.y),
+          };
+          const ids = insideBox(scene, circuit, box);
+          selectObjects(ids);
+          if (!ids.length && end.x && end.y) {
+            setRegion({
+              x: box.x,
+              y: box.y,
+              width: box.right - box.x,
+              height: box.bottom - box.y,
+            });
+          }
         }
         stopDrag();
       }}
@@ -1829,7 +2034,18 @@ export function Canvas({
         else if (c && ["RAM", "ROM"].includes(c.name)) onOpenMemory(c.id);
       }}
     >
-      <CanvasPicture frame={pictureFrame} />
+      <CanvasPicture
+        frame={pictureFrame}
+        onDraw={(canvas, frame, dpr) => {
+          painted.current = {
+            canvas,
+            frame,
+            dpr,
+            source: reference,
+            readings: reference?.read(frame.live),
+          };
+        }}
+      />
       <svg width="100%" height="100%" viewBox={viewBox}>
         {sockets}
         {editingScreen && standalone}
@@ -2117,6 +2333,23 @@ export function Canvas({
                 strokeWidth={1 / view.scale}
               />
             ))}
+        {focusTarget?.point &&
+          selection.includes(focusTarget.id) &&
+          !preview && (
+            <circle
+              className="located-port"
+              cx={focusTarget.point.x}
+              cy={focusTarget.point.y}
+              r={9 / view.scale}
+              fill="none"
+              stroke="var(--accent)"
+              strokeWidth={2 / view.scale}
+              pointerEvents="none"
+            />
+          )}
+        {location && paintable && (
+          <LocationHalo items={location.items} scale={view.scale} />
+        )}
         {terminalHover &&
           !preview &&
           !heldSpace &&
@@ -2167,6 +2400,17 @@ export function Canvas({
             fill="var(--selection-fill)"
             stroke="var(--accent)"
             strokeWidth={1.5 / view.scale}
+            strokeDasharray={`${5 / view.scale} ${3 / view.scale}`}
+            pointerEvents="none"
+          />
+        )}
+        {region && !selection.length && (
+          <rect
+            className="reference-region"
+            {...region}
+            fill="var(--selection-fill)"
+            stroke="var(--accent)"
+            strokeWidth={1 / view.scale}
             strokeDasharray={`${5 / view.scale} ${3 / view.scale}`}
             pointerEvents="none"
           />
@@ -2241,7 +2485,10 @@ export function Canvas({
       )}
       {commands ? (
         <>
-          <ContextMenu content={commands(() => setPicker(anchor.current))}>
+          <ContextMenu
+            onOpenChange={setMenu}
+            content={commands(() => setPicker(anchor.current))}
+          >
             {surface}
           </ContextMenu>
           {picker && picker.revision === doc.revision && (

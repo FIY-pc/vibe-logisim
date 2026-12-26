@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import type { ConnectionPoint } from "../generated/ConnectionPoint";
+import type { ConnectionPoint } from "../../../../sdk/typescript/index.ts";
 import { HostError } from "../shared/host-error";
 import type { DocumentRevision } from "../shared/notices";
-import { command } from "../shared/transport";
+import { workbench } from "../shared/transport";
 import type { Circuit, Document } from "../shared/types";
 import { mergeFocus, type ConnectionFocus } from "./connectivity";
 
@@ -85,15 +85,13 @@ export function useConnections(
     for (const token of asked) pending.current.tokens.add(token);
     const point =
       seeds.point && asked.has(pointToken(seeds.point)) ? seeds.point : null;
-    command<{ focus?: Partial<ConnectionFocus> }>({
-      op: "connections",
-      id: doc.id,
-      revision: doc.revision,
-      circuit: circuit.name,
-      components: seeds.components.filter((id) => asked.has(`c:${id}`)),
-      wires: seeds.wires.filter((id) => asked.has(`w:${id}`)),
-      ...(point ? { point } : {}),
-    })
+    workbench
+      .circuit(doc, circuit.name)
+      .connections({
+        components: seeds.components.filter((id) => asked.has(`c:${id}`)),
+        wires: seeds.wires.filter((id) => asked.has(`w:${id}`)),
+        ...(point ? { point } : {}),
+      })
       .then((data) => {
         // An answer for a revision the canvas left would replace the current one's.
         if (shown.current !== scope) return;

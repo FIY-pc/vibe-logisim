@@ -14,7 +14,8 @@ import { closeNetwork } from "../../packages/agent-runtime/src/network/fetch.mts
 const directory = await mkdtemp(path.join(tmpdir(), "vibe-recovery-"));
 const requests: any[] = [];
 let mode = "write",
-  writes = 0;
+  writes = 0,
+  revision = "v1";
 let writePath = "result.txt",
   disconnectOnce = false;
 let httpStatus = 503,
@@ -79,7 +80,20 @@ const options = {
       if (request.op === "status")
         return {
           folder: { id: "fixture", path: directory, name: "Recovery" },
-          documents: [],
+          documents: [
+            {
+              id: "doc",
+              name: "example.circ",
+              circuits: ["main", "other"],
+              revision,
+            },
+            {
+              id: "different",
+              name: "other.circ",
+              circuits: ["main"],
+              revision: "v1",
+            },
+          ],
         };
       if (request.op === "folderCheckpoint") return { change: null };
       throw new Error(`Unexpected host operation ${request.op}`);
@@ -125,6 +139,11 @@ try {
     await readFile(path.join(directory, "result.txt"), "utf8"),
     "written once",
   );
+  assert.equal(
+    runner.history.find((m) => m.id === failed.turnId)?.recovery,
+    "continue",
+  );
+  await assert.rejects(ask({ retryTurnId: failed.turnId }), /会话已变化/);
   const retained = JSON.parse(JSON.stringify(runner.history));
   assert.ok(
     retained.some(
@@ -327,6 +346,156 @@ try {
     "Exactly one initial request plus two retries; no hidden HTTP retry budget",
   );
   assert.equal(notices.length, 2);
+  const exhausted = runner.history.findLast((m) => m.type === "turn")!;
+  assert.equal(exhausted.recovery, "retry");
+  assert.equal(exhausted.error, "模型服务暂时不可用");
+  assert.match(exhausted.detail!, /service unavailable/);
+  // Deliberate follow-up, refusal and retry across a restart. A later
+  // selection and other questions must not displace the original target.
+  mode = "complete";
+  const original = {
+    documentId: "doc",
+    circuit: "main",
+    selection: ["gate"],
+    question: "分析这个门",
+    references: [
+      {
+        kind: "material",
+        id: "ref1",
+        label: "原图",
+        hasImage: false,
+        text: "非门",
+      },
+    ],
+  };
+  const pinned = {
+    ...original,
+    circuit: "other",
+    selection: ["pin"],
+    references: [
+      {
+        ...original.references[0],
+        revision: "v1",
+        target: { documentId: "doc", circuit: "main", selection: ["gate"] },
+      },
+    ],
+  };
+  revision = "v2";
+  await ask(pinned);
+  const lastContext = () =>
+    JSON.parse(
+      requests
+        .at(-1)
+        .messages.at(-1)
+        .content.split("<workspace_context>")[1]
+        .split("</workspace_context>")[0],
+    );
+  assert.deepEqual(
+    lastContext().selection,
+    [],
+    "A stale quotation never selects unrelated objects",
+  );
+  assert.equal(lastContext().references[0].text, "非门");
+  revision = "v1";
+  await ask(pinned);
+  assert.deepEqual(
+    lastContext().selection,
+    ["gate"],
+    "A pinned selection wins over an incidental click",
+  );
+  assert.equal(lastContext().currentDocument.circuit, "main");
+  const firstQuestion = runner.history.findLast((m) => m.type === "user")!;
+  await ask({ question: "第二个问题" });
+  const previous = structuredClone(runner.history);
+  const previousRaw = structuredClone(runner.transcript);
+  const followUp = {
+    ...original,
+    followUpMessageId: firstQuestion.id,
+    circuit: "other",
+    selection: ["pin"],
+    question: "检查接线",
+  };
+  await assert.rejects(
+    ask({ ...followUp, documentId: "different" }),
+    /切回原问题/,
+  );
+  await assert.rejects(ask({ ...followUp, references: [] }), /引用已变化/);
+  revision = "v2";
+  await assert.rejects(ask(followUp), /电路已改变/);
+  revision = "v1";
+  await assert.rejects(ask({ question: "  " }), /请输入问题/);
+  assert.deepEqual(runner.history, previous);
+  httpStatus = 400;
+  httpError = "This model does not support tool use.";
+  mode = "http";
+  const refused = await ask(followUp);
+  assert.equal(refused.status, "failed");
+  const failure = runner.history.find((m) => m.id === refused.turnId)!;
+  assert.equal(failure.recovery, "model");
+  assert.match(failure.error!, /不支持工具调用/);
+  assert.doesNotMatch(failure.error!, /error|400/);
+  assert.match(failure.detail!, /does not support tool use/);
+  assert.deepEqual(runner.history.slice(0, previous.length), previous);
+  assert.deepEqual(runner.transcript.slice(0, previousRaw.length), previousRaw);
+  const sentContext = JSON.parse(
+    requests
+      .at(-1)
+      .messages.at(-1)
+      .content.split("<workspace_context>")[1]
+      .split("</workspace_context>")[0],
+  );
+  assert.deepEqual(sentContext.selection, ["gate"]);
+  assert.equal(sentContext.currentDocument.circuit, "main");
+  assert.equal(sentContext.references[0].text, "非门");
+  await assert.rejects(ask({ retryTurnId: refused.turnId }), /会话已变化/);
+  await assert.rejects(ask({ continueTurnId: refused.turnId }), /会话已变化/);
+  httpStatus = 503;
+  httpError = "service unavailable";
+  const lost = await ask(followUp);
+  assert.equal(lost.status, "failed");
+  const sentBeforeRetry = requests.at(-1).messages;
+  const length = runner.history.length;
+  await runner.stop();
+  runner = new TurnRunner(options);
+  await runner.resume("fixture");
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(runner.history.slice(0, previous.length))),
+    JSON.parse(JSON.stringify(previous)),
+  );
+  mode = "complete";
+  revision = "v2";
+  await assert.rejects(
+    ask({ ...original, retryTurnId: lost.turnId }),
+    /电路已改变/,
+  );
+  revision = "v1";
+  const retried = await ask({
+    ...original,
+    question: "继续",
+    retryTurnId: lost.turnId,
+  });
+  assert.equal(retried.status, "completed", retried.error);
+  assert.deepEqual(
+    requests.at(-1).messages,
+    sentBeforeRetry,
+    "Retry uses the same model input exactly once",
+  );
+  assert.equal(runner.history[length].retryOf, lost.turnId);
+  assert.equal(
+    runner.history.slice(length).some((m) => m.type === "user"),
+    false,
+  );
+  await assert.rejects(
+    ask({ ...original, retryTurnId: lost.turnId }),
+    /会话已变化/,
+  );
+  await runner.stop();
+  runner = new TurnRunner({
+    ...options,
+    retryPolicy: { maxRetries: 2, baseDelayMs: 1, maxAgentDelayMs: 1 },
+  });
+  await runner.resume("fixture");
+  mode = "http";
   const stopRetry = (event: any) => {
     if (event.type === "status" && event.transmission?.phase === "retrying")
       void runner.interrupt();

@@ -59,6 +59,8 @@ export interface DisplayEditorProps extends DisplayProps {
   importImage?: (
     file: File,
   ) => Promise<{ key: string; path: string; url: string } | null>;
+  saveKey?: string | null;
+  onSave?: () => Promise<boolean>;
   onUndo?: () => void;
   onRedo?: () => void;
 }
@@ -73,6 +75,8 @@ export function DisplayEditor({
   onChange,
   importImage,
   onBack,
+  saveKey,
+  onSave,
   onUndo,
   onRedo,
 }: DisplayEditorProps) {
@@ -191,15 +195,17 @@ export function DisplayEditor({
         shift(false);
         report("");
       } else select(after);
+      return true;
     } catch (e) {
       report(reason(e));
+      return false;
     }
   }
   function commit(next: DisplayLayer[], ids: string[]) {
     save({ ...definition, layers: next }, ids);
   }
   function update(next: DisplayLayer) {
-    save({ ...definition, layers: replaceLayer(layers, next) }, next.id);
+    return save({ ...definition, layers: replaceLayer(layers, next) }, next.id);
   }
   function copy(source: DisplayLayer) {
     const next = duplicate(source);
@@ -256,25 +262,33 @@ export function DisplayEditor({
     add({ ...position, kind, width, height, fill: "#078265" });
   }
   function add(next: DisplayLayer) {
-    save({ ...definition, layers: [...layers, next] }, next.id);
+    return save({ ...definition, layers: [...layers, next] }, next.id);
   }
-  function finishText() {
-    if (!draftText) return;
-    write(undefined);
-    if (creating) {
-      if (draftText.content) add(draftText);
+  function finishText(persist = false) {
+    if (creating && draftText?.content) {
+      if (!add(draftText)) return;
     } else if (
       textLayer &&
-      textLayer.id === draftText.id &&
+      draftText?.id === textLayer.id &&
       (textLayer.content ?? "") !== draftText.content
     ) {
       const content = draftText.content ?? "";
-      update(
+      const next =
         textLayer.kind === "text"
           ? { ...textLayer, content }
-          : { ...textLayer, content: content || undefined },
-      );
+          : { ...textLayer, content: content || undefined };
+      if (!update(next)) return;
     }
+    if (!persist || !onSave) {
+      write(undefined);
+      return;
+    }
+    // Preserve a rejected draft, and never clear newer typing when a
+    // previous save completes. A blank new field is still being edited.
+    void onSave().then((applied) => {
+      if (applied && !(creating && !draftText?.content))
+        write((latest) => (latest === draftText ? undefined : latest));
+    });
   }
   function remove() {
     const next =
@@ -528,6 +542,7 @@ export function DisplayEditor({
                     autoFocus={creating}
                     declare={context.declare}
                     onChange={(content) => write({ ...textLayer, content })}
+                    saveKey={onSave ? saveKey : null}
                     onCommit={finishText}
                     onCancel={() => write(undefined)}
                   />

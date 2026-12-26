@@ -1,3 +1,9 @@
+mod appearance;
+mod definition;
+mod portable;
+mod reuse;
+mod selection;
+
 use crate::{
     Error, Result, digest, display, editing, patch,
     splice::{self, Splices, Tree},
@@ -29,7 +35,7 @@ pub const EMPTY_CIRCUIT: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
   </circuit>
 </project>
 "##;
-const MAX_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_CIRCUIT_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, ts_rs::TS, schemars::JsonSchema,
@@ -198,6 +204,10 @@ pub enum SourceStatus {
 pub enum BuiltinLibrary {
     Wiring,
     Gates,
+    Memory,
+    Plexers,
+    Arithmetic,
+    Base,
     #[serde(rename = "I/O")]
     Io,
     #[serde(rename = "TTL")]
@@ -208,6 +218,10 @@ impl BuiltinLibrary {
         match self {
             Self::Wiring => "#Wiring",
             Self::Gates => "#Gates",
+            Self::Memory => "#Memory",
+            Self::Plexers => "#Plexers",
+            Self::Arithmetic => "#Arithmetic",
+            Self::Base => "#Base",
             Self::Io => "#I/O",
             Self::Ttl => "#TTL",
         }
@@ -298,17 +312,31 @@ pub struct EditOutcome {
     pub changed_circuits: Vec<String>,
 }
 
+/// Proves a single kind of edit, not its electrical effect. In particular,
+/// identical positions after delete-and-paste do not establish identity.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EditScope {
+    Wires,
+    Attributes,
+}
+
 /// One revision of a circuit file: its bytes and their span index.
 pub(crate) struct Source {
     // Only Save As may set this link. Normal edits and undo always
     // create independent sources, even for byte-identical contents.
     rebased_from: Option<RevisionIdentity>,
+    pub(crate) edited_from: Option<(EditScope, RevisionIdentity)>,
     pub(crate) tree: Tree,
     /// The stored bytes when they are not the index's UTF-8 text.
     encoded: Option<Vec<u8>>,
     pub(crate) revision: String,
 }
 impl Source {
+    fn scope_from(&self, doc: &Document) -> Option<EditScope> {
+        let (scope, origin) = self.edited_from.as_ref()?;
+        origin.matches(doc).then_some(*scope)
+    }
+
     pub(crate) fn new(bytes: Vec<u8>) -> Result<Self> {
         precheck(&bytes)?;
         let revision = digest(&bytes);
@@ -317,6 +345,7 @@ impl Source {
         validate(&tree)?;
         Ok(Self {
             rebased_from: None,
+            edited_from: None,
             tree,
             encoded,
             revision,
@@ -345,6 +374,7 @@ impl Source {
         }
         Ok(Self {
             rebased_from: None,
+            edited_from: None,
             tree,
             encoded,
             revision,
@@ -366,6 +396,8 @@ impl Source {
 /// the change between them.
 #[derive(Clone)]
 pub(crate) struct Step {
+    /// In-process evidence only. The journal does not restore a live machine.
+    pub(crate) scope: Option<EditScope>,
     pub(crate) bytes: Arc<[u8]>,
     pub(crate) title: String,
 }
@@ -410,6 +442,7 @@ pub(crate) enum Op {
 /// The weak reference rejects reopening or undoing to identical bytes
 /// without keeping either document alive.
 pub struct PreparedEdit {
+    scope: Option<EditScope>,
     base: RevisionIdentity,
     patch: Vec<u8>,
     result: String,
@@ -459,7 +492,7 @@ pub struct Document {
 // External entities and DTDs have no role in a circuit document: the index
 // rejects any DOCTYPE.
 fn precheck(bytes: &[u8]) -> Result<()> {
-    if bytes.len() > MAX_BYTES {
+    if bytes.len() > MAX_CIRCUIT_BYTES {
         return Err(Error::InvalidDocument("电路文件超过 32 MB".into()));
     }
     Ok(())
@@ -588,23 +621,25 @@ fn rebase_libraries(
         return Ok(bytes.to_vec());
     }
     let source = Source::new(bytes.to_vec())?;
-    let rebased = rewrite_libraries(&source.tree, from, paths, |absolute| {
-        let base: Vec<_> = to.components().collect();
-        let target: Vec<_> = absolute.components().collect();
-        let common = base.iter().zip(&target).take_while(|(a, b)| a == b).count();
-        if common == 0 {
-            return absolute.to_path_buf();
-        }
-        let mut relative = PathBuf::new();
-        for _ in common..base.len() {
-            relative.push("..");
-        }
-        for part in &target[common..] {
-            relative.push(part.as_os_str());
-        }
-        relative
-    })?;
+    let rebased = rewrite_libraries(&source.tree, from, paths, |absolute| relative(absolute, to))?;
     Ok(rebased.map_or_else(|| bytes.to_vec(), String::into_bytes))
+}
+
+fn relative(absolute: &Path, to: &Path) -> PathBuf {
+    let base: Vec<_> = to.components().collect();
+    let target: Vec<_> = absolute.components().collect();
+    let common = base.iter().zip(&target).take_while(|(a, b)| a == b).count();
+    if common == 0 {
+        return absolute.to_path_buf();
+    }
+    let mut relative = PathBuf::new();
+    for _ in common..base.len() {
+        relative.push("..");
+    }
+    for part in &target[common..] {
+        relative.push(part.as_os_str());
+    }
+    relative
 }
 
 impl Document {
@@ -882,6 +917,14 @@ impl Document {
             width_errors: None,
         })
     }
+    /// Original XML for just this local definition. Names are compared after
+    /// XML decoding, while the returned source preserves all original bytes.
+    pub fn circuit_xml(&self, name: &str) -> Option<&str> {
+        let tree = &self.source.tree;
+        tree.named(tree.root(), "circuit")
+            .find(|&c| tree.get(c, "name") == name)
+            .map(|c| tree.source(c))
+    }
     /// Circuit definitions added, modified or removed, in the same order
     /// used by edits. Does not expand every component into a view.
     pub fn changed_circuits_since(&self, before: &Document) -> Vec<String> {
@@ -943,13 +986,49 @@ impl Document {
     pub fn preview(&self, expected: &str, circuit: &str, edit: Edit) -> Result<Document> {
         Ok(self.preview_edit(expected, circuit, edit)?.0)
     }
+    /// Copy the local definition used at one site on `parent`, and point only
+    /// that component at the copy. All occurrences of the parent see this edit.
+    /// Nested definitions stay shared. Check the runtime's instance ports
+    /// before committing the returned document with `apply_fork`.
+    pub fn preview_specialize(
+        &self,
+        expected: &str,
+        parent: &str,
+        id: &str,
+        name: &str,
+    ) -> Result<Document> {
+        self.check(expected)?;
+        let xml = editing::specialize::copy(self, parent, id, name)?;
+        let mut preview = self.fork();
+        preview.change(
+            xml.into_bytes(),
+            EditOutcome {
+                title: format!("创建独立子电路 {name}"),
+                circuit: parent.into(),
+                ..Default::default()
+            },
+        )?;
+        let tree = &preview.source.tree;
+        if editing::display::is_carrier(tree, editing::find(tree, name)?) {
+            return Err(Error::InvalidCommand(
+                "新名称会将副本识别为显示器接口".into(),
+            ));
+        }
+        Ok(preview)
+    }
     fn preview_edit(
         &self,
         expected: &str,
         circuit: &str,
         edit: Edit,
     ) -> Result<(Document, EditOutcome)> {
-        let mut preview = Document {
+        let mut preview = self.fork();
+        let outcome = preview.edit(expected, circuit, edit)?;
+        Ok((preview, outcome))
+    }
+    /// An isolated editable preview at the same revision, without undo history.
+    pub fn fork(&self) -> Self {
+        Document {
             instance: self.instance,
             id: self.id.clone(),
             path: self.path.clone(),
@@ -960,10 +1039,48 @@ impl Document {
             undo: Vec::new(),
             redo: Vec::new(),
             pending: None,
-        };
-        let outcome = preview.edit(expected, circuit, edit)?;
-        Ok((preview, outcome))
+        }
     }
+
+    /// Commit a sequence of preview edits as one undo step, using the exact
+    /// bytes that were inspected and simulated. The caller checks libraries.
+    pub fn apply_fork(
+        &mut self,
+        base: &RevisionIdentity,
+        preview: &Document,
+        title: &str,
+    ) -> Result<EditOutcome> {
+        if !base.matches(self) || preview.instance != self.instance || preview.path != self.path {
+            return Err(Error::StaleRevision);
+        }
+        let outcome = EditOutcome {
+            title: title.into(),
+            circuit: preview.main_circuit(),
+            changed_circuits: changed_circuits(&self.source.tree, &preview.source.tree),
+            ..Default::default()
+        };
+        if self.bytes() == preview.bytes() {
+            return Ok(outcome);
+        }
+        self.change_in_scope(
+            preview.bytes().to_vec(),
+            outcome,
+            preview.source.scope_from(self),
+        )
+    }
+    /// Seal a trial edit against this exact occurrence of the base revision.
+    /// The host can publish the result atomically after checking dependencies.
+    pub fn prepare_fork(
+        &self,
+        base: &RevisionIdentity,
+        draft: &Document,
+        title: &str,
+    ) -> Result<(Document, PreparedEdit)> {
+        let mut preview = self.fork();
+        let outcome = preview.apply_fork(base, draft, title)?;
+        Ok(self.prepared_change(preview, outcome, title))
+    }
+
     /// Prepare the same change as `preview` along with a short-lived patch.
     /// The caller owns checks on mutable external state (path, libraries).
     pub fn prepare_edit(
@@ -1001,6 +1118,7 @@ impl Document {
     ) -> (Document, PreparedEdit) {
         outcome.title = title.to_owned();
         let prepared = PreparedEdit {
+            scope: preview.source.scope_from(self),
             base: self.revision_identity(),
             patch: patch::diff(self.bytes(), preview.bytes()),
             result: preview.revision(),
@@ -1018,7 +1136,7 @@ impl Document {
         if digest(&bytes) != prepared.result {
             return Err(Error::StaleRevision);
         }
-        self.change(bytes, prepared.outcome.clone())
+        self.change_in_scope(bytes, prepared.outcome.clone(), prepared.scope)
     }
     /// Applies an edit as splices of the stored file, so bytes the edit does
     /// not touch stay as they are. `Replace` keeps the current bytes of every
@@ -1070,8 +1188,22 @@ impl Document {
             return Ok(outcome);
         };
         let previous = self.source.clone();
-        let source = self.source.derive(text.into_bytes())?;
+        let mut source = self.source.derive(text.into_bytes())?;
         crate::mouse::check_edit(&source.tree, circuit, &edit)?;
+        let wire = |e: &Edit| match e {
+            Edit::Wire { .. } => true,
+            Edit::Delete { ids } => wire_ids(ids),
+            _ => false,
+        };
+        let items = match &edit {
+            Edit::Batch { edits } => edits.as_slice(),
+            other => std::slice::from_ref(other),
+        };
+        if items.iter().all(wire) {
+            source.edited_from = Some((EditScope::Wires, self.revision_identity()));
+        } else if items.iter().all(|e| matches!(e, Edit::Attributes { .. })) {
+            source.edited_from = Some((EditScope::Attributes, self.revision_identity()));
+        }
         let mut outcome = self.commit(source, outcome);
         outcome.changed_circuits = changed_circuits(&previous.tree, &self.source.tree);
         if selecting {
@@ -1119,10 +1251,20 @@ impl Document {
     }
     /// Commits new bytes with `title`, keeping the undo/redo stacks.
     fn change(&mut self, bytes: Vec<u8>, outcome: EditOutcome) -> Result<EditOutcome> {
+        self.change_in_scope(bytes, outcome, None)
+    }
+
+    fn change_in_scope(
+        &mut self,
+        bytes: Vec<u8>,
+        outcome: EditOutcome,
+        scope: Option<EditScope>,
+    ) -> Result<EditOutcome> {
         if bytes == self.bytes() {
             return Ok(outcome);
         }
-        let source = self.source.derive(bytes)?;
+        let mut source = self.source.derive(bytes)?;
+        source.edited_from = scope.map(|s| (s, self.revision_identity()));
         Ok(self.commit(source, outcome))
     }
 
@@ -1144,6 +1286,7 @@ impl Document {
         push_undo(
             &mut self.undo,
             Step {
+                scope: self.source.edited_from.as_ref().map(|(s, _)| *s),
                 bytes: previous.bytes().into(),
                 title,
             },
@@ -1156,10 +1299,13 @@ impl Document {
         let Some(step) = self.undo.last() else {
             return Ok(EditOutcome::default());
         };
-        let source = Arc::new(self.source.derive(step.bytes.to_vec())?);
+        let mut source = self.source.derive(step.bytes.to_vec())?;
+        source.edited_from = step.scope.map(|s| (s, self.revision_identity()));
+        let source = Arc::new(source);
         let step = self.undo.pop().expect("checked above");
         let current = std::mem::replace(&mut self.source, source);
         self.redo.push(Step {
+            scope: step.scope,
             bytes: current.bytes().into(),
             title: step.title.clone(),
         });
@@ -1175,10 +1321,13 @@ impl Document {
         let Some(step) = self.redo.last() else {
             return Ok(EditOutcome::default());
         };
-        let source = Arc::new(self.source.derive(step.bytes.to_vec())?);
+        let mut source = self.source.derive(step.bytes.to_vec())?;
+        source.edited_from = step.scope.map(|s| (s, self.revision_identity()));
+        let source = Arc::new(source);
         let step = self.redo.pop().expect("checked above");
         let current = std::mem::replace(&mut self.source, source);
         self.undo.push(Step {
+            scope: step.scope,
             bytes: current.bytes().into(),
             title: step.title.clone(),
         });
@@ -1250,6 +1399,7 @@ impl Document {
                         .iter()
                         .map(|step| {
                             Ok(Step {
+                                scope: step.scope,
                                 bytes: rebase_libraries(
                                     &step.bytes,
                                     previous,
@@ -1401,7 +1551,11 @@ impl Document {
             return Ok(outcome);
         };
         let previous = self.source.revision.clone();
-        let mut outcome = self.change(text.into_bytes(), outcome)?;
+        let mut outcome = self.change_in_scope(
+            text.into_bytes(),
+            outcome,
+            wire_ids(ids).then_some(EditScope::Wires),
+        )?;
         outcome.changed_circuits = changed_circuits(&before.tree, &self.source.tree);
         if outcome.changed_circuits.is_empty() && self.source.revision == previous {
             return Ok(outcome);
@@ -1411,6 +1565,14 @@ impl Document {
         outcome.wires = selected;
         Ok(outcome)
     }
+}
+
+fn wire_ids(ids: &[String]) -> bool {
+    !ids.is_empty()
+        && ids.iter().all(|id| {
+            id.strip_prefix('w')
+                .is_some_and(|s| s.parse::<usize>().is_ok())
+        })
 }
 
 /// The circuits whose element differs between two revisions: added and

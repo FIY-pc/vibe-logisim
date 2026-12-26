@@ -3,13 +3,12 @@ import { activePage } from "./circuitPages";
 import { isDisplay } from "../display/device";
 import { preparePictureEdit } from "../peripherals/binding";
 import { flushSync } from "react-dom";
-import type { EditResult } from "../generated/EditResult";
 import { pastedWires } from "./geometry";
 import { keepSymbols } from "./symbols";
 import { selectedOutputs } from "./logicEntry";
 import { catalogGroup } from "./palette";
 import { modalSelector, returnFocusTo } from "../shared/Dialog";
-import { command } from "../shared/transport";
+import { command, workbench } from "../shared/transport";
 import { HostError } from "../shared/host-error";
 import type {
   CatalogTool,
@@ -41,13 +40,9 @@ export function createEditorActions(stores: Stores) {
         const prepared = preparePictureEdit(doc, change);
         if (prepared) await prepared;
       }
-      const result = await command<EditResult>({
-        op: "edit",
-        id: doc.id,
-        revision,
-        circuit,
-        edit: change,
-      });
+      const result = await workbench
+        .circuit({ id: doc.id, revision }, circuit)
+        .edit(change);
       recordDrawing(result, change);
       return result;
     });
@@ -245,11 +240,9 @@ export function createEditorActions(stores: Stores) {
   const history = ({ doc }: View, op: "undo" | "redo") => {
     if (!doc) return;
     void inOrder(doc, async (current) => {
-      const { id, revision } = current;
+      const { revision } = current;
       if (!(op === "undo" ? current.canUndo : current.canRedo)) return revision;
-      const result = await busy(() =>
-        command<EditResult>({ op, id, revision }),
-      );
+      const result = await busy(() => workbench[op](current));
       documents.getState().applyChange(result.change);
       return result.revision;
     });
@@ -346,11 +339,7 @@ export function createEditorActions(stores: Stores) {
       origin === navigation.current &&
       currentView(stores).scope === scope;
     try {
-      const result = await command<{ xml: string }>({
-        op: "source",
-        id: doc.id,
-        revision: doc.revision,
-      });
+      const result = await workbench.source(doc);
       if (stillCurrent())
         editor.getState().setSource({
           xml: result.xml,
@@ -368,13 +357,9 @@ export function createEditorActions(stores: Stores) {
   /** Replaces the document with the source dialog's draft; a failure stays in the dialog. */
   const applySource = (source: SourceDraft) =>
     void busy(() =>
-      command<EditResult>({
-        op: "edit",
-        id: source.id,
-        revision: source.revision,
-        circuit: source.circuit,
-        edit: { kind: "replace", xml: source.xml, title: "编辑源文件" },
-      }),
+      workbench
+        .circuit(source, source.circuit)
+        .edit({ kind: "replace", xml: source.xml, title: "编辑源文件" }),
     )
       .then((result) => documents.getState().applyChange(result.change))
       .then(() =>

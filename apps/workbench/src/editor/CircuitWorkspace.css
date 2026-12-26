@@ -119,6 +119,7 @@
   display: none;
 }
 @container circuit-pane (max-width: 380px) {
+  .location-back span,
   .circuit-instance-picker span,
   .circuit-instance-picker > svg:last-child {
     display: none;
@@ -126,6 +127,7 @@
   .circuit-instance-picker > svg:first-child {
     display: block;
   }
+  .location-back,
   .circuit-instance-picker {
     width: var(--control-height);
   }

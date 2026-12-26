@@ -1,14 +1,16 @@
 //! The run, if there is one. A start ends the current run, starts the new one
 //! and announces it once it shows its first frame. Every subscriber gets the
 //! run's whole state first and then each of its frames in order.
+mod roots;
+
 use super::{
     error::{Code, SimError},
     inputs::{Action, Inputs},
     model::{
         Command, EndReason, EndedInfo, Frame, LiveEngine, RunInfo, SimulationEvent, TraceDelta,
     },
-    paint::PaintEvent,
-    protocol,
+    paint::{PaintEvent, Routes},
+    protocol::{self, View},
     run::{Backend, Deadlines, Ended, Events, Io, OnEnd, Run, now_ms},
     startup::{self, Preparing},
 };
@@ -20,7 +22,7 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, Weak},
     time::Duration,
@@ -93,6 +95,7 @@ struct Current {
     // by another request. A failed fingerprint never interrupts the run.
     // Retain the immutable source for comparison across edits, undo and redo.
     source: Option<(Revision, Option<Dependencies>)>,
+    roots: roots::Roots,
     run: Option<Arc<Run>>,
     last_ended: Option<EndedInfo>,
     refreshable: Option<RefreshSource>,
@@ -142,6 +145,7 @@ impl Shared {
                 .run
                 .take_if(|current| std::ptr::eq(Arc::as_ptr(current), run));
             if removed.is_some() {
+                current.roots = roots::Roots::default();
                 let loaded = current.source.take().and_then(|(_, deps)| deps);
                 current.last_ended = Some(ended.info.clone());
                 let info = run.info();
@@ -240,7 +244,7 @@ fn view_line(
     run: &Run,
     root: Option<&str>,
     instance_path: &[String],
-    mirror: bool,
+    view: View,
 ) -> Result<String, SimError> {
     if instance_path.len() > MAX_DEPTH {
         return Err(Code::PathTooDeep.into());
@@ -294,7 +298,7 @@ fn view_line(
         &circuit.name,
         &instances,
         &circuit.components,
-        mirror,
+        view,
     )
 }
 
@@ -341,12 +345,12 @@ impl Resume {
             .find(|c| c.name == root_name)
             .ok_or(Code::UnknownCircuit)?;
         let view = (!inputs.path.is_empty())
-            .then(|| view_line(run, None, &inputs.path, false))
+            .then(|| view_line(run, None, &inputs.path, View::Navigate))
             .transpose()?;
         let mirror = inputs
             .mirror
             .as_deref()
-            .map(|path| view_line(run, None, path, true))
+            .map(|path| view_line(run, None, path, View::Mirror))
             .transpose()?;
         let init = protocol::init_document(
             self.revision.name(),
@@ -360,6 +364,11 @@ impl Resume {
                 view: view.as_deref(),
                 mirror: mirror.as_deref(),
                 trace: inputs.resume_trace.then(|| run.waveform()).as_ref(),
+                trace_view: inputs
+                    .hidden_trace_path()
+                    .map(|path| view_line(run, None, path, View::Trace))
+                    .transpose()?
+                    .as_deref(),
                 ticks: inputs.clock.ticks,
                 clock: inputs.clock.running.then_some(if command_waiting {
                     protocol::ResumeClock::BeforeCommand
@@ -623,7 +632,17 @@ impl SimulationRegistry {
     ) -> Result<Arc<Run>, SimError> {
         let frequency = frequency.unwrap_or(super::DEFAULT_CLOCK_FREQUENCY);
         frequency_in_range(frequency)?;
-        let RunDocument { revision, view } = document;
+        let RunDocument { revision, mut view } = document;
+        // Text is already painted by the editor from the current revision.
+        // Don't let the engine's old picture cover a changed annotation.
+        // Keep the complete original bytes when loading the circuit.
+        if let Some(base) = revision.annotation_library() {
+            for sheet in &mut view.circuits {
+                sheet
+                    .components
+                    .retain(|part| part.library.as_ref() != Some(&base) || part.name != "Text");
+            }
+        }
         let definition = view
             .circuits
             .iter()
@@ -646,6 +665,7 @@ impl SimulationRegistry {
                     view: None,
                     mirror: None,
                     trace: None,
+                    trace_view: None,
                 }),
                 _ => None,
             },
@@ -919,6 +939,7 @@ impl SimulationRegistry {
                         .ok()
                         .map(Document::instance)
                 });
+                current.roots = roots::Roots::launch(&revision, circuit);
                 current.source = Some((revision, loaded));
                 current.refreshable = None;
                 current.run = Some(run.clone());
@@ -1065,6 +1086,39 @@ impl SimulationRegistry {
         Ok(())
     }
 
+    fn view_request(
+        &self,
+        run: &Arc<Run>,
+        root: Option<&str>,
+        path: &[String],
+        view: View,
+    ) -> Result<String, SimError> {
+        let line = view_line(run, root, path, view);
+        let Some(root) = root else { return line };
+        let mut current = self.0.lock();
+        if !current.run.as_ref().is_some_and(|r| Arc::ptr_eq(r, run)) {
+            return Err(Code::SessionEnded.into());
+        }
+        if !current.roots.stale(root) {
+            if line.is_ok() {
+                current.roots.claim(root);
+            }
+            return line;
+        }
+        if current
+            .source
+            .as_ref()
+            .is_some_and(|(source, _)| matches!(source.circuit(root), Ok(None)))
+        {
+            return Err(Code::UnknownCircuit.into());
+        }
+        // A disconnected sheet changed while it had no state. Loading it
+        // now requires a fresh session. Never bind a new id to the old VM.
+        drop(current);
+        run.end(EndReason::RevisionChanged, None, None);
+        Err(Code::SessionEnded.into())
+    }
+
     /// Shows a subcircuit instance of the run: `instance_path` holds component
     /// ids from the root circuit; an empty path returns to the root. The
     /// runtime releases held buttons, clears the waveform and the shown memory
@@ -1080,14 +1134,33 @@ impl SimulationRegistry {
         root: Option<&str>,
         instance_path: Vec<String>,
     ) -> Result<u64, SimError> {
+        self.navigate_pane_for(id, root, instance_path, false).await
+    }
+
+    /// A pane focus change keeps the recording bound to the original instance.
+    pub async fn navigate_pane_for(
+        &self,
+        id: Option<&str>,
+        root: Option<&str>,
+        instance_path: Vec<String>,
+        keep_trace: bool,
+    ) -> Result<u64, SimError> {
         let run = self.target(id).ok_or(Code::SessionEnded)?;
-        let line = view_line(&run, root, &instance_path, false)?;
+        let view = if keep_trace {
+            View::Focus
+        } else {
+            View::Navigate
+        };
+        let line = self.view_request(&run, root, &instance_path, view)?;
         let action = if root.is_some_and(|name| name != run.info().root_circuit) {
             // Independent roots own separate input and clock states. They
             // must never be addressed by a path in the launch circuit.
             Action::Compatibility
         } else {
-            Action::Navigate(instance_path)
+            Action::Navigate {
+                path: instance_path,
+                keep_trace,
+            }
         };
         run.send_action(line, action).await
     }
@@ -1102,7 +1175,7 @@ impl SimulationRegistry {
     ) -> Result<u64, SimError> {
         let run = self.target(Some(id)).ok_or(Code::SessionEnded)?;
         let line = match &instance_path {
-            Some(path) => view_line(&run, root, path, true)?,
+            Some(path) => self.view_request(&run, root, path, View::Mirror)?,
             None => "<mirror-stop/>\n".to_owned(),
         };
         let action = if instance_path.is_some()
@@ -1208,7 +1281,30 @@ impl SimulationRegistry {
         }
         let revision = doc.snapshot();
         // Even unchanged descriptors may resolve differently after a move.
-        if !same_source && !identity.rebased_to(doc) && !source.display_only_change(&revision) {
+        let affected = if same_source || identity.rebased_to(doc) {
+            Some(BTreeSet::new())
+        } else {
+            source.affected_roots(&revision)
+        };
+        // Only consult a wire edit's provenance when a live root is
+        // affected. A skipped revision cannot provide a direct link.
+        let unaffected = affected
+            .as_ref()
+            .is_some_and(|a| self.0.lock().roots.allows(a));
+        let route = if unaffected {
+            None
+        } else {
+            source.rewired_sheet(&revision).and_then(|name| {
+                let current = self.0.lock();
+                let origin = current.roots.original(&name)?.clone();
+                let dependencies = current.source.as_ref()?.1.clone()?;
+                Some((name, origin, dependencies))
+            })
+        };
+        let attributes =
+            !unaffected && run.clocked().is_some() && source.attribute_sheet(&revision).is_some();
+        let Some(affected) = affected.filter(|_| unaffected || route.is_some() || attributes)
+        else {
             // Most edits to a Rust run will stay in Rust. Only reserve a
             // blank process when the next circuit looks likely to need it.
             if info.engine == Some(LiveEngine::Rust)
@@ -1227,10 +1323,43 @@ impl SimulationRegistry {
                 }
             }
             return run.end(EndReason::RevisionChanged, None, None);
-        }
-        // Relocations, display drawings and mouse mappings preserve the
-        // electrical state. They still require the original dependencies.
+        };
+        // Even changes outside this machine need the original dependencies.
         drop(guard);
+        let wiring = if let Some((name, origin, deps)) = route {
+            let next = revision.clone();
+            tokio::task::spawn_blocking(move || {
+                Routes::between(&origin, &next, &name, &deps).map(|routes| (name, routes))
+            })
+            .await
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
+        let outputs = if attributes {
+            let next = revision.clone();
+            let root = info.root_circuit.clone();
+            let desc = self
+                .0
+                .lock()
+                .source
+                .as_ref()
+                .and_then(|(_, deps)| super::clocked::bank(&next, deps.as_ref()?));
+            tokio::task::spawn_blocking(move || {
+                crate::evaluation::clocked::OutputChange::prepare(
+                    &source,
+                    &next,
+                    &root,
+                    desc.as_deref(),
+                )
+            })
+            .await
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
         let checked = tokio::time::timeout(Duration::from_secs(10), fingerprint(&revision))
             .await
             .ok()
@@ -1244,6 +1373,12 @@ impl SimulationRegistry {
         if !revision.is_current(doc) {
             return false;
         }
+        // If the session has to be discarded after synchronization, keep
+        // exclusive ownership until run.end has made that decision final.
+        let mut session = match (run.clocked(), outputs.as_ref()) {
+            (Some(machine), Some(_)) => Some(machine.lock().await),
+            _ => None,
+        };
         {
             let mut current = self.0.lock();
             if !current
@@ -1253,14 +1388,24 @@ impl SimulationRegistry {
             {
                 return false;
             }
+            // A second root may have been requested during the disk check.
+            let unchanged = current.roots.allows(&affected);
             if let Some((source, Some(loaded))) = &mut current.source
                 && let Some(new) = checked
                 && loaded.same_targets(&new)
+                && (unchanged
+                    || wiring.is_some_and(|(name, routes)| run.reroute(doc, name, routes))
+                    || outputs
+                        .zip(session.as_deref_mut())
+                        .is_some_and(|(change, s)| run.revise_outputs(doc, s, change)))
             {
-                *source = revision;
+                *source = revision.clone();
                 *loaded = new;
+                if unchanged {
+                    current.roots.advance(affected, &revision);
+                    run.relocate(doc);
+                }
                 current.opening = Some(doc.instance());
-                run.relocate(doc);
                 return false;
             }
         }
@@ -1498,6 +1643,7 @@ impl Subscription {
 
 #[cfg(test)]
 mod tests {
+    mod continuity;
     use super::*;
     use crate::{
         runtime::RuntimeFacts,

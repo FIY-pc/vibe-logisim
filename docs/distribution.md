@@ -109,6 +109,8 @@ node scripts/workbench/package.mts --upgrade-baseline
 npm run test:windows-install
 ```
 
+涉及发行说明与程序改动的完整 Windows 检查、手动完整构建还会下载并校验 v26.11.4 安装器，使用独立临时目录安装它，升级到当前版本并重启。旧版需完成前端、仿真和运行时检查，升级后须保留原草稿标识及修订并通过当前版本的引擎与 SDK 检查。这项检查不涵盖个人服务设置或外部账号。标签发布不额外下载历史包。
+
 `VIBE_WORKBENCH_INSTALL_CHECK` 只供上述检查使用，并要求显式绝对状态路径。正常启动不运行合成电路检查。
 
 ## CI 与发布

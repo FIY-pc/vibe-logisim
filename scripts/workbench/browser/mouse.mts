@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import type { Page } from "playwright";
-import type { DocumentView } from "../../../apps/workbench/src/generated/DocumentView.ts";
+import type { DocumentView } from "../../../sdk/typescript/index.ts";
 import { editorControls } from "./controls.mts";
 
 /** Exercise the whole path, including the browser's normal back/forward actions. */

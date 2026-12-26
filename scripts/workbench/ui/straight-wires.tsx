@@ -177,11 +177,16 @@ export async function verifyStraightWires() {
   let selected: string[] = [];
   let submitDrawing: PlaceDrawing | null = null;
   let shown = doc;
+  let busy = false;
+  const onBusy = (value: boolean) => {
+    busy = value;
+  };
   function Harness({ tool = "select" }: { tool?: Tool }) {
     const [selection, setSelection] = useState<string[]>([]);
     selected = selection;
     return (
       <Canvas
+        onBusy={onBusy}
         doc={shown}
         circuit={shown.circuits[0]}
         tool={tool}
@@ -257,7 +262,9 @@ export async function verifyStraightWires() {
     }
     await pointer("pointerdown", 50, 100);
     await pointer("pointermove", 70, 120);
+    assert.equal(busy, true);
     await pointer("pointerup", 70, 120);
+    assert.equal(busy, false);
     assert.equal(edits.length, 1);
     const move = edits[0];
     assert.equal(move.kind, "move");

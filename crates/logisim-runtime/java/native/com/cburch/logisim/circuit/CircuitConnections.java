@@ -70,7 +70,7 @@ public final class CircuitConnections {
         for (int i = 0; i < sorted.size(); i++) order.put(sorted.get(i), i);
         nets = new ExactRuntimeObserver.NetIndex(
             circuit, sheet, new ExactRuntimeObserver.Coverage(), new ArrayList<Object>(), false);
-        nets.compute();
+        nets.compute(sorted);
         com.cburch.logisim.file.WorkerTiming.mark("connections.nets");
         for (Component component : sorted) {
             String[][] bits = netsOf(component);

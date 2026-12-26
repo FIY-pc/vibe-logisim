@@ -5,11 +5,13 @@ import { useWorkbench } from "../app/provider";
 import { currentView } from "../app/view";
 import { live, ofView, resolvedView } from "../simulation/store";
 import { Button } from "../design/ui";
-import type { EditResult } from "../generated/EditResult";
-import type { LogicComparison } from "../generated/LogicComparison";
-import type { LogicDraft } from "../generated/LogicDraft";
-import type { LogicPreview } from "../generated/LogicPreview";
-import type { LogicRead } from "../generated/LogicRead";
+import type {
+  EditResult,
+  LogicComparison,
+  LogicDraft,
+  LogicPreview,
+  LogicRead,
+} from "../../../../sdk/typescript/index.ts";
 import { standardGates } from "../shared/settings";
 import {
   initialRequirement,

@@ -361,6 +361,8 @@ impl DocumentHistory {
             Ok((entry, before, h.snapshot(&after)?))
         })
     }
+    /// Returns the exact entry recorded by this write, if any. Repeated saves
+    /// can be coalesced, and different edits can share both revisions.
     pub fn append(
         &self,
         id: &str,
@@ -369,7 +371,7 @@ impl DocumentHistory {
         kind: &str,
         title: &str,
         restored_from: Option<String>,
-    ) -> Result<()> {
+    ) -> Result<Option<HistoryEntry>> {
         self.with(id, |h| {
             let mut out = Vec::new();
             let mut added = Vec::new();
@@ -426,9 +428,10 @@ impl DocumentHistory {
             if let Some(key) = saved {
                 h.saved = Some(key);
             }
+            let recorded = stored.as_ref().map(|s| s.entry.clone());
             h.entries.extend(stored);
             h.recent = Some((after.revision.clone(), after.bytes.clone()));
-            Ok(())
+            Ok(recorded)
         })
     }
 }

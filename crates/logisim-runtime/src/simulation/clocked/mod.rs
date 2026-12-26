@@ -12,7 +12,10 @@ use super::{
     protocol::{RawFrame, RawMirror},
     registry::frequency_in_range,
 };
-use crate::{LibrarySnapshot, Native, evaluation::clocked::Clocked};
+use crate::{
+    LibrarySnapshot, Native,
+    evaluation::clocked::{Clocked, OutputChange},
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -25,7 +28,7 @@ use vibe_circuit_document::{Circuit, Revision};
 // library. Neither a filename nor a matching class name proves its identity.
 const BANK_HASH: &str = "a2005466bd27583efdde3a823b9e5812fa9d3f152f248ed788fbcbb7b3ed1f28";
 
-fn bank(source: &Revision, snapshot: &LibrarySnapshot) -> Option<String> {
+pub(super) fn bank(source: &Revision, snapshot: &LibrarySnapshot) -> Option<String> {
     if !snapshot.complete() {
         return None;
     }
@@ -42,6 +45,34 @@ fn bank(source: &Revision, snapshot: &LibrarySnapshot) -> Option<String> {
                 .and_then(|fingerprint| fingerprint.split('@').next())
                 == Some(BANK_HASH)
         })
+}
+
+impl Clocked {
+    /// Compile against the same verified register-file adapter as the workbench.
+    /// External code is never loaded. An unrecognized reachable part fails compilation.
+    pub fn compile_checked(source: &Revision, root: &str) -> crate::Result<Self> {
+        let libraries = LibrarySnapshot::read(source)?;
+        let desc = bank(source, &libraries);
+        let sim = Self::build(source, root, desc.as_deref(), &BTreeMap::new(), true)?;
+        if sim.has_bank() {
+            let launch = source
+                .circuit_view(root)
+                .map_err(|e| e.to_string())?
+                .ok_or("找不到仿真电路")?;
+            if !sim.admits_bank(&launch) {
+                return Err("寄存器堆电路需要原版仿真".into());
+            }
+        }
+        Ok(sim)
+    }
+
+    fn admits_bank(&self, launch: &Circuit) -> bool {
+        self.supports_bank_root()
+            && !launch.components.iter().any(|part| {
+                self.instrument(&part.id) == Some("Input")
+                    && part.attributes.get("tristate").is_none_or(|v| v != "false")
+            })
+    }
 }
 
 fn failure(detail: String) -> SimError {
@@ -106,12 +137,7 @@ impl Session {
         .ok()?
         .ok()?;
         let launch = sheets.iter().find(|s| s.name == root)?;
-        if !sim.supports_workspace(sheets.len())
-            || launch.components.iter().any(|part| {
-                sim.instrument(&part.id) == Some("Input")
-                    && part.attributes.get("tristate").is_none_or(|v| v != "false")
-            })
-        {
+        if !sim.covers_definitions(sheets.len()) || !sim.admits_bank(launch) {
             return None;
         }
         Some(Self::new(sim, frequency))
@@ -156,6 +182,24 @@ impl Session {
             .iter()
             .find(|sheet| sheet.name == name)
             .ok_or(Code::UnknownCircuit.into())
+    }
+
+    /// Hold the clock at a settled boundary. Only restart a waveform when
+    /// one of its observed values now has a different meaning.
+    pub(super) fn revise_outputs(&mut self, change: OutputChange) -> bool {
+        if self.remaining != 0 || self.panel.affected(&change) {
+            return false;
+        }
+        let retrace = self.trace.affected(&change);
+        if !self.sim.revise_outputs(change) {
+            return false;
+        }
+        if retrace {
+            self.trace.reset();
+            self.trace.sample(&self.sim, self.clock.ticks, "start");
+        }
+        self.full = true;
+        true
     }
 
     pub fn frame(&mut self, sheets: &[Circuit]) -> RawFrame {
@@ -205,6 +249,7 @@ impl Session {
             clock: self.clock.clone(),
             components,
             memory,
+            trace_hidden: self.trace.hidden(&self.path),
             trace: self.trace.take(),
             paint,
             timing: Timing {
@@ -232,8 +277,7 @@ impl Session {
 
     fn capture(&mut self, cause: &str) {
         self.windows.follow(&self.sim);
-        self.trace
-            .sample(&self.sim, &self.path, self.clock.ticks, cause);
+        self.trace.sample(&self.sim, self.clock.ticks, cause);
         if self.panel.capture(&self.sim, self.clock.ticks) {
             if self.remaining != 0 {
                 self.running(false);
@@ -289,14 +333,16 @@ impl Session {
 
     pub fn apply(&mut self, action: &Action, sheets: &[Circuit]) -> Result<(), SimError> {
         match action {
-            Action::Navigate(path) => {
+            Action::Navigate { path, keep_trace } => {
                 self.sheet(sheets, path)?;
                 for id in std::mem::take(&mut self.held) {
                     self.sim.button(&self.path, &id, false).map_err(failure)?;
                 }
                 self.panel.capture(&self.sim, self.clock.ticks);
                 self.path.clone_from(path);
-                self.trace.start(&self.sim, path, &[])?;
+                if !keep_trace {
+                    self.trace.start(&self.sim, path, &[])?;
+                }
                 self.page = None;
                 self.full = true;
             }
@@ -474,8 +520,7 @@ impl Session {
             }
             Trace { signals } => {
                 self.trace.start(&self.sim, &self.path, signals)?;
-                self.trace
-                    .sample(&self.sim, &self.path, self.clock.ticks, "start");
+                self.trace.sample(&self.sim, self.clock.ticks, "start");
             }
             TraceStop => self.trace.stop(),
             Memory {

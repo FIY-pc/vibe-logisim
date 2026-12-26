@@ -31,7 +31,7 @@ import { Setup } from "./PanelSetup";
 import { Switches, Screen, Readouts } from "./Instruments";
 import { ofView, panelRoot } from "../simulation/store";
 import type { Document } from "../shared/types";
-import type { Peripheral } from "../generated/Peripheral";
+import type { Peripheral } from "../../../../sdk/typescript/index.ts";
 import {
   type Binding,
   saveArtwork,

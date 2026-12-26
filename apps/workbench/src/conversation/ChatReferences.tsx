@@ -12,7 +12,7 @@ import {
 import type { Message } from "./ConversationContent";
 import { Paperclip, X } from "lucide-react";
 import { command } from "../shared/transport";
-import type { JsonValue } from "../generated/serde_json/JsonValue";
+import type { JsonValue } from "../../../../sdk/typescript/index.ts";
 import type {
   Quotation,
   ReferenceSummary,
@@ -20,6 +20,7 @@ import type {
 } from "./references";
 import { DialogFrame, DialogBody } from "../shared/Dialog";
 import { useWorkbench } from "../app/provider";
+import { attachmentTypes, temporaryFile } from "./quotation";
 import { fileReference } from "../workspace/fileReference";
 import { readLinkedFile } from "../workspace/reader/sources";
 
@@ -48,6 +49,7 @@ interface AttachmentJob {
   key: string;
   quotation: Quotation;
   imageFile?: File;
+  materialFile?: File;
   error: string | null;
 }
 function referenceLocation(
@@ -95,7 +97,7 @@ function referenceLocation(
 const runtime = <T,>(method: string, args: unknown) =>
   command<T>({ op: "agent", method, args: args as JsonValue });
 const keyFor = (key: string) => key + ":references";
-function load(key: string): ReferenceSummary[] {
+export function loadDraftReferences(key: string): ReferenceSummary[] {
   if (!key) return [];
   try {
     return JSON.parse(localStorage.getItem(keyFor(key)) || "[]");
@@ -129,7 +131,7 @@ export function useChatReferences({
   const workbench = useWorkbench();
   const [record, setRecord] = useState({
     key: draftKey,
-    references: load(draftKey),
+    references: loadDraftReferences(draftKey),
   });
   const [text, setText] = useState("");
   const [jobs, setJobs] = useState<AttachmentJob[]>([]);
@@ -147,7 +149,7 @@ export function useChatReferences({
   );
   const adapter = useMemo<AttachmentAdapter>(
     () => ({
-      accept: IMAGE_TYPES + "," + REFERENCE_MIME,
+      accept: attachmentTypes + "," + REFERENCE_MIME,
       async add({ file }) {
         const source = { ...callbacks.current };
         const job: AttachmentJob = {
@@ -157,7 +159,9 @@ export function useChatReferences({
             documentId: source.documentId,
             references: [],
           },
-          imageFile: file,
+          ...(IMAGE_TYPES.split(",").includes(file.type)
+            ? { imageFile: file }
+            : { materialFile: file }),
           error: null,
         };
         setJobs((current) => [...current, job]);
@@ -165,7 +169,7 @@ export function useChatReferences({
         return {
           ...referenceAttachment(reference),
           id: reference.id,
-          type: "image",
+          type: reference.hasImage ? "image" : "document",
           file,
           status: { type: "requires-action", reason: "composer-send" },
         };
@@ -239,7 +243,7 @@ export function useChatReferences({
           );
           localStorage.setItem(
             keyFor(key),
-            JSON.stringify([...refs, ...load(key)]),
+            JSON.stringify([...refs, ...loadDraftReferences(key)]),
           );
         }
         onError(error);
@@ -275,7 +279,7 @@ export function useChatReferences({
     if (!draftKey || !ready) return;
     const composer = assistant.thread.composer;
     composer.setText(localStorage.getItem(draftKey) || "");
-    persist(draftKey, load(draftKey));
+    persist(draftKey, loadDraftReferences(draftKey));
     setPreview(null);
     const update = () => {
       if (syncing.current || liveKey.current !== draftKey) return;
@@ -308,6 +312,7 @@ export function useChatReferences({
     try {
       const quote = job.quotation;
       const inputs = quote.files ? [] : [...quote.references];
+      if (job.materialFile) inputs.push(await temporaryFile(job.materialFile));
       if (job.imageFile) {
         const file = job.imageFile;
         if (file.size > 8 * 1024 * 1024)
@@ -331,7 +336,7 @@ export function useChatReferences({
         documentId: quote.documentId,
         references: inputs,
       });
-      persist(job.key, [...load(job.key), ...added]);
+      persist(job.key, [...loadDraftReferences(job.key), ...added]);
       setJobs((current) => current.filter((item) => !matches(item)));
       return added;
     } catch (error) {
@@ -477,6 +482,16 @@ export function useChatReferences({
     text,
     setText: (value: string) => assistant.thread.composer.setText(value),
     send: () => assistant.thread.composer.send(),
+    addTemporary: async (file: File) => {
+      const job: AttachmentJob = {
+        key: draftKey,
+        quotation: { id: crypto.randomUUID(), documentId, references: [] },
+        materialFile: file,
+        error: null,
+      };
+      setJobs((current) => [...current, job]);
+      await stage(job).catch(() => {});
+    },
     addImage: (file: File) => assistant.thread.composer.addAttachment(file),
     addFiles: (folderId: string, paths: string[]) => {
       const job: AttachmentJob = {
@@ -492,6 +507,7 @@ export function useChatReferences({
       void stage(job).catch(() => {});
     },
     references,
+    jobs,
     pending,
     unresolved: currentJobs.length > 0,
     composer: (

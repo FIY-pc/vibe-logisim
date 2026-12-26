@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot } from "./themed-root";
 import { Chat } from "../../../apps/workbench/src/conversation/Chat";
 import { clickMenuItem, openMenu, Workbench } from "./workbench";
+import { ConversationStore } from "../../../packages/agent-runtime/src/conversations/store.mts";
 
 export async function verifyConversationSummaries() {
   const container = document.createElement("div");
@@ -56,6 +57,11 @@ export async function verifyConversationSummaries() {
       bound = request.args.documentId;
     }
     if (request.method === "ask") {
+      emit({
+        type: "user-message",
+        id: String(sequence),
+        text: request.args.question,
+      });
       // The persisted title is authoritative; sending does not emit a list event.
       if (!records[bound].custom) records[bound].title = "服务端生成的首问标题";
       return {};
@@ -220,6 +226,77 @@ export async function verifyConversationSummaries() {
     await act(async () => releaseBind!());
     await settle();
     assert.equal(title(), "B 的对话");
+    // Exercise the actual storage decisions for a draft, including an
+    // explicit title that differs from the first line of the draft.
+    const store = new ConversationStore();
+    const workspace = "summary-C";
+    const id = store.ensure(workspace).id;
+    const key = "vibe.draft:" + workspace + ":" + id;
+    localStorage.setItem(key, "我的第二个问题\n另一个词");
+    store.change(workspace, "rename", { id, title: "时钟" });
+    store.change(workspace, "new", { draftTitle: "我的第二个问题" });
+    store.change(workspace, "archive", { id });
+    store.change(workspace, "restore", { id });
+    assert.notEqual(
+      store.active(workspace)?.id,
+      id,
+      "A background restore keeps the current conversation",
+    );
+    store.change(workspace, "archive", { id });
+    globals.__command = async (request: any) => {
+      if (request.method === "conversations") {
+        return request.args.action
+          ? store.change(workspace, request.args.action, request.args)
+          : store.state(workspace);
+      }
+      return {
+        ...state(),
+        workspaceKey: workspace,
+        conversationId: store.active(workspace)?.id,
+      };
+    };
+    await render(workspace);
+    await settle();
+    const openPicker = async () => {
+      await act(async () =>
+        container
+          .querySelector<HTMLButtonElement>(".conversation-picker")!
+          .click(),
+      );
+      await settle();
+    };
+    await openPicker();
+    const search = () =>
+      document.querySelector<HTMLInputElement>(".conversation-popover input")!;
+    const item = () =>
+      document.querySelector<HTMLButtonElement>(
+        ".conversation-popover [data-local-conversation]",
+      )!;
+    await input(search(), "时钟");
+    assert.match(item().textContent!, /时钟恢复并打开/);
+    await act(async () => item().click());
+    await settle();
+    assert.equal(store.active(workspace)?.id, id);
+    assert.equal(title(), "时钟");
+    const editor = container.querySelector("textarea")!;
+    assert.equal(editor.value, "我的第二个问题\n另一个词");
+    assert(
+      document.activeElement === editor,
+      "Restoring a conversation focuses its composer",
+    );
+    await openMenu("对话操作", container);
+    await clickMenuItem("导出会话…");
+    const checked = document.querySelectorAll<HTMLButtonElement>(
+      '[role="dialog"] [role="checkbox"][aria-checked="true"]',
+    );
+    assert.equal(checked.length, 1);
+    assert.equal(checked[0].getAttribute("aria-label"), "时钟");
+    assert.match(
+      document.querySelector('[role="dialog"]')!.textContent!,
+      /完整输出.*草稿不会作为消息导出/,
+    );
+    localStorage.removeItem(key);
+    localStorage.removeItem(key + ":references");
     assert.deepEqual(errors, []);
     console.log(
       "PASS: first questions refresh persisted conversation titles; custom names and newer/workspace-scoped summaries are preserved",

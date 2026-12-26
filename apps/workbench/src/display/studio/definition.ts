@@ -1,4 +1,5 @@
 import {
+  invalidPlacement,
   validScreenId,
   validPlacement,
   type ScreenPlacement,
@@ -103,10 +104,7 @@ export function validateDisplay(
     "分辨率需要 1 至 65535 之间的两个整数",
   );
   check(d.screenId === undefined || validScreenId(d.screenId), "屏幕标识无效");
-  check(
-    d.screen === undefined || validPlacement(d.screen),
-    "屏幕位置或大小无效",
-  );
+  check(d.screen === undefined || validPlacement(d.screen), invalidPlacement);
   check(
     Array.isArray(d.inputs) && d.inputs.length <= 64,
     "需要输入列表，最多 64 路",

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { act } from "react";
 import { createRoot } from "./themed-root";
 import { Chat } from "../../../apps/workbench/src/conversation/Chat";
+import { ChatMarkdown } from "../../../apps/workbench/src/conversation/ConversationContent";
 import {
   locateCircuitReference,
   parseConversationReference,
@@ -188,6 +189,40 @@ export async function verifyReferenceLinks() {
       { href: "workspace://notes.txt?pathVersion=7", context },
       "Assistant links inherit their own turn context",
     );
+
+    const { __desktop, __nativeInvoke } = globals;
+    try {
+      const url = "http://127.0.0.1:32100/#" + "a".repeat(32);
+      const locations: unknown[] = [];
+      globals.__desktop = true;
+      globals.__nativeInvoke = async (name: string, args: unknown) => {
+        locations.push([name, args]);
+      };
+      await render(
+        <ChatMarkdown
+          text={
+            "[导线](" +
+            url +
+            ") ![图片](" +
+            url +
+            ") [资料](https://example.invalid)"
+          }
+          onError={(e) => errors.push(e)}
+        />,
+      );
+      assert.deepEqual(locations, [["program_location", { url, show: false }]]);
+      assert.equal(node.querySelectorAll("a").length, 1);
+      assert.equal(node.querySelector("a")!.textContent, "资料");
+      await act(async () =>
+        node.querySelector<HTMLButtonElement>(".message-reference")!.click(),
+      );
+      assert.deepEqual(locations.at(-1), [
+        "program_location",
+        { url, show: true },
+      ]);
+    } finally {
+      Object.assign(globals, { __desktop, __nativeInvoke });
+    }
 
     runtimeExtra = {
       modelConfigurationError: { message: "请选择可用的模型服务" },

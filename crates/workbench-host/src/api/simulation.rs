@@ -105,9 +105,13 @@ pub enum SimulationRequest {
     },
     /// Shows a subcircuit instance of the run, keeping its state: the path
     /// holds component ids from the root circuit, and an empty path returns
-    /// to the root. Releases held buttons, clears the waveform and the shown
-    /// memory page; the next frame is whole. Returns `{commandSequence}`.
+    /// to the root. Releases held buttons and closes the memory page. When
+    /// shifting pane focus, keepTrace preserves the original instance's
+    /// waveform. Ordinary navigation clears it. Returns `{commandSequence}`.
     SimulationNavigate {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        keep_trace: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         run_id: Option<String>,
@@ -381,13 +385,19 @@ impl Host {
                 value(json!({"commandSequence": sequence}))
             }
             SimulationRequest::SimulationNavigate {
+                keep_trace,
                 run_id,
                 root_circuit,
                 instance_path,
             } => {
                 let sequence = self
                     .simulation
-                    .navigate_for(run_id.as_deref(), root_circuit.as_deref(), instance_path)
+                    .navigate_pane_for(
+                        run_id.as_deref(),
+                        root_circuit.as_deref(),
+                        instance_path,
+                        keep_trace.unwrap_or(false),
+                    )
                     .await?;
                 value(json!({"commandSequence": sequence}))
             }

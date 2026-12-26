@@ -29,7 +29,7 @@ import { currentView } from "../../../apps/workbench/src/app/view";
 import { WorkbenchProvider } from "../../../apps/workbench/src/app/provider";
 import { LogicComparePanel } from "../../../apps/workbench/src/editor/LogicComparePanel";
 import { LogicDialogRegion } from "../../../apps/workbench/src/editor/LogicDialog";
-import type { LogicPreview } from "../../../apps/workbench/src/generated/LogicPreview";
+import type { LogicPreview } from "../../../sdk/typescript/index.ts";
 import type { Document } from "../../../apps/workbench/src/shared/types";
 
 /** Draft changes invalidate previous previews, including a pending response. */

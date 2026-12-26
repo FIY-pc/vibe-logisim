@@ -1,5 +1,7 @@
 mod adapter;
 mod ipc;
+pub mod programs;
+pub mod skill;
 use ipc::{Hello, Listener, Reply};
 use serde::Serialize;
 use std::io;
@@ -17,11 +19,27 @@ pub fn adapter_mode() {
     }
 }
 
+pub struct PythonEntry(pub(crate) Option<String>);
+
+impl PythonEntry {
+    pub fn new(root: &std::path::Path) -> Self {
+        let script = root.join("sdk/python/vibe.py");
+        Self(
+            script
+                .is_file()
+                .then(|| script.to_str().map(str::to_owned))
+                .flatten()
+                .filter(|s| !s.chars().any(char::is_control)),
+        )
+    }
+}
+
 #[derive(Serialize)]
 pub struct Invitation {
     id: Uuid,
     invitation: Uuid,
     executable: String,
+    python: Option<String>,
 }
 
 async fn serve(host: &Host, id: Uuid, invitation: Uuid, listener: Listener) -> io::Result<()> {
@@ -94,6 +112,7 @@ fn require_main(window: &tauri::Window) -> Result<(), &'static str> {
 #[tauri::command]
 pub async fn external_open(
     window: tauri::Window,
+    entry: tauri::State<'_, PythonEntry>,
     host: tauri::State<'_, Host>,
     view: View,
     channel: Channel<Status>,
@@ -106,7 +125,7 @@ pub async fn external_open(
         .ok_or("无法获取应用路径。")?;
     let invitation = Uuid::new_v4();
     let listener = Listener::bind(invitation).map_err(|_| "无法创建本机连接。")?;
-    let ticket = host.external_open(view).await?;
+    let ticket = host.external_open_idle(view).await?;
     let id = ticket.id;
     tauri::async_runtime::spawn(session(
         host.inner().clone(),
@@ -119,6 +138,7 @@ pub async fn external_open(
         id,
         invitation,
         executable,
+        python: entry.0.clone(),
     })
 }
 
@@ -195,9 +215,10 @@ pub async fn external_apply(
     id: Uuid,
     token: Uuid,
     view: View,
+    run_id: Option<String>,
 ) -> Result<Applied, String> {
     require_main(&window)?;
-    host.external_apply(id, token, view)
+    host.external_apply_reviewed(id, token, view, run_id.as_deref())
         .await
         .map_err(|e| e.message)
 }

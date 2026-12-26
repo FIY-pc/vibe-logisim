@@ -1,8 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Popover, SegmentedControl } from "@radix-ui/themes";
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { Check, Copy, Plug } from "lucide-react";
-import { useEditor, useFiles, useView } from "../app/hooks";
+import { Check, Copy, Plug, LocateFixed } from "lucide-react";
+import { CaseCheck } from "../simulation/CaseCheck";
+import { caseFile, type LoadedCases } from "../simulation/caseFile";
+import { DialogBody, DialogFrame } from "../shared/Dialog";
+import { useWorkbench } from "../app/provider";
+import { sharedUse, resolveLocation, type Location } from "./location";
+import { useEditor, useFiles, useShell, useView } from "../app/hooks";
 import { Checkbox } from "../shared/Checkbox";
 import { ProposalReview, type Review } from "./ProposalReview";
 import { Button, Heading } from "../design/ui";
@@ -24,29 +29,102 @@ type Status =
       client: string;
       proposals: boolean;
       preview: string | null;
+      location: Location | null;
     }
   | { phase: "closed"; reason?: string };
 
-export function ExternalConnection() {
-  return desktop() ? <Connection /> : null;
+type Props = {
+  linked: boolean;
+  menu: boolean;
+  setMenu: (shown: boolean) => void;
+  rememberCases?: (value: LoadedCases) => void;
+};
+
+export function ExternalConnection(props: Props) {
+  return desktop() ? <Connection {...props} /> : null;
 }
 
-function Connection() {
-  const { doc: activeDoc, circuit, instance, scope } = useView();
+/** Cover the press before the canvas has a drag preview and the gap
+ * between release and the host acknowledging a move. Reading, selecting a
+ * circuit or typing in chat never reserves the drawing. */
+function useEditing(enabled: boolean) {
+  const canvas = useEditor((state) => state.canvasBusy);
+  const pending = useShell((state) => state.pending > 0);
+  const [input, setInput] = useState(false);
+  useLayoutEffect(() => {
+    if (!enabled) return;
+    const pointers = new Set<number>();
+    const listeners = new window.AbortController();
+    const options = { capture: true, signal: listeners.signal };
+    const update = () =>
+      setInput(
+        !!pointers.size ||
+          !!document.activeElement?.closest(
+            '.inspector input, .inspector textarea, .inspector [contenteditable="true"]',
+          ),
+      );
+    window.addEventListener(
+      "pointerdown",
+      (event) => {
+        if (
+          event.target instanceof Element &&
+          event.target.closest(".canvas, .palette, .inspector")
+        ) {
+          pointers.add(event.pointerId);
+          update();
+        }
+      },
+      options,
+    );
+    const release = (event: PointerEvent) => {
+      if (pointers.delete(event.pointerId)) update();
+    };
+    window.addEventListener("pointerup", release, options);
+    window.addEventListener("pointercancel", release, options);
+    window.addEventListener(
+      "blur",
+      () => {
+        pointers.clear();
+        update();
+      },
+      { signal: listeners.signal },
+    );
+    window.addEventListener("focusin", update, options);
+    window.addEventListener("focusout", update, options);
+    update();
+    return () => listeners.abort();
+  }, [enabled]);
+  return canvas || pending || input;
+}
+
+function Connection({ linked, menu, setMenu, rememberCases }: Props) {
+  const { actions } = useWorkbench();
+  const currentView = useView();
+  const { doc: activeDoc, circuit, instance, scope } = currentView;
+  const [visited, setVisited] = useState<string>();
+  const [received, receive] = useState<Location>();
+  const [checking, check] = useState<Location>();
   const hidden = useFiles(
     (s) =>
       !!s.preview && s.readerMode === "single" && s.editorFocus === "material",
   );
   const doc = hidden ? null : activeDoc;
+  // A one-shot script may disconnect before the user opens the menu.
+  // Retain only the latest data-only offer in this document revision.
+  useEffect(() => {
+    if (received && (!doc || !resolveLocation(doc, received)))
+      receive(undefined);
+    if (checking && (!doc || !resolveLocation(doc, checking))) check(undefined);
+  }, [doc, received, checking]);
   const selected = useEditor((s) => s.selected);
   const folderId = useFiles((s) => s.folder?.id ?? null);
   const [status, setStatus] = useState<Status>({ phase: "closed" });
   const [invitation, setInvitation] = useState<Invitation>();
-  const [menu, setMenu] = useState(false);
   const cancelled = useRef(false);
-  const [client, setClient] = useState<Client>("Codex");
+  const [client, setClient] = useState<Client>("Python");
   const [copy, setCopy] = useState<CopyState>("ready");
   const config = client === "MCP JSON";
+  const python = client === "Python";
   const windows = /Win/.test(navigator.platform);
   const terminal = windows ? " PowerShell " : "本机终端";
   const [review, setReview] = useState<{
@@ -56,6 +134,7 @@ function Connection() {
     documentId: string;
     client: string;
     data: Review;
+    shared: ReturnType<typeof sharedUse>;
   }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -67,21 +146,38 @@ function Connection() {
   const pending = status.phase === "pending";
   const connected = status.phase === "connected";
   const active = status.phase !== "closed";
-  const label = connected
-    ? status.preview
-      ? "审阅建议"
-      : status.proposals
-        ? "可提建议"
-        : "只读连接"
-    : preparing
-      ? "正在核对"
-      : pending
-        ? "等待确认"
-        : pairing
-          ? "正在连接"
-          : active
-            ? "等待连接"
-            : "外部连接";
+  const location =
+    connected && !status.preview && status.location && doc
+      ? resolveLocation(doc, status.location)
+      : undefined;
+  const offer =
+    doc &&
+    received &&
+    (status.phase === "closed" || (connected && !status.preview))
+      ? resolveLocation(doc, received)
+      : undefined;
+  const opened = doc && checking ? resolveLocation(doc, checking) : undefined;
+  const hasNewLocation = !!location && location.id !== visited;
+  const label =
+    offer && offer.id !== visited
+      ? "查看用例"
+      : connected
+        ? status.preview
+          ? "审阅建议"
+          : hasNewLocation
+            ? "查看定位"
+            : status.proposals
+              ? "可提建议"
+              : "只读连接"
+        : preparing
+          ? "正在核对"
+          : pending
+            ? "等待确认"
+            : pairing
+              ? "正在连接"
+              : active
+                ? "等待连接"
+                : "外部连接";
   const view = () => ({
     id: doc?.id,
     revision: doc?.revision,
@@ -92,6 +188,32 @@ function Connection() {
     selection: selected.scope === scope ? selected.ids : [],
     sequence: ++sequence.current,
   });
+
+  const [programs, setPrograms] = useState<boolean>();
+  useEffect(() => {
+    void invoke<boolean>("program_access").then(setPrograms, (e) =>
+      setError(String(e)),
+    );
+  }, []);
+  const editing = useEditing(!!programs || linked);
+  useLayoutEffect(() => {
+    if (!programs && !linked) return;
+    void invoke("program_view", {
+      view: doc && circuit ? { ...view(), editing } : null,
+    }).catch((reason) => setError(String(reason)));
+  }, [
+    programs,
+    linked,
+    editing,
+    doc?.id,
+    doc?.revision,
+    doc?.path,
+    circuit?.name,
+    scope,
+    instance,
+    selected,
+    folderId,
+  ]);
 
   const close = async (id: string) => {
     await invoke("external_disconnect", { id });
@@ -161,6 +283,7 @@ function Connection() {
     const token = ++generation.current;
     setError("");
     cancelled.current = false;
+    receive(undefined);
     setStatus({ phase: "preparing" });
     const channel = new Channel<Status>();
     channel.onmessage = (next) => {
@@ -172,6 +295,9 @@ function Connection() {
           ? { phase: "closed" }
           : next,
       );
+      if (next.phase === "connected") {
+        receive(next.location?.cases ? next.location : undefined);
+      }
       if (next.phase === "closed") {
         generation.current++;
         current.current = null;
@@ -188,6 +314,10 @@ function Connection() {
       if (generation.current !== token) {
         await close(result.id);
         return;
+      }
+      if (python && !result.python) {
+        await close(result.id);
+        throw new Error("请安装包含 Python 开发库的桌面版本。");
       }
       current.current = result.id;
       setInvitation(result);
@@ -229,7 +359,16 @@ function Connection() {
       documentId: doc.id,
       client: status.client,
       data,
+      shared: sharedUse(doc, data.circuit),
     });
+    setMenu(false);
+  }
+
+  function openOffer() {
+    if (!offer) return;
+    check(received);
+    setVisited(offer.id);
+    receive(undefined);
     setMenu(false);
   }
 
@@ -238,6 +377,10 @@ function Connection() {
       <Popover.Root
         open={menu}
         onOpenChange={(shown) => {
+          if (shown && offer && !active) {
+            openOffer();
+            return;
+          }
           setMenu(shown);
           // Do not overwrite the clipboard when a slow check finishes
           // after the user left the panel.
@@ -249,24 +392,30 @@ function Connection() {
           }
         }}
       >
-        <Popover.Trigger>
-          <Button
-            variant={active ? "soft" : "ghost"}
-            color={active ? undefined : "gray"}
-            className="external-trigger"
-            data-phase={status.phase}
-            data-review={connected && !!status.preview}
-            {...tip(
-              connected
-                ? "查看或关闭外部连接"
-                : "连接本机的 Codex、Claude Code 或其他 MCP 客户端",
-            )}
-            aria-label={active ? `外部连接，${label}` : label}
-          >
-            <Plug size={16} aria-hidden="true" />
-            <span>{label}</span>
-          </Button>
-        </Popover.Trigger>
+        {(active || menu || offer || programs) && (
+          <Popover.Trigger>
+            <Button
+              variant={active || programs ? "soft" : "ghost"}
+              color={active ? undefined : "gray"}
+              className="external-trigger"
+              data-phase={status.phase}
+              data-review={
+                !!offer || (connected && (!!status.preview || hasNewLocation))
+              }
+              {...tip(
+                offer && !active
+                  ? `核对「${offer.circuit}」的用例`
+                  : connected
+                    ? "查看或关闭外部连接"
+                    : "管理本机脚本和一次性连接",
+              )}
+              aria-label={active ? `外部连接，${label}` : label}
+            >
+              <Plug size={16} aria-hidden="true" />
+              <span>{label}</span>
+            </Button>
+          </Popover.Trigger>
+        )}
         <Popover.Content
           className="external-panel"
           width="386px"
@@ -276,53 +425,84 @@ function Connection() {
           aria-label="外部连接"
           onKeyDown={keepKeys}
         >
+          {offer && (
+            <Button
+              className="external-offer"
+              variant="soft"
+              disabled={busy}
+              onClick={openOffer}
+            >
+              <bdi>{offer.circuit}</bdi> · 核对用例
+            </Button>
+          )}
+          <Heading as="h2">外部连接</Heading>
+          <label className="program-access">
+            <Checkbox
+              checked={!!programs}
+              disabled={busy || programs === undefined}
+              onCheckedChange={(enabled) =>
+                void perform(async () => {
+                  setPrograms(
+                    await invoke<boolean>("program_access", { enabled }),
+                  );
+                })
+              }
+            />
+            允许本机脚本访问并编辑打开的电路
+          </label>
           {!doc || !circuit ? (
             <>
-              <Heading as="h2">连接外部助手</Heading>
-              <p>先打开或新建一个电路，再连接 Codex 或 Claude Code。</p>
+              <p>先打开或新建一个电路。</p>
             </>
           ) : status.phase === "closed" ? (
             <>
-              <Heading as="h2">连接外部助手</Heading>
-              <SegmentedControl.Root
-                aria-label="选择客户端"
-                value={client}
-                onValueChange={(value) => setClient(value as Client)}
-              >
-                {(["Codex", "Claude Code", "MCP JSON"] as const).map((name) => (
-                  <SegmentedControl.Item
-                    key={name}
-                    value={name}
-                    aria-label={name}
-                  >
-                    {name}
-                  </SegmentedControl.Item>
-                ))}
-              </SegmentedControl.Root>
-              <p>
-                {config
-                  ? "将配置用于本机的临时 MCP 会话，勿写入长期配置。"
-                  : `在${terminal}运行命令，新开 ${client} 会话。`}
-                确认访问后，助手就能读取当前电路。
-              </p>
-              {status.reason && <p role="status">{status.reason}</p>}
-              <div className="external-actions">
-                <Help>
-                  <p>
-                    {config
-                      ? "需要支持 stdio 的 MCP 客户端。"
-                      : `先安装 ${client} 命令行工具。建议在空目录运行。`}
-                    无需登录内置 AI。
-                  </p>
-                  <p>
-                    仅供本次连接使用，请勿转发。助手自身的文件权限由客户端控制。
-                  </p>
-                </Help>
-                <Button disabled={busy} onClick={() => void open()}>
-                  <Copy aria-hidden />
-                  {config ? "复制临时配置" : "复制启动命令"}
-                </Button>
-              </div>
+              <details className="temporary-connection">
+                <summary>一次性连接</summary>
+                <SegmentedControl.Root
+                  aria-label="选择客户端"
+                  value={client}
+                  onValueChange={(value) => setClient(value as Client)}
+                >
+                  {(
+                    ["Python", "Codex", "Claude Code", "MCP JSON"] as const
+                  ).map((name) => (
+                    <SegmentedControl.Item
+                      key={name}
+                      value={name}
+                      aria-label={name === "Codex" ? "Codex CLI" : name}
+                    >
+                      {name === "Codex" ? "Codex CLI" : name}
+                    </SegmentedControl.Item>
+                  ))}
+                </SegmentedControl.Root>
+                <p>
+                  {python
+                    ? `在${terminal}运行命令，末尾可加脚本或用例文件。`
+                    : config
+                      ? "将配置用于本机的临时 MCP 会话，勿写入长期配置。"
+                      : `在${terminal}运行命令，新开 ${client} 会话。`}
+                </p>
+                {status.reason && <p role="status">{status.reason}</p>}
+                <div className="external-actions">
+                  <Help>
+                    <p>
+                      {python
+                        ? "需要 Python 3.10 或更新版本，开发库已随应用提供。"
+                        : config
+                          ? "需要支持 stdio 的 MCP 客户端。"
+                          : `先安装 ${client} 命令行工具。建议在空目录运行。`}
+                      无需登录内置 AI。
+                    </p>
+                    <p>
+                      仅供本次连接使用，请勿转发。助手自身的文件权限由客户端控制。
+                    </p>
+                  </Help>
+                  <Button disabled={busy} onClick={() => void open()}>
+                    <Copy aria-hidden />
+                    {config ? "复制临时配置" : "复制启动命令"}
+                  </Button>
+                </div>
+              </details>
             </>
           ) : preparing ? (
             <>
@@ -380,12 +560,36 @@ function Connection() {
                     请求访问。名称由客户端提供，只批准你刚发起的连接。
                   </p>
                   <p>
-                    助手可读取文件内全部电路、未保存的改动、选区和仿真信号，内容可能发给外部模型。
+                    程序可读取文件内全部电路、未保存的改动、选区和仿真信号，内容可能发给外部模型。
                   </p>
                 </>
               )}
               {connected && (
                 <>
+                  {location && (
+                    <button
+                      className="external-location"
+                      type="button"
+                      onClick={() => {
+                        actions.navigation.focusObject(
+                          currentView,
+                          location.circuit,
+                          location.component,
+                          location,
+                        );
+                        setVisited(location.id);
+                        setMenu(false);
+                      }}
+                    >
+                      <LocateFixed size={16} aria-hidden />
+                      <span>
+                        <strong>
+                          <bdi>{location.title}</bdi>
+                        </strong>
+                        {location.message && <bdi>{location.message}</bdi>}
+                      </span>
+                    </button>
+                  )}
                   {invitation && (
                     <label className="external-permission">
                       <Checkbox
@@ -461,6 +665,48 @@ function Connection() {
           {error && <p role="alert">{error}</p>}
         </Popover.Content>
       </Popover.Root>
+      {opened && doc && (
+        <DialogFrame
+          title={"核对用例 · " + opened.circuit}
+          maxWidth="760px"
+          onClose={() => check(undefined)}
+        >
+          <DialogBody className="vector-check">
+            <CaseCheck
+              key={opened.id}
+              target={{
+                id: doc.id,
+                revision: doc.revision,
+                circuit: opened.circuit,
+              }}
+              circuit={doc.circuits.find((s) => s.name === opened.circuit)!}
+              circuits={doc.circuits}
+              last={{
+                id: doc.id,
+                circuit: opened.circuit,
+                name: "外部程序提供",
+                input: caseFile(opened.circuit, opened.cases),
+              }}
+              runOnOpen
+              remember={rememberCases}
+              locate={(id, sheet) => {
+                actions.navigation.focusObject(
+                  currentView,
+                  sheet,
+                  id,
+                  sheet === opened.circuit
+                    ? {
+                        path: opened.path,
+                        point: id === opened.component ? opened.point : null,
+                      }
+                    : undefined,
+                );
+                check(undefined);
+              }}
+            />
+          </DialogBody>
+        </DialogFrame>
+      )}
       {review && (
         <ProposalReview
           id={review.id}
@@ -469,6 +715,8 @@ function Connection() {
           path={review.path}
           documentId={review.documentId}
           review={review.data}
+          rememberCases={rememberCases}
+          shared={review.shared}
           current={
             connected &&
             invitation?.id === review.id &&

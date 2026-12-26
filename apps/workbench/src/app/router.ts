@@ -1,14 +1,16 @@
-import type { SimulationEvent } from "../generated/SimulationEvent";
+import { workbench } from "../shared/transport";
 import { subscribeEvents } from "../shared/events";
 import type { Actions, Stores } from "./createWorkbench";
 import { readingOnly } from "../workspace/filesStore";
 import { reaction } from "./reaction";
+import { currentView } from "./view";
+import { retainedSelection } from "../editor/selection";
 
 /** Applies host events: simulation frames, resynchronization after a
  * (re)connection, connection failures and warnings about changes that took
  * effect while something around them failed. Returns the stop. */
 export function routeEvents(
-  { documents, notices }: Stores,
+  { documents, notices, editor }: Stores,
   { simulation }: Actions,
 ): () => void {
   // The first resync only confirms the subscription; the workbench read the
@@ -18,7 +20,7 @@ export function routeEvents(
   let synced = false;
   return subscribeEvents((event) => {
     if (event.topic === "simulation")
-      simulation.onEvent(event.data as SimulationEvent);
+      simulation.onEvent(event.data, workbench.latestFrame());
     if (event.topic === "resync") {
       notices
         .getState()
@@ -34,7 +36,25 @@ export function routeEvents(
     }
     // A document changed: an AI edit, an undo, a reload from disk, or any
     // other request that changed one of the open documents.
-    if (event.topic === "change") documents.getState().applyChange(event.data);
+    if (event.topic === "change") {
+      const { id, base, revision } = event.data;
+      const selected = editor.getState().selected;
+      const before = currentView({ documents, editor });
+      documents.getState().applyChange(event.data);
+      if (
+        before.doc?.id === id &&
+        before.doc.revision === base &&
+        base !== revision &&
+        selected === editor.getState().selected &&
+        selected.ids.length
+      ) {
+        const after = currentView({ documents, editor });
+        if (after.doc?.revision === revision) {
+          const kept = retainedSelection(before, after, selected);
+          if (kept) editor.getState().setSelected(kept);
+        }
+      }
+    }
     // An open document's file changed, could not be loaded, or is gone.
     if (event.topic === "source")
       documents.getState().setSourceStatus(event.data.id, event.data.status);
@@ -66,8 +86,10 @@ export function resetReview({ documents, shell, files, conversation }: Stores) {
         ...documents.getState().docs.map((doc) => doc.id),
       ] as const,
     ([id, folder, reading, ...ids]) => {
-      if (conversation.getState().quotations.length)
-        conversation.getState().pruneQuotations(folder, ids);
+      const { quotations, projections, initialDrafts, pruneWorkspace } =
+        conversation.getState();
+      if (quotations.length || projections.length || initialDrafts.size)
+        pruneWorkspace(folder, ids);
       const { right, visible, drawer, panelRequest } = shell.getState();
       if (
         id &&

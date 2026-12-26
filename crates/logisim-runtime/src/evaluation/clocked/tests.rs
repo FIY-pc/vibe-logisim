@@ -60,8 +60,9 @@ fn explicit_register_file_has_two_reads_and_a_hardwired_zero() {
     assert!(Clocked::compile(&revision, "main", None).is_err());
     assert!(Clocked::compile(&revision, "main", Some("jar#other.jar#Bank")).is_err());
     let mut run = Clocked::compile(&revision, "main", Some("jar#bank.jar#Bank")).unwrap();
-    assert!(run.supports_workspace(1));
-    assert!(!run.supports_workspace(2));
+    assert!(run.supports_bank_root());
+    assert!(run.covers_definitions(1));
+    assert!(!run.covers_definitions(2));
     let word = |run: &Clocked, i| run.register(&[], "c300_180", i).unwrap().number().unwrap();
     let read = |run: &Clocked, i| run.port(&[], "c300_180", i).unwrap().number().unwrap();
     run.set("c180_270", 1).unwrap();
@@ -113,7 +114,14 @@ fn separate_ram_load_is_independent_of_store_and_clock() {
     ] {
         body.push_str(&pin(x, y, bits));
     }
-    let mut run = Clocked::compile(&source(&body), "main", None).unwrap();
+    let mut run = Clocked::compile_checked(&source(&body), "main").unwrap();
+    let derived = body.replace(
+        r#"lib="w" name="Clock" loc="(230,140)"/>"#,
+        r#"lib="g" name="NOT Gate" loc="(230,140)"><a name="size" val="20"/></comp>"#,
+    );
+    assert!(
+        matches!(Clocked::compile_checked(&source(&derived), "main"), Err(e) if e.contains("派生时钟"))
+    );
     let out = |run: &Clocked| run.port(&[], "c300_100", 0).unwrap().number();
     for (id, value) in [
         ("c210_140", 1),
@@ -322,4 +330,55 @@ fn reject_ambiguous_bank_writes_and_clock_dependent_data() {
         disabled.register(&[], "c300_180", 1).unwrap().number(),
         Some(0)
     );
+}
+
+#[test]
+fn rom_defaults_to_active_low_in_215_and_rejects_unknown_polarity() {
+    for (select, enabled) in [("", 0), ("low", 0), ("high", 1), ("unknown", 0)] {
+        let attr = if select.is_empty() {
+            String::new()
+        } else {
+            format!(r#"<a name="Select" val="{select}"/>"#)
+        };
+        let body = format!(
+            r#"{}{}
+            <comp lib="m" name="ROM" loc="(300,100)">
+              <a name="addrWidth" val="2"/><a name="dataWidth" val="8"/>
+              {attr}<a name="contents">addr/data: 2 8
+              10 20 30 40</a></comp>"#,
+            pin(160, 100, 2),
+            pin(210, 140, 1)
+        );
+        let run = Clocked::compile_checked(&source(&body), "main");
+        if select == "unknown" {
+            assert!(run.is_err());
+            continue;
+        }
+        let mut run = run.unwrap();
+        run.set("c160_100", 2).unwrap();
+        run.set("c210_140", enabled).unwrap();
+        assert_eq!(run.port(&[], "c300_100", 0).unwrap().number(), Some(0x30));
+        run.set("c210_140", 1 - enabled).unwrap();
+        assert_eq!(run.port(&[], "c300_100", 0).unwrap().number(), None);
+    }
+}
+
+#[test]
+fn initial_clock_is_not_a_rising_edge() {
+    let revision = source(&format!(
+        r#"{}{}<comp lib="m" name="Register" loc="(230,120)">
+            <a name="width" val="8"/><a name="trigger" val="rising"/>
+            <a name="Select" val="low"/></comp>"#,
+        pin(200, 120, 8),
+        pin(210, 140, 1),
+    ));
+    let inputs = BTreeMap::from([
+        ("c200_120".to_string(), "00101010".to_string()),
+        ("c210_140".to_string(), "1".to_string()),
+    ]);
+    let mut sim = Clocked::build(&revision, "main", None, &inputs, true).unwrap();
+    assert_eq!(sim.port(&[], "c230_120", 0).unwrap().number(), Some(0));
+    sim.set("c210_140", 0).unwrap();
+    sim.set("c210_140", 1).unwrap();
+    assert_eq!(sim.port(&[], "c230_120", 0).unwrap().number(), Some(42));
 }

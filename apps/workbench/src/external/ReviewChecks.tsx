@@ -1,4 +1,6 @@
-import type { Point } from "../generated/Point";
+import { useState } from "react";
+import { Button } from "../design/ui";
+import type { InputEvent, Point } from "../../../../sdk/typescript/index.ts";
 
 interface Row {
   index: number;
@@ -13,6 +15,40 @@ interface Checks {
   passed: number;
   failed: number;
   rows: Row[];
+}
+
+function Heading({
+  title,
+  circuit,
+  cases,
+}: {
+  title: string;
+  circuit: string;
+  cases: () => unknown;
+}) {
+  const [state, setState] = useState("复制用例");
+  return (
+    <div className="vector-line">
+      <h3>{title}</h3>
+      <Button
+        color="gray"
+        variant="ghost"
+        onBlur={() => setState("复制用例")}
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(
+              JSON.stringify({ circuit, cases: cases() }, null, 2),
+            );
+            setState("已复制");
+          } catch {
+            setState("复制失败，重试");
+          }
+        }}
+      >
+        {state}
+      </Button>
+    </div>
+  );
 }
 
 function values(row: Record<string, number>) {
@@ -40,7 +76,9 @@ function Output({ row }: { row: Row }) {
 
 function Comparison({
   checks,
+  circuit,
 }: {
+  circuit: string;
   checks: NonNullable<CheckResults["checks"]>;
 }) {
   const { before, after } = checks;
@@ -58,7 +96,11 @@ function Comparison({
   ).length;
   return (
     <section className="external-checks">
-      <h3>输入输出核对</h3>
+      <Heading
+        title="输入输出核对"
+        circuit={circuit}
+        cases={() => vectorCases(checks)}
+      />
       <p className={after.failed ? "external-caution" : "external-pass"}>
         通过 {before.passed}/{total} → {after.passed}/{total}
         {after.failed > 0 && `，${after.failed} 组未通过`}
@@ -111,7 +153,7 @@ function Comparison({
           ))}
         </tbody>
       </table>
-      <p>预期由外部助手提供。每行独立仿真，仅核对表中所列输出。</p>
+      <p>每行独立仿真，预期由提议方提供。</p>
     </section>
   );
 }
@@ -137,11 +179,17 @@ interface Trace {
 
 interface Timing {
   inputs: Record<string, number>;
-  events: { tick: number; input: string; value: number }[];
+  events: InputEvent[];
   ports: {
     component: string;
+    pin?: string;
+    driver?: string;
+    afterComponent?: string;
+    afterPort?: number;
+    afterPart?: string;
     port: number;
     part: string;
+    label?: string | null;
     at: Point;
     beforeAt: Point;
     afterAt: Point;
@@ -174,7 +222,7 @@ function timingRegressions({ before, after }: Timing) {
   ).length;
 }
 
-// The details can be several screens below a long change list.
+// Surface regressions even when another part of the change passes.
 export function reviewWarnings({ checks, timing }: CheckResults) {
   const warnings: string[] = [];
   const lost = checks?.after.rows.reduce(
@@ -196,14 +244,53 @@ export function reviewWarnings({ checks, timing }: CheckResults) {
   return warnings.join("，");
 }
 
-function TimingComparison({ timing }: { timing: Timing }) {
+function vectorCases({ before }: NonNullable<CheckResults["checks"]>) {
+  return before.rows
+    .slice()
+    .sort((a, b) => a.index - b.index)
+    .map(({ inputs, expected }) => ({ inputs, expected }));
+}
+
+function sequenceCases({ before, inputs, events, ports }: Timing) {
+  return {
+    ticks: before.requestedTicks,
+    inputs,
+    events,
+    watches: ports.map(({ component, port, pin, driver }) => ({
+      ...(pin ? { pin } : driver ? { driver } : { component, port }),
+      expected: before.checks
+        .filter((c) => c.component === component && c.port === port)
+        .map(({ tick, expected }) => ({ tick, value: expected })),
+    })),
+  };
+}
+
+// There is a single recent check slot. With two independent plans the
+// author can choose which to keep using the copy action on either one.
+export function reviewedCases({ timing, checks }: CheckResults) {
+  if (timing && checks) return;
+  if (timing) return sequenceCases(timing);
+  if (checks) return vectorCases(checks);
+}
+
+function TimingComparison({
+  timing,
+  circuit,
+}: {
+  timing: Timing;
+  circuit: string;
+}) {
   const { before, after, inputs, events, ports } = timing;
   const count = after.checks.length;
   const passed = after.completed && after.passed === count;
   const regressions = timingRegressions(timing);
   return (
     <section className="external-checks">
-      <h3>时序核对</h3>
+      <Heading
+        title="时序核对"
+        circuit={circuit}
+        cases={() => sequenceCases(timing)}
+      />
       <p
         className={
           passed && !ports.some(moved) ? "external-pass" : "external-caution"
@@ -225,7 +312,16 @@ function TimingComparison({ timing }: { timing: Timing }) {
         <ol>
           {events.map((event, i) => (
             <li key={i}>
-              第 {event.tick} 步将 <bdi>{event.input}</bdi> 设为 {event.value}
+              第 {event.tick} 步
+              {"values" in event ? (
+                <>
+                  同时设置 <bdi>{values(event.values)}</bdi>
+                </>
+              ) : (
+                <>
+                  将 <bdi>{event.input}</bdi> 设为 {event.value}
+                </>
+              )}
             </li>
           ))}
         </ol>
@@ -235,7 +331,28 @@ function TimingComparison({ timing }: { timing: Timing }) {
         return (
           <table key={component + ":" + port}>
             <caption>
-              <bdi>{part}</bdi> ({at.x}, {at.y}) · 端口 {port}
+              {watch.driver ? (
+                <>
+                  <bdi>{watch.driver}</bdi> 的驱动端 · <bdi>{part}</bdi> 端口{" "}
+                  {port}
+                  {(watch.afterPart !== part || watch.afterPort !== port) && (
+                    <>
+                      {" "}
+                      → <bdi>{watch.afterPart}</bdi> 端口 {watch.afterPort}
+                    </>
+                  )}
+                </>
+              ) : part === "Pin" && watch.label?.trim() ? (
+                <bdi>{watch.label}</bdi>
+              ) : (
+                <>
+                  <bdi>
+                    {watch.label?.trim() ||
+                      (part === "Register" ? "寄存器" : part)}
+                  </bdi>{" "}
+                  ({at.x}, {at.y}) · 端口 {port}
+                </>
+              )}
               {moved(watch) && (
                 <div className="external-caution">
                   采样点已移动 ({beforeAt.x}, {beforeAt.y}) → ({afterAt.x},{" "}
@@ -253,7 +370,10 @@ function TimingComparison({ timing }: { timing: Timing }) {
             </thead>
             <tbody>
               {after.checks.map((row, i) => {
-                if (row.component !== component || row.port !== port)
+                if (
+                  row.component !== (watch.afterComponent ?? component) ||
+                  row.port !== (watch.afterPort ?? port)
+                )
                   return null;
                 // The host compares the same ordered assertions, including
                 // any steps that could not be reached in one of the runs.
@@ -276,22 +396,23 @@ function TimingComparison({ timing }: { timing: Timing }) {
           </table>
         );
       })}
-      <p>
-        预期由外部助手提供。两次核对都从初始状态开始。第 0
-        步不推进时钟，之后每步先推进时钟，再按顺序改变输入并采样。
-      </p>
+      <p>两次都从初始状态开始，预期由提议方提供。</p>
     </section>
   );
 }
 
-export function ReviewChecks({ checks, timing }: CheckResults) {
+export function ReviewChecks({
+  checks,
+  timing,
+  circuit,
+}: CheckResults & { circuit: string }) {
   if (!checks && !timing) {
     return <p className="external-caution">未提供输入和预期，尚未核对功能。</p>;
   }
   return (
     <>
-      {timing && <TimingComparison timing={timing} />}
-      {checks && <Comparison checks={checks} />}
+      {timing && <TimingComparison circuit={circuit} timing={timing} />}
+      {checks && <Comparison circuit={circuit} checks={checks} />}
     </>
   );
 }

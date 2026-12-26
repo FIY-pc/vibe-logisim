@@ -190,7 +190,10 @@ export function verifyMouseEditor(base: Document) {
   });
   assert.deepEqual(index.compact(box), ["p0"]);
   const copy = snapshot(doc, circuit, scene, [...box, "d"])!;
-  assert.equal(copy.count, 2);
+  assert.deepEqual(index.compact(copy.components.map((c) => c.id)), [
+    "p0",
+    "d",
+  ]);
   const next = preparePaste(doc, circuit, copy).components;
   const newTarget = pictureData(next[4])?.screenId;
   assert(newTarget && newTarget !== target);

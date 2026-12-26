@@ -1,10 +1,24 @@
 //! A desktop-only capability for one open circuit file. This is deliberately
 //! outside Request: neither the development server nor the built-in assistant
 //! can grant access, and a peer cannot issue arbitrary host operations.
+mod destination;
+pub use destination::Destination;
+mod program;
+mod reference;
+pub use program::Program;
+pub(crate) use program::Programs;
+pub use vibe_circuit_services::Error as ProgramError;
 mod connections;
+mod experiment;
+mod location;
+mod ports;
+pub use experiment::Experiment;
+pub use location::{Location, PointTo};
+pub use ports::Ports;
+pub use vibe_circuit_document::MAX_CIRCUIT_BYTES;
 mod proposals;
 mod read;
-pub use proposals::{Applied, Propose, Review};
+pub use proposals::{Applied, FinishPreview, Propose, Review};
 use proposals::{Progress, Suggestions};
 mod timing;
 mod vectors;
@@ -40,10 +54,24 @@ const PENDING: &str = "请先在工作台的外部连接中确认本次请求。
 pub enum Call {
     Inspect(Inspect),
     Signals(Signals),
+    #[serde(skip)]
+    Sample(Signals),
     Connections(Connections),
     Vectors(Vectors),
     Timing(Timing),
+    Experiment(Experiment),
+    Ports(Ports),
+    PointTo(PointTo),
     Propose(Propose),
+    FinishPreview(FinishPreview),
+}
+
+// Only omission selects the original. A missing/invalid preview handle
+// supplied as null must not turn a failed private read into a live one.
+fn candidate_id<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    String::deserialize(de).map(Some)
 }
 
 /// Supplied by the window only. Never serialized to a peer.
@@ -58,6 +86,10 @@ pub struct View {
     instance: Vec<String>,
     selection: Vec<String>,
     sequence: u64,
+    /// A gesture or field edit is still owned by the window. This is not
+    /// part of the public target and does not affect private reads.
+    #[serde(default)]
+    editing: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -72,6 +104,7 @@ pub enum Status {
         client: String,
         proposals: bool,
         preview: Option<Uuid>,
+        location: Option<Location>,
     },
     Closed {
         reason: &'static str,
@@ -84,7 +117,15 @@ pub struct Ticket {
     pub deadline: Instant,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    ReplacePeer,
+    Peer,
+    Editor,
+}
+
 struct Session {
+    origin: Origin,
     id: Uuid,
     document: Uuid,
     last_write: Option<FileStamp>,
@@ -95,6 +136,8 @@ struct Session {
     status: watch::Sender<Status>,
     deadline: Instant,
     suggestions: Suggestions,
+    location: Option<Location>,
+    lab: Arc<experiment::Lab>,
 }
 
 impl Session {
@@ -115,19 +158,26 @@ impl Session {
             client,
             proposals: self.suggestions.allowed,
             preview: self.suggestions.id(),
+            location: self.location.clone(),
         });
     }
 
     fn invalidate(&mut self) {
         self.snapshot = Uuid::new_v4();
-        if self.suggestions.expire() {
+        self.lab = Arc::default();
+        if self.suggestions.expire() | self.location.take().is_some() {
             self.refresh();
         }
     }
 
     fn update_view(&mut self, view: View) {
         if view.circuit != self.view.circuit || view.instance != self.view.instance {
-            self.invalidate();
+            // Navigating changes the selection and the meaning of a page-relative edit.
+            // It does not edit the design or interrupt an independent experiment.
+            self.snapshot = Uuid::new_v4();
+            if self.suggestions.expire() {
+                self.refresh();
+            }
         }
         self.view = view;
     }
@@ -288,12 +338,15 @@ fn dependencies(doc: &Document, project: Option<&Folder>) -> Result<Dependencies
 /// Owned data for one tool call. Reads never run the host's file follower,
 /// switch the active tab, navigate an instance or start a simulation.
 struct Context {
+    direct: bool,
+    document_id: String,
     doc: Document,
     view: View,
     snapshot: Uuid,
     dependencies: Dependencies,
     proposals: Progress,
     auto_save: bool,
+    lab: Arc<experiment::Lab>,
 }
 
 impl Context {
@@ -323,14 +376,38 @@ impl Context {
 
 impl Host {
     pub async fn external_open(&self, view: View) -> Result<Ticket> {
-        tokio::time::timeout(CHECK_TIMEOUT, self.open_with(view, dependencies))
-            .await
-            .map_err(|_| CHECK_SLOW)?
+        tokio::time::timeout(
+            CHECK_TIMEOUT,
+            self.open_with(view, Origin::ReplacePeer, dependencies),
+        )
+        .await
+        .map_err(|_| CHECK_SLOW)?
+    }
+
+    /// The desktop must not implicitly revoke another client's pending review.
+    pub async fn external_open_idle(&self, view: View) -> Result<Ticket> {
+        tokio::time::timeout(
+            CHECK_TIMEOUT,
+            self.open_with(view, Origin::Peer, dependencies),
+        )
+        .await
+        .map_err(|_| CHECK_SLOW)?
+    }
+    /// Open only after the owning desktop has granted editing. Unlike a
+    /// single-use invitation this handle has no pending peer handshake.
+    pub async fn editor_open(&self, view: View) -> Result<Ticket> {
+        tokio::time::timeout(
+            CHECK_TIMEOUT,
+            self.open_with(view, Origin::Editor, dependencies),
+        )
+        .await
+        .map_err(|_| CHECK_SLOW)?
     }
 
     async fn open_with(
         &self,
         view: View,
+        origin: Origin,
         scan: impl FnOnce(&Document, Option<&Folder>) -> Result<Dependencies> + Send + 'static,
     ) -> Result<Ticket> {
         // A stalled filesystem must neither block editing nor accumulate
@@ -382,11 +459,22 @@ impl Host {
             return Err(OPEN_CHANGED);
         }
         let id = Uuid::new_v4();
-        let (status, updates) = watch::channel(Status::Waiting);
+        let (status, updates) = watch::channel(if origin == Origin::Editor {
+            Status::Connected {
+                client: "SDK".into(),
+                proposals: false,
+                preview: None,
+                location: None,
+            }
+        } else {
+            Status::Waiting
+        });
         let deadline = Instant::now() + Duration::from_secs(300);
         let session = Session {
+            origin,
             deadline,
             id,
+            location: None,
             document,
             last_write,
             dependencies,
@@ -395,8 +483,13 @@ impl Host {
             snapshot: Uuid::new_v4(),
             status,
             suggestions: Suggestions::default(),
+            lab: Arc::default(),
         };
-        if let Some(previous) = self.external.lock().replace(session) {
+        let mut slot = self.external.lock();
+        if origin != Origin::ReplacePeer && slot.is_some() {
+            return Err("另一场对话正在使用这张图。请先断开外部连接或结束 Codex 对话。");
+        }
+        if let Some(previous) = slot.replace(session) {
             previous.close(CLOSED);
         }
         Ok(Ticket {
@@ -476,6 +569,7 @@ impl Host {
             client,
             proposals: false,
             preview: None,
+            location: None,
         });
         Ok(())
     }
@@ -505,7 +599,8 @@ impl Host {
     }
 
     pub fn external_close_all(&self) {
-        self.external.close();
+        self.programs.clear();
+        self.programs.primary.close();
     }
 
     async fn external_context(&self, id: Uuid, require_approval: bool) -> Result<Context> {
@@ -522,6 +617,8 @@ impl Host {
             return Err(STALE);
         }
         Ok(Context {
+            direct: session.origin == Origin::Editor,
+            document_id: doc.instance().to_string(),
             auto_save: self
                 .auto_save_mode()
                 .applies(doc.path.as_deref(), session.dependencies.project.is_some()),
@@ -530,6 +627,7 @@ impl Host {
             snapshot: session.snapshot,
             dependencies: session.dependencies.clone(),
             proposals: session.suggestions.progress(),
+            lab: session.lab.clone(),
         })
     }
 
@@ -543,14 +641,29 @@ impl Host {
         context: &Context,
         action: impl FnOnce(&mut Session) -> Result<T>,
     ) -> Result<T> {
+        self.checked_scope(id, context, true, action).await
+    }
+
+    // A selection change can invalidate a review, but it cannot change the
+    // inputs of an isolated run. Losing a successful start response here
+    // would also strand its handle until the next edit.
+    async fn checked_scope<T>(
+        &self,
+        id: Uuid,
+        context: &Context,
+        check_selection: bool,
+        action: impl FnOnce(&mut Session) -> Result<T>,
+    ) -> Result<T> {
         let matches = self.external.sources_match(id, context).await?;
         let _gate = self.history_gate.lock().await;
         let workspace = self.workspace.lock().await;
         self.external.reconcile(&workspace);
         let mut slot = self.external.lock();
         let session = peer(&mut slot, id)?;
-        if context.snapshot != session.snapshot
-            || context.view.sequence != session.view.sequence
+        if !Arc::ptr_eq(&context.lab, &session.lab)
+            || (check_selection
+                && (context.snapshot != session.snapshot
+                    || context.view.sequence != session.view.sequence))
             || context.doc.saved_revision()
                 != session.current(&workspace).ok_or(CHANGED)?.saved_revision()
         {
@@ -564,19 +677,54 @@ impl Host {
     }
 
     pub async fn external_call(&self, id: Uuid, call: Call) -> Result<Value> {
-        let context = self.external_context(id, true).await?;
-        if matches!(
+        let context = Arc::new(self.external_context(id, true).await?);
+        let candidate = match &call {
+            Call::Inspect(q) => q.candidate.clone(),
+            Call::Ports(q) => q.candidate.clone(),
+            Call::Experiment(q) => q.candidate.clone(),
+            _ => None,
+        };
+        let check_selection = !matches!(
             &call,
-            Call::Connections(_) | Call::Vectors(_) | Call::Timing(_)
+            Call::Experiment(_) | Call::Ports(_) | Call::PointTo(_)
+        );
+        let target = if let Some(key) = &candidate {
+            self.checked_scope(id, &context, false, |session| {
+                session.suggestions.candidate(key)
+            })
+            .await?
+        } else if matches!(
+            &call,
+            Call::Connections(_)
+                | Call::Vectors(_)
+                | Call::Timing(_)
+                | Call::Experiment(_)
+                | Call::Ports(_)
+                | Call::PointTo(_)
         ) {
-            self.external_validate(id, &context).await?;
-        }
+            self.checked_scope(id, &context, check_selection, |_| Ok(()))
+                .await?;
+            context.clone()
+        } else {
+            context.clone()
+        };
+        let mut location = None;
         let result = match call {
-            Call::Inspect(query) => context.inspect(query),
-            Call::Signals(query) => context.signals(&self.simulation, query),
+            Call::Inspect(query) => target.inspect(query),
+            Call::Signals(query) => context.signals(&self.simulation, query, false),
+            Call::Sample(query) => context.signals(&self.simulation, query, true),
             Call::Connections(query) => context.connections(self, query).await,
             Call::Vectors(query) => context.vectors(self, query).await,
             Call::Timing(query) => context.timing(self, query).await,
+            Call::Ports(query) => target.ports(self, query).await,
+            Call::PointTo(query) => context.locate(self, query).await.map(|target| {
+                location = Some(target);
+                serde_json::json!({"offered": true})
+            }),
+            Call::Experiment(query) => target.experiment(self, query).await,
+            Call::FinishPreview(query) => {
+                return self.external_finish_preview(id, &context, query).await;
+            }
             Call::Propose(query) => return self.external_propose(id, &context, query).await,
         };
         if matches!(&result, Err(reason) if *reason == CHANGED) {
@@ -585,7 +733,17 @@ impl Host {
         }
         // Nothing may escape after the grant was revoked, even when the
         // document bytes happen to be identical again.
-        self.external_validate(id, &context).await?;
+        self.checked_scope(id, &context, check_selection, |session| {
+            if let Some(key) = &candidate {
+                session.suggestions.candidate(key)?;
+            }
+            if let Some(location) = location {
+                session.location = Some(location);
+                session.refresh();
+            }
+            Ok(())
+        })
+        .await?;
         let result = result?;
         if result.to_string().len() > 64 * 1024 {
             return Err("结果过长，请减小 limit 或缩小查询范围。");

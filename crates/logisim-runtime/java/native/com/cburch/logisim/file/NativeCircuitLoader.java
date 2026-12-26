@@ -25,6 +25,11 @@ import org.xml.sax.helpers.DefaultHandler;
 public final class NativeCircuitLoader {
     private NativeCircuitLoader() {}
 
+    // Sticky for the lifetime of the process, even on a failed load or
+    // when the associated document has already left the worker's cache.
+    private static boolean externalFiles;
+    static boolean usedExternalFiles() { return externalFiles; }
+
     // java.io.File before JDK 22 cannot canonicalize Windows verbatim paths.
     // External library descriptors can contain these even after argv is fixed.
     static String javaPath(String path) {
@@ -319,6 +324,7 @@ public final class NativeCircuitLoader {
          * plain load failure.
          */
         @Override File getFileFor(String name, FileFilter filter) {
+            externalFiles = true;
             name = javaPath(name);
             String plugin = pluginAlias(name);
             if (plugin != null) name = javaPath(plugin);

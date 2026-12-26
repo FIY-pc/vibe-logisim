@@ -319,7 +319,7 @@ async function editNotes(page: Page, file: string, source: string) {
     if (op === "undo" || op === "redo") history.push(op);
   };
   page.on("request", onRequest);
-  await page.getByRole("button", { name: "AI 助手", exact: true }).click();
+  await page.getByRole("button", { name: "助手", exact: true }).click();
   await page.locator("#workspace-review:focus").waitFor();
   await key("Control+z");
   await key("Escape");

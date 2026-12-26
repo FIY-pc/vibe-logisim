@@ -1,18 +1,10 @@
-import type { InputEvent } from "../generated/InputEvent";
-import type { TraceDelta } from "../generated/TraceDelta";
+import type { TraceResult } from "../../../../sdk/typescript/index.ts";
+export type { TraceResult } from "../../../../sdk/typescript/index.ts";
+import type {
+  InputEvent,
+  TraceDelta,
+} from "../../../../sdk/typescript/index.ts";
 import type { Pin } from "./VectorCheck";
-
-export interface TraceResult {
-  engine: "rust" | "compatibility";
-  runtime: { runtimeVersion: string };
-  fallbackReason?: string;
-  completed: boolean;
-  samples: {
-    tick: number;
-    oscillating: boolean;
-    signals: Record<string, { bits: string }>;
-  }[];
-}
 
 export function sequence(
   pins: Pin[],

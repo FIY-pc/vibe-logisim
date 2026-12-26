@@ -13,7 +13,7 @@ import {
 } from "../app/hooks";
 import { useClassroom } from "../classroom/Classroom";
 import { Button, IconButton } from "../design/ui";
-import type { AutoSaveMode } from "../generated/AutoSaveMode";
+import type { AutoSaveMode } from "../../../../sdk/typescript/index.ts";
 import { Select } from "../shared/Select";
 import { DialogFrame } from "../shared/Dialog";
 import { bindingLabel } from "../shared/shortcuts";

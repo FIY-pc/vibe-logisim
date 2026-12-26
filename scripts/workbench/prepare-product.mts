@@ -17,6 +17,12 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createWriteStream, createReadStream } from "node:fs";
 import path from "node:path";
+import { copyPackageNotices } from "./package-notices.mts";
+import { bundlePython, verifyPythonBundle } from "./bundle-python.mts";
+import {
+  bundleTypeScript,
+  verifyTypeScriptBundle,
+} from "./bundle-typescript.mts";
 import { builtinCatalog } from "./builtin-catalog.mts";
 import { verifyJavaRelocation } from "./verify-java.mts";
 import { verifyNodeRelocation } from "./verify-node.mts";
@@ -141,11 +147,14 @@ async function copyFrontendNotices(destination: string) {
     });
     const notices = path.join(destination, key);
     await mkdir(notices, { recursive: true });
+    await copyPackageNotices(key, packageRoot, notices);
     for (const file of await readdir(packageRoot)) {
       if (
-        /^(licen[sc]e|copying|notice|third[-_]party[-_]licen[sc]es)/i.test(
+        (/^(licen[sc]e|copying|notice|third[-_]party[-_]licen[sc]es)/i.test(
           file,
-        ) &&
+        ) ||
+          // This package keeps its license in the README.
+          (info.name === "isarray" && file === "README.md")) &&
         (await stat(path.join(packageRoot, file))).isFile()
       )
         await cp(path.join(packageRoot, file), path.join(notices, file));
@@ -298,6 +307,10 @@ async function prepareProduct() {
       path.join(stage, "third-party", component, "LICENSE"),
     );
   }
+  const python = await bundlePython(root, stage);
+  for (const page of ["README.md", "workflows.md"])
+    await cp(path.join(root, "sdk", page), path.join(stage, "sdk", page));
+  const typescript = await bundleTypeScript(root, stage);
   await copyFrontendNotices(path.join(stage, "third-party/frontend"));
   await cp(path.join(root, "LICENSE"), path.join(stage, "LICENSE"));
   await cp(
@@ -311,6 +324,8 @@ async function prepareProduct() {
         schema: 1,
         platform: target,
         node: own.node.version,
+        python,
+        typescript,
         ...(standalone
           ? {
               standalone: true,
@@ -332,6 +347,8 @@ async function prepareProduct() {
   );
   await rm(unpack, { recursive: true });
   await signMacosRuntimes(stage);
+  await verifyPythonBundle(stage);
+  await verifyTypeScriptBundle(stage);
   await verifyNodeRelocation(stage, !standalone);
   // Tauri overwrites its staged resources on rebuild. Vendor notices may be read-only.
   for (const file of await files(stage))

@@ -225,12 +225,12 @@ function PresentationPages({
           variant="ghost"
           color="gray"
           disabled={!ready || !canQuote || capturing}
-          aria-label={capturing ? "正在引用…" : "引用当前页"}
-          data-tip="引用当前页"
+          aria-label={capturing ? "正在引用…" : "引用本页到助手"}
+          data-tip="引用本页到助手"
           onClick={() => void quote()}
         >
           <Quote size={15} />
-          <span>{capturing ? "正在引用…" : "引用当前页"}</span>
+          <span>{capturing ? "正在引用…" : "引用本页到助手"}</span>
         </Button>
       </div>
       {error ? (

@@ -4,6 +4,7 @@ import * as Tabs from "@radix-ui/react-tabs";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import {
   ArrowLeftRight,
+  CornerUpLeft,
   ChevronDown,
   Columns2,
   ListTree,
@@ -24,7 +25,8 @@ import {
 } from "../workspace/DocumentWorkspace";
 import { InstancePath } from "../simulation/InstanceBar";
 import type { ZoomRequest } from "./Canvas";
-import { IconButton } from "../design/ui";
+import { Button, IconButton } from "../design/ui";
+import { backFromLocation } from "./location";
 import { CanvasRegion } from "./CanvasRegion";
 import { instanceLevels } from "./circuitPath";
 import {
@@ -182,6 +184,7 @@ function CircuitPane({
   const drag = useCircuitDrag(view, pages);
   const { tabs, shown } = group;
   const display = useEditor((s) => s.display?.viewport === shown.viewport);
+  const located = useEditor((s) => s.location?.page === shown);
   const lastSheet = !pages.right && tabs.length === 1;
   const single = lastSheet && !documents.multiple;
   const value = reading && readerValue ? readerValue : tabId(shown);
@@ -354,6 +357,18 @@ function CircuitPane({
         </DocumentStrip>
         {!reading && (
           <>
+            {located && (
+              <Button
+                className="location-back"
+                variant="ghost"
+                aria-label="回到原处"
+                data-tip="回到原处 (Esc)"
+                onClick={() => backFromLocation(stores)}
+              >
+                <CornerUpLeft size={15} />
+                <span>回到原处</span>
+              </Button>
+            )}
             <InstancePicker page={shown} />
             {!display && (
               <ZoomMenu

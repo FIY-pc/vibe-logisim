@@ -1,8 +1,19 @@
 //! The Logisim process boundary. No Python or desktop APIs are required.
 mod builtin;
+mod library_destination;
+mod observation;
+pub use library_destination::LibraryPaths;
 pub mod evaluation;
 mod opening;
+pub use opening::IdleWorker;
+mod placement;
 mod process;
+pub use placement::{Placements, component_attributes, component_values, serialized_component};
+pub mod rewire;
+mod rom;
+pub use rom::rom_words;
+pub mod interface_change;
+pub mod routing;
 mod runtime;
 pub mod simulation;
 pub mod timing;
@@ -109,6 +120,7 @@ struct Worker {
     input: ChildStdin,
     lines: Lines<BufReader<tokio::process::ChildStdout>>,
     runtime: PathBuf,
+    installation: Option<opening::Installation>,
     dependencies: LibrarySnapshot,
     /// Set while a reply is owed. A caller dropped mid-request leaves it set, and
     /// the unread reply would be taken by the next request.
@@ -377,8 +389,10 @@ pub struct MoveResult {
 
 pub struct Native {
     evaluation: Option<evaluation::Cached>,
+    observation: Option<observation::Cached>,
     launcher: Launcher,
     worker: Option<Worker>,
+    idle: Option<IdleWorker>,
     opening: Option<opening::Opening>,
     observed_version: Option<String>,
     files: LibraryCache,
@@ -397,6 +411,7 @@ struct Known {
 /// worker must also distinguish replacement by a byte-identical file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LibrarySnapshot {
+    paths: LibraryPaths,
     contents: BTreeMap<PathBuf, String>,
     files: BTreeMap<PathBuf, FileStamp>,
     // A rebase may change path spelling. Keep each resolved edge in
@@ -404,6 +419,16 @@ pub struct LibrarySnapshot {
     resolved: Vec<(PathBuf, String)>,
 }
 impl LibrarySnapshot {
+    /// Ordered library content identity, independent of local paths and timestamps.
+    pub fn fingerprint(&self) -> String {
+        let mut bytes = Vec::new();
+        for (_, hash) in &self.resolved {
+            bytes.extend_from_slice(hash.as_bytes());
+            bytes.push(0);
+        }
+        digest(&bytes)
+    }
+
     pub fn read(revision: &Revision) -> Result<Self> {
         LibraryCache::default().snapshot(revision)
     }
@@ -446,7 +471,8 @@ impl LibrarySnapshot {
         }
         Ok(())
     }
-    fn same_targets(&self, other: &Self) -> bool {
+    /// True when both closures resolve completely to the same targets and contents.
+    pub fn same_targets(&self, other: &Self) -> bool {
         self.complete()
             && other.complete()
             && self.files == other.files
@@ -510,51 +536,32 @@ impl LibraryCache {
         descs: Vec<String>,
     ) -> Result<LibrarySnapshot> {
         let mut snapshot = LibrarySnapshot::default();
-        let mut visited = BTreeSet::new();
-        let mut pending = vec![(directory.map(Path::to_path_buf), descs)];
-        while let Some((directory, descs)) = pending.pop() {
-            for desc in descs {
-                let Some((path, circuit)) = library_file(directory.as_deref(), &desc) else {
-                    continue;
-                };
-                if !path.is_absolute() || !path.is_file() {
-                    // Let the native loader resolve runtime-specific plugin
-                    // aliases and report missing files with its own context.
-                    snapshot.contents.insert(path, "missing".into());
-                    continue;
-                }
-                // Logisim resolves the next relative descriptor beside the
-                // name it opened, including a symlink, not beside its target.
-                // Keep that name bound to its target. A set of canonical files
-                // alone misses two aliases swapping their contents.
-                let target = path.canonicalize().map_err(|e| e.to_string())?;
-                let known = self.get(&target, circuit)?;
-                snapshot.files.insert(target.clone(), known.stamp.clone());
-                snapshot
-                    .resolved
-                    .push((target.clone(), known.digest.clone()));
-                let fingerprint = if path == target {
-                    known.digest.clone()
-                } else {
-                    snapshot.record_links(&path)?;
-                    format!(
-                        "{}@{}",
-                        known.digest,
-                        digest(target.as_os_str().as_encoded_bytes())
-                    )
-                };
-                snapshot.contents.insert(path.clone(), fingerprint);
-                if let Some(nested) = &known.libraries
-                    && circuit
-                    && visited.insert(path.clone())
-                {
-                    if visited.len() > 256 {
-                        return Err("外部组件库数量超过限制".into());
-                    }
-                    pending.push((path.parent().map(Path::to_path_buf), nested.clone()));
-                }
+        snapshot.paths = LibraryPaths::scan(directory, descs, |path, circuit, found| {
+            if !found {
+                // Let the native loader resolve runtime-specific plugin
+                // aliases and report missing files with its own context.
+                snapshot.contents.insert(path.to_owned(), "missing".into());
+                return Ok(None);
             }
-        }
+            let target = path.canonicalize().map_err(|e| e.to_string())?;
+            let known = self.get(&target, circuit)?;
+            snapshot.files.insert(target.clone(), known.stamp.clone());
+            snapshot
+                .resolved
+                .push((target.clone(), known.digest.clone()));
+            let fingerprint = if path == target {
+                known.digest.clone()
+            } else {
+                snapshot.record_links(path)?;
+                format!(
+                    "{}@{}",
+                    known.digest,
+                    digest(target.as_os_str().as_encoded_bytes())
+                )
+            };
+            snapshot.contents.insert(path.to_owned(), fingerprint);
+            Ok(known.libraries.clone())
+        })?;
         Ok(snapshot)
     }
 }
@@ -568,8 +575,10 @@ impl Native {
         Self {
             launcher,
             worker: None,
+            idle: None,
             opening: None,
             evaluation: None,
+            observation: None,
             observed_version: None,
             files: LibraryCache::default(),
         }
@@ -601,9 +610,12 @@ impl Native {
             self.worker = None;
         }
         if self.worker.is_none() {
-            let prepared = match self.opening.take() {
-                Some(opening) => opening.claim(runtime).await,
-                None => None,
+            let prepared = if let Some(idle) = self.idle.take() {
+                idle.resume(&self.launcher, runtime).await
+            } else if let Some(opening) = self.opening.take() {
+                opening.claim(runtime).await
+            } else {
+                None
             };
             let (worker, version) = match prepared {
                 Some(ready) => ready,
@@ -653,6 +665,15 @@ impl Native {
             .is_some_and(|worker| worker.dependencies != dependencies)
         {
             self.worker = None;
+        }
+        if self.idle.is_some()
+            && (dependencies != LibrarySnapshot::default()
+                || revision
+                    .libraries()
+                    .iter()
+                    .any(|(_, d)| !d.starts_with('#')))
+        {
+            self.idle = None;
         }
         let worker = self.worker(&runtime).await?;
         worker.dependencies = dependencies;
@@ -1059,15 +1080,15 @@ impl Native {
 
     /// Render a complete trial assignment in a private circuit state. The
     /// painting worker must agree with the verification worker's outputs.
-    pub async fn render_trial(
+    pub async fn render_trial<T: Copy + Into<u32>>(
         &mut self,
         revision: &Revision,
         circuit: &str,
         viewport: Viewport,
-        inputs: &[(String, bool)],
-        expected: &[(String, bool)],
+        inputs: &[(String, T)],
+        expected: &[(String, T)],
     ) -> Result<String> {
-        let pins = |tag: &str, values: &[(String, bool)]| -> Vec<Element> {
+        let pins = |tag: &str, values: &[(String, T)]| -> Vec<Element> {
             values
                 .iter()
                 .map(|(name, value)| {
@@ -1075,7 +1096,7 @@ impl Native {
                         tag,
                         &[
                             ("name", name.clone()),
-                            ("value", u8::from(*value).to_string()),
+                            ("value", Into::<u32>::into(*value).to_string()),
                         ],
                         vec![],
                     )
@@ -1135,6 +1156,11 @@ impl Native {
     }
     pub async fn shutdown(&mut self) {
         self.opening = None;
+        self.observation = None;
+        self.evaluation = None;
+        if let Some(idle) = self.idle.take() {
+            idle.shutdown().await;
+        }
         if let Some(mut worker) = self.worker.take() {
             let _ = worker.child.kill().await;
         }
@@ -1175,6 +1201,10 @@ pub fn library_dependencies(file: &Path) -> Result<BTreeMap<PathBuf, String>> {
 /// returned as is: the native loader resolves runtime-specific plugin
 /// aliases and reports missing files with its own error context.
 fn library_file(directory: Option<&Path>, desc: &str) -> Option<(PathBuf, bool)> {
+    library_reference(directory, desc).map(|(actual, circuit, _)| (actual, circuit))
+}
+
+fn library_reference(directory: Option<&Path>, desc: &str) -> Option<(PathBuf, bool, PathBuf)> {
     let (name, circuit) = if let Some(name) = desc.strip_prefix("file#") {
         (name, true)
     } else {
@@ -1182,12 +1212,11 @@ fn library_file(directory: Option<&Path>, desc: &str) -> Option<(PathBuf, bool)>
         (name.split_once('#').map_or(name, |(file, _)| file), false)
     };
     let Some(directory) = directory else {
-        return Some((PathBuf::from(name), circuit));
+        return Some((PathBuf::from(name), circuit, PathBuf::from(name)));
     };
-    Some((
-        vibe_circuit_document::library_file_path(directory, name),
-        circuit,
-    ))
+    let literal = directory.join(name);
+    let actual = vibe_circuit_document::library_file_path(directory, name);
+    Some((actual, circuit, literal))
 }
 
 /// The `desc` of each top-level `<lib>` of a library file, scanned without
@@ -1272,6 +1301,15 @@ mod tests {
         assert_eq!(original.files, switched.files);
         assert_eq!(original.contents, switched.contents);
         assert!(!original.same_targets(&switched));
+        assert_eq!(original.fingerprint(), moved.fingerprint());
+        assert_eq!(original.fingerprint(), switched.fingerprint());
+        std::fs::write(root.join("b.circ"), format!("{CIRCUIT}\n")).unwrap();
+        let changed = scan(&root, ["a.circ", "b.circ"]);
+        assert_ne!(original.fingerprint(), changed.fingerprint());
+        assert_ne!(
+            changed.fingerprint(),
+            scan(&root, ["b.circ", "a.circ"]).fingerprint()
+        );
         let missing = scan(&root, ["a.circ", "missing.circ"]);
         assert!(!missing.same_targets(&missing));
     }

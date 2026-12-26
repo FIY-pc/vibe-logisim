@@ -432,7 +432,7 @@ impl Launcher {
         Ok(())
     }
 
-    fn java_executable(&self, name: &str) -> PathBuf {
+    pub(super) fn java_executable(&self, name: &str) -> PathBuf {
         let binary = if cfg!(windows) {
             format!("{name}.exe")
         } else {

@@ -10,6 +10,7 @@
 @import "../shared/command.css" layer(layout);
 @import "../conversation/ConversationContent.css" layer(layout);
 @import "../conversation/ai-settings.css" layer(layout);
+@import "../conversation/ProviderModelInput.css" layer(layout);
 @import "../conversation/Turn.css" layer(layout);
 @import "../editor/editor-controls.css" layer(layout);
 @import "../editor/inspector.css" layer(layout);
@@ -32,6 +33,11 @@
 @import "../workspace/ProjectInfo.css" layer(layout);
 @import "./controls.css" layer(controls);
 @import "./tokens.css";
+
+/* The CJK interface font gives every password mask a full ideograph's width. */
+input[type="password"] {
+  font-family: system-ui, sans-serif;
+}
 
 .workbench-theme {
   height: 100%;

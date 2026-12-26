@@ -1,12 +1,13 @@
 import { createStore } from "zustand/vanilla";
-import type { LogicDraft } from "../generated/LogicDraft";
+import { invoke } from "@tauri-apps/api/core";
+import type { LogicDraft } from "../../../../sdk/typescript/index.ts";
 import {
   bindingLabel,
   defaultBindings,
   loadBindings,
   type Bindings,
 } from "./shortcuts";
-import { field, type Update } from "./setter";
+import { type Update } from "./setter";
 
 // Only remember constraints explicitly chosen as defaults. Expressions,
 // truth tables and circuit names stay with the open editor.
@@ -41,7 +42,17 @@ function savedAcceleration() {
   }
 }
 
+export type CodexConnection = "off" | "connected" | "outdated" | "elsewhere";
+export function hasCodexAccess(value?: CodexConnection) {
+  return value === "connected" || value === "outdated";
+}
 export interface SettingsState {
+  codexConnection?: CodexConnection;
+  codexGeneration: number;
+  codexBusy: boolean;
+  codexError: string;
+  refreshCodexConnection(): Promise<void>;
+  setCodexAccess(enabled: boolean): Promise<void>;
   accelerateCanvas: boolean;
   setCanvasAcceleration(enabled: boolean): void;
   gates: GateOptions;
@@ -76,7 +87,10 @@ function savedBindings(): Bindings {
 
 export function createSettingsStore() {
   const bindings = savedBindings();
-  return createStore<SettingsState>()((set) => ({
+  // The title bar follows changes made in other windows. The assistant
+  // settings can close mid-request, so the window owns pending access changes.
+  let check = 0;
+  const store = createStore<SettingsState>()((set, get) => ({
     accelerateCanvas: savedAcceleration(),
     setCanvasAcceleration: (enabled) => {
       try {
@@ -98,10 +112,58 @@ export function createSettingsStore() {
     bindings,
     labels: labelsFor(bindings),
     open: false,
-    setOpen: field(set, "open"),
+    codexGeneration: 0,
+    codexBusy: false,
+    codexError: "",
+    async refreshCodexConnection() {
+      if (!get().codexBusy) await refresh();
+    },
+    async setCodexAccess(enabled) {
+      const { codexBusy, codexConnection } = get();
+      if (codexBusy || !codexConnection) return;
+      check++;
+      set({ codexBusy: true, codexError: "" });
+      try {
+        const updated = await invoke<CodexConnection>("codex_connection", {
+          enabled,
+          switchInstallation: enabled && codexConnection === "elsewhere",
+        });
+        publish(updated);
+      } catch (error) {
+        // Revocation may succeed even when removing the files fails.
+        await refresh(String(error));
+      } finally {
+        set({ codexBusy: false });
+      }
+    },
+    setOpen: (value) =>
+      set((state) => ({
+        open: typeof value === "function" ? value(state.open) : value,
+      })),
     saveBindings: (next) => {
       localStorage.setItem("vibe.shortcuts", JSON.stringify(next));
       set({ bindings: next, labels: labelsFor(next) });
     },
   }));
+  function publish(codexConnection: CodexConnection, codexError = "") {
+    store.setState((s) => ({
+      codexConnection,
+      codexError,
+      codexGeneration:
+        s.codexGeneration +
+        Number(
+          hasCodexAccess(s.codexConnection) && !hasCodexAccess(codexConnection),
+        ),
+    }));
+  }
+  async function refresh(message = "") {
+    const id = ++check;
+    try {
+      const status = await invoke<CodexConnection>("codex_connection");
+      if (id === check) publish(status, message);
+    } catch (error) {
+      if (id === check) store.setState({ codexError: String(error) });
+    }
+  }
+  return store;
 }

@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { quickParts } from "../editor/palette";
+import type { LoadedCases } from "./caseFile";
 import { VectorCheck } from "./VectorCheck";
 import { CompatibilityProblem } from "./CheckEngineChoice";
 import { SimulationMenu } from "./SimulationControls";
@@ -17,7 +18,15 @@ import {
 import { useWorkbench } from "../app/provider";
 
 /** The titlebar's simulation menu for the shown circuit. */
-export function SimulationMenuRegion({ onSpeed }: { onSpeed: () => void }) {
+export function SimulationMenuRegion({
+  onSpeed,
+  last,
+  remember,
+}: {
+  onSpeed: () => void;
+  last?: LoadedCases;
+  remember: (value?: LoadedCases) => void;
+}) {
   const { stores, actions } = useWorkbench();
   const view = useView();
   const { doc, circuit, scope } = view;
@@ -30,6 +39,17 @@ export function SimulationMenuRegion({ onSpeed }: { onSpeed: () => void }) {
   const shortcuts = useSettings((settings) => settings.labels);
   const onError = useNotices((notices) => notices.onError);
   const [check, setCheck] = useState<string>();
+  useEffect(() => {
+    if (
+      last &&
+      !docs.some(
+        (item) =>
+          item.id === last.id &&
+          item.circuits.some((c) => c.name === last.circuit),
+      )
+    )
+      remember(undefined);
+  }, [last, docs, remember]);
   useEffect(() => setCheck(undefined), [scope]);
   if (!doc || !circuit) return null;
   const status = simulationStatus(state, view);
@@ -84,6 +104,12 @@ export function SimulationMenuRegion({ onSpeed }: { onSpeed: () => void }) {
           key={scope}
           doc={doc}
           circuit={circuit}
+          lastCases={last && last.id === doc.id ? last : undefined}
+          rememberCases={remember}
+          locate={(id, sheet) => {
+            setCheck(undefined);
+            navigation.focusObject(view, sheet, id);
+          }}
           onCompare={
             pending
               ? undefined

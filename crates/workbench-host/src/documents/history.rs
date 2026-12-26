@@ -132,7 +132,7 @@ impl Host {
         &self,
         action: &Action,
         before: BTreeMap<String, (Document, HistoricalSnapshot)>,
-    ) -> Result<()> {
+    ) -> Result<Option<HistoryEntry>> {
         let documents = self
             .workspace
             .lock()
@@ -143,6 +143,7 @@ impl Host {
             .map(|(id, d)| (id.clone(), d.clone()))
             .collect::<Vec<_>>();
         let store = self.history_store();
+        let mut recorded = None;
         for (id, doc) in documents {
             let previous = before.get(&id);
             let changed = previous
@@ -156,7 +157,7 @@ impl Host {
             } else {
                 action.kind
             };
-            store
+            let entry = store
                 .append(
                     &id,
                     previous.map(|(_, s)| s),
@@ -170,8 +171,11 @@ impl Host {
                     action.restored.clone(),
                 )
                 .map_err(|e| e.to_string())?;
+            if action.target.as_ref() == Some(&id) {
+                recorded = entry;
+            }
         }
-        Ok(())
+        Ok(recorded)
     }
     pub(crate) async fn history_list(&self, id: &str) -> Result<Value> {
         let _gate = self.history_gate.lock().await;

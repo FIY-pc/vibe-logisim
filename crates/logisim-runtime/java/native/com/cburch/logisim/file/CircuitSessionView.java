@@ -33,6 +33,17 @@ final class CircuitSessionView {
         return next;
     }
 
+    /** Navigation replaces the lists and map. Keep this exact binding,
+     * resolving its state afresh after a reset. */
+    CircuitSessionView snapshot() {
+        CircuitSessionView saved = new CircuitSessionView(root);
+        saved.path = path;
+        saved.ids = ids;
+        saved.circuit = circuit;
+        saved.components = components;
+        return saved;
+    }
+
     static Location location(Element item) {
         return Location.create(Integer.parseInt(item.getAttribute("x")), Integer.parseInt(item.getAttribute("y")));
     }
@@ -73,7 +84,7 @@ final class CircuitSessionView {
         return result;
     }
 
-    private static CircuitState resolve(CircuitState state, List<Component> path) {
+    static CircuitState resolve(CircuitState state, List<Component> path) {
         for (Component c : path) {
             Object data = state.getData(c);
             if (!(data instanceof CircuitState) || ((CircuitState)data).getParentState() != state)

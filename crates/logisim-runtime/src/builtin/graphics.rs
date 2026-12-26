@@ -91,7 +91,7 @@ impl Part {
         self.rect(-len, -half, 0, half)
     }
 
-    fn label(&self, ops: &mut Vec<Value>) -> Option<[i32; 4]> {
+    pub(super) fn label_bounds(&self) -> Option<[i32; 4]> {
         let text = &self.spec.label;
         if text.is_empty() {
             return None;
@@ -110,11 +110,6 @@ impl Part {
             Some("south") => (x + w / 2 - width / 2, y + h + 15),
             _ => (x + w / 2 - width / 2, y - 6),
         };
-        ops.extend([
-            json!(["C", "#000000"]),
-            json!(["F", "Dialog", 0, 12]),
-            json!(["T", text, u, v]),
-        ]);
         Some([u, v - 13, width, 17])
     }
 
@@ -428,8 +423,13 @@ impl Part {
             ops.extend([json!(["C", fill]), json!([op, p.x - 3, p.y - 3, 6, 6])]);
         }
         if self.spec.kind != Kind::Tunnel
-            && let Some([a, b, c, d]) = self.label(&mut ops)
+            && let Some([a, b, c, d]) = self.label_bounds()
         {
+            ops.extend([
+                json!(["C", "#000000"]),
+                json!(["F", "Dialog", 0, 12]),
+                json!(["T", self.spec.label, a, b + 13]),
+            ]);
             ink = [
                 ink[0].min(a - 3),
                 ink[1].min(b - 2),

@@ -1,0 +1,676 @@
+"""File ownership, trial edits and snapshot-bound runs."""
+from __future__ import annotations
+
+import base64
+import os
+from collections import Counter
+from collections.abc import Mapping
+from hashlib import sha256
+from os import PathLike
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal, TypeVar
+
+from ._transport import Pipe
+from .circuit import Circuit, Component, Port
+from .errors import SDKError
+from .evidence import Source, _implicit_probe
+from .simulation import Simulation
+from .vectors import Row
+
+if TYPE_CHECKING:
+    from .live import AttachedProject
+
+_Doc = TypeVar("_Doc", bound="_Document")
+
+
+def _matches_focus(actual, requested, circuit):
+    """An older renderer may silently ignore a new option and send an unmarked sheet."""
+    if (not isinstance(actual, dict) or actual.get("circuit") != circuit
+            or actual.get("root") != requested["root"] or actual.get("instance") != requested["instance"]):
+        return False
+    items = actual.get("items")
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        return False
+    # Returned items also describe the visible geometry of each target.
+    fields = ("kind", "id", "port", "mark")
+    return [{k: item[k] for k in fields if k in item} for item in items] == requested["items"]
+
+
+def _identities(rows, previous, keys):
+    """Carry identities only through the draft's non-moving edits.
+
+    IDs come from anchors. Stacks can be renumbered on any edit. Deletion
+    drops a key immediately, even if the next edit restores the same bytes.
+    """
+
+    def anchor(row):
+        return row["location"]["x"], row["location"]["y"]
+
+    old = Counter(map(anchor, previous.values()))
+    new = Counter(map(anchor, rows.values()))
+    result = {}
+    for key, row in rows.items():
+        part = previous.get(key)
+        if (part and old[anchor(row)] == new[anchor(row)] == 1
+                and part["location"] == row["location"]
+                and part["name"] == row["name"] and part["library"] == row["library"]):
+            # A port also needs an unchanged configuration.
+            identity, config = keys[key]
+            result[key] = (identity, config if part == row else object())
+        else:
+            result[key] = (object(), object())
+    return result
+
+
+class _Document:
+    def _ensure_open(self):
+        if self._closed or (isinstance(self, Draft) and self._parent._closed):
+            raise SDKError("工程或草稿已关闭", code="CLOSED")
+
+    def _origin(self, row):
+        # A paired workbench shares the origin category, never the library path.
+        lib = row["library"]
+        if lib is None:
+            return "local" if row["name"] in self._sheets else "unknown"
+        if self._descriptors is None:
+            return lib
+        desc = self._descriptors.get(lib)
+        if desc is None:
+            return "unknown"
+        return "builtIn" if desc.startswith("#") else "library"
+
+    def _replace(self, view, *, continuing=False):
+        previous = self._rows if continuing else {}
+        keys = self._keys if continuing else {}
+        self._view = view
+        # The backend reports the verified library binding on first open.
+        if "dependencies" in view:
+            self._dependencies = view["dependencies"]
+        elif not hasattr(self, "_dependencies"):
+            raise SDKError("后端缺少外部库版本信息，请检查 SDK 版本", code="PROTOCOL")
+        self._version = object()
+        self._sheets = {c["name"]: c for c in view["circuits"]}
+        previous_ids = getattr(self, "_sheet_ids", {})
+        self._sheet_ids = {name: previous_ids.get(name, object()) for name in self._sheets}
+        self._descriptors = self.libraries if "libraries" in view else None
+        self._rows = {name: {part["id"]: part for part in sheet["components"]}
+                      for name, sheet in self._sheets.items()}
+        self._keys = {name: _identities(rows, previous.get(name, {}), keys.get(name, {}))
+                      for name, rows in self._rows.items()}
+        # A parent instance's own row does not describe its child pins.
+        if not continuing:
+            self._symbol_versions = {}
+        self._interfaces = {
+            name: (self._symbol_versions.get(name),) + tuple(self._keys[name][key][1] for key, row in rows.items()
+                        if row["name"] == "Pin" and self._origin(row) == "builtIn")
+            for name, rows in self._rows.items()
+        }
+        self._observations = {}
+        self._measured = set()
+        self._ports = {}
+        self._uncertain = {}
+        self._conflicts = {}
+        if not continuing:
+            self._placed = {}
+
+    def _request(self, op, **args):
+        self._ensure_open()
+        return self._pipe.request(op, revision=self.revision, draft=self._draft, **args)
+
+    def _change(self, op, **args):
+        if self._draft is None:
+            raise SDKError("请在 project.edit() 返回的草稿中修改", code="READ_ONLY")
+        change = self._request(op, **args)
+        if change["base"] != self.revision or change["id"] != self._view["id"]:
+            raise SDKError("草稿改动与当前文档不符", code="STALE_REVISION")
+        if change["revision"] == self.revision:
+            return
+        # Apply the document's ordered change. A reused prefix is an encoding
+        # of identical rows, never proof that an object or a net survived.
+        sheets = self._sheets.copy()
+        for sheet in change["circuits"]:
+            old = sheets.get(sheet["name"], {})
+            for field in ("components", "wires"):
+                keep = sheet["keep"][field]
+                rows = old.get(field, ())
+                if not 0 <= keep <= len(rows):
+                    raise SDKError("草稿电路内容不完整", code="PROTOCOL")
+                sheet[field] = [*rows[:keep], *sheet[field]]
+            del sheet["keep"]
+            sheets[sheet["name"]] = sheet
+        change["circuits"] = [sheets[name] for name in change.pop("order")]
+        placed = change.pop("placed", [])
+        before = self._keys
+        if op == "setSymbol":
+            self._symbol_versions[args["circuit"]] = object()
+        self._replace(change, continuing=True)
+        # Placing a neighbour or drawing a wire leaves existing terminals
+        # on this sheet intact. Drop stacked/renumbered components and every
+        # other sheet: a pin placed here can change a parent's interface.
+        # Network queries still request an observation at this exact revision.
+        if op == "edit" and args["edit"]["kind"] in ("place", "wire"):
+            sheet = args["circuit"]
+            self._placed = {
+                (name, key): ends for (name, key), ends in self._placed.items()
+                if name == sheet and key in self._keys[name]
+                and before[name][key] == self._keys[name][key]
+            }
+        elif op != "route":
+            self._placed = {}
+        for part in placed:
+            self._placed[args["circuit"], part["componentId"]] = part["ends"]
+        return change.get("imported")
+
+    def _cache(self, data):
+        name = data["circuit"]
+        self._observations[name] = data
+        self._uncertain[name] = frozenset(data.get("uncertainNets", ()))
+        self._conflicts[name] = {
+            (p["location"]["x"], p["location"]["y"])
+            for conflict in data["widthIncompatibilities"] for p in conflict["points"]
+        }
+        self._ports[name] = {c["componentId"]: c["ends"] for c in data["components"]}
+
+    def _focus(self, name, *, geometry=False):
+        # Measured geometry includes the connections. A port-only observation
+        # cannot supply the real bounds of text or a label.
+        if name not in self._observations or geometry and name not in self._measured:
+            mode = "layout" if geometry else "electrical"
+            self._cache(self._request("observe", circuit=name, mode=mode))
+            if geometry:
+                self._measured.add(name)
+        return self._observations[name]
+
+    def _ends(self, name, id, *, networks=False):
+        if not networks and name not in self._ports and (name, id) in self._placed:
+            return self._placed[name, id]
+        self._focus(name)
+        if id not in self._ports[name]:
+            raise SDKError(f"运行时未能定位 {name}/{id}", code="NOT_FOUND")
+        return self._ports[name][id]
+
+    def __enter__(self: _Doc) -> _Doc:
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    @property
+    def origin(self) -> str:
+        """Where this snapshot came from. A draft never identifies the published version."""
+        if self._draft is not None:
+            return "draft"
+        return "memory" if self.dirty or self.path is None else "file"
+
+    @property
+    def document(self) -> str:
+        """Evidence scope. Equal contents at two paths do not identify one document."""
+        if "document" in self._view:
+            return self._view["document"]
+        if self._draft is not None:
+            return "draft:" + sha256(self._draft.encode()).hexdigest()
+        if self.path is None:
+            return "untitled:" + self._view["id"]
+        # Project.open canonicalizes its path. Do not put local paths in a report.
+        return "file:" + sha256(os.fsencode(os.path.normcase(self.path))).hexdigest()
+
+    @property
+    def libraries(self) -> dict[str, str]:
+        """Library descriptors recorded in this design, keyed by local library id."""
+        if "libraries" not in self._view:
+            raise SDKError("桌面快照不共享元件库路径。", code="READ_ONLY")
+        return {item["id"]: item["descriptor"] for item in self._view["libraries"]}
+
+    @property
+    def dependencies(self) -> str:
+        """Fingerprint of the resolved libraries. Compare it alongside document and
+        revision when reusing observations.
+        """
+        return self._dependencies
+
+    @property
+    def revision(self) -> str:
+        """Design version used to bind edits and runs. Inputs and clock ticks leave it
+        unchanged.
+        """
+        return self._view["revision"]
+
+    @property
+    def dirty(self) -> bool:
+        """Whether the current design has unsaved changes. An applied edit may still need
+        saving.
+        """
+        return self._view["dirty"]
+
+    @property
+    def path(self) -> Path | None:
+        """Current file path, or None for an untitled design or a view without a shared
+        path.
+        """
+        value = self._view["path"]
+        return Path(value) if value else None
+
+    @property
+    def main(self) -> Circuit:
+        """Entry circuit definition. Use circuit(name) for another definition or
+        Component.inside to follow a specific instance.
+        """
+        return self.circuit(self._view["main"])
+
+    @property
+    def circuits(self) -> tuple[Circuit, ...]:
+        """All local definitions, including main. A definition can have multiple instances."""
+        return tuple(self.circuit(name) for name in self._sheets)
+
+    def circuit(self, name: str) -> Circuit:
+        """Look up a shared local definition by exact name. Missing definitions raise
+        NOT_FOUND.
+        """
+        self._ensure_open()
+        return Circuit(self, name)
+
+    def _picture(self, path, circuit, row, *, focus=None):
+        if isinstance(circuit, Circuit):
+            if circuit._owner is not self or circuit._path:
+                raise SDKError("请指定当前工程的一张电路定义", code="REFERENCE")
+            circuit._check()
+            circuit = circuit.name
+        trial = None
+        if row is not None:
+            from .vectors import Row
+            if not isinstance(row, Row) or row.sample is None or row.sample.source is None:
+                raise ValueError("请使用 Vectors.check 返回的有效实测行")
+            src = row.sample.source
+            if (src.document, src.revision, src.dependencies) != (
+                    self.document, self.revision, self.dependencies):
+                raise SDKError("读数来自另一份电路或修订", code="STALE_REVISION")
+            if circuit is not None and circuit != src.circuit:
+                raise ValueError("所选电路与读数不符")
+            circuit = src.circuit
+            trial = dict(inputs=list(row.inputs.items()),
+                         outputs=[(k, row.sample.read(k)) for k in row.expected])
+        # An older desktop ignores the draft field on a live picture request.
+        op = "picture"
+        if self._draft is not None:
+            op = "draftPicture"
+            if circuit is None:
+                circuit = self.main.name
+        options = {"trial": trial} if focus is None else {"focus": focus}
+        result = self._request(op, circuit=circuit, **options)
+        if result.get("revision") != self.revision or (
+                circuit is not None and result.get("circuit") != circuit):
+            raise SDKError("预览与当前修订或所选电路不符", code="STALE_REVISION")
+        if focus is not None and not _matches_focus(result.get("focus"), focus, circuit):
+            raise SDKError("绘图结果缺少指定的标记，请检查工作台和开发库版本", code="PROTOCOL")
+        data = base64.b64decode(result.pop("png"), validate=True)
+        with Path(path).open("xb") as f:
+            f.write(data)
+        return result
+
+    def simulate(
+        self, circuit: Circuit | str | None = None, *, drives: Mapping[str, Component | Port] | None = None,
+        observe: Mapping[str, Component | Port] | None = None, initial: Mapping[str, int] | None = None,
+        engine: Literal["auto", "rust", "compatibility"] = "auto",
+    ) -> Simulation:
+        """Start a private run at power-on on this revision, using the main definition by
+        default. The desktop clock and live inputs stay unchanged. Use
+        AttachedProject.sample() for a live frame.
+
+        Map drive aliases to root input pins or buttons with drives. By default,
+        labelled input pins and named buttons are bound. Map observation aliases
+        to pins, buttons or individual ports with observe. By default, labelled
+        output pins are observed. Pass {} to disable either automatic binding.
+        Use Component.inside to select nested buttons or probes. The initial
+        mapping sets bound root pins before propagation. Buttons require set().
+
+        Use Simulation.set() or tick() to advance, then read() or bits() for wires. For
+        stored values call memory(), registers(), matrix() or received() on the run
+        before advancing again. For example, observe=display.signals can change while
+        received(display) still holds an earlier frame.
+        """
+        if circuit is None:
+            circuit = self.main
+        elif isinstance(circuit, str):
+            circuit = self.circuit(circuit)
+        if circuit._owner is not self or circuit._path:
+            raise SDKError("仿真入口必须是本工程的一张电路定义", code="REFERENCE")
+        if drives is None or observe is None:
+            inputs, outputs = {}, {}
+            for part in circuit.components:
+                if part.origin != "builtIn":
+                    continue
+                if part.kind == "Pin" and part.label:
+                    incoming = part.attributes.get("output", "false") != "true"
+                    group = inputs if incoming else outputs
+                    label = part.label
+                elif part.kind == "Button" and (part.key or part.label):
+                    group, label = inputs, part.key or part.label
+                else:
+                    continue
+                if (group is inputs and drives is not None) or (group is outputs and observe is not None):
+                    continue
+                if label in group:
+                    raise SDKError(f"名称 {label} 重复，请明确指定绑定", code="AMBIGUOUS")
+                group[label] = part
+            drives = inputs if drives is None else drives
+            observe = outputs if observe is None else observe
+        ins, outs = {}, {}
+        for alias, part in drives.items():
+            if isinstance(part, Port):
+                circuit._require(part)
+                if (part.index != 0 or part.component.kind != "Pin"
+                        or part.direction != "output" or part.component.origin != "builtIn"):
+                    raise SDKError("输入端口应来自入口电路的输入引脚", code="REFERENCE")
+                part = part.component
+            if not isinstance(part, Component) or not isinstance(alias, str):
+                raise TypeError("输入需要名称和元件")
+            if part.circuit._path:
+                part._check()
+                if (part.circuit._owner is not self or part.circuit._root != circuit.name
+                        or part.kind != "Button" or part.origin != "builtIn"):
+                    raise SDKError("子电路中只能驱动从本次入口选取的按钮", code="REFERENCE")
+                ins[alias] = (*part.circuit._path, part.id)
+            else:
+                circuit._require(part)
+                ins[alias] = part.id
+        for alias, port in observe.items():
+            if isinstance(port, Component):
+                if not _implicit_probe(port):
+                    raise TypeError("请为观察元件选择一个具体端口")
+                port._check()
+                address = {"component": port.id, "port": 0}
+            elif isinstance(port, Port):
+                address = port._address()
+            else:
+                raise TypeError("观察对象需要端口、按钮或引脚")
+            if not isinstance(alias, str):
+                raise TypeError("信号名称必须为字符串")
+            local = port.circuit
+            if local._owner is not self or local._root != circuit.name:
+                raise SDKError("观察端口应从本次仿真入口沿实例路径选取", code="REFERENCE")
+            outs[alias] = dict(address, path=local._path)
+        startup = Simulation._inputs(initial, {})
+        if not startup.keys() <= ins.keys():
+            raise SDKError("初值只能指定已绑定的输入引脚", code="REFERENCE")
+        frame = self._request("start", circuit=circuit.name, engine=engine, drives=ins, observe=outs,
+                              **({"initial": startup} if startup else {}))
+        source = Source._start(self, circuit.name, ins, outs, frame, initial=startup)
+        return Simulation(self._pipe, frame, source)
+
+
+class _Drawing(_Document):
+    """Structure-only view from Project.inspect(). Inspect components, attributes and wires
+    without resolving libraries. Operations requiring the runtime raise STRUCTURE_ONLY.
+    """
+
+    _draft = None
+    _closed = False
+
+    def __init__(self, path):
+        pipe = Pipe()
+        try:
+            self._replace(pipe.request("inspect", path=str(Path(path).resolve())))
+        finally:
+            pipe.close()
+
+    def _request(self, op, **args):
+        raise SDKError("仅读取了图纸。要分析连接或仿真，请先核对依赖并用 Project.open 打开。", code="STRUCTURE_ONLY")
+
+    def close(self) -> None:
+        """Release this drawing and invalidate its circuit handles."""
+        self._closed = True
+
+
+class _EditableProject(_Document):
+    """A branch with its own edits and experiments, on disk or in a workbench."""
+
+    _draft = None
+
+    def close(self) -> None:
+        """Release this branch and its experiments. Closing never applies drafts or saves a
+        file.
+        """
+        if not self._closed:
+            self._closed = True
+            self._pipe.close()
+
+    def edit(self) -> Draft:
+        """Create a private draft of this version. Edit draft.main or draft.circuit(name),
+        then call apply(draft) inside the with block to keep changes. Otherwise exit
+        discards them.
+        """
+        return Draft(self, self._request("fork"))
+
+    def apply(self, draft: Draft, *, title: str = "修改电路") -> dict | None:
+        """Accept a draft from this branch as one undoable edit. A successful apply closes
+        the draft. Select components again from the updated project. Stale drafts
+        require a fresh edit.
+
+        A file Project returns None and needs save() to write to disk. An
+        AttachedProject updates the desktop and returns a receipt. Check saved and dirty
+        separately. Pass its optional change to Client.change() to look back later.
+        If detached is true, the receipt stands and you must reconnect
+        before further work.
+        """
+        if not isinstance(draft, Draft) or draft._parent is not self:
+            raise SDKError("草稿不属于此工程", code="REFERENCE")
+        result = draft._request("apply", title=title)
+        draft._closed = True
+        return self._accept(result)
+
+    def source(self) -> str:
+        """Get the current branch's original .circ text, including unsaved edits."""
+        return self._request("source")
+
+
+class Project(_EditableProject):
+    """A standalone circuit file or untitled design. Start with Project.open() or
+    Project.new() in a with block. Inspect main, try an edit(), apply() the draft and
+    save() explicitly. For unsaved work in an open window use Client.attach().
+    """
+
+    @staticmethod
+    def inspect(path: str | PathLike[str]) -> _Drawing:
+        """Read stored components and wires without loading external libraries. Use open()
+        after checking dependencies to trace nets or simulate.
+        """
+        return _Drawing(path)
+
+    def __init__(self, op, **params):
+        self._closed = False
+        reuse = op in ("open", "new", "newFromCircuit") and not params.get("trustLibraries")
+        self._pipe = Pipe(reuse=reuse)
+        try:
+            self._replace(self._pipe.request(op, **params))
+        except BaseException:
+            self._closed = True
+            self._pipe.close(discard=True)
+            raise
+
+    @staticmethod
+    def windows() -> list[dict]:
+        """List only desktop workspaces enabled by the user."""
+        from .live import windows
+        return windows()
+
+    @staticmethod
+    def reference(text: str, *, image: str | PathLike[str] | None = None) -> dict:
+        """Read a copied selection or change reference. For kind='change' use Client.change()."""
+        from .live import reference
+        return reference(text, image=image)
+
+    @staticmethod
+    def attach(
+        path: str | PathLike[str] | None = None, *, window: str | None = None,
+        reference: str | dict | None = None, change: dict | None = None,
+    ) -> AttachedProject:
+        """Attach to an enabled desktop document including unsaved edits. Select by path or
+        window, a copied canvas reference, or a Client.change() result for the current
+        revision. Use Client.attach() when you also need location() or show().
+        """
+        from .live import AttachedProject
+        return AttachedProject(path, window, reference, change)
+
+    @classmethod
+    def open(cls, path: str | PathLike[str], *, trust_libraries: bool = False) -> Project:
+        """Open a .circ file from disk for independent editing and simulation. Use
+        inspect() for untrusted drawings. Enable trust_libraries only after verifying
+        dependencies because external libraries can execute code.
+        """
+        return cls("open", path=str(Path(path).resolve()), trustLibraries=trust_libraries)
+
+    @classmethod
+    def new_from_circuit(
+        cls, path: str | PathLike[str], circuit: str | None = None, *, name: str | None = None,
+        main: str | None = None, trust_libraries: bool = False,
+    ) -> Project:
+        """Copy one definition and its dependencies into an untitled project.
+
+        Omit circuit to copy the source main. Use name to rename the copy and
+        main to add an empty parent definition. Check external libraries before
+        enabling trust_libraries. Save the result to a new path.
+        """
+        return cls("newFromCircuit", path=str(Path(path).resolve()), circuit=circuit,
+                   name=name, main=main, trustLibraries=trust_libraries)
+
+    @classmethod
+    def new(cls) -> Project:
+        """Start an untitled project with an empty main definition. Give the first save() a
+        new path.
+        """
+        return cls("new")
+
+    def _accept(self, result):
+        self._replace(result)
+
+    def undo(self) -> None:
+        """Revert one applied edit in memory. Reacquire handles before making further
+        changes.
+        """
+        self._replace(self._request("undo"))
+
+    def redo(self) -> None:
+        """Reapply one undone edit in memory, checking that its dependencies are still
+        available.
+        """
+        self._replace(self._request("redo"))
+
+    def picture(
+        self, path: str | PathLike[str], *, circuit: Circuit | str | None = None, row: Row | None = None,
+    ) -> dict:
+        """Write a new PNG and return render metadata. A measured Vectors row must match
+        this version and reproduce its outputs. The project file stays unchanged.
+        """
+        if circuit is None and row is None:
+            circuit = self.main.name
+        return self._picture(path, circuit, row)
+
+    def export(self, path: str | PathLike[str]) -> dict:
+        """Write the current design, libraries and referenced assets to a new ZIP without
+        requiring save(). The receipt's entry identifies the circuit to open after
+        extraction.
+        """
+        return self._request("export", path=str(Path(path).absolute()))
+
+    def save(self, path: str | PathLike[str] | None = None) -> None:
+        """Write the applied design in place, or choose a new sibling file and switch to
+        it. An untitled project requires a path. Existing unrelated files and changed
+        dependencies block saving. Use export() to package dependencies.
+        """
+        target = str(Path(path).absolute()) if path is not None else None
+        self._replace(self._request("save", path=target))
+
+
+class Draft(_Document):
+    """A private editable revision from project.edit(). Inspect and simulate it before
+    applying. Exiting the with block discards unapplied changes.
+    """
+
+    def __init__(self, project, result):
+        self._parent = project
+        self._dependencies = project.dependencies
+        self._pipe = project._pipe
+        self._closed = False
+        self._draft = result["id"]
+        self._replace(result["view"])
+
+    def source(self) -> str:
+        """Read the current draft as .circ text without publishing the edit."""
+        return self._request("draftSource")
+
+    def picture(
+        self, path: str | PathLike[str], *, circuit: Circuit | str | None = None, row: Row | None = None,
+    ) -> dict:
+        """Preview a draft definition in a new PNG without applying or saving it.
+
+        Defaults to the main circuit, or the circuit measured by a Vectors row.
+        """
+        return self._picture(path, circuit, row)
+
+    def import_circuit(
+        self, path: str | PathLike[str] | Circuit, circuit: str | None = None, *, name: str | None = None,
+        rename: Mapping[str, str] | None = None,
+    ) -> Circuit:
+        """Copy a saved definition and its local dependencies into this draft. Pass a file
+        path or an unchanged, saved Circuit. Use name for the imported definition and
+        rename for dependencies.
+        """
+        from ._reuse import import_circuit
+        return import_circuit(self, path, circuit, name=name, rename=rename)
+
+    def add_circuit(self, name: str) -> Circuit:
+        """Create an empty native definition in this draft."""
+        if not isinstance(name, str) or not name.strip() or name.strip() != name or not name.isprintable():
+            raise SDKError("电路名称不能为空或包含首尾空格及控制字符", code="INVALID_REQUEST")
+        if any(part.library is None and part.kind == name
+               for circuit in self.circuits for part in circuit.components):
+            raise SDKError("此电路名称已有引用", code="REFERENCE")
+        self.main._edit(kind="addCircuit", name=name)
+        return self.circuit(name)
+
+    def _definition(self, circuit):
+        if isinstance(circuit, str):
+            return self.circuit(circuit)
+        if not isinstance(circuit, Circuit) or circuit._owner is not self or circuit._path:
+            raise SDKError("请选择同一草稿内的电路定义", code="REFERENCE")
+        circuit._check()
+        return circuit
+
+    def rename_circuit(self, circuit: str | Circuit, name: str) -> Circuit:
+        """Rename a definition and its uses. Return the new handle."""
+        if not isinstance(name, str) or not name.strip() or name.strip() != name or not name.isprintable():
+            raise SDKError("请输入有效电路名", code="INVALID_REQUEST")
+        self._definition(circuit)._edit(kind="renameCircuit", name=name)
+        return self.circuit(name)
+
+    def delete_circuit(self, circuit: str | Circuit) -> None:
+        """Remove an unused definition. Switch main and remove dependent instances first."""
+        self._definition(circuit)._edit(kind="deleteCircuit")
+
+    def set_main(self, circuit: str | Circuit) -> None:
+        """Make a local definition the project entry point for opening and default
+        simulations.
+        """
+        self._definition(circuit)._edit(kind="setMain")
+
+    def add_library(self, descriptor: str) -> str:
+        """Enable an optional builtin. Ordinary placement does this automatically."""
+        self.main._edit(kind="addLibrary", library=descriptor)
+        return descriptor
+
+    def link_library(self, path: str | PathLike[str], *, trust_libraries: bool = False) -> str:
+        """Link a verified .circ library relative to a saved standalone project.
+
+        Pass trust_libraries=True only for trusted dependencies. Use the returned
+        descriptor with Circuit.place(). Use import_circuit() to copy a definition.
+        """
+        before = set(self.libraries.values())
+        self.main._edit(kind="addCircuitLibrary", path=os.fspath(path),
+                        trustLibraries=trust_libraries)
+        return next(desc for desc in self.libraries.values() if desc not in before)
+
+    def close(self) -> None:
+        """Discard an unapplied draft and invalidate its handles."""
+        if not self._closed and not self._parent._closed:
+            self._request("discard")
+        self._closed = True

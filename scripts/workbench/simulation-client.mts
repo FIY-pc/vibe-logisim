@@ -4,22 +4,21 @@
  * events. Replies carry no run state; a frame with at least a command's
  * sequence shows its effect.
  */
-import type { Command } from "../../apps/workbench/src/generated/Command.ts";
-import type { ComponentState } from "../../apps/workbench/src/generated/ComponentState.ts";
-import type { DocumentView as Document } from "../../apps/workbench/src/generated/DocumentView.ts";
-import type { EndedInfo } from "../../apps/workbench/src/generated/EndedInfo.ts";
-import type { FrameEvent } from "../../apps/workbench/src/generated/FrameEvent.ts";
-import type { LiveComponent } from "../../apps/workbench/src/generated/LiveComponent.ts";
-import type { MemoryPage } from "../../apps/workbench/src/generated/MemoryPage.ts";
-import type { ObservationRecord } from "../../apps/workbench/src/generated/ObservationRecord.ts";
-import type { ObservationSummary } from "../../apps/workbench/src/generated/ObservationSummary.ts";
-import type { RunInfo } from "../../apps/workbench/src/generated/RunInfo.ts";
-import type { SimulationEvent } from "../../apps/workbench/src/generated/SimulationEvent.ts";
-import type { TraceDelta } from "../../apps/workbench/src/generated/TraceDelta.ts";
-import {
-  componentState,
-  traced,
-} from "../../apps/workbench/src/simulation/simulation.ts";
+import type {
+  Command,
+  ComponentState,
+  DocumentView as Document,
+  EndedInfo,
+  FrameEvent,
+  LiveComponent,
+  MemoryPage,
+  ObservationRecord,
+  ObservationSummary,
+  RunInfo,
+  SimulationEvent,
+  TraceDelta,
+} from "../../sdk/typescript/index.ts";
+import { componentState, traced } from "../../sdk/typescript/index.ts";
 
 /** The checks' transport: a request to the host, its result returned as is. */
 export type Transport = (request: Record<string, unknown>) => Promise<any>;

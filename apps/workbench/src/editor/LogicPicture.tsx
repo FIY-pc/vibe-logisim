@@ -7,8 +7,10 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { IconButton } from "../design/ui";
-import type { LogicArea } from "../generated/LogicArea";
-import type { LogicPreview } from "../generated/LogicPreview";
+import type {
+  LogicArea,
+  LogicPreview,
+} from "../../../../sdk/typescript/index.ts";
 import { tip } from "../shared/Tooltips";
 import { command } from "../shared/transport";
 import type { LogicTarget } from "./store";

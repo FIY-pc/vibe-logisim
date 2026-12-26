@@ -1,8 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod cases;
 mod chat_image;
+mod codex;
 mod external;
 mod file_clipboard;
 mod installation_check;
+mod startup;
 mod table_drop;
 use std::sync::Mutex;
 use tauri::{Manager, async_runtime::JoinHandle, ipc::Channel};
@@ -45,8 +48,25 @@ async fn events(
     Ok(())
 }
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--workspace-stdio")) {
+        if tauri::async_runtime::block_on(vibe_circuit_sdk::workspace::client()).is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--sdk")) {
+        std::process::exit(vibe_circuit_sdk::run_read_only(std::env::args_os().skip(2)));
+    }
     external::adapter_mode();
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--sdk-stdio")) {
+        if tauri::async_runtime::block_on(vibe_circuit_sdk::serve_stdio()).is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     tauri::Builder::default()
+        .manage(startup::Startup::current())
+        .manage(codex::ClientPool::default())
         .manage(table_drop::TableDrop::default())
         .on_window_event(table_drop::record)
         .plugin(tauri_plugin_dialog::init())
@@ -72,6 +92,13 @@ fn main() {
             let check = installation_check::Check::from_env(&state)?;
             let host =
                 Host::new(root.clone(), state.clone(), None).map_err(std::io::Error::other)?;
+            app.manage(external::PythonEntry::new(&root));
+            app.manage(external::programs::links::Replies::default());
+            app.manage(external::programs::Settings::new(
+                &state,
+                app.handle().clone(),
+            ));
+            app.manage(codex::LocalThreads::new(&state));
             app.manage(host.clone());
             app.manage(check.clone());
             let window =
@@ -100,6 +127,29 @@ fn main() {
             installation_check::page_loaded(window, payload);
         })
         .invoke_handler(tauri::generate_handler![
+            codex::codex_availability,
+            codex::codex_models,
+            codex::codex_thread_create,
+            codex::codex_thread_status,
+            codex::codex_thread_follow,
+            codex::codex_thread_approve,
+            codex::codex_thread_stop,
+            codex::codex_workspace_threads,
+            codex::codex_thread_list,
+            codex::codex_thread_read,
+            codex::codex_thread_queue,
+            codex::codex_queue_list,
+            codex::codex_queue_start,
+            codex::codex_queue_update,
+            codex::codex_queue_delete,
+            codex::codex_thread_open,
+            external::skill::codex_connection,
+            external::programs::program_access,
+            external::programs::program_view,
+            external::programs::links::program_location,
+            external::programs::links::location_result,
+            external::programs::copy_reference,
+            external::programs::copy_reference_image,
             external::external_open,
             external::external_approve,
             external::external_view,
@@ -108,12 +158,15 @@ fn main() {
             external::external_review,
             external::external_decline,
             external::external_apply,
+            cases::save_cases,
             chat_image::read_chat_image,
+            table_drop::read_chat_material,
             table_drop::read_display_drop,
             table_drop::read_table_drop,
             file_clipboard::file_clipboard_focus,
             command,
             events,
+            startup::take_initial_circuit,
             installation_check::installation_ready
         ])
         .build(tauri::generate_context!())

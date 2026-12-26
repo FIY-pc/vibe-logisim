@@ -100,7 +100,7 @@ function PdfReader({ file, onQuote, onError, onActivate, canQuote }: Props) {
           onClick={() => send("quote-page")}
         >
           <Quote size={15} />
-          引用当前页
+          引用本页到助手
         </Button>
         <Button
           variant="ghost"

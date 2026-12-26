@@ -5,7 +5,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { TurnRunner } from "../../packages/agent-runtime/src/turn/runner.mts";
 import { ServiceStore } from "../../packages/agent-runtime/src/models/services.mts";
-import { ConversationContext } from "../../packages/agent-runtime/src/turn/context-budget.mts";
+import {
+  compactAt,
+  ConversationContext,
+} from "../../packages/agent-runtime/src/turn/context-budget.mts";
 import { startScriptedModel } from "./scripted-model.mts";
 import { closeNetwork } from "../../packages/agent-runtime/src/network/fetch.mts";
 
@@ -229,7 +232,7 @@ try {
   assert.equal(
     (
       await ask({
-        editMessageId: originalUser.id,
+        followUpMessageId: originalUser.id,
         question: "Use a different circuit instead.",
       })
     ).status,
@@ -237,12 +240,12 @@ try {
   );
   assert.equal(
     runner.snapshot().contextUsage!.compactions,
-    0,
-    "editing before a checkpoint drops summaries of superseded work",
+    count,
+    "following up on a pre-compaction question preserves every summary",
   );
   assert.equal(
     runner.transcript.filter((m) => m.role === "toolResult").length,
-    0,
+    12,
   );
 
   // Failure and cancellation do not persist partial summaries or lose the raw log.
@@ -271,6 +274,84 @@ try {
   const api = await transport(config.api);
   const stream = (m: any, c: any, o: any) =>
     api.streamSimple(m, c, { ...o, apiKey: "fixture-only", maxRetries: 0 });
+  // A long response counts towards the NEXT request's input, even when
+  // plenty of the total context window remains free.
+  const measured = [
+    full[0],
+    {
+      ...full[1],
+      usage: {
+        ...full[1].usage,
+        input: 260000,
+        output: 20000,
+        totalTokens: 280000,
+      },
+    },
+    { role: "user", content: "resume", timestamp: 3 },
+  ];
+  const limited = new ConversationContext();
+  const modelWindow = 400000;
+  const inputLimit = 272000;
+  const usage = limited.usage(measured, modelWindow, undefined, inputLimit);
+  assert.equal(usage.tokens, 280002);
+  assert.equal(usage.contextWindow, modelWindow);
+  assert.equal(usage.maxInput, inputLimit);
+  assert.ok(usage.compactAt < inputLimit);
+  assert.equal(compactAt(modelWindow), 340000);
+  assert.equal(compactAt(modelWindow, undefined, 110000), 290000);
+  const prepareMeasured = (maxInput?: number) =>
+    limited.prepare(
+      measured,
+      { ...modelFor(config), contextWindow: modelWindow },
+      stream,
+      undefined,
+      () => {},
+      false,
+      { thinkingLevel: "high", maxInput },
+    );
+  const beforeMeasured = summaries;
+  assert.equal(await prepareMeasured(), false);
+  assert.equal(await prepareMeasured(inputLimit), true);
+  assert.equal(summaries, beforeMeasured + 1);
+  assert.equal(limited.project(measured).at(-1), measured.at(-1));
+  assert.equal(measured[1].usage.totalTokens, 280000);
+
+  // A completed tool batch can push the current question past the cut.
+  // Keep its attachment once in memory, without changing the saved transcript.
+  const attachment = { type: "image", mimeType: "image/png", data: "AA==" };
+  const illustrated = [
+    {
+      ...full[0],
+      content: [{ type: "text", text: full[0].content }, attachment],
+    },
+    full[1],
+  ];
+  const withImage = new ConversationContext();
+  assert.equal(
+    await withImage.prepare(
+      illustrated,
+      modelFor(config),
+      stream,
+      undefined,
+      () => {},
+      true,
+      { thinkingLevel: "high", question: requestText },
+    ),
+    true,
+  );
+  const current = withImage.project(illustrated)[0];
+  assert.ok(current.role === "user" && Array.isArray(current.content));
+  assert.deepEqual(
+    current.content.filter((part) => part.type === "image"),
+    [attachment],
+  );
+  assert.equal(illustrated[0].content[1], attachment);
+  assert.ok(!JSON.stringify(withImage.checkpoints).includes(attachment.data));
+  withImage.finishTurn();
+  assert.ok(
+    !JSON.stringify(withImage.project(illustrated)).includes(attachment.data),
+  );
+
   const afterCut = async (question: string, contextWindow = 64000) => {
     const budget = new ConversationContext();
     const messages = [
@@ -385,7 +466,7 @@ try {
   assert.equal(context.checkpoints.length, 0);
   assert.equal(context.compacting, false);
   console.log(
-    `Verified long-turn continuation through ${count} compactions, stable prefixes, intact tool history, restart, rewind, failed summary and cancellation; no real model calls.`,
+    `Verified long-turn continuation through ${count} compactions, stable prefixes, intact tool history, restart, follow-up, failed summary and cancellation; no real model calls.`,
   );
 } finally {
   await runner.stop();

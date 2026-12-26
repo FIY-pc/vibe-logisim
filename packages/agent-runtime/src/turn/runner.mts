@@ -19,15 +19,18 @@ import path from "node:path";
 import { ToolOutputStore } from "../tools/output-store.mts";
 import { findTraceBaseline, listTraceChecks } from "../tools/trace-history.mts";
 import { preserveToolOutput } from "../tools/preserve-output.mts";
+import type { Message } from "@earendil-works/pi-ai";
 import type { Agent, AgentMessage } from "@earendil-works/pi-agent-core";
-import { ServiceStore, modelFor, transport } from "../models/services.mts";
-import { generationPayload } from "../models/generation.mts";
+import { ServiceStore, transport } from "../models/services.mts";
+import { normaliseBaseUrl } from "../models/validate.mts";
+import { overridesFor } from "../models/parameters.mts";
+import { estimateInput } from "../models/generation.mts";
 import {
   ModelCatalog,
   URL as CATALOG_URL,
   providerFor,
 } from "../models/catalog.mts";
-import { ChatGPTAccounts } from "../models/chatgpt.mts";
+import { accountFacts, ChatGPTAccounts } from "../models/chatgpt.mts";
 import {
   chatgptFetch,
   chatgptPayload,
@@ -36,7 +39,12 @@ import {
   compactedChatGPTInput,
   observeChatGPTCompaction,
 } from "../models/chatgpt-responses.mts";
-import { discoverModels } from "../models/probe.mts";
+import { observeLevel } from "../models/feedback.mts";
+import { modelRequest } from "../models/request.mts";
+import {
+  defaultEffortFor,
+  resolveCapabilities,
+} from "../models/capabilities.mts";
 import { loadSdk } from "../models/sdk-loader.mts";
 import {
   configurationIssue,
@@ -88,8 +96,10 @@ export interface AskRequest {
   documentId: string | null;
   circuit: string | null;
   selection: string[];
-  /** Resend from this user message: history and transcript are cut back first. */
-  editMessageId?: string | null;
+  /** Append a revised question with the original references and target. */
+  followUpMessageId?: string | null;
+  /** Reissue only a transient failure without progress or side effects. */
+  retryTurnId?: string | null;
   /** Continue the latest failed/interrupted turn without rewinding any history. */
   continueTurnId?: string | null;
 }
@@ -205,9 +215,30 @@ export class TurnRunner extends EventEmitter {
 
   // ---- status -----------------------------------------------------------
 
+  private selectedModel(service: ServiceConfig) {
+    const selected = this.selection || service;
+    const metadata =
+      service.auth === "chatgpt"
+        ? this.chatgpt.facts(service.id, selected.model)
+        : this.catalog.metadataFor(service, selected.model);
+    const config = {
+      ...service,
+      ...this.selection,
+      ...(service.auth === "chatgpt"
+        ? {}
+        : overridesFor(service, selected.model)),
+    };
+    return { config, metadata };
+  }
+
   snapshot() {
+    const registry = this.services.registry();
+    const service = this.services.resolve(this.selection);
     const config = this.services.visibleSelection(this.selection);
     const selected = this.selection || config;
+    const active = service && this.selectedModel(service);
+    const parameters =
+      active && resolveCapabilities(active.config, active.metadata);
     const issue = configurationIssue(
       this.selection,
       config,
@@ -217,26 +248,41 @@ export class TurnRunner extends EventEmitter {
       status: this.status,
       available: this.status === "ready" || this.status === "busy",
       busy: this.starting || Boolean(this.run) || Boolean(this.pending),
+      workspaceKey: this.workspaceKey,
       conversationId: this.conversationId,
       model: selected?.model || null,
       effort: selected?.effort === "none" ? null : (selected?.effort ?? null),
+      defaultEffort:
+        service && active
+          ? defaultEffortFor(service, active.config.model, active.metadata)
+          : null,
+      reasoning: parameters?.reasoning,
+      vision: parameters?.vision,
       customProvider: config,
       services: this.services.list(),
-      defaultServiceId: this.services.registry().defaultId,
+      defaultServiceId: registry.defaultId,
+      preferCodex: registry.preferCodex === true,
       network: this.network,
       transmission: this.transmission,
-      contextUsage: selected?.contextWindow
-        ? this.context.usage(
-            this.transcript,
-            selected.contextWindow,
-            chatgptContextScope(config, this.selection),
-          )
+      contextUsage: parameters
+        ? {
+            ...this.context.usage(
+              this.transcript,
+              parameters.contextWindow,
+              chatgptContextScope(config, this.selection),
+              parameters.maxInput,
+              parameters.minOutput,
+            ),
+            provisionalWindow:
+              active?.config.contextWindow == null &&
+              active?.metadata?.contextWindow == null,
+          }
         : null,
       modelConfigurationError: issue,
       modelCatalog:
         config?.auth === "chatgpt"
           ? { error: null }
-          : this.catalog.status(this.services.resolve(this.selection)),
+          : this.catalog.status(service),
     };
   }
   /** The conversation as the window shows it. */
@@ -258,7 +304,6 @@ export class TurnRunner extends EventEmitter {
   historySnapshot() {
     return {
       ...this.snapshot(),
-      workspaceKey: this.workspaceKey,
       messages: this.messages(),
     };
   }
@@ -276,10 +321,28 @@ export class TurnRunner extends EventEmitter {
   private emitMessage(message: RuntimeMessage) {
     this.emitEvent({ type: "message", message: { ...message } });
   }
+  private refreshPublicFacts(c: ServiceConfig | null) {
+    if (c && !c.auth && providerFor(c))
+      void this.catalog.refreshMetadata(false, {
+        baseUrl: c.baseUrl,
+        model: this.selection?.model || c.model,
+      });
+  }
   async start() {
-    this.status = this.services.resolve(this.selection)
-      ? "ready"
-      : "auth-required";
+    const service = this.services.resolve(this.selection);
+    // The first account can become available after an empty editor was
+    // opened. Its draft needs the same binding as a freshly resumed one.
+    if (
+      service &&
+      this.workspaceKey &&
+      !this.selection &&
+      !this.history.length
+    ) {
+      this.selection = selectionFor(service);
+      this.persist();
+    }
+    this.refreshPublicFacts(service);
+    this.status = service ? "ready" : "auth-required";
     this.emitStatus();
     return this.snapshot();
   }
@@ -323,7 +386,7 @@ export class TurnRunner extends EventEmitter {
   async chatGPTLoginStatus(id: string) {
     const result = this.chatgpt.status(id);
     if (result.status === "complete" && !this.services.registry().defaultId) {
-      this.services.setDefault(result.serviceId!);
+      this.services.setDefault(result.serviceId!, { initial: true });
       await this.start();
     }
     return result;
@@ -337,6 +400,40 @@ export class TurnRunner extends EventEmitter {
 
   // ---- services and models ---------------------------------------------
 
+  async refreshModelCatalog(input: Pick<ServiceConfig, "baseUrl" | "model">) {
+    const baseUrl = normaliseBaseUrl(input.baseUrl);
+    if (!providerFor({ baseUrl })) return false;
+    const previous = this.catalog.metadata;
+    await this.catalog.refreshMetadata(false, { baseUrl, model: input.model });
+    return this.catalog.metadata !== previous;
+  }
+
+  // Editing only reads local evidence. An unsaved connection can use its
+  // discovered facts, but cannot borrow another connection's account list.
+  modelParameters(input: Partial<ServiceConfig>) {
+    const baseUrl = normaliseBaseUrl(input.baseUrl);
+    const api = input.api || "openai-completions";
+    const old = input.id ? this.services.read(input.id) : null;
+    const apiKey =
+      input.apiKey?.trim() ||
+      (sameService({ baseUrl, api }, old) ? old?.apiKey : undefined);
+    const specs = this.catalog.metadataFor(
+      { baseUrl, api, apiKey },
+      input.model?.trim(),
+    );
+    const { reasoning } = resolveCapabilities({ ...input, api }, specs);
+    if (!specs && reasoning.kind === "none") return null;
+    const { contextWindow, maxInput, maxOutput, vision, source } = specs ?? {};
+    return {
+      contextWindow,
+      maxInput,
+      maxOutput,
+      vision,
+      source,
+      reasoningControl: reasoning,
+    };
+  }
+
   /** `discover` lists the service's models; `test` runs one tiny completion. */
   async probeService(
     action: "discover" | "test",
@@ -345,23 +442,22 @@ export class TurnRunner extends EventEmitter {
     try {
       const config = this.services.validate({
         ...input,
-        model: input.model || "probe",
+        model: action === "discover" ? "probe" : input.model,
       });
-      const fetch = await this.requestFetch(config);
       if (action === "discover") {
-        const data = await discoverModels({
-          ...config,
-          fetch,
-          network: this.network,
-        });
+        const data = await this.catalog.discover(config);
         return { ok: true, models: data?.models || null };
       }
+      const fetch = await this.requestFetch(config);
       const { normalizeContext } =
         await import("@earendil-works/pi-ai/utils/transcript");
       const api = await transport(config.api);
       const started = Date.now();
+      const metadata = this.catalog.metadataFor(config, config.model);
+      // A connectivity check does not purchase the selected thinking budget.
+      const test = modelRequest({ ...config, effort: "none" }, metadata);
       const output = await api.streamSimple(
-        modelFor(config, this.catalog.metadataFor(config, config.model)),
+        test.model,
         normalizeContext({
           messages: [
             { role: "user", content: "Reply OK.", timestamp: Date.now() },
@@ -372,7 +468,8 @@ export class TurnRunner extends EventEmitter {
           fetch,
           signal: AbortSignal.timeout(30000),
           maxTokens: 64,
-          reasoning: config.effort === "none" ? undefined : config.effort,
+          maxRetries: 0,
+          onPayload: (payload: any) => test.payload(payload, 0, 64),
         },
       );
       const response = await output.result();
@@ -383,22 +480,27 @@ export class TurnRunner extends EventEmitter {
       return { ok: false, code: "connection", message: e.message };
     }
   }
-  async configureService(settings: Partial<ServiceConfig>) {
+  async configureService({
+    preserveConversation,
+    ...settings
+  }: Partial<ServiceConfig> & { preserveConversation?: boolean }) {
     if (this.snapshot().busy) throw new Error("请先停止当前回答");
     const config = this.services.validate(settings);
-    generationPayload(config, this.catalog.metadataFor(config, config.model));
+    modelRequest(config, this.catalog.metadataFor(config, config.model));
     const next = this.services.save(settings);
     if (this.selection && this.selection.serviceId === next.id) {
       this.selection = {
         ...this.selection,
-        vision: next.vision,
-        contextWindow: next.contextWindow,
-        maxOutput: next.maxOutput,
+        ...overridesFor(next, this.selection.model),
       };
       this.persist();
     }
     // A blank conversation can use the newly added service; existing history never moves.
-    if (!this.history.some((m) => m.type === "user") && this.workspaceKey) {
+    if (
+      !preserveConversation &&
+      !this.history.some((m) => m.type === "user") &&
+      this.workspaceKey
+    ) {
       this.selection = selectionFor(this.services.read(next.id));
       this.persist();
     }
@@ -409,11 +511,38 @@ export class TurnRunner extends EventEmitter {
     this.services.clear(settings.id);
     return this.start();
   }
-  async defaultService(settings: { id: string }) {
+  async defaultService(
+    settings:
+      | { codex: true }
+      | {
+          id: string;
+          draftId?: string;
+        },
+  ) {
     if (this.snapshot().busy) throw new Error("请先停止当前回答");
-    this.services.setDefault(settings.id);
-    this.emitStatus();
-    return this.snapshot();
+    if ("codex" in settings && settings.codex === true) {
+      this.services.setDefault({ codex: true });
+    } else {
+      if (!("id" in settings) || !settings.id)
+        throw new Error("模型服务不存在");
+      const draft = settings.draftId;
+      if (
+        draft !== undefined &&
+        (!draft ||
+          draft !== this.conversationId ||
+          this.history.length ||
+          !this.workspaceKey)
+      )
+        throw new Error("对话已变化，请重新选择。");
+      const service = this.services.read(settings.id);
+      if (!service) throw new Error("模型服务不存在");
+      this.services.setDefault(settings.id);
+      if (draft && this.selection?.serviceId !== settings.id) {
+        this.selection = selectionFor(service);
+        this.persist();
+      }
+    }
+    return this.start();
   }
   async listModels(refresh = false) {
     const c = this.services.resolve(this.selection);
@@ -430,12 +559,19 @@ export class TurnRunner extends EventEmitter {
         throw new Error("模型服务已变化，请重新打开列表");
       return {
         state: this.snapshot(),
-        models,
+        models: models.map((row) => {
+          const facts = accountFacts(row);
+          return {
+            ...row,
+            defaultEffort: defaultEffortFor(c, row.model, facts),
+            reasoning: resolveCapabilities(c, facts).reasoning,
+          };
+        }),
         warning: models.length ? null : "这个 ChatGPT 账号暂未提供可用模型",
       };
     }
     if (refresh) await this.catalog.refresh(c);
-    else if (providerFor(c)) void this.catalog.refreshMetadata();
+    else this.refreshPublicFacts(c);
     // An async refresh must never return rows for a different conversation or service.
     const current = this.services.resolve(this.selection);
     if (
@@ -467,8 +603,14 @@ export class TurnRunner extends EventEmitter {
       const models = await this.chatgpt.models(c.id);
       const picked = models.find((m) => m.model === selection?.model);
       if (!picked) throw new Error("请选择 ChatGPT 账号可用的模型");
-      const effort = selection?.effort || picked.defaultEffort || "none";
-      if (!["none", "low", "medium", "high", "xhigh", "max"].includes(effort))
+      const facts = accountFacts(picked);
+      const effort =
+        selection?.effort || defaultEffortFor(c, picked.model, facts);
+      if (
+        !resolveCapabilities(c, facts).reasoning.options.some(
+          (o) => o.value === effort,
+        )
+      )
         throw new Error("不支持这个思考深度");
       if (this.workspaceKey) {
         this.selection = selectionFor({
@@ -488,21 +630,19 @@ export class TurnRunner extends EventEmitter {
       this.emitStatus();
       return this.snapshot();
     }
-    if (
-      !c ||
-      !this.catalog
-        .rows(c, this.selection || c)
-        .some((m: any) => m.model === selection?.model)
-    )
-      throw new Error("请选择当前服务的模型");
+    if (!c || !selection?.model) throw new Error("请选择当前服务的模型");
+    const metadata = this.catalog.metadataFor(c, selection.model);
     const next = {
       ...this.services.validate({
         ...c,
-        model: selection!.model,
-        effort: (selection!.effort || "none") as any,
+        ...overridesFor(c, selection.model),
+        model: selection.model,
+        effort:
+          selection.effort || defaultEffortFor(c, selection.model, metadata),
       }),
       id: c.id,
     };
+    modelRequest(next, metadata);
     if (this.workspaceKey) {
       this.selection = selectionFor(next);
       this.persist();
@@ -567,12 +707,20 @@ export class TurnRunner extends EventEmitter {
     );
   }
   /** Loads the active conversation of a scope (the folder id) into memory. */
-  async resume(workspaceKey: string) {
+  async resume(workspaceKey: string, fresh = false) {
     if (this.snapshot().busy) throw new Error("请先停止当前回答");
     const saved: ConversationRecord = this.conversations.ensure(workspaceKey);
     this.workspaceKey = workspaceKey;
     this.conversationId = saved.id;
-    this.selection = saved.selection || null;
+    // A draft can already have text and attachments in the window before
+    // its first message reaches the runtime. Pin its destination now.
+    this.selection =
+      !saved.messages?.length && (fresh || !saved.selection)
+        ? selectionFor(this.services.read())
+        : saved.selection || null;
+    const service = this.services.resolve(this.selection);
+    this.status = service ? "ready" : "auth-required";
+    this.refreshPublicFacts(service);
     this.history = recoverHistory(saved.messages || []);
     this.transmission = null;
     this.transcript = recoverTranscript(saved.transcript || []);
@@ -581,7 +729,8 @@ export class TurnRunner extends EventEmitter {
     this.checkpoints = saved.checkpoints || {};
     if (
       JSON.stringify(this.history) !== JSON.stringify(saved.messages || []) ||
-      this.selection?.serviceId !== saved.selection?.serviceId
+      this.selection?.serviceId !== saved.selection?.serviceId ||
+      (fresh && !!saved.selection)
     )
       this.persist();
     this.emitEvent({
@@ -613,7 +762,7 @@ export class TurnRunner extends EventEmitter {
   async changeConversation(key: string, action: string, request: any) {
     if (this.snapshot().busy) throw new Error("请先停止当前回答");
     this.conversations.change(key, action, request);
-    await this.resume(key);
+    await this.resume(key, action === "new");
     return this.conversationState(key);
   }
   /** The window undid a turn's file change in the folder history. */
@@ -717,6 +866,99 @@ export class TurnRunner extends EventEmitter {
       });
   }
 
+  /** An action on history must never take the target of a newer selection. */
+  private resolveRequest(request: AskRequest, status: HostStatus): AskRequest {
+    const { followUpMessageId, continueTurnId, retryTurnId } = request;
+    if (!followUpMessageId && !continueTurnId && !retryTurnId) {
+      // An explicit attachment outranks whatever the user clicked later.
+      // A frozen drawing remains useful after an edit, but its IDs must never
+      // be described as selected in a different revision or document.
+      if (!request.references.some((r) => r.target)) return request;
+      const document = status.documents.find(
+        (item) => item.id === request.documentId,
+      );
+      const live = request.references.flatMap(({ target, revision }) =>
+        target &&
+        document &&
+        target.documentId === document.id &&
+        revision &&
+        revision === document.revision &&
+        document.circuits.includes(target.circuit)
+          ? [target]
+          : [],
+      );
+      const circuit = live[0]?.circuit ?? request.circuit;
+      return {
+        ...request,
+        circuit,
+        selection: [
+          ...new Set(
+            live
+              .filter((t) => t.circuit === circuit)
+              .flatMap((t) => t.selection),
+          ),
+        ],
+      };
+    }
+    if (
+      [followUpMessageId, continueTurnId, retryTurnId].filter(Boolean)
+        .length !== 1
+    )
+      throw new Error("请一次只选择一种发送方式");
+    if (!followUpMessageId) {
+      const latest = this.history.findLast((m) => m.type === "turn");
+      if (
+        !latest ||
+        latest.id !== (retryTurnId || continueTurnId) ||
+        !(retryTurnId
+          ? latest.status === "failed" && latest.recovery === "retry"
+          : latest.status === "interrupted" ||
+            (latest.status === "failed" &&
+              (!latest.recovery || latest.recovery === "continue")))
+      )
+        throw new Error("会话已变化，请查看最近一次回答");
+    }
+    const original = this.history.findLast(
+      (m) =>
+        m.type === "user" && (!followUpMessageId || m.id === followUpMessageId),
+    );
+    if (!original?.context) throw new Error("找不到原问题，请重新提问");
+    const source = original.context;
+    const originalId = source.documentId ?? null;
+    const document = status.documents.find((item) => item.id === originalId);
+    if (
+      (originalId &&
+        (originalId !== request.documentId ||
+          !document ||
+          (source.circuit && !document.circuits.includes(source.circuit)))) ||
+      (!originalId && !status.folder)
+    )
+      throw new Error("请先切回原问题所在的电路，或在输入框里重新提问");
+    // A continuation after a tool write still has the original target in
+    // history. Don't reassert obsolete IDs as the current selection.
+    const selection: string[] = source.selection ?? [];
+    const changed = source.revision && source.revision !== document?.revision;
+    if (changed && (retryTurnId || (selection.length && !continueTurnId)))
+      throw new Error("电路已改变，请核对当前电路并重新提问");
+    if (!continueTurnId) {
+      const refs = (source.references ?? []).map(
+        (ref: { id: string }) => ref.id,
+      );
+      if (
+        refs.length !== request.references.length ||
+        request.references.some((ref, i) => ref.id !== refs[i])
+      )
+        throw new Error("原问题的引用已变化，请检查后再发送");
+    }
+    return {
+      ...request,
+      documentId: originalId,
+      circuit: source.circuit ?? null,
+      selection: changed ? [] : selection,
+      question: retryTurnId ? original.text || "" : request.question,
+    };
+  }
+
   async ask(request: AskRequest) {
     const status = await this.host.call<HostStatus>({
       op: "status",
@@ -724,7 +966,7 @@ export class TurnRunner extends EventEmitter {
     });
     const workspace = this.workspace(status, request.documentId);
     if (!workspace) throw new Error("请先新建或打开电路");
-    const images = this.referenceImages(request.references);
+
     if (this.snapshot().busy) throw new Error("请先等待或停止当前回答");
     const workspaceKey = workspace.key;
     if (
@@ -732,15 +974,10 @@ export class TurnRunner extends EventEmitter {
       this.conversationId !== this.conversations.ensure(workspaceKey).id
     )
       await this.resume(workspaceKey);
-    if (request.continueTurnId) {
-      const latest = this.history.findLast((m) => m.type === "turn");
-      if (
-        request.editMessageId ||
-        latest?.id !== request.continueTurnId ||
-        !["failed", "interrupted"].includes(latest.status || "")
-      )
-        throw new Error("会话已变化，只能继续最近一次未完成的回答");
-    }
+    request = this.resolveRequest(request, status);
+    if (!request.question.trim() && !request.references.length)
+      throw new Error("请输入问题或添加引用");
+    const images = this.referenceImages(request.references);
     const service = this.services.resolve(this.selection);
     const issue = configurationIssue(
       this.selection,
@@ -750,12 +987,22 @@ export class TurnRunner extends EventEmitter {
     if (issue) throw new Error(issue.message);
     if (!service) throw new Error("请先登录 ChatGPT 或添加 API 服务");
     this.selection ||= selectionFor(service);
-    const config = { ...service, ...this.selection };
-    if (!config.model) throw new Error("请先选择模型；可在模型列表中刷新重试");
-    if (images.length && !config.vision)
-      throw new Error(
-        "当前模型服务未启用图片输入，请开启后重试，或移除图片引用",
-      );
+    const { config, metadata } = this.selectedModel(service);
+    if (!config.model) throw new Error("请先选择模型，可在模型列表中刷新重试");
+    if (
+      request.retryTurnId &&
+      this.context.project(this.transcript, chatgptContextScope(config)).at(-1)
+        ?.role !== "user"
+    )
+      throw new Error("无法确认原请求，请核对记录后再提问");
+    const plan = modelRequest(config, metadata);
+    const { model, capability, thinkingLevel } = plan;
+    const snapshot = this.catalog.metadata;
+    const list = config.auth
+      ? undefined
+      : this.catalog.inventory(config).details;
+    if (images.length && capability.vision === false)
+      throw new Error("当前模型未启用图片输入，请更换模型或移除图片引用。");
     this.starting = true;
     this.cancelStarting = false;
     this.stoppedByUser = false;
@@ -772,21 +1019,19 @@ export class TurnRunner extends EventEmitter {
               () => this.chatgpt.access(config.id),
               baseFetch,
             )
-          : baseFetch;
+          : observeLevel(
+              baseFetch,
+              list!,
+              snapshot,
+              config.model,
+              config.effort,
+              capability.apply({}),
+              () => {
+                this.catalog.version++;
+                this.emitStatus();
+              },
+            );
       if (this.cancelStarting) throw new Error("已停止");
-      if (request.editMessageId) {
-        const point = this.checkpoints[request.editMessageId];
-        if (!point) throw new Error("这条消息没有可编辑的运行记录");
-        this.transcript = this.transcript.slice(0, point.raw);
-        this.context.rewind(point.raw);
-        this.history = this.history.slice(0, point.history);
-        this.checkpoints = Object.fromEntries(
-          Object.entries(this.checkpoints).filter(
-            ([, p]) => p.history < point.history,
-          ),
-        );
-        this.emitHistory();
-      }
       this.transcript = recoverTranscript(this.transcript);
       // Keep edits predating the request in a separate group when possible.
       // The history is an interval of disk activity, not proof of authorship.
@@ -834,38 +1079,41 @@ export class TurnRunner extends EventEmitter {
         listTraces: (...args) => listTraceChecks(history(), ...args),
       });
       const outputs = this.outputStore(workspaceKey, pending.conversationId);
-      const tools = [
-        ...fileTools({
-          outputs,
-          root: status.folder?.path || null,
-          runtimeRoot: this.runtimeRoot,
-          vision: config.vision,
-          assertCurrent,
-          validateCirc: status.folder
-            ? async (relativePath: string) => {
-                await this.host.call({
-                  op: "folderValidateCirc",
-                  path: relativePath,
-                  folder_id: status.folder!.id,
-                });
-              }
-            : undefined,
-        }),
-        ...circuitTools({ context, vision: config.vision }),
-      ].map((tool) => preserveToolOutput(tool, outputs));
-      const instructions = systemInstructions(
-        this.instructionsOverride,
-        process.platform,
-        status.folder ? "folder" : "document",
-      );
-      const metadata = this.catalog.metadataFor(config, config.model);
+      const tools = !capability.tools
+        ? []
+        : [
+            ...fileTools({
+              outputs,
+              root: status.folder?.path || null,
+              runtimeRoot: this.runtimeRoot,
+              vision: capability.vision === true,
+              assertCurrent,
+              validateCirc: status.folder
+                ? async (relativePath: string) => {
+                    await this.host.call({
+                      op: "folderValidateCirc",
+                      path: relativePath,
+                      folder_id: status.folder!.id,
+                    });
+                  }
+                : undefined,
+            }),
+            ...circuitTools({ context, vision: capability.vision === true }),
+          ].map((tool) => preserveToolOutput(tool, outputs));
+      const instructions = !capability.tools
+        ? "Help with the digital circuit question using the supplied content. Tools are unavailable. Do not claim to have inspected or edited the workspace."
+        : systemInstructions(
+            this.instructionsOverride,
+            process.platform,
+            status.folder ? "folder" : "document",
+          );
       const remoteScope = chatgptContextScope(config);
       let remoteThrough = 0;
       const onPayload =
         config.auth === "chatgpt"
           ? (payload: any, messages: AgentMessage[]) => {
               const next = chatgptPayload({
-                ...payload,
+                ...plan.payload(payload, 0),
                 input: chatgptInput(model, messages),
               });
               const checkpoint = this.context.checkpoint(
@@ -879,12 +1127,17 @@ export class TurnRunner extends EventEmitter {
               next.context_management = [
                 {
                   type: "compaction",
-                  compact_threshold: compactAt(model.contextWindow),
+                  compact_threshold: compactAt(
+                    model.contextWindow,
+                    capability.maxInput,
+                    capability.minOutput,
+                  ),
                 },
               ];
               return next;
             }
-          : generationPayload(config, metadata);
+          : (payload: any, messages: Message[]) =>
+              plan.payload(payload, estimateInput(messages));
       if (this.transcript[0]?.role === "system") {
         const system = createInitialSystemMessage(
           instructions,
@@ -897,46 +1150,57 @@ export class TurnRunner extends EventEmitter {
           JSON.stringify({ ...prior, timestamp: 0 });
         if (!same) this.transcript = [system, ...this.transcript.slice(1)];
       }
-      const userId = randomUUID();
-      this.checkpoints[userId] = {
-        raw: this.transcript.length,
-        history: this.history.length,
-      };
-      const frozen = {
-        documentId: request.documentId,
-        circuit: request.circuit,
-        selection: request.selection,
-        references: request.references.map(
-          ({ text: _t, image: _i, workspaceKey: _k, ...r }) => r,
-        ),
-      };
-      this.history.push({
-        type: "user",
-        id: userId,
-        text: request.question,
-        context: frozen,
-      });
-      this.emitEvent({
-        type: "user-message",
-        id: userId,
-        text: request.question,
-        context: frozen,
-        canEdit: true,
-      });
+      // Retrying reuses the already persisted model input, including images.
+      // A follow-up or explicit continuation is a new message in both logs.
+      if (!request.retryTurnId) {
+        const userId = randomUUID();
+        this.checkpoints[userId] = {
+          raw: this.transcript.length,
+          history: this.history.length,
+        };
+        const document = status.documents.find(
+          (item) => item.id === request.documentId,
+        );
+        const frozen = {
+          documentId: request.documentId,
+          documentName: document?.name,
+          revision: document?.revision,
+          circuit: request.circuit,
+          selection: [...request.selection],
+          references: request.references.map(
+            ({ text: _t, image: _i, workspaceKey: _k, ...r }) => r,
+          ),
+        };
+        this.history.push({
+          type: "user",
+          id: userId,
+          text: request.question,
+          context: frozen,
+        });
+        this.emitEvent({
+          type: "user-message",
+          id: userId,
+          text: request.question,
+          context: frozen,
+          canEdit: true,
+        });
+      }
       this.transmission = null;
       const record: RuntimeMessage = {
         type: "turn",
         id: turnId,
+        ...(request.retryTurnId ? { retryOf: request.retryTurnId } : {}),
         status: "running",
         startedAt: Date.now(),
       };
       this.history.push(record);
       this.emitMessage(record);
-      const model = modelFor(config, metadata);
+
       const compactionOptions = {
         question: request.question,
-        thinkingLevel:
-          config.effort === "none" ? ("off" as const) : config.effort,
+        thinkingLevel,
+        maxInput: capability.maxInput,
+        minOutput: capability.minOutput,
       };
       const streamFn = (model: any, ctx: any, opts: any) =>
         api.streamSimple(model, ctx, {
@@ -967,7 +1231,7 @@ export class TurnRunner extends EventEmitter {
           systemPrompt: instructions,
           messages: this.transcript,
           tools,
-          thinkingLevel: config.effort === "none" ? "off" : config.effort,
+          thinkingLevel,
         },
         toolExecution: "sequential",
         maxRetryDelayMs: 30_000,
@@ -1023,15 +1287,17 @@ export class TurnRunner extends EventEmitter {
       this.starting = false;
       this.emitStatus();
       this.emitEvent({ type: "turn-started", turnId });
-      const prompt: AgentMessage = {
-        role: "user",
-        content: this.userContent(
-          request.question,
-          await this.workspaceContext(request, status),
-          images,
-        ),
-        timestamp: Date.now(),
-      };
+      const prompt: AgentMessage | AgentMessage[] = request.retryTurnId
+        ? []
+        : {
+            role: "user",
+            content: this.userContent(
+              request.question,
+              await this.workspaceContext(request, status),
+              images,
+            ),
+            timestamp: Date.now(),
+          };
       this.run = this.runTurn(prompt, pending, request.question);
       return { turnId };
     } catch (e) {
@@ -1233,7 +1499,7 @@ export class TurnRunner extends EventEmitter {
   }
 
   private async runTurn(
-    prompt: AgentMessage,
+    prompt: AgentMessage | AgentMessage[],
     pending: PendingTurn,
     question: string,
   ) {
@@ -1241,7 +1507,8 @@ export class TurnRunner extends EventEmitter {
     this.runError = null;
     let status = "completed";
     let error: string | null = null;
-    let recovery: "settings" | "continue" | undefined;
+    let recovery: RuntimeMessage["recovery"];
+    let detail: string | undefined;
     try {
       this.retryAttempt = 0;
       let compacted = false;
@@ -1296,7 +1563,8 @@ export class TurnRunner extends EventEmitter {
         e.message,
         this.services.resolve(this.selection)?.auth === "chatgpt",
       );
-      error = status === "interrupted" ? "已停止" : problem.message;
+      error = status === "interrupted" ? "已停止" : problem.reason;
+      if (status === "failed" && e.message !== error) detail = e.message;
       recovery = status === "interrupted" ? "continue" : problem.action;
     } finally {
       let change: FolderChange | null = null;
@@ -1329,7 +1597,9 @@ export class TurnRunner extends EventEmitter {
           });
       } catch (e: any) {
         status = "failed";
-        error = "工作区刷新或会话保存失败：" + e.message;
+        error = "工作区刷新或会话保存失败，请先核对已做的改动";
+        detail = e.message;
+        recovery = "review";
       }
       this.context.finishTurn();
       this.pending = null;
@@ -1342,9 +1612,18 @@ export class TurnRunner extends EventEmitter {
       // The record says how the turn ended, how long it took and which
       // file history result, so a reloaded window shows the same review.
       if (turn) {
+        if (
+          (recovery === "retry" || recovery === "review") &&
+          (change || fileHistoryWarning || this.history.at(-1) !== turn)
+        ) {
+          // Even one tool attempt (including an unconfirmed mutation) rules
+          // out offering a replay of the original question.
+          recovery = "continue";
+        }
         Object.assign(turn, {
           status,
           error,
+          ...(detail ? { detail } : {}),
           elapsedMs: Date.now() - (turn.startedAt || Date.now()),
           recovery,
           stoppedByUser: status === "interrupted" && this.stoppedByUser,

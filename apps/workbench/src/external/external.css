@@ -228,3 +228,66 @@
     overflow: visible;
   }
 }
+
+.external-location {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  align-items: center;
+  text-align: left;
+  gap: var(--space-3);
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid transparent;
+  border-radius: var(--radius-2);
+  padding: var(--space-3);
+  font: inherit;
+  cursor: pointer;
+}
+.external-location:hover,
+.external-location:focus-visible {
+  border-color: currentColor;
+}
+.external-location > svg {
+  flex-shrink: 0;
+}
+.external-location > span {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.external-location > span > bdi {
+  color: var(--text);
+}
+
+.external-wire-list {
+  margin-top: var(--space-3);
+  border-top: 1px solid var(--border);
+  padding-block: var(--space-2);
+}
+.external-wire-list summary {
+  cursor: pointer;
+}
+.external-wire-list summary:hover {
+  color: var(--accent-11);
+}
+
+.program-access {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  cursor: pointer;
+}
+.temporary-connection {
+  border-top: 1px solid var(--gray-5);
+  padding-top: var(--space-3);
+}
+.temporary-connection summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+.temporary-connection[open] > :not(summary) {
+  margin-top: var(--space-3);
+}

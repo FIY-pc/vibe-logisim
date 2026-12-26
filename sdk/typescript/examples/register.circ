@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project source="2.15.0.2.exe" version="1.0">
+  <lib desc="#Wiring" name="0"/>
+  <lib desc="#Memory" name="4"/>
+  <main name="main"/>
+  <circuit name="main">
+    <comp lib="0" name="Pin" loc="(80,100)">
+      <a name="label" val="D"/>
+      <a name="tristate" val="false"/>
+      <a name="output" val="false"/>
+      <a name="width" val="4"/>
+    </comp>
+    <comp lib="0" name="Pin" loc="(80,160)">
+      <a name="label" val="Enable"/>
+      <a name="tristate" val="false"/>
+      <a name="output" val="false"/>
+      <a name="width" val="1"/>
+    </comp>
+    <comp lib="0" name="Clock" loc="(80,220)"/>
+    <comp lib="0" name="Pin" loc="(80,280)">
+      <a name="label" val="Reset"/>
+      <a name="tristate" val="false"/>
+      <a name="output" val="false"/>
+      <a name="width" val="1"/>
+    </comp>
+    <comp lib="4" name="Register" loc="(300,100)">
+      <a name="width" val="4"/>
+      <a name="trigger" val="rising"/>
+      <a name="Select" val="low"/>
+    </comp>
+    <comp lib="0" name="Pin" loc="(400,100)">
+      <a name="label" val="Q"/>
+      <a name="width" val="4"/>
+      <a name="output" val="true"/>
+      <a name="facing" val="west"/>
+    </comp>
+    <wire from="(80,100)" to="(270,100)"/>
+    <wire from="(80,160)" to="(180,160)"/>
+    <wire from="(180,110)" to="(180,160)"/>
+    <wire from="(180,110)" to="(270,110)"/>
+    <wire from="(80,220)" to="(280,220)"/>
+    <wire from="(280,120)" to="(280,220)"/>
+    <wire from="(80,280)" to="(290,280)"/>
+    <wire from="(290,120)" to="(290,280)"/>
+    <wire from="(300,100)" to="(400,100)"/>
+  </circuit>
+</project>

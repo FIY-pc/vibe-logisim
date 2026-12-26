@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Plus, Trash2 } from "lucide-react";
 import { Button, IconButton, TextField } from "../design/ui";
-import type { CheckEngine } from "../generated/CheckEngine";
+import type { CheckEngine } from "../../../../sdk/typescript/index.ts";
 import { Checkbox } from "../shared/Checkbox";
 import { Select } from "../shared/Select";
-import { command } from "../shared/transport";
+import { workbench } from "../shared/transport";
 import { CheckEngineChoice } from "./CheckEngineChoice";
 import { sequence, wave, windowSize, type TraceResult } from "./traceInputs";
 import type { Pin, Target } from "./VectorCheck";
@@ -298,16 +298,21 @@ function TraceOutput({
     show(undefined);
     fail("");
     turn(0);
-    void command<TraceResult>({
-      op: "trace",
-      ...target,
-      engine,
-      ticks: schedule.ticks,
-      inputs: schedule.inputs,
-      events: schedule.events,
-      buttons: [],
-      watches: outputs.map((p) => ({ component: p.id, port: 0, name: p.name })),
-    })
+    void workbench
+      .circuit(target, target.circuit)
+      .trace({
+        pin_names: target.pin_names,
+        engine,
+        ticks: schedule.ticks,
+        inputs: schedule.inputs,
+        events: schedule.events,
+        buttons: [],
+        watches: outputs.map((p) => ({
+          component: p.id,
+          port: 0,
+          name: p.name,
+        })),
+      })
       .then((r) => {
         if (active) show(r);
       })

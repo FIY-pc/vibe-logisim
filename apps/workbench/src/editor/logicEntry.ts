@@ -1,4 +1,4 @@
-import type { LogicRead } from "../generated/LogicRead";
+import type { LogicRead } from "../../../../sdk/typescript/index.ts";
 import type { Circuit, Document } from "../shared/types";
 import type { GateOptions } from "../shared/settings";
 import { libraryDescriptor } from "./componentLabels";

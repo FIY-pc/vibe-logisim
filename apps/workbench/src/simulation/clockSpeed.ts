@@ -1,4 +1,4 @@
-import { DEFAULT_CLOCK_FREQUENCY } from "../generated/clock";
+import { DEFAULT_CLOCK_FREQUENCY } from "../../../../sdk/typescript/index.ts";
 
 /** Full speed asks both schedulers for their smallest interval (1 ns).
  * Keep the mode separate so we can remember the previous finite cap when

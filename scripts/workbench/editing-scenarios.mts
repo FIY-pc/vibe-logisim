@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { DocumentView as Document } from "../../apps/workbench/src/generated/DocumentView.ts";
+import type { DocumentView as Document } from "../../sdk/typescript/index.ts";
 import { courseSizeProject } from "./fixtures/course-size.mts";
 import { simulationClient, type Stream } from "./simulation-client.mts";
 import { documentViews } from "./document-views.mts";

@@ -41,6 +41,8 @@ export type RuntimeMethod =
   | "logoutChatGPT"
   | "configure"
   | "removeProvider"
+  | "modelParameters"
+  | "refreshModelCatalog"
   | "discover"
   | "probe"
   | "defaultProvider"

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import type { Locator, Page, Request } from "playwright";
-import type { DocumentView } from "../../../apps/workbench/src/generated/DocumentView.ts";
+import type { DocumentView } from "../../../sdk/typescript/index.ts";
 import { editorControls } from "./controls.mts";
 
 export const exampleSheets =

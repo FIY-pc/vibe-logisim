@@ -70,6 +70,10 @@ final class DisplayReceivers {
             for (Receiver receiver : roots.computeIfAbsent(root, this::bind)) receiver.capture();
     }
 
+    boolean supports(CircuitState state, Component c) {
+        return screens.containsKey(state) && screens.get(state).containsKey(c);
+    }
+
     String sample(CircuitState state, Component c) {
         Map<Component, Receiver> local = screens.get(state);
         Receiver receiver = local == null ? null : local.get(c);

@@ -5,6 +5,9 @@
 `images` keyed by resource name. `DisplayEditor` shares the same properties.
 Key it by device identity. Give its parent a width and height. Return changes via
 `onChange(next)`, provide `onBack()` and optionally `onUndo` and `onRedo`.
+Pass `saveKey` with `onSave` to commit the active text field and save its
+accepted revision. Return a promise resolving to false if the editor rejected
+the change. Incomplete formulas remain in the field.
 History, input sampling, wiring, and storage belong to the host. A gesture
 produces at most one definition change. Moving a layer by dragging only changes
 literal coordinates. The context menu's translation action offsets formulas too.

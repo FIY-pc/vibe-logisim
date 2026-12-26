@@ -7,7 +7,7 @@ import {
   Play,
 } from "lucide-react";
 import { Button, IconButton } from "../design/ui";
-import type { LogicComparison } from "../generated/LogicComparison";
+import type { LogicComparison } from "../../../../sdk/typescript/index.ts";
 
 const bit = (row: number, count: number, index: number) =>
   (row >> (count - index - 1)) & 1;

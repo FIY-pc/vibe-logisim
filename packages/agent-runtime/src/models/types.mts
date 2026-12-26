@@ -1,7 +1,7 @@
-import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
+import type { ParameterOverrides } from "./parameters.mts";
 
 /** One model service the user configured: endpoint, protocol, credentials and the model it defaults to. */
-export interface ServiceConfig {
+export interface ServiceConfig extends ParameterOverrides {
   id: string;
   auth?: "chatgpt";
   account?: { email: string; connected: boolean; planEnabled: boolean };
@@ -10,10 +10,8 @@ export interface ServiceConfig {
   api: string;
   apiKey: string;
   model: string;
-  effort: Exclude<ThinkingLevel, "off"> | "none";
-  contextWindow: number;
-  maxOutput?: number;
-  vision: boolean;
+  /** A user choice, validated against the deployment when used. */
+  effort: string;
   models?: string[];
 }
 /** A service as the UI sees it: the key replaced by a hint. */

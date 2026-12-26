@@ -32,6 +32,8 @@ Documents, revisions, saving, history, the application state, anything about the
 ```rust
 pub struct Native;   // Native::new(root, state, runtime) | Native::with_launcher(launcher)
 impl Native {
+    async fn electrical(&mut self, revision: &Revision, circuit: &str) -> Result<&Value>;       // ports, bit networks, document wire IDs per segment, width conflicts
+    async fn layout(&mut self, revision: &Revision, circuit: &str) -> Result<&Value>;           // geometry and connectivity for routing
     async fn observe(&mut self, revision: &Revision, circuit: &str) -> Result<Value>;            // components with ports/ends/nets, wires, bounds, focus for circuit inspection
     async fn observe_raw(&mut self, revision, circuit) -> Result<Box<RawValue>>;                 // the same, checked to be JSON, for callers that pass it on whole
     async fn catalog(&mut self, revision, circuit) -> Result<Value>;                             // <group id name label><tool name label factory [disabled] [icon]/>…>; id "" = this file's subcircuits
@@ -65,6 +67,21 @@ pub struct RunDocument { revision: Revision, view: DocumentView }     // what a 
 pub fn xml(tag, attrs, children) -> Element;  pub fn encode_xml(..);  pub fn xml_json(node) -> Value;
 pub fn library_dependencies(file: &Path) -> Result<BTreeMap<PathBuf, String>>;  // a .circ file's external .circ/.jar libraries with digests
 ```
+
+### Sheet observations and file lifetime
+
+`electrical` can read native endpoints without preparing a drawing project.
+Only use `layout` for measurements such as label clearance. It can satisfy
+subsequent electrical queries. Both methods borrow the most recent result
+for a single revision, file location, sheet and selected runtime. External
+libraries bypass this cache so dependency checks still run.
+
+`release_worker` consumes the file runtime and asks the compatible worker to
+discard every document, experiment and image. A clean worker from a known
+built-in installation may be passed to a new runtime via `with_idle_worker`.
+On the next request the runtime checks the Java binary, bridge and Logisim
+installation before reuse. A changed installation or an unconfirmed reset
+requires a fresh worker. The new runtime always loads the new document.
 
 ### Symbols
 
@@ -116,6 +133,27 @@ Ops are arrays in the component's space; style ops apply to every following op a
 
 Seed components come whole: every end, with `netBits`. Every other component with an end on those nets comes `partial`, with only those ends and without `netBits` (the nets' `contacts` say which bit of which end is on which net). `wireBundles` are the seed wires' bundles and every bundle the nets pass through, `wires` the wires of those bundles. A circuit's index (nets, each net's contacts, each component's end nets, the components by place and the wires by ends) is built the first time a revision is asked about it and kept with the loaded project until it advances; a request only picks its part and writes it.
 
+### Replacing input branches
+
+`rewire::plan` takes a revision-bound document, definition and two component
+ends, with an optional tap on existing source wiring and bends in
+source-to-target order. A successful plan is a batch edit for that revision.
+The editor's proposal review and the Python file API share the same checks.
+
+`rewire::route_many` accepts a mix of `Action::Connect` and `Action::Replace`.
+Only a replacement may detach a receiver's private branch. All cuts refer
+to the original revision, including opposite arms of a single document wire
+spanning a T. Explicit taps must remain on their source wiring after the cuts.
+The planner routes against the surviving geometry and checks all known bit
+relationships before the cuts, after the cuts and after routing. Unrelated
+width conflicts and loose wires must survive unchanged. A failure returns
+no edited document. The batch does not place or move parts.
+
+`Clocked::input_width`, `has_clocks` and `reset` support isolated experiments.
+The compatibility equivalent uses the private `experiment` operation on a
+dedicated worker per run. Both observe registered endpoints only after
+propagation. See [the SDK](../../sdk/python/README.md) for timing semantics.
+
 ### Move
 
 `moves` asks Logisim what moving a selection by an offset does, without editing anything. The request is `<move circuit dx dy connect components wires/>` with the ids to move, space-separated; the worker builds the runtime's own `MoveGesture` for those components and wires and calls `forceRequest(dx, dy)`, which is what Logisim's select tool does when the mouse is released. The reply is JSON:
@@ -141,6 +179,8 @@ The registry resolves an omitted rate to `DEFAULT_CLOCK_FREQUENCY` and validates
 A compatibility run uses one `CircuitSession` process. Its first input line is the start element (`<session name directory circuit frequency>` holding `<component id factory x y/>` for each component of the root circuit) and, after a tab, the revision's bytes, both base64; the verification process takes each check's revision the same way. Nothing is written to disk for either. The process holds the circuit state; nothing above it keeps another copy. Commands are one element per line: `toggle-clock`, `play`, `pause`, `tick`, `reset`, `toggle-propagation`, `step`, `configure {frequency?, automatic?}`, `poke`, `input`, `button`, `pulse`, `trace`, `trace-stop`, `memory`, `memory-write`, and `view` to show an instance (`<instance id factory x y/>` for each step of the path, `<component id factory x y/>` for each component of the shown circuit). The process reads them on one thread and answers each with an `<ack>` in the same order, carrying `commandSequence` (how many commands it has taken) or `error`/`code`/`message`; `run.rs` pairs acks with the waiting commands by order. Toggles read the process's own state, so a burst of them never acts on an old frame.
 
 `mirror` takes the same instance path and component list as `view`. It observes a second instance under the same lock without changing the interactive view, held inputs, trace, memory page, peripherals or clock. An invalid request keeps the previous view. `mirror-stop` detaches the extra view.
+
+A `view` normally clears the waveform. With `keepTrace="true"` it keeps recording the original root and instance if recording is active, or preserves the stopped trace. When the engine changes while another instance is on screen, `traceView` identifies the original instance to restore. Frames marked `traceHidden="true"` carry samples only for the original instance. The host retains them and shows an empty waveform to subscribers and saved observations until that instance is shown again.
 
 Both commands accept an optional `rootCircuit` in the loaded document. By default the path starts at the launch root. A circuit reachable from there must use its actual instance path. For a disconnected root, the session creates a native state on first display and retains it until reset. Each tick advances the launch root and each additional root currently visible exactly once. Hidden additional roots retain their last state. During a focus swap the two addresses briefly coincide. Both previous roots continue ticking until the addresses differ again or the mirror detaches. All views share the run's tick count, play, pause, reset and propagation controls. Peripherals stay bound to the launch root. A complete `inputs` assignment names the displayed root in `circuit` and is rejected if the interactive view has moved to another root or a child.
 
@@ -181,7 +221,7 @@ The picture draws nothing itself: it says how the circuit looks now, in the ops 
 - Document ids are the only ids: the bridge's replies carry the document's `c<x>_<y>`/`w<n>` ids and its requests name components and wires by them. The map from id to loaded object is rebuilt whenever the circuit's component or wire list changes (an applied change updates it) and never uses geometry to look an object up, so two identical parts on one point stay distinct.
 - A loaded circuit has more wires than its file has `<wire>` elements: `WireRepair` splits wires at junctions, so one document wire id can name a run of native wires. Replies report the document id; the wire edits a move returns are the file's runs, not the native splits.
 - A symbol is a function of the component's library, name and attributes, the project's libraries and, for a subcircuit, its definition; the window caches it under that key and drops subcircuit symbols when their circuit changes. What a painting reads besides that must stay out of it: the draw context shows no state (pins show the fresh project's value), connections go through `U`, and nothing in it depends on where the component sits. A painter that reads anything else (time, the circuit through `getCircuit()`) would make the window's picture differ from Logisim's; the bridge and the course jars were scanned for such reads when this was built.
-- An observation measures text with a graphics context, which caches in the components; a circuit's reported `bounds` can grow by a few pixels after the project has been observed once. Compare observations of a project measured the same way.
+- A full observation measures text with a graphics context. Components cache the result, so a circuit's reported `bounds` can grow by a few pixels after the project has been observed once. Compare observations of a project measured the same way.
 
 ## Status
 

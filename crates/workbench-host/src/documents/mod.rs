@@ -1,6 +1,7 @@
 //! The documents open in the workspace: their history, moves, symbol
 //! drafts, portable packages and checks.
 pub(crate) mod artwork;
+pub(crate) mod checks;
 pub(crate) mod files;
 pub(crate) mod history;
 pub(crate) mod images;

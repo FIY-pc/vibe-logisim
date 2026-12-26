@@ -1,4 +1,5 @@
 # Dependencies and generated files
+/.venv-sdk/
 node_modules/
 *.class
 build/

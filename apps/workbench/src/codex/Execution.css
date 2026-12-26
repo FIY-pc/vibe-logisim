@@ -1,0 +1,66 @@
+@layer layout {
+  .codex-execution {
+    margin: 0 var(--space-3) var(--space-2);
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    max-height: min(52%, 460px);
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  .codex-execution-row {
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--space-2);
+    flex-wrap: wrap;
+  }
+  .codex-execution-row > span {
+    display: flex;
+    align-items: center;
+    margin-right: auto;
+    color: var(--muted);
+  }
+  .codex-approval {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--surface-subtle);
+    border-radius: var(--radius-3);
+    padding: var(--space-3);
+  }
+  .codex-approval-detail {
+    overflow: auto;
+    min-height: 3lh;
+    overscroll-behavior: contain;
+    margin-bottom: var(--space-2);
+    /* Show that there is more to review even on systems that hide scrollbars. */
+    background:
+      linear-gradient(var(--surface-subtle), transparent) top / 100% 24px local,
+      linear-gradient(transparent, var(--surface-subtle)) bottom / 100% 24px
+        local,
+      linear-gradient(var(--gray-a4), transparent) top / 100% 8px scroll,
+      linear-gradient(transparent, var(--gray-a4)) bottom / 100% 8px scroll;
+    background-repeat: no-repeat;
+    user-select: text;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .codex-approval-detail .codex-directory {
+    color: var(--muted);
+    font-size: var(--font-size-1);
+  }
+  .codex-approval-detail details {
+    margin-block: var(--space-1);
+  }
+  .codex-approval-detail summary {
+    cursor: pointer;
+    color: var(--accent-11);
+  }
+  .codex-approval-detail pre {
+    margin: var(--space-1) 0;
+    white-space: pre-wrap;
+    font-size: var(--font-size-2);
+  }
+}

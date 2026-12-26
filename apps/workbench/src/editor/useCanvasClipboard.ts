@@ -4,11 +4,11 @@ import {
   isDisplay,
   placeDisplay,
 } from "../display/device";
-import { DISPLAY_DEFINITION_ATTRIBUTE } from "../generated/display";
+import { DISPLAY_DEFINITION_ATTRIBUTE } from "../../../../sdk/typescript/index.ts";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { DocumentRevision } from "../shared/notices";
-import { bindingLabel } from "../shared/shortcuts";
 import type {
+  Bounds,
   Circuit,
   Component,
   Document,
@@ -64,7 +64,6 @@ export function snapshot(
     const id = pictureData(part)?.screenId;
     if (id) screenIds.set(id, (screenIds.get(id) ?? 0) + 1);
   }
-  const count = ids.size - mouseGroups(doc, components).length * 3;
   return {
     name: circuit.name,
     components,
@@ -73,7 +72,6 @@ export function snapshot(
     bounds,
     screenIds,
     displays,
-    count,
   };
 }
 
@@ -208,6 +206,8 @@ export function useCanvasClipboard({
   preview,
   setPreview,
   selection,
+  copyReference,
+  pointedScreen,
   cursor,
   enabled,
   duplicateRequest,
@@ -221,6 +221,8 @@ export function useCanvasClipboard({
   preview: PastePreview | null;
   setPreview: (preview: PastePreview | null) => void;
   selection: string[];
+  copyReference: (bounds?: Bounds, screenId?: string) => boolean;
+  pointedScreen?: () => string | undefined;
   cursor: Point | null;
   enabled: boolean;
   duplicateRequest?: number;
@@ -228,11 +230,9 @@ export function useCanvasClipboard({
   onError: (error: unknown, about?: DocumentRevision) => void;
 }) {
   const buffer = useRef<Copy | null>(null);
-  const [copied, setCopied] = useState<Copy | null>(null);
   const [lock, setLock] = useState(false);
   const [placing, setPlacing] = useState<Point | null>(null);
   const cancel = () => {
-    setCopied(null);
     setPreview(null);
     setLock(false);
   };
@@ -243,16 +243,24 @@ export function useCanvasClipboard({
     cancel();
     setPlacing(null);
   }, [doc.id, doc.revision, circuit.name, enabled]);
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(null), 2000);
-    return () => clearTimeout(timer);
-  }, [copied]);
 
   const run = (action: "cut" | "copy" | "paste" | "duplicate") => {
-    if (!enabled || placing || action === "cut") return false;
+    if (placing || action === "cut") return false;
+    if (action === "copy" && pointedScreen) {
+      const id = pointedScreen();
+      if (!id) return false;
+      const screen = snapshot(doc, circuit, scene, [id]);
+      if (!screen || !copyReference(screen.bounds, id)) return false;
+      buffer.current = screen;
+      return true;
+    }
+    if (!enabled) return false;
     if (action !== "paste") {
-      if (!selection.length) return false;
+      if (!selection.length) {
+        if (action !== "copy" || !copyReference()) return false;
+        buffer.current = null;
+        return true;
+      }
       buffer.current = snapshot(doc, circuit, scene, selection);
       if (!buffer.current) {
         cancel();
@@ -261,7 +269,7 @@ export function useCanvasClipboard({
       }
     }
     if (!buffer.current) return false;
-    setCopied(action === "copy" ? buffer.current : null);
+    if (action === "copy") copyReference(buffer.current.bounds);
     setPreview(
       action === "copy" ? null : preparePaste(doc, circuit, buffer.current),
     );
@@ -301,9 +309,7 @@ export function useCanvasClipboard({
     ? placing
       ? "正在放置副本…"
       : "点击放置 · Shift 对齐 · Esc 取消"
-    : copied
-      ? `已复制 ${copied.count} 个对象 · ${bindingLabel("Mod+V")} 粘贴`
-      : null;
+    : null;
   return {
     delta: preview && at ? offset(preview, at) : null,
     drop,

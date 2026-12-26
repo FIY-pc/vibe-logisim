@@ -1,6 +1,8 @@
-import type { SymbolDraft } from "../generated/SymbolDraft";
-import type { SymbolPort } from "../generated/SymbolPort";
-import type { SymbolShape } from "../generated/SymbolShape";
+import type {
+  SymbolDraft,
+  SymbolPort,
+  SymbolShape,
+} from "../../../../sdk/typescript/index.ts";
 export function movePort(
   draft: SymbolDraft,
   id: string,

@@ -1,5 +1,7 @@
-import type { LogicDraft } from "../generated/LogicDraft";
-import type { LogicFunction } from "../generated/LogicFunction";
+import type {
+  LogicDraft,
+  LogicFunction,
+} from "../../../../sdk/typescript/index.ts";
 import { columnKey, type LogicFields } from "./logicDraft";
 
 export type ColumnEdit = [name: string, value: string];

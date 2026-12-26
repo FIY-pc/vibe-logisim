@@ -1,13 +1,16 @@
 import { ReviewClose } from "../shell/ReviewClose";
 import { useEffect, useState } from "react";
-import { RefreshCw, Undo2, Redo2 } from "lucide-react";
-import type { HistoryEntry } from "../generated/HistoryEntry";
-import type { HistoryList } from "../generated/HistoryList";
+import { Copy, RefreshCw, Undo2, Redo2 } from "lucide-react";
+import type {
+  HistoryEntry,
+  HistoryList,
+} from "../../../../sdk/typescript/index.ts";
 import { subscribeEvents } from "../shared/events";
 import { command } from "../shared/transport";
 import type { Document } from "../shared/types";
 import { useDocuments, useShell } from "../app/hooks";
 import { useAutoSave } from "../workspace/useAutoSave";
+import { copyHistory, copyRecordKey, copyTip } from "./copyHistory";
 import { HistoryReview } from "./HistoryReview";
 
 /** The active document's history; an entry opens its review. */
@@ -133,23 +136,41 @@ export function DocumentHistory({
             </p>
           )}
           {data?.entries.map((entry) => (
-            <button
-              className="history-entry"
+            <div
+              className="history-row"
               key={entry.id}
-              onClick={() => setSelected({ documentId: doc.id, entry })}
+              onKeyDown={(e) =>
+                copyRecordKey(e, () => copyHistory(doc, entry, setError))
+              }
             >
-              <span className="history-entry-title">
-                {entry.kind === "open" ? "打开文件" : entry.title}
-                {entry === current && <small className="current">当前</small>}
-                {entry === saved && (
-                  <small data-tip="与最近一次保存的文件内容相同">已保存</small>
-                )}
-                {entry.kind === "open" && <small>打开时</small>}
-              </span>
-              <time dateTime={new Date(entry.createdAt).toISOString()}>
-                {new Date(entry.createdAt).toLocaleString()}
-              </time>
-            </button>
+              <button
+                className="history-entry"
+                onClick={() => setSelected({ documentId: doc.id, entry })}
+              >
+                <span className="history-entry-title">
+                  {entry.kind === "open" ? "打开文件" : entry.title}
+                  {entry === current && <small className="current">当前</small>}
+                  {entry === saved && (
+                    <small data-tip="与最近一次保存的文件内容相同">
+                      已保存
+                    </small>
+                  )}
+                  {entry.kind === "open" && <small>打开时</small>}
+                </span>
+                <time dateTime={new Date(entry.createdAt).toISOString()}>
+                  {new Date(entry.createdAt).toLocaleString()}
+                </time>
+              </button>
+              <button
+                type="button"
+                className="history-copy"
+                aria-label="复制这条记录"
+                data-tip={copyTip()}
+                onClick={() => copyHistory(doc, entry, setError)}
+              >
+                <Copy size={15} />
+              </button>
+            </div>
           ))}
           {!loading && !error && !data?.entries.length && (
             <p className="quiet-empty">还没有修改记录。</p>

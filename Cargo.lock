@@ -5045,7 +5045,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vibe-circuit-document"
-version = "26.11.4"
+version = "26.12.1"
 dependencies = [
  "crc32fast",
  "libc",
@@ -5065,9 +5065,40 @@ dependencies = [
 ]
 
 [[package]]
-name = "vibe-logisim-app"
-version = "26.11.4"
+name = "vibe-circuit-sdk"
+version = "26.12.1"
 dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "uuid",
+ "vibe-circuit-services",
+]
+
+[[package]]
+name = "vibe-circuit-services"
+version = "26.12.1"
+dependencies = [
+ "base64 0.22.1",
+ "image",
+ "schemars 1.2.2",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+ "vibe-circuit-document",
+ "vibe-logisim-runtime",
+ "zip",
+]
+
+[[package]]
+name = "vibe-logisim-app"
+version = "26.12.1"
+dependencies = [
+ "axum",
  "base64 0.22.1",
  "rmcp",
  "serde",
@@ -5079,12 +5110,14 @@ dependencies = [
  "tauri-plugin-opener",
  "tokio",
  "uuid",
+ "vibe-circuit-document",
+ "vibe-circuit-sdk",
  "vibe-workbench-host",
 ]
 
 [[package]]
 name = "vibe-logisim-runtime"
-version = "26.11.4"
+version = "26.12.1"
 dependencies = [
  "base64 0.22.1",
  "logisim-core",
@@ -5102,7 +5135,7 @@ dependencies = [
 
 [[package]]
 name = "vibe-workbench-host"
-version = "26.11.4"
+version = "26.12.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -5119,6 +5152,7 @@ dependencies = [
  "ts-rs",
  "uuid",
  "vibe-circuit-document",
+ "vibe-circuit-services",
  "vibe-logisim-runtime",
  "windows",
  "xmltree",

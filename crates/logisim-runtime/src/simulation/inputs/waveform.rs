@@ -70,6 +70,10 @@ pub(super) struct Waveform {
 }
 
 impl Waveform {
+    pub fn path(&self) -> Option<&[String]> {
+        self.signals.first().map(|signal| signal.path.as_slice())
+    }
+
     pub fn clear(&mut self) -> TraceDelta {
         *self = Self {
             id: uuid::Uuid::new_v4().to_string(),

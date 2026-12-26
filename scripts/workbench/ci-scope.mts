@@ -13,6 +13,10 @@ export function desktopScope(files?: string[]) {
     );
   return {
     full,
+    migration:
+      full &&
+      (files === undefined ||
+        files.some((name) => name.startsWith("docs/releases/"))),
     matrix: {
       include: [
         { os: "ubuntu-24.04", target: "linux-x64" },
@@ -63,10 +67,10 @@ if (import.meta.main) {
         .filter(Boolean);
     }
   }
-  const { full, matrix } = desktopScope(files);
+  const { full, migration, matrix } = desktopScope(files);
   appendFileSync(
     process.env.GITHUB_OUTPUT!,
-    `full=${full}\nmatrix=${JSON.stringify(matrix)}\n`,
+    `full=${full}\nmatrix=${JSON.stringify(matrix)}\nmigration=${migration}\n`,
   );
   console.log(
     JSON.stringify(

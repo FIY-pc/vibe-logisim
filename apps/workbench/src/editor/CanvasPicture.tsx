@@ -9,7 +9,17 @@ const immediateBudget = 8;
 
 /** Paint committed frames only. Let a light drag, pan, zoom or simulation change
  * reach the canvas immediately. Coalesce bursts and expensive frames. */
-export function CanvasPicture({ frame }: { frame: Frame }) {
+export function CanvasPicture({
+  frame,
+  onDraw,
+}: {
+  frame: Frame;
+  onDraw?: (canvas: HTMLCanvasElement, frame: Frame, dpr: number) => void;
+}) {
+  const report = useRef(onDraw);
+  useLayoutEffect(() => {
+    report.current = onDraw;
+  });
   const canvas = useRef<HTMLCanvasElement>(null);
   const staging = useRef<HTMLCanvasElement>(null);
   const grid = useRef<HTMLCanvasElement>(null);
@@ -75,7 +85,8 @@ export function CanvasPicture({ frame }: { frame: Frame }) {
     }
     paintFrame(canvas.current, frame, dpr, history.current ?? undefined);
     cost.current = performance.now() - start;
-    painted.current = latest.current;
+    painted.current = frame;
+    report.current?.(canvas.current, frame, dpr);
   }, []);
   const schedule = useCallback(() => {
     if (scheduled.current !== null) return;

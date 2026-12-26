@@ -3,7 +3,7 @@ import type { useTableCursor } from "./useTableCursor";
 import { fullText, tip } from "../shared/Tooltips";
 import { Button, IconButton } from "../design/ui";
 import { ChevronLeft, ChevronRight, Undo2, Redo2 } from "lucide-react";
-import type { LogicDraft } from "../generated/LogicDraft";
+import type { LogicDraft } from "../../../../sdk/typescript/index.ts";
 
 import { coverage, pastedColumns, type ColumnEdit } from "./logicTableDraft";
 

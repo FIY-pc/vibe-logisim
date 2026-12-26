@@ -6,7 +6,7 @@ import {
   type MemoryWrite,
 } from "../../../apps/workbench/src/simulation/MemoryPanel";
 import type { Document } from "../../../apps/workbench/src/shared/types";
-import type { MemoryPage } from "../../../apps/workbench/src/generated/MemoryPage";
+import type { MemoryPage } from "../../../sdk/typescript/index.ts";
 
 export async function verifyMemory(doc: Document) {
   const element = document.createElement("div");

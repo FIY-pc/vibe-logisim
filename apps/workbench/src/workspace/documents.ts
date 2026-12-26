@@ -1,13 +1,15 @@
+import type { DocumentResult } from "../../../../sdk/typescript/index.ts";
 import { transferBindings } from "../peripherals/binding";
 import type { Edit } from "../shared/types";
-import type { AutoSaveMode } from "../generated/AutoSaveMode";
+import type {
+  AutoSaveMode,
+  SourceStatus,
+  DocumentChange,
+  DocumentSummary,
+} from "../../../../sdk/typescript/index.ts";
 import { createStore, type StoreApi } from "zustand/vanilla";
-import type { ProjectFolder } from "./Files";
-import type { SourceStatus } from "../generated/SourceStatus";
-import type { DocumentChange } from "../generated/DocumentChange";
-import type { DocumentSummary } from "../generated/DocumentSummary";
 import { applyDocumentChange } from "../shared/document-change";
-import { command } from "../shared/transport";
+import { workbench } from "../shared/transport";
 import type { Document } from "../shared/types";
 import {
   activePage,
@@ -22,13 +24,6 @@ import { recordWidthErrors } from "../editor/symbols";
 import type { FilesState } from "./filesStore";
 import type { NoticesState } from "../shared/notices";
 import type { Update } from "../shared/setter";
-
-/** Notes the host attaches to a document returned by a mutation. */
-type DocumentResult = Document & {
-  historyWarning?: string;
-  referenceWarning?: string;
-  saveError?: string;
-};
 
 export type CompatibilityIssue = "missing" | "incomplete" | "unavailable";
 
@@ -144,7 +139,7 @@ export function createDocumentsStore({
     active: null,
     autoSaveMode: "project",
     setAutoSaveMode: async (mode) => {
-      const applied = await command<AutoSaveMode>({ op: "setAutoSave", mode });
+      const applied = await workbench.request({ op: "setAutoSave", mode });
       ++epoch;
       set({ autoSaveMode: applied });
     },
@@ -243,18 +238,7 @@ export function createDocumentsStore({
     refreshWorkspace: async (includeFolder = false) => {
       for (;;) {
         const requested = epoch;
-        const status = await command<{
-          documents: Document[];
-          active: string | null;
-          folder: ProjectFolder | null;
-          recoveryError: string | null;
-          autoSaveMode?: AutoSaveMode;
-          runtime?: {
-            available: boolean;
-            legacyAvailable?: boolean;
-            compatibilityPack?: "installed" | "missing" | "incomplete";
-          };
-        }>({ op: "status" });
+        const status = await workbench.status();
         // Status can wait on the native runtime after taking its document snapshot.
         // Never let that earlier snapshot replace a newer event or local action.
         if (requested !== epoch) continue;
@@ -348,7 +332,8 @@ export function createDocumentsStore({
     reread: (id) => {
       const read = ++readCount;
       reads.set(id, read);
-      void command<Document>({ op: "read", id })
+      void workbench
+        .read(id)
         .then((view) => {
           if (reads.get(view.id) !== read) return;
           reads.delete(view.id);
@@ -380,9 +365,7 @@ export function createDocumentsStore({
         (summary) => !docs.some((doc) => doc.id === summary.id),
       );
       const addedViews = await Promise.all(
-        added.map((summary) =>
-          command<Document>({ op: "read", id: summary.id }),
-        ),
+        added.map((summary) => workbench.read(summary.id)),
       );
       // The read may have crossed another event, a local edit, or a close.
       // Reconcile the actual workspace instead of reinstalling earlier views.
@@ -412,9 +395,7 @@ export function createDocumentsStore({
           get().setSourceStatus(doc.id, status);
       };
       try {
-        publish(
-          await command<SourceStatus>({ op: "sourceStatus", id: doc.id }),
-        );
+        publish(await workbench.sourceStatus(doc.id));
       } catch (error) {
         publish({ state: "unreadable", message: String(error) });
       }

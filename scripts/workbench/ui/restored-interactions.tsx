@@ -234,15 +234,15 @@ export async function verifyRestoredInteractions() {
     await click(".conversation-picker");
     assert.equal(
       document.activeElement?.getAttribute("aria-label"),
-      "查找会话",
+      "查找对话",
       "Opening the conversation list puts the cursor in its search field",
     );
-    await input('[aria-label="查找会话"]', "门电路");
+    await input('[aria-label="查找对话"]', "门电路");
     const options = () =>
       document.querySelectorAll('.conversation-list [role="option"]');
     assert.equal(options().length, 1);
     assert.match(options()[0].textContent!, /另一会话/);
-    await input('[aria-label="查找会话"]', "");
+    await input('[aria-label="查找对话"]', "");
     await act(async () =>
       document
         .querySelector<HTMLElement>('.conversation-archive [role="checkbox"]')!

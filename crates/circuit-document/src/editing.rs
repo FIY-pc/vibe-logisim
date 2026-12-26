@@ -2,6 +2,7 @@
 //! the document view gives the circuit's objects.
 
 pub(crate) mod display;
+pub(crate) mod specialize;
 
 use crate::{
     Circuit, Component, Edit, Error, Point, Result, Wire,

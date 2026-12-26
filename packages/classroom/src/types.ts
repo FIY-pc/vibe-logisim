@@ -99,7 +99,7 @@ export interface ClassroomProvider {
   api: string;
   model: string;
   effort: string;
-  contextWindow: number;
+  contextWindow?: number;
   vision: boolean;
   enabled: boolean;
   updatedAt: string;

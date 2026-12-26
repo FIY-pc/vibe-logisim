@@ -16,6 +16,9 @@ export async function verifyContextUsage() {
   const root = createRoot(container);
   let sequence = 1000;
   let usage: ContextUsage | null | undefined;
+  let vision: boolean | undefined;
+  let asks = 0;
+  const attachments = "vibe.draft:global:context-fixture:references";
   const state = () => ({
     eventCursor: sequence,
     status: "ready",
@@ -28,13 +31,16 @@ export async function verifyContextUsage() {
     customProvider: null,
     conversationId: "context-fixture",
     contextUsage: usage,
+    vision,
   });
   globals.__subscribe = (listener: any) => {
     listeners.add(listener);
     return () => listeners.delete(listener);
   };
-  globals.__command = async (request: any) =>
-    request.method === "conversations" ? { conversations: [] } : state();
+  globals.__command = async (request: any) => {
+    if (request.method === "ask") asks++;
+    return request.method === "conversations" ? { conversations: [] } : state();
+  };
   const update = (next: typeof usage) =>
     act(async () => {
       usage = next;
@@ -61,6 +67,12 @@ export async function verifyContextUsage() {
     compactions: 0,
   };
   try {
+    localStorage.setItem(
+      attachments,
+      JSON.stringify([
+        { id: "picture", label: "示意图", kind: "material", hasImage: true },
+      ]),
+    );
     await act(async () =>
       root.render(
         <Workbench>
@@ -83,14 +95,37 @@ export async function verifyContextUsage() {
     assert.equal(ring().getAttribute("aria-valuenow"), null);
     assert.equal(fill(), null);
     assert.equal(tooltip(), null);
-    const effort = container.querySelector('[aria-label="思考深度"]')!;
+    const send = () =>
+      container.querySelector<HTMLButtonElement>('button[aria-label="发送"]')!;
+    assert.match(container.textContent!, /尚不确定当前模型能否接收图片/);
+    assert.equal(send().disabled, false);
+    vision = false;
+    await update(null);
+    assert.equal(send().disabled, true);
+    assert.match(container.textContent!, /未启用图片/);
+    await act(async () => {
+      container.querySelector("textarea")!.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    assert.equal(asks, 0);
+    vision = true;
+    await update(null);
+    assert.equal(send().disabled, false);
+    assert.doesNotMatch(container.textContent!, /未启用图片|尚不确定/);
+    const effort = container.querySelector(".ai-model-trigger")!;
     assert(
       effort.compareDocumentPosition(ring()) & Node.DOCUMENT_POSITION_FOLLOWING,
-      "Usage follows effort; Radix may insert its hidden form select between them",
+      "Usage follows the model and depth control",
     );
 
     await update(base);
     assert.equal(ring().getAttribute("role"), "meter");
+    assert.match(ring().getAttribute("aria-valuetext")!, /约用 25%/);
     assert.equal(ring().getAttribute("aria-valuenow"), "25");
     assert.equal(fill()?.getAttribute("stroke-dasharray"), "25 100");
     assert(!ring().classList.contains("is-high"));
@@ -157,6 +192,17 @@ export async function verifyContextUsage() {
     await update(null);
     assert(ring().classList.contains("is-unknown"));
     assert.equal(ring().getAttribute("aria-valuenow"), null);
+    await update({ ...base, source: "usage", provisionalWindow: true });
+    assert.equal(
+      fill(),
+      null,
+      "Measured tokens do not imply a known context limit",
+    );
+    assert.equal(ring().getAttribute("aria-valuenow"), null);
+    assert.match(
+      ring().getAttribute("data-tip")!,
+      /未提供上下文上限.*\n已用 32,000 tokens，暂按 128,000 tokens/,
+    );
     await update({ ...base, contextWindow: 0, status: "compacting" });
     assert(ring().classList.contains("is-unknown"));
     assert(ring().querySelector(".context-usage-pulse"));
@@ -172,6 +218,7 @@ export async function verifyContextUsage() {
     );
   } finally {
     await act(async () => root.unmount());
+    localStorage.removeItem(attachments);
     container.remove();
     globals.__command = old.command;
     globals.__subscribe = old.subscribe;

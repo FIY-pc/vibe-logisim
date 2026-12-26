@@ -273,6 +273,7 @@ export async function verifyDialogControls() {
             {
               id: "id",
               revision: "new",
+              circuits: [{ name: "main", components: [] }],
               libraries: [{ id: "0", descriptor: "#Wiring" }],
             } as any
           }
@@ -324,7 +325,7 @@ export async function verifyDialogControls() {
       root.render(
         <VectorCheck
           key="new"
-          doc={{ id: "id", revision: "blank" } as any}
+          doc={{ id: "id", revision: "blank", circuits: [] } as any}
           circuit={{ name: "main", components: [], wires: [] }}
           onPlaceInput={() => placing.push("input")}
           onPlaceOutput={() => placing.push("output")}
@@ -376,6 +377,7 @@ export async function verifyDialogControls() {
             {
               id: "id",
               revision: "fresh",
+              circuits: [{ name: "main", components: [] }],
               libraries: [{ id: "0", descriptor: "#Wiring" }],
             } as any
           }
@@ -427,6 +429,146 @@ export async function verifyDialogControls() {
     assert.deepEqual(
       unnamed.map((r) => r.op),
       ["connections", "simulate", "render"],
+    );
+    const cases: any[] = [];
+    globals.__command = async (request: any) => {
+      cases.push(request);
+      assert.equal(request.op, "checkCases");
+      assert.equal(request.circuit, "main");
+      assert.equal(request.revision, "fresh");
+      if (cases.length === 3)
+        return { document: request.id, revision: "obsolete", circuit: "main" };
+      if (cases.length === 2)
+        return {
+          document: request.id,
+          revision: "fresh",
+          circuit: "main",
+          kind: "timing",
+          plan: {
+            inputs: { D: 0, CLK: 0 },
+            events: [{ tick: 4, values: { D: 1, CLK: 1 } }],
+          },
+          completed: true,
+          throughTick: 4,
+          oscillating: false,
+          passed: 1,
+          checks: [
+            {
+              component: "out",
+              port: 0,
+              tick: 2,
+              expected: 1,
+              bits: "1",
+              value: 1,
+              status: "passed",
+            },
+            {
+              driver: "Q",
+              component: "out",
+              port: 0,
+              tick: 4,
+              expected: 1,
+              bits: "0",
+              value: 0,
+              status: "failed",
+            },
+          ],
+        };
+      return {
+        document: request.id,
+        revision: "fresh",
+        circuit: "main",
+        kind: "vectors",
+        passed: 1,
+        rows: [
+          {
+            inputs: { A: 1 },
+            expected: { Y: 1 },
+            outputs: { Y: { bits: "1", value: 1 } },
+            status: "passed",
+            oscillating: false,
+          },
+        ],
+      };
+    };
+    await act(async () =>
+      [
+        ...document.querySelectorAll<HTMLButtonElement>(
+          '.vector-check [role="tab"]',
+        ),
+      ]
+        .find((tab) => tab.textContent?.includes("核对用例"))!
+        .focus(),
+    );
+    async function paste(contents: string) {
+      const e = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(e, "clipboardData", {
+        value: { getData: () => contents },
+      });
+      await act(async () => {
+        input("粘贴用例").dispatchEvent(e);
+      });
+      assert(e.defaultPrevented);
+    }
+    await paste('[{"inputs":{"A":1},"expected":{"Y":1}}]');
+    assert.equal(cases[0].input, '[{"inputs":{"A":1},"expected":{"Y":1}}]');
+    assert(
+      document.querySelector(".case-summary")?.textContent?.includes("1/1"),
+    );
+    await paste('{"ticks":4}');
+    assert(
+      document.querySelector(".case-summary")?.textContent?.includes("1/2"),
+    );
+    assert.equal(
+      document.querySelector('.case-rows tr[data-state="failed"] td')
+        ?.textContent,
+      "4",
+    );
+    assert.equal(document.querySelectorAll(".case-rows tbody tr").length, 2);
+    assert.match(
+      document.querySelector(".case-events")!.textContent!,
+      /同时设置 D=1，CLK=1/,
+    );
+    assert.match(
+      document.querySelector(".case-rows")!.textContent!,
+      /Q 的驱动端/,
+    );
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    let copy = "";
+    try {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: async (text: string) => {
+            copy = text;
+          },
+        },
+      });
+      await act(async () => button("复制首个反例").click());
+      assert.deepEqual(JSON.parse(copy).cases, {
+        inputs: { D: 0, CLK: 0 },
+        ticks: 4,
+        events: [{ tick: 4, values: { D: 1, CLK: 1 } }],
+        watches: [{ driver: "Q", expected: [{ tick: 4, value: 1 }] }],
+      });
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
+    await act(async () =>
+      document
+        .querySelector<HTMLElement>(".case-filter [role=checkbox]")!
+        .click(),
+    );
+    assert.equal(document.querySelectorAll(".case-rows tbody tr").length, 1);
+    assert.equal(document.querySelector(".case-rows td")!.textContent, "4");
+    await act(async () => button("重新核对").click());
+    assert.equal(cases[2].input, cases[1].input);
+    assert(!document.querySelector(".case-summary"));
+    assert(
+      document
+        .querySelector(".vector-check [role=alert]")
+        ?.textContent?.includes("已改变"),
     );
     const traces: any[] = [];
     globals.__command = async (request: any) => {

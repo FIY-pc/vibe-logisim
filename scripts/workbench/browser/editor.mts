@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import type { Page } from "playwright";
-import type { DocumentView } from "../../../apps/workbench/src/generated/DocumentView.ts";
+import type { DocumentView } from "../../../sdk/typescript/index.ts";
 import { editorControls, type EditorControls } from "./controls.mts";
 import { verifyGestures } from "./gestures.mts";
 import { verifyProperties } from "./properties.mts";
@@ -265,7 +265,7 @@ async function drawers(controls: EditorControls) {
   await key("Escape");
   const changes = page.getByRole("button", { name: "改动", exact: true });
   const review = page.locator("#workspace-review");
-  await button("AI 助手").click();
+  await button("助手").click();
   assert(await ownsFocus(review));
   await changes.click();
   assert(

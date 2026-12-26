@@ -10,7 +10,7 @@ import type {
 } from "../shared/types";
 import { Plus } from "lucide-react";
 import { Button } from "../design/ui";
-import type { BuiltinLibrary } from "../generated/BuiltinLibrary";
+import type { BuiltinLibrary } from "../../../../sdk/typescript/index.ts";
 import { libraryLabels } from "./componentLabels";
 import { ComponentPalette } from "./ComponentPalette";
 import { useEditor, useSettings, useView } from "../app/hooks";

@@ -1,0 +1,4 @@
+{
+  "extends": "./tsconfig.json",
+  "include": ["dist/node.d.ts", "dist/index.d.ts"]
+}

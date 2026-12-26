@@ -107,9 +107,8 @@ export function ConversationList({
           </div>
         )}
       />
-      {(!atBottom || !following) && items.length > 0 && (
-        <FollowLatest onClick={latest} />
-      )}
+      {/* A disclosure can pause following while all content still fits. */}
+      {!atBottom && items.length > 0 && <FollowLatest onClick={latest} />}
     </TurnExpansionProvider>
   );
 }

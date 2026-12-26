@@ -5,7 +5,7 @@
  * remembers every document view it is shown and turns either shape into the
  * next view; anything else passes through.
  */
-import { applyDocumentChange } from "../../apps/workbench/src/shared/document-change.ts";
+import { applyDocumentChange } from "../../sdk/typescript/index.ts";
 
 export function documentViews() {
   const views = new Map<string, any>();

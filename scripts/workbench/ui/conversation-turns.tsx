@@ -1,3 +1,4 @@
+import { verifyProjection } from "./projection";
 import assert from "node:assert/strict";
 import { act } from "react";
 import { createRoot } from "./themed-root";
@@ -118,19 +119,30 @@ export async function verifyConversationTurns() {
     for (const listener of [...listeners]) listener({ topic: "agent", data });
   };
   const emitStatus = () => emit({ type: "status", ...snapshot() });
-  const startTurn = (question: string) => {
+  const startTurn = (question: string, retryOf?: string) => {
     turns += 1;
     turnId = "turn-" + turns;
     const id = "user-" + turns,
       context = { documentId: doc.id, circuit: "main", selection: [] };
-    history.push({ type: "user", id, text: question, context });
-    emit({ type: "user-message", id, text: question, context, canEdit: true });
-    history.push({
+    if (!retryOf) {
+      history.push({ type: "user", id, text: question, context });
+      emit({
+        type: "user-message",
+        id,
+        text: question,
+        context,
+        canEdit: true,
+      });
+    }
+    const turn = {
       type: "turn",
       id: turnId,
       status: "running",
       startedAt: Date.now(),
-    });
+      ...(retryOf ? { retryOf } : {}),
+    };
+    history.push(turn);
+    emit({ type: "message", message: turn });
     busy = true;
     emitStatus();
     emit({ type: "turn-started", turnId });
@@ -281,14 +293,8 @@ export async function verifyConversationTurns() {
           refuseAsk = "";
           throw new Error(message);
         }
-        if (args.editMessageId) {
-          history = history.slice(
-            0,
-            history.findIndex((m) => m.id === args.editMessageId),
-          );
-          emit({ type: "history", messages: history });
-        }
-        startTurn(args.question);
+        assert.equal(args.editMessageId, undefined);
+        startTurn(args.question, args.retryTurnId);
         return { turnId };
       case "stop":
         await new Promise<void>((resolve) => (releaseStop = resolve));
@@ -395,8 +401,372 @@ export async function verifyConversationTurns() {
     });
     await settle();
   };
+  // A desktop user can start typing immediately. Late binding must not
+  // eat those words, overwrite a saved draft, or send either by itself.
+  const desktop = globals.__desktop;
+  const invoke = globals.__nativeInvoke;
+  const normalCommand = globals.__command;
+  globals.__desktop = true;
+  const native: string[] = [];
+  const previous = {
+    link: "codex://threads/01234567-abcd-4123-a456-0123456789ab",
+    title: "检查输入",
+    updatedAt: 1000,
+  };
+  const related = {
+    link: "codex://threads/01234567-abcd-4123-a456-0123456789ac",
+    title: "检查进位",
+    updatedAt: 900,
+  };
+  let workspaceThreads: (typeof previous)[] = [];
+  let availability = "ready";
+  globals.__nativeInvoke = async (name: string, args: { link?: string }) => {
+    native.push(name);
+    if (name === "codex_models") return { models: [], editable: true };
+    if (name === "codex_availability") return availability;
+    if (name === "codex_workspace_threads")
+      return { threads: workspaceThreads };
+    if (name === "codex_thread_list") return { threads: [previous] };
+    if (name === "codex_thread_read")
+      return {
+        title: args.link === previous.link ? previous.title : related.title,
+        messages: [],
+      };
+    if (name === "codex_thread_status") return { running: false };
+    if (name === "codex_queue_list") return [];
+  };
+  const openExternal = async () => {
+    await click('[aria-label="切换对话"]');
+    assert.deepEqual(native.splice(0), ["codex_workspace_threads"]);
+    const external = $("button.history-external", document)!;
+    assert.equal(external.textContent, "从 Codex 打开对话…");
+    if (!workspaceThreads.length)
+      assert.equal($$(".conversation-list [cmdk-item]", document).length, 0);
+    assert.doesNotMatch(
+      $(".conversation-popover", document)!.textContent!,
+      /检查输入/,
+    );
+    await click(external);
+    assert.deepEqual(native.splice(0), ["codex_thread_list"]);
+    const rows = $$(".conversation-list [cmdk-item]", document);
+    assert.deepEqual(
+      rows.map((row) => row.getAttribute("data-value")),
+      [previous.link],
+    );
+    await click(rows[0]);
+    assert(native.includes("codex_thread_read"));
+    assert.equal($(".conversation-picker > span")?.textContent, previous.title);
+  };
+  // The first choice belongs to a pristine, unconfigured conversation.
+  // A saved draft, earlier conversation or model service wins over discovery.
+  for (const start of [
+    "blank",
+    "draft",
+    "reference",
+    "history",
+    "configured",
+    "missing",
+    "login",
+    "unavailable",
+  ]) {
+    availability = ["missing", "login", "unavailable"].includes(start)
+      ? start
+      : "ready";
+    workspaceThreads = start === "configured" ? [related] : [];
+    const summaries = [
+      {
+        id: "turns",
+        title: start === "history" ? "上次分析" : "新对话",
+        archived: false,
+      },
+    ];
+    let conversationId = "turns";
+    let preferCodex = false;
+    const choices: any[] = [];
+    globals.__command = async (request: any) => {
+      if (request.method === "conversations") {
+        if (request.args.action === "new") {
+          if (request.args.reuseEmpty)
+            return { activeId: conversationId, conversations: [...summaries] };
+          conversationId = "second";
+          summaries.push({
+            id: conversationId,
+            title: "新对话",
+            archived: false,
+          });
+        }
+        if (request.args.action === "select") conversationId = request.args.id;
+        return { conversations: [...summaries] };
+      }
+      if (request.method === "defaultProvider") {
+        choices.push(request.args);
+        preferCodex = !!request.args.codex;
+      }
+      const result = await normalCommand(request);
+      return start === "configured"
+        ? {
+            ...result,
+            conversationId,
+            preferCodex,
+            defaultServiceId: "fixture",
+            customProvider: snapshot().services[0],
+          }
+        : {
+            ...result,
+            available: false,
+            status: "auth-required",
+            services: [],
+            model: null,
+          };
+    };
+    if (start === "draft") localStorage.setItem(draftKey, "先留给原来的服务");
+    if (start === "reference")
+      localStorage.setItem(
+        draftKey + ":references",
+        JSON.stringify([{ id: "pin", kind: "material", label: "输入引脚" }]),
+      );
+    const first = await mount(view);
+    try {
+      assert.equal(Boolean($(".codex-panel")), start === "blank", start);
+      if (start === "draft") assert.equal(box().value, "先留给原来的服务");
+      assert.equal(asks().length, 0);
+      assert.deepEqual(
+        native.splice(0),
+        start === "blank"
+          ? ["codex_availability", "codex_models"]
+          : ["codex_availability"],
+      );
+      assert.equal(
+        $('button[aria-label="新建对话"]') !== null,
+        start === "draft" || start === "reference",
+      );
+      assert.equal(
+        !!$('button[aria-label="切换对话"]'),
+        availability === "ready",
+      );
+      assert.equal(
+        $(".conversation-picker > span")?.textContent,
+        summaries[0].title,
+      );
+      assert.equal($$('[aria-label="助手设置"]').length, 1);
+      assert.equal($(".codex-actions"), null);
+      assert.equal($('[aria-label^="选择助手"]'), null);
+      const settings = () => $(".ai-settings-panel", document)!;
+      const openSettings = () => click('[aria-label="助手设置"]');
+      const closeSettings = () =>
+        click($('[aria-label="关闭助手设置"]', document)!);
+      const remote = () => $(".codex-panel textarea") as HTMLTextAreaElement;
+      if (start === "configured") {
+        await type("检查第一段\n保留第二段");
+        await openSettings();
+        assert.match(
+          settings().textContent!,
+          /添加配置.*Codex.*(?:@Vibe Logisim|电路访问)/,
+        );
+        assert.doesNotMatch(settings().textContent!, /内置助手|新建对话/);
+        await closeSettings();
+        assert.equal(box().value, "检查第一段\n保留第二段");
+        await click('[aria-label="新建对话"]');
+        assert.equal(box().value, "");
+        assert.equal(document.activeElement, box());
+        assert.equal($('[aria-label="新建对话"]'), null);
+        assert.equal(
+          native.length,
+          0,
+          "No history request before opening the list",
+        );
+        await click('[aria-label="切换对话"]');
+        const items = $$(
+          ".conversation-popover [data-local-conversation]",
+          document,
+        );
+        assert.equal(items.length, 1);
+        assert.equal(items[0].textContent, "检查第一段草稿");
+        assert.equal(
+          $("[data-codex-conversation]", document)?.textContent,
+          "检查进位Codex",
+        );
+        const search = $(".conversation-popover input", document)!;
+        await step(() => {
+          Object.getOwnPropertyDescriptor(
+            window.HTMLInputElement.prototype,
+            "value",
+          )!.set!.call(search, "第二段");
+          search.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        assert.equal(
+          $("[data-local-conversation]", document)?.textContent,
+          "检查第一段草稿",
+        );
+        assert.equal($("[data-codex-conversation]", document), null);
+        await click(items[0]);
+        assert.equal(box().value, "检查第一段\n保留第二段");
+        assert.equal(document.activeElement, box());
+        assert.deepEqual(native.splice(0), ["codex_workspace_threads"]);
+        const destination = () =>
+          $(".chat-header .assistant-settings")!.textContent;
+        const card = (value: string) =>
+          settings().querySelector<HTMLInputElement>(
+            `input[type="radio"][value="${value}"]`,
+          )!;
+        assert.equal(destination(), "Fixture");
+        assert.doesNotMatch($(".ai-model-trigger")!.textContent!, /Fixture/);
+        await openSettings();
+        assert(card("service:fixture").checked);
+        await click(card("codex"));
+        assert(card("codex").checked);
+        assert.equal(destination(), "Codex");
+        assert.equal(remote().value, "检查第一段\n保留第二段");
+        await closeSettings();
+        await openSettings();
+        const available = globals.__command;
+        globals.__command = async (request: any) => {
+          if (request.method === "defaultProvider")
+            throw new Error("服务不可用");
+          return available(request);
+        };
+        await click(card("service:fixture"));
+        assert.match(settings().textContent!, /服务不可用/);
+        assert(card("codex").checked);
+        assert.equal(remote().value, "检查第一段\n保留第二段");
+        globals.__command = available;
+        await click(card("service:fixture"));
+        assert(card("service:fixture").checked);
+        await closeSettings();
+        assert.equal(destination(), "Fixture");
+        assert.equal(remote(), null);
+        assert.equal(box().value, "检查第一段\n保留第二段");
+        assert.deepEqual(native.splice(0), ["codex_models"]);
+        // Opening an old Codex thread never changes the next destination.
+        await openExternal();
+        assert.equal(destination(), "Codex");
+        await openSettings();
+        assert(card("service:fixture").checked);
+        assert.match(settings().textContent!, /当前对话仍使用 Codex/);
+        await click(card("codex"));
+        assert.doesNotMatch(settings().textContent!, /当前对话仍使用/);
+        await click(card("service:fixture"));
+        assert.equal(destination(), "Codex");
+        await closeSettings();
+        await click('[aria-label="新建对话"]');
+        assert.equal(destination(), "Fixture");
+        assert.equal(box().value, "");
+        await click('[aria-label="切换对话"]');
+        await click($("[data-local-conversation]", document)!);
+        assert.equal(box().value, "检查第一段\n保留第二段");
+        assert(!native.includes("codex_thread_list"));
+        assert(
+          !native
+            .splice(0)
+            .some(
+              (name) =>
+                name === "codex_thread_create" || name === "codex_thread_queue",
+            ),
+        );
+        assert.deepEqual(choices, [
+          { codex: true },
+          { id: "fixture" },
+          { codex: true },
+          { id: "fixture" },
+        ]);
+        assert.equal(asks().length, 0);
+      }
+      if (availability !== "ready") {
+        assert.equal($(".codex-discovery"), null);
+        if (start === "login") {
+          await type("先保留问题");
+          assert($('button[aria-label="新建对话"]'));
+          await openSettings();
+          assert.match(settings().textContent!, /请在 Codex 中登录/);
+          await click($(".codex-integration button", document)!);
+          await closeSettings();
+          assert.equal(box().value, "先保留问题");
+          assert.deepEqual(native.splice(0), ["codex_availability"]);
+        }
+        availability = "ready";
+        await step(() => window.dispatchEvent(new Event("focus")));
+        if (start === "login") {
+          assert.equal(box().value, "先保留问题");
+          assert.equal($(".codex-panel"), null);
+          assert($('[aria-label="切换对话"]'));
+          assert.deepEqual(native.splice(0), ["codex_availability"]);
+        } else {
+          assert($(".codex-panel"));
+          assert.deepEqual(native.splice(0), [
+            "codex_availability",
+            "codex_models",
+          ]);
+        }
+      }
+      if (start === "reference") {
+        assert($('[aria-label="取消引用 输入引脚"]'));
+        assert($(".composer-setup"));
+      }
+      if (start === "blank") {
+        assert($(".codex-panel button.conversation-picker"));
+        await openSettings();
+        assert.match(
+          settings().textContent!,
+          /添加配置.*Codex.*(?:@Vibe Logisim|电路访问)/,
+        );
+        await closeSettings();
+        assert(
+          $(".codex-panel"),
+          "Cancelling service setup keeps the Codex draft",
+        );
+        await openExternal();
+        assert(!native.includes("codex_thread_list"));
+        native.length = 0;
+        // Merely viewing this thread keeps it reachable in the current window.
+        await click('[aria-label="切换对话"]');
+        assert.equal($$("[data-codex-conversation]", document).length, 1);
+        assert($("[data-codex-conversation] [aria-label=当前对话]", document));
+        assert.deepEqual(native.splice(0), ["codex_workspace_threads"]);
+        await click('[aria-label="切换对话"]');
+        assert.equal($(".conversation-popover", document), null);
+      }
+      if (start === "draft") {
+        // A fresh window must not restore a thread that was only viewed.
+        await click('[aria-label="切换对话"]');
+        assert.deepEqual(native.splice(0), ["codex_workspace_threads"]);
+        assert.equal($("[data-codex-conversation]", document), null);
+        await click('[aria-label="切换对话"]');
+      }
+    } finally {
+      await act(async () => first.unmount());
+      localStorage.removeItem(draftKey);
+      localStorage.removeItem(draftKey + ":references");
+      localStorage.removeItem("vibe.draft:" + folder.id + ":second");
+      localStorage.removeItem("vibe.draft:" + folder.id + ":second:references");
+      calls.length = 0;
+    }
+  }
+  let bind!: () => void;
+  const delay = new Promise<void>((resolve) => {
+    bind = resolve;
+  });
+  globals.__command = async (request: any) => {
+    if (request.method === "bind") await delay;
+    const response = await normalCommand(request);
+    return ["history", "status"].includes(request.method)
+      ? { ...response, preferCodex: true }
+      : response;
+  };
+  localStorage.setItem(draftKey, "已有草稿");
   let root = await mount(view);
   try {
+    assert.equal(box().disabled, false);
+    await type("刚打开时输入");
+    await enter();
+    assert.equal(asks().length, 0);
+    await step(bind);
+    assert.equal(box().value, "已有草稿\n刚打开时输入");
+    assert.equal(asks().length, 0);
+    await type("");
+    globals.__desktop = desktop;
+    globals.__nativeInvoke = invoke;
+    globals.__command = normalCommand;
+    await verifyProjection(view, settle, folder.id);
     // ---- a running turn shows every step as it happens -------------------
     assert.equal($$(".turn").length, 0);
     await type("把输出引脚改名为 sum");
@@ -409,18 +779,24 @@ export async function verifyConversationTurns() {
     assert($('button[aria-label="停止回答"]'), "A running turn can be stopped");
     assert.equal($('button[aria-label="发送"]'), null);
     assert.match($(".turn-summary-label")!.textContent!, /正在处理/);
+    assert.equal($(".turn-summary")!.getAttribute("aria-expanded"), null);
     assert.equal(
-      $(".turn-summary")!.getAttribute("aria-expanded"),
-      "true",
-      "Steps start open while running",
+      $("button.turn-summary"),
+      null,
+      "No empty disclosure while waiting",
     );
-
+    assert.equal($(".turn-process-body"), null);
     await step(() => {
       say("m1", "先确认", "reasoning");
       say("m1", "输出引脚。", "reasoning");
       say("m1", "我先看");
       say("m1", "一下电路。");
     });
+    assert.equal(
+      $(".turn-summary")!.getAttribute("aria-expanded"),
+      "true",
+      "Steps start open while running",
+    );
     assert.match(
       $(".turn-thought[open] .turn-thought-text")!.textContent!,
       /先确认输出引脚。/,
@@ -719,9 +1095,13 @@ export async function verifyConversationTurns() {
     });
     const [first, failed] = $$(".turn");
     assert.equal($$(".turn").length, 2, "Each question keeps its own turn");
-    assert.match(
-      $('.turn-end[data-status="failed"]', failed)!.textContent!,
-      /与模型服务的连接中断（connection reset）/,
+    assert.equal(
+      $('.turn-end[data-status="failed"] > span', failed)!.textContent!,
+      "与模型服务的连接中断",
+    );
+    assert.equal(
+      $(".turn-diagnostics:not([open]) pre", failed)!.textContent!,
+      "connection reset",
     );
     assert.equal(occurrences("connection reset"), 1, "The failure shows once");
     assert($(".turn-thought", failed), "A failed turn keeps its steps open");
@@ -774,6 +1154,7 @@ export async function verifyConversationTurns() {
     await enter();
     assert.equal(asks().length, 5, "Enter sends nothing while the AI answers");
     assert.equal(box().value, "等会再问", "and keeps the draft");
+    assert.match($(".composer-busy")!.textContent!, /草稿未发送/);
     await click('button[aria-label="停止回答"]');
     const stop = $('button[aria-label="停止回答"]') as HTMLButtonElement;
     assert.equal(stop.disabled, true);
@@ -885,9 +1266,31 @@ export async function verifyConversationTurns() {
     await enter();
     assert.equal(
       asks().length,
-      asksBeforeEnter + 1,
-      "Enter continues exactly once",
+      asksBeforeEnter,
+      "An empty Enter never sends or resumes",
     );
+    await type("  ");
+    await enter();
+    await type("输入法候选");
+    for (const ime of [{ isComposing: true }, { keyCode: 229 }]) {
+      await step(() => {
+        box().dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Enter",
+            ...ime,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+    }
+    assert.equal(
+      asks().length,
+      asksBeforeEnter,
+      "Whitespace and IME confirmation do not submit",
+    );
+    await type("");
+    await click('button[aria-label="继续回答"]');
     assert.ok(asks().at(-1).args.continueTurnId);
     await step(() => {
       endTurn("interrupted", "应用退出，已有内容已保留。");
@@ -900,28 +1303,124 @@ export async function verifyConversationTurns() {
       null,
       "Unexpected interruption does not masquerade as a user pause",
     );
+    // An earlier question opens an independent follow-up editor. Its
+    // references and target stay with it even when a newer draft exists.
+    await type("保留现在的草稿");
+    const oldQuestion = history.find((m) => m.type === "user");
+    oldQuestion.context = {
+      documentId: doc.id,
+      circuit: "original",
+      selection: ["gate"],
+      references: [{ id: "old-reference", label: "原图", kind: "material" }],
+    };
+    await step(() => emit({ type: "history", messages: snapshot().messages }));
+    const originalHistory = JSON.parse(JSON.stringify(history));
+    await click($$('button[aria-label="改写后追问"]')[0]);
+    const followUp = document.querySelector<HTMLTextAreaElement>(
+      '[aria-label="追问内容"]',
+    )!;
+    assert.equal(followUp.value, oldQuestion.text);
+    const followUpDialog = followUp.closest<HTMLElement>('[role="dialog"]')!;
+    const followUpSend = () =>
+      $$("button", followUpDialog).find(
+        (item) => item.textContent === "发送追问",
+      )!;
+    assert.match(followUpDialog.textContent!, /改写后追问/);
+    assert(followUpSend());
+    assert.match(followUpDialog.textContent!, /原图/);
+    await step(() => {
+      Object.getOwnPropertyDescriptor(
+        window.HTMLTextAreaElement.prototype,
+        "value",
+      )!.set!.call(followUp, "检查接线");
+      followUp.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    refuseAsk = "原问题的引用已变化";
+    await click(followUpSend());
+    assert.match(followUpDialog.textContent!, /原问题的引用已变化/);
+    assert.equal(followUp.value, "检查接线");
+    assert.deepEqual(JSON.parse(JSON.stringify(history)), originalHistory);
+    await click(followUpSend());
+    assert.equal(followUpDialog.isConnected, false);
+    assert.deepEqual(asks().at(-1).args, {
+      followUpMessageId: oldQuestion.id,
+      documentId: doc.id,
+      circuit: "original",
+      selection: ["gate"],
+      question: "检查接线",
+      references: ["old-reference"],
+    });
+    assert.equal(box().value, "保留现在的草稿");
+    await step(() => {
+      history.find((m) => m.id === turnId).detail =
+        '{"error":"unsupported tools"}';
+      endTurn("failed", "这个模型不支持工具调用", undefined, "model");
+    });
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(history.slice(0, originalHistory.length))),
+      originalHistory,
+    );
+    const rejected = $$(".turn").at(-1)!;
+    assert.match($(".turn-end > span", rejected)!.textContent!, /不支持工具/);
+    assert(
+      $(".turn-diagnostics:not([open]) pre", rejected)!.textContent!.includes(
+        "unsupported tools",
+      ),
+    );
+    assert.deepEqual(
+      $$("button", rejected).map((b) => b.textContent),
+      ["换模型", "改写后追问"],
+    );
+    await click($$("button", rejected)[0]);
+    assert($(".ai-model-popover input", document));
+    await step(() => {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+
+    await type("测试重试");
+    await enter();
+    await step(() => endTurn("failed", "暂时限流", undefined, "retry"));
+    const retry = $$(".turn").at(-1)!;
+    const requestsBeforeRetry = history.filter((m) => m.type === "user").length;
+    const failedRequest = turnId;
+    assert.equal($("button", retry)!.textContent, "重试原问题");
+    await type("重试时保留的草稿");
+    await click($("button", retry)!);
+    assert.equal(asks().at(-1).args.retryTurnId, failedRequest);
+    assert.equal(asks().at(-1).args.question, "测试重试");
+    assert.equal(asks().at(-1).args.continueTurnId, undefined);
+    assert.equal(box().value, "重试时保留的草稿");
+    await step(() => endTurn("completed", null));
+    assert.equal(
+      history.filter((m) => m.type === "user").length,
+      requestsBeforeRetry,
+    );
+    assert.equal($$(".message.user").length, requestsBeforeRetry);
+    assert.equal(occurrences("测试重试"), 1);
     await type("检查 API 配置错误");
     await enter();
     await step(() =>
       endTurn(
         "failed",
-        "模型服务拒绝了 API 密钥，请检查 AI 设置",
+        "模型服务拒绝了 API 密钥，请检查助手设置",
         undefined,
         "settings",
       ),
     );
     const configurationFailure = $$(".turn").at(-1)!;
     const configureButton = $$("button", configurationFailure).find(
-      (b) => b.textContent === "检查 AI 设置",
+      (b) => b.textContent === "检查助手设置",
     );
     assert.ok(configureButton);
-    assert.ok(
-      $$("button", configurationFailure).some((b) => b.textContent === "继续"),
-      "Continuation remains available after fixing credentials",
-    );
-    assert.equal(
-      $$("button", configurationFailure).some((b) => b.textContent === "重试"),
-      false,
+    assert.deepEqual(
+      $$("button", configurationFailure).map((b) => b.textContent),
+      ["检查助手设置", "改写后追问"],
     );
     await click(configureButton);
     assert.ok(
@@ -934,6 +1433,8 @@ export async function verifyConversationTurns() {
   } finally {
     await act(async () => root.unmount());
     view.remove();
+    globals.__desktop = desktop;
+    globals.__nativeInvoke = invoke;
     globals.__command = old.command;
     globals.__subscribe = old.subscribe;
     localStorage.removeItem(draftKey);

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { verifyPythonInstallation } from "./verify-python.mts";
+import { verifyTypeScriptInstallation } from "./verify-typescript.mts";
 import { retryWindowsFileOperation } from "./windows-file-operation.mts";
 
 export type SimulationEngine = "rust" | "compatibility";
@@ -150,6 +152,7 @@ export async function checkDesktop(options: {
   expectedEngine: SimulationEngine;
   portable?: boolean;
   previous?: DesktopReport;
+  legacyBaseline?: "26.11.4";
 }): Promise<DesktopReport> {
   await mkdir(options.state, { recursive: true });
   await mkdir(path.dirname(options.report), { recursive: true });
@@ -238,11 +241,19 @@ export async function checkDesktop(options: {
     true,
     "Installed simulator must evaluate both NOT vectors",
   );
-  assert.equal(
-    report.simulationEngine,
-    options.expectedEngine,
-    "Installed simulation must use the expected engine",
-  );
+  if (options.legacyBaseline) {
+    // This release predates engine selection and bundled SDKs. Its native
+    // simulation and runtime still have to pass before we can test migration.
+    assert.equal(options.previous, undefined);
+    assert.equal(report.version, options.legacyBaseline);
+    assert.equal(report.simulationEngine, undefined);
+  } else {
+    assert.equal(
+      report.simulationEngine,
+      options.expectedEngine,
+      "Installed simulation must use the expected engine",
+    );
+  }
   assert.equal(
     report.builtinRuntime,
     true,
@@ -258,6 +269,8 @@ export async function checkDesktop(options: {
     "Desktop resolved resources outside its installed package",
   );
   assert.equal(report.recovered, Boolean(options.previous));
+  assert.match(report.documentId, /\S/);
+  assert.match(report.revision, /\S/);
   if (options.previous) {
     assert.equal(
       report.documentId,
@@ -270,9 +283,24 @@ export async function checkDesktop(options: {
       "Restart/upgrade changed draft source",
     );
   }
+  const restarted =
+    options.previous?.version === report.version &&
+    options.previous.simulationEngine === options.expectedEngine;
+  const python =
+    options.legacyBaseline || restarted
+      ? undefined
+      : await verifyPythonInstallation(options, run);
+  const typescript =
+    options.legacyBaseline || restarted
+      ? undefined
+      : await verifyTypeScriptInstallation(options, run);
   await writeFile(
     options.report,
-    JSON.stringify({ ...artifact, success: true }, null, 2) + "\n",
+    JSON.stringify(
+      { ...artifact, python, typescript, success: true },
+      null,
+      2,
+    ) + "\n",
   );
   return report;
 }

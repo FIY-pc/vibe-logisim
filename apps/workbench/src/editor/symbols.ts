@@ -13,7 +13,7 @@ import { isDisplay } from "../display/device";
  * docs/rendering.md).
  */
 import { useEffect, useReducer, useRef } from "react";
-import type { SymbolKey } from "../generated/SymbolKey";
+import type { SymbolKey } from "../../../../sdk/typescript/index.ts";
 import type {
   Bounds,
   Circuit,

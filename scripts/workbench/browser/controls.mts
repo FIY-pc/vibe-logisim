@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import type { Page } from "playwright";
-import type { DocumentView } from "../../../apps/workbench/src/generated/DocumentView.ts";
+import type { DocumentView } from "../../../sdk/typescript/index.ts";
 export type EditorControls = ReturnType<typeof editorControls>;
 export function editorControls(page: Page, read: () => Promise<DocumentView>) {
   const key = (name: string) => page.keyboard.press(name);
