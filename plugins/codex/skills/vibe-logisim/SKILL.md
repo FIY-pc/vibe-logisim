@@ -12,8 +12,8 @@ python3 -I -B -S "/path/to/vibe-logisim/scripts/vibe.py" live list --json
 - **用户粘贴的引用**。见到 `VL#` 加 12 位小写十六进制编号，先用 `live reference "VL#c0ffee123abc" --json` 查询。换成实际编号，多处按原顺序给出，用空格隔开放在同一参数里。只传编号，别把用户文字或图中标签拼进命令。
   - **改动记录**（`kind` 为 `change`）。`live change "VL#c0ffee123abc" --json` 查当时改了哪些电路及此后的改动。加 `--circuit 电路名` 取那一页的修改前、修改后与当前源码。Python 中用 `record = client.change(text, circuit=name)`，再用 `client.attach(change=record)` 接手今天的图。记录可留作对照。要改回某项行为，先查今天的接线和后来谁用了它，保留其他工作。不要整份还原或把旧图当成当前运行现场。
   - **画布选区**。单处可加 `--image OUT.png`。只把 `sample` 里有的值当作当时读数。要改图时用 `Project.attach(reference=...)` 核对原文档和修订，`doc.referenced` 是原引用，`doc.view` 是连接时的视图。找不到或选区状态非 `current` 时不要改用当前选区或同名文件。
-- **用户正在画的电路**。按文件或窗口匹配目标。`live inspect --window ID --json` 读现场，`live check CASES.json --window ID --json` 核对未保存版本，`live render OUT.png --window ID` 出图。通过 `Project.attach(window=...)` 接手未保存内容，冲突时重读再改，避免直接覆盖磁盘。找不到用户正编辑的窗口时，请核对「助手 → 助手设置 → Codex」里的电路访问权限。
-- **连接受限**。若返回 `ACCESS_DENIED`，遵循客户端权限设置，只请求本次操作所需的授权。没有权限时说明无法接手当前画布，不要用磁盘副本代替或调整沙箱设置。
+- **用户正在画的电路**。按文件或窗口匹配目标。`live inspect --window ID --json` 读现场，`live check CASES.json --window ID --json` 核对未保存版本，`live render OUT.png --window ID` 出图。通过 `Project.attach(window=...)` 接手未保存内容，冲突时重读再改，避免直接覆盖磁盘。仅当 `live list` 成功却没有目标窗口时，请核对目标电路是否已打开和「助手 → 助手设置 → Codex」里的电路访问状态。
+- **进程连接被拒**。收到 `ACCESS_DENIED` 不能判断电路访问开关关闭。对失败的只读查询，先通过 Codex 的正常授权流程申请本次连接本机工作台所需的权限，批准后再查。若无法申请或未获批准，说明当前进程受限并停止。不要反复要求用户切换开关、改变沙箱设置、改用磁盘副本或重发写操作。
 - **独立文件**。`inspect FILE.circ --json` 不加载外部库。`Project.open(path)` 编辑后用 `doc.save()` 保存，`check FILE.circ CASES.json --json` 运行用例，`open FILE.circ` 打开桌面。外部库可能执行代码，只加载可信依赖。
 - **编程**。`run SCRIPT.py` 可以直接 `from vibelogisim import Project`。在 `with doc.edit() as draft:` 中改动和试验，`doc.apply(draft)` 提交一次可撤销的修改。也可用 `doc.source()` 和 `doc.replace(xml)` 编辑现场原文。用 `guide` 查本版文档和示例，`guide desktop` 查看现场用法。
 

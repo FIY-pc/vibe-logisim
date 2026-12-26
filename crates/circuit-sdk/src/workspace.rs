@@ -146,7 +146,7 @@ async fn attach(mut target: Value) -> io::Result<ipc::Client> {
 fn permission_denied() -> Value {
     error(
         "ACCESS_DENIED",
-        "当前进程无权连接本机工作台。请检查本机访问权限或在客户端批准这次连接。",
+        "当前进程无权连接本机工作台，无法据此判断电路访问开关的状态。仅对失败的只读查询，按客户端规则申请本次连接权限，获准后再查一次。无法申请、未获准或仍受限时请停止，勿重发写操作。",
     )
 }
 
