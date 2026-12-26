@@ -3,7 +3,7 @@
 use super::{Transcript, VERSION, discovery::UNAVAILABLE, queue::ADD_UNCERTAIN, transcript};
 use serde_json::{Value, json};
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     path::{Path, PathBuf},
     process::Stdio,
 };
@@ -122,11 +122,29 @@ pub(super) enum Failure {
 
 // Only discard the *requested read result*. A server request can use the
 // very same ID. Fail closed on unknown envelopes, notifications and writes.
+fn result_prefix(id: u64, bytes: &[u8]) -> bool {
+    bytes.starts_with(format!(r#"{{"id":{id},"result":{{"#).as_bytes())
+}
+
 fn is_read_result(method: &str, id: u64, bytes: &[u8]) -> bool {
     matches!(
         method,
         "thread/turns/list" | "thread/queue/list" | "thread/images/read"
-    ) && bytes.starts_with(format!(r#"{{"id":{id},"result":{{"#).as_bytes())
+    ) && result_prefix(id, bytes)
+}
+
+// The executor only uses the ID of an echoed user message to acknowledge
+// its receipt. The original input stays in Codex. Never project an approval,
+// a tool request, a file change, or a write response.
+fn is_user_echo(frame: &Value) -> bool {
+    frame.get("id").is_none()
+        && frame.get("result").is_none()
+        && frame.get("error").is_none()
+        && matches!(
+            frame["method"].as_str(),
+            Some("item/started" | "item/completed")
+        )
+        && frame["params"]["item"]["type"] == "userMessage"
 }
 
 fn result(mut frame: Value, method: &str) -> Result<Value, Failure> {
@@ -173,7 +191,15 @@ struct WriterEvents {
 }
 
 impl WriterEvents {
-    fn push(&mut self, frame: Value, size: u64) -> Result<(), Failure> {
+    fn push(&mut self, mut frame: Value, mut size: u64) -> Result<(), Failure> {
+        // The two echoes can each fit the frame budget but exceed it together
+        // before the reply to queue/add arrives.
+        if is_user_echo(&frame) {
+            frame["params"]["item"]["content"] = json!([]);
+            size = serde_json::to_vec(&frame)
+                .map_err(|_| Failure::Interrupted)?
+                .len() as u64;
+        }
         if size > MAX_FRAME - self.bytes || self.frames.len() >= 1024 {
             return Err(Failure::Interrupted);
         }
@@ -203,6 +229,8 @@ pub(super) struct Client {
     input: ChildStdin,
     output: BufReader<ChildStdout>,
     frame: Vec<u8>,
+    omissions: u8,
+    previews: HashSet<u64>,
     child: Child,
     _dir: Scratch,
     sequence: u64,
@@ -223,6 +251,8 @@ impl Client {
             input: child.stdin.take().ok_or(UNAVAILABLE)?,
             output: BufReader::new(child.stdout.take().ok_or(UNAVAILABLE)?),
             frame: Vec::new(),
+            omissions: 0,
+            previews: HashSet::new(),
             child,
             _dir: dir,
             sequence: 0,
@@ -274,25 +304,57 @@ impl Client {
         Ok(self.read_frame().await?.0)
     }
 
+    fn omit_echo_or_preview_image(&mut self) -> bool {
+        let bytes = &self.frame;
+        if self.omissions >= 16
+            || !(bytes.starts_with(br#"{"method":"item/started","params":{"#)
+                || bytes.starts_with(br#"{"method":"item/completed","params":{"#)
+                || self.previews.iter().any(|id| result_prefix(*id, bytes)))
+            || !super::pictures::omit_image_data(&mut self.frame)
+        {
+            return false;
+        }
+        self.omissions += 1;
+        true
+    }
+
     // read_until keeps partial bytes when a control message wins select!.
-    // Preserve those bytes and the same total frame limit on the next read.
+    // The omission count must survive that cancellation too. A writer may be
+    // checking the queue head concurrently with a native dequeue and stop.
     async fn read_frame(&mut self) -> Result<(Value, u64), Failure> {
         if self.frame.len() as u64 > MAX_FRAME {
             return Err(Failure::Interrupted);
         }
-        if self.frame.last() != Some(&b'\n') {
+        while self.frame.last() != Some(&b'\n') {
             (&mut self.output)
                 .take(MAX_FRAME + 1 - self.frame.len() as u64)
                 .read_until(b'\n', &mut self.frame)
                 .await
                 .map_err(|_| Failure::Interrupted)?;
+            if self.frame.len() as u64 > MAX_FRAME {
+                // Only strip inline bytes from a single preview or a user
+                // message echo. Check the complete envelope again below.
+                if !self.omit_echo_or_preview_image() {
+                    return Err(Failure::Interrupted);
+                }
+            } else if self.frame.last() != Some(&b'\n') {
+                return Err(Failure::Interrupted);
+            }
         }
-        if self.frame.last() != Some(&b'\n') || self.frame.len() as u64 > MAX_FRAME {
+        let frame: Value = serde_json::from_slice(&self.frame).map_err(|_| Failure::Interrupted)?;
+        let preview = frame.get("method").is_none()
+            && frame["id"]
+                .as_u64()
+                .is_some_and(|id| self.previews.remove(&id));
+        if self.omissions > 0
+            && !is_user_echo(&frame)
+            && !(preview && frame["result"].is_object() && frame.get("error").is_none())
+        {
             return Err(Failure::Interrupted);
         }
-        let frame = serde_json::from_slice(&self.frame).map_err(|_| Failure::Interrupted)?;
         let size = self.frame.len() as u64;
         self.frame.clear();
+        self.omissions = 0;
         Ok((frame, size))
     }
 
@@ -318,6 +380,7 @@ impl Client {
             }
         }
         self.frame.clear();
+        self.omissions = 0;
         Ok(())
     }
 
@@ -334,16 +397,23 @@ impl Client {
 
     pub(super) async fn begin(&mut self, method: &str, params: Value) -> Result<u64, Failure> {
         self.sequence += 1;
+        // Both request() and the event-driven writer use these reads. Keep
+        // their IDs even if turn/started makes a pending head check obsolete.
+        if params["limit"] == 1
+            && (method == "thread/queue/list"
+                || (method == "thread/turns/list" && params["itemsView"] == "summary"))
+        {
+            if self.previews.len() >= 1024 {
+                return Err(Failure::Interrupted);
+            }
+            self.previews.insert(self.sequence);
+        }
         self.send(&json!({"id": self.sequence, "method":method, "params":params}))
             .await?;
         Ok(self.sequence)
     }
 
     pub(super) async fn request(&mut self, method: &str, params: Value) -> Result<Value, Failure> {
-        let single_preview = params["limit"] == 1
-            && (method == "thread/queue/list"
-                || (method == "thread/turns/list" && params["itemsView"] == "summary"));
-        let mut omissions = 0;
         let request = self.begin(method, params).await?;
         loop {
             let (frame, size) = match self.read_frame().await {
@@ -351,16 +421,8 @@ impl Client {
                     if self.frame.len() as u64 > MAX_FRAME
                         && is_read_result(method, request, &self.frame) =>
                 {
-                    // Preserve text when even a single entry exceeds the
-                    // budget. Never project an event or a write receipt.
-                    if single_preview
-                        && omissions < 16
-                        && super::pictures::omit_image_data(&mut self.frame)
-                    {
-                        omissions += 1;
-                        continue;
-                    }
                     self.finish_line().await?;
+                    self.previews.remove(&request);
                     return Err(Failure::ReplyTooLarge);
                 }
                 result => result?,
@@ -469,6 +531,8 @@ mod tests {
             input: child.stdin.take().unwrap(),
             output: BufReader::new(child.stdout.take().unwrap()),
             frame: Vec::new(),
+            omissions: 0,
+            previews: HashSet::new(),
             child,
             _dir: Scratch::create().unwrap(),
             sequence: 0,
@@ -577,6 +641,98 @@ echo '{"id":2,"result":{"deleted":true}}'
         assert_eq!(entry["editable"], false);
         client.queue_delete(thread, &item.id).await.unwrap();
         client.close().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn writer_can_match_a_large_head_even_if_the_turn_starts_before_its_reply() {
+        let mut client = scripted_client(
+            r#"
+read -r request
+echo '{"method":"turn/started","params":{"threadId":"t","turn":{"id":"turn"}}}'
+echo '{"id":1,"method":"item/commandExecution/requestApproval","params":{}}'
+printf '{"id":1,"result":{"data":[{"id":"old","input":[{"type":"image","url":"data:image/png;base64,'
+printf '%8913334s' '' | tr ' ' A
+printf '"}],"clientUserMessageId":"original"}],"nextCursor":null}}\n'
+for stage in started completed; do
+    printf '{"method":"item/%s","params":{"item":{"type":"userMessage","content":[' "$stage"
+    printf '{"type":"image","url":"data:image/png;base64,'
+    printf '%4541132s' '' | tr ' ' B
+    printf '"},{"type":"image","url":"data:image/png;base64,'
+    printf '%4541132s' '' | tr ' ' C
+    printf '"}],"clientId":"original"},"threadId":"t","turnId":"turn"}}\n'
+done
+echo '{"method":"turn/completed","params":{"turn":{"id":"turn","status":"completed"}}}'
+"#,
+        );
+        let read = client
+            .begin("thread/queue/list", json!({"limit":1}))
+            .await
+            .unwrap();
+        assert_eq!(client.receive().await.unwrap()["method"], "turn/started");
+        assert_eq!(
+            client.receive().await.unwrap()["method"],
+            "item/commandExecution/requestApproval"
+        );
+        let head = client.receive().await.unwrap();
+        assert_eq!(head["id"], read);
+        assert_eq!(head["result"]["data"][0]["id"], "old");
+        assert_eq!(head["result"]["data"][0]["clientUserMessageId"], "original");
+        assert!(client.previews.is_empty());
+        for method in ["item/started", "item/completed"] {
+            let frame = client.receive().await.unwrap();
+            assert_eq!(frame["method"], method);
+            assert_eq!(frame["params"]["item"]["clientId"], "original");
+            assert_eq!(frame["params"]["turnId"], "turn");
+            assert_eq!(frame["params"]["threadId"], "t");
+        }
+        assert_eq!(client.receive().await.unwrap()["method"], "turn/completed");
+        assert_eq!(client.sequence, 1);
+        client.close().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_large_write_or_request_never_becomes_a_projected_notification() {
+        for prefix in [
+            r#"{"id":1,"result":{"queuedSubmission":{"#,
+            r#"{"method":"item/started","params":{"item":{"type":"fileChange","#,
+            r#"{"method":"item/started","params":{"item":{"type":"userMessage","#,
+        ] {
+            let suffix = if prefix.contains("userMessage") {
+                r#""}},"id":1}"#
+            } else {
+                r#""}}}"#
+            };
+            let mut client = scripted_client(&format!(
+                r#"read -r request
+printf '%s' '{prefix}"url":"data:image/png;base64,'
+printf '%8913334s' '' | tr ' ' A
+echo '{suffix}'"#
+            ));
+            assert_eq!(
+                client.request("thread/queue/add", json!({})).await,
+                Err(Failure::Interrupted)
+            );
+            assert_eq!(client.sequence, 1);
+            client.close().await;
+        }
+    }
+
+    #[test]
+    fn user_echoes_waiting_for_a_receipt_do_not_buffer_the_same_images_twice() {
+        let mut events = WriterEvents::default();
+        for method in ["item/started", "item/completed"] {
+            let frame = json!({"method":method, "params":{
+                "item":{"type":"userMessage","clientId":"client","content":[{"type":"image","url":"original"}]}
+            }});
+            events.push(frame, MAX_FRAME / 2 + 1).unwrap();
+        }
+        assert_eq!(events.frames.len(), 2);
+        for frame in events.frames {
+            assert_eq!(frame["params"]["item"]["clientId"], "client");
+            assert_eq!(frame["params"]["item"]["content"], json!([]));
+        }
     }
 
     #[cfg(unix)]

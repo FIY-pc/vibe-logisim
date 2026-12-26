@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 
 const UNAVAILABLE: &str = "附图暂时无法载入。";
 
-// Only for oversized, single-entry previews. Queue listings and older
-// histories can inline original files. Compact one large base64 run while
+// Only for oversized, single-entry previews and echoes of user messages.
+// Both can inline original files. Compact one large base64 run while
 // preserving all quotes, escapes, IDs and text. A quoted "url" in message
 // text has escaped quotes and cannot match. Always parse the resulting JSON.
 pub(super) fn omit_image_data(frame: &mut Vec<u8>) -> bool {
