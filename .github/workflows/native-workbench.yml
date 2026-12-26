@@ -141,7 +141,8 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.scope.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    # Cold debug and release builds can take over an hour on Intel macOS.
+    timeout-minutes: ${{ matrix.target == 'darwin-x64' && 90 || 60 }}
     defaults:
       run:
         shell: bash
