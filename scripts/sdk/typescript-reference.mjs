@@ -1,7 +1,7 @@
 // Read the exact declarations a package consumer sees. The checker follows
 // aliases and module augmentations (notably Circuit.simulate and peripherals).
-import { isTypeReferenceNode } from "typescript/unstable/ast";
-import { API, SymbolFlags } from "typescript/unstable/sync";
+import { isPrivateIdentifier, isTypeReferenceNode } from "typescript/ast";
+import { API, SymbolFlags } from "typescript/sync";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -113,13 +113,16 @@ function reference({ program, checker }, host) {
     for (const member of [...declared, ...inherited].sort(byName)) {
       if (
         member.flags & SymbolFlags.TypeParameter ||
-        member.name === "prototype" ||
-        member.name.startsWith("__#")
+        member.name === "prototype"
       )
         continue;
       const sigs = member.declarations
         .map((d) => d.resolve())
-        .filter((d) => !/^(private|protected)\b/.test(d.getText()))
+        .filter(
+          (d) =>
+            !(d.name && isPrivateIdentifier(d.name)) &&
+            !/^(private|protected)\b/.test(d.getText()),
+        )
         .map((d) => {
           dependencies(d);
           return d.getText();
@@ -163,7 +166,7 @@ function reference({ program, checker }, host) {
 
 try {
   const project = api
-    .updateSnapshot({ openProjects: [resolve(root, "tsconfig.docs.json")] })
+    .createSnapshot({ openProjects: [resolve(root, "tsconfig.docs.json")] })
     .getProjects()[0];
   for (const [file, host] of [
     ["api.md", false],
