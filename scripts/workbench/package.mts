@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createRequire } from "node:module";
 import {
   mkdir,
   writeFile,
@@ -21,6 +22,11 @@ import { installPythonCommand, verifyPythonBundle } from "./bundle-python.mts";
 import { verifyTypeScriptBundle } from "./bundle-typescript.mts";
 import { verifyJavaRelocation } from "./verify-java.mts";
 const root = path.resolve(import.meta.dirname, "../..");
+const workbench = path.join(root, "apps/workbench");
+// Resolve from the workspace that declares the CLI, even when npm hoists it.
+const tauriCli = createRequire(path.join(workbench, "package.json")).resolve(
+  "@tauri-apps/cli/tauri.js",
+);
 async function verifySDKs(resources: string) {
   await verifyPythonBundle(resources);
   await verifyTypeScriptBundle(resources);
@@ -131,16 +137,7 @@ try {
 } catch (error) {
   if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 }
-await run(
-  process.execPath,
-  [
-    path.join(root, "apps/workbench/node_modules/@tauri-apps/cli/tauri.js"),
-    "build",
-    "--config",
-    config,
-  ],
-  path.join(root, "apps/workbench"),
-);
+await run(process.execPath, [tauriCli, "build", "--config", config], workbench);
 if (baseline) {
   const directory = path.join(root, "target/release/bundle/nsis");
   const files = (await readdir(directory)).filter(

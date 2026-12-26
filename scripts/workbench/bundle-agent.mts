@@ -150,7 +150,10 @@ for (const directory of packages) {
   );
   for (const file of await readdir(directory, { withFileTypes: true })) {
     const source = path.join(directory, file.name);
-    if (file.isDirectory() && /^licen[sc]es$/i.test(file.name)) {
+    if (
+      file.isDirectory() &&
+      /^(licen[sc]es|third[-_]party[-_]notices)$/i.test(file.name)
+    ) {
       // Some dependencies ship third-party notices in a separate directory.
       for (const entry of await readdir(source, { withFileTypes: true }))
         if (entry.isFile())

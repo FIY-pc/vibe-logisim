@@ -47,5 +47,5 @@ for (const [artifact, file] of [
   }
 }
 console.log(
-  "Logisim compatibility runtimes ready. Development requires Node 24, the pinned Rust toolchain, and JDK 17+.",
+  "Logisim compatibility runtimes ready. Development requires Node 24.15+ on the 24.x line, the pinned Rust toolchain, and JDK 17+.",
 );

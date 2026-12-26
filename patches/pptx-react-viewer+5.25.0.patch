@@ -1,0 +1,96 @@
+diff --git a/node_modules/pptx-react-viewer/dist/chunk-BNUMGHWI.js b/node_modules/pptx-react-viewer/dist/chunk-BNUMGHWI.js
+index 432a4ce..1d6d946 100644
+--- a/node_modules/pptx-react-viewer/dist/chunk-BNUMGHWI.js
++++ b/node_modules/pptx-react-viewer/dist/chunk-BNUMGHWI.js
+@@ -861,6 +861,7 @@
+ // src/viewer/hooks/useEditorHistory.ts
+ function useEditorHistory(input) {
+   const {
++    enabled = true,
+     slides,
+     slidesRef,
+     sections,
+@@ -999,7 +1000,8 @@
+     pointerKey: `${pointerCommitNonce}|${pointerReleaseNonce}`,
+     snapshot: buildHistorySnapshot
+   };
+-  const untracked = loading || Boolean(error);
++  // Skip whole-deck undo snapshots for read-only slide navigation.
++  const untracked = !enabled || loading || Boolean(error);
+   const renderedRef = React19.useRef({ document: rendered, untracked });
+   useIsomorphicLayoutEffect(() => {
+     renderedRef.current = { document: rendered, untracked };
+@@ -1057,6 +1059,9 @@
+     },
+     [history, tracker]
+   );
++  React19.useEffect(() => {
++    if (!enabled) resetHistory();
++  }, [enabled, resetHistory]);
+   React19.useEffect(() => {
+     if (untracked || !tracker.arrived(rendered) || trackingHeldRef.current) {
+       return;
+@@ -13361,6 +13366,7 @@
+     setIsDirty(true);
+   }, [setIsDirty]);
+   const history = useEditorHistory({
++    enabled: input.canEdit !== false,
+     slides,
+     slidesRef: state.slidesRef,
+     sections: state.sections,
+@@ -13988,6 +13994,7 @@
+   );
+   const core = useViewerBuildingBlocksCore({
+     content,
++    canEdit: input.canEdit,
+     fitPadding: input.fitPadding,
+     maxFitScale: input.maxFitScale,
+     presenterSession: input.presenterSession
+diff --git a/node_modules/pptx-react-viewer/dist/chunk-GGINGDOA.mjs b/node_modules/pptx-react-viewer/dist/chunk-GGINGDOA.mjs
+index d78dea0..62fe04a 100644
+--- a/node_modules/pptx-react-viewer/dist/chunk-GGINGDOA.mjs
++++ b/node_modules/pptx-react-viewer/dist/chunk-GGINGDOA.mjs
+@@ -856,6 +856,7 @@
+ // src/viewer/hooks/useEditorHistory.ts
+ function useEditorHistory(input) {
+   const {
++    enabled = true,
+     slides,
+     slidesRef,
+     sections,
+@@ -994,7 +995,8 @@
+     pointerKey: `${pointerCommitNonce}|${pointerReleaseNonce}`,
+     snapshot: buildHistorySnapshot
+   };
+-  const untracked = loading || Boolean(error);
++  // Skip whole-deck undo snapshots for read-only slide navigation.
++  const untracked = !enabled || loading || Boolean(error);
+   const renderedRef = useRef({ document: rendered, untracked });
+   useIsomorphicLayoutEffect(() => {
+     renderedRef.current = { document: rendered, untracked };
+@@ -1052,6 +1054,9 @@
+     },
+     [history, tracker]
+   );
++  useEffect(() => {
++    if (!enabled) resetHistory();
++  }, [enabled, resetHistory]);
+   useEffect(() => {
+     if (untracked || !tracker.arrived(rendered) || trackingHeldRef.current) {
+       return;
+@@ -13356,6 +13361,7 @@
+     setIsDirty(true);
+   }, [setIsDirty]);
+   const history = useEditorHistory({
++    enabled: input.canEdit !== false,
+     slides,
+     slidesRef: state.slidesRef,
+     sections: state.sections,
+@@ -13983,6 +13989,7 @@
+   );
+   const core = useViewerBuildingBlocksCore({
+     content,
++    canEdit: input.canEdit,
+     fitPadding: input.fitPadding,
+     maxFitScale: input.maxFitScale,
+     presenterSession: input.presenterSession
