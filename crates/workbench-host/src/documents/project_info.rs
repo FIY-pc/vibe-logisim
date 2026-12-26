@@ -1,19 +1,21 @@
 //! Portable source packages are frozen from the requested draft, never from a stale disk copy.
 mod display;
-use super::images::{Pending, references};
-use crate::{Host, Result, simulation::observations::ObservationRecord};
+use super::images::Pending;
+use crate::{Host, Result};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use serde_json::{Value, json};
+#[cfg(test)]
+use std::{io::Read, path::PathBuf};
 use std::{
-    collections::BTreeMap,
-    io::{Cursor, Read, Write},
-    path::{Path, PathBuf},
+    io::{Cursor, Write},
+    path::Path,
 };
 use vibe_circuit_document::{Document, digest};
+pub(crate) use vibe_circuit_services::package::filename;
+use vibe_circuit_services::package::{PACKAGE_LIMIT, Package as SourcePackage};
+use vibe_logisim_runtime::LibrarySnapshot;
 use xmltree::Element;
-use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
-const FILE_LIMIT: u64 = 32 * 1024 * 1024;
-const PACKAGE_LIMIT: usize = 256 * 1024 * 1024;
+use zip::{ZipWriter, write::SimpleFileOptions};
 #[derive(Default)]
 pub(crate) struct Extras<'a> {
     pub panel: Option<&'a str>,
@@ -22,329 +24,30 @@ pub(crate) struct Extras<'a> {
 }
 
 struct Package {
+    source: SourcePackage,
     displays: std::collections::BTreeSet<String>,
-    entries: BTreeMap<String, Vec<u8>>,
-    known: BTreeMap<PathBuf, String>,
-    libraries: Vec<Value>,
-    issues: Vec<String>,
-    total: usize,
-    next: usize,
-    depth: usize,
-    main: String,
 }
-pub(crate) fn filename(name: &str, fallback: &str) -> String {
-    let name = name.rsplit(['/', '\\']).next().unwrap_or(fallback);
-    let mut safe: String = name
-        .chars()
-        .map(|c| {
-            if c.is_control() || "<>:\"/\\|?*#".contains(c) {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    safe = safe.trim_end_matches([' ', '.']).to_owned();
-    if safe.len() > 180 {
-        let extension = Path::new(&safe)
-            .extension()
-            .and_then(|s| s.to_str())
-            .filter(|s| s.len() <= 10)
-            .map(|s| format!(".{s}"));
-        while safe.len() > 168 {
-            safe.pop();
-        }
-        if let Some(extension) = extension {
-            safe.push_str(&extension);
-        }
+impl std::ops::Deref for Package {
+    type Target = SourcePackage;
+    fn deref(&self) -> &Self::Target {
+        &self.source
     }
-    let stem = safe.split('.').next().unwrap_or("").to_ascii_uppercase();
-    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (stem.len() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && matches!(stem.as_bytes()[3], b'1'..=b'9'))
-    {
-        safe.insert(0, '_');
-    }
-    if safe.is_empty() || safe == "." || safe == ".." {
-        fallback.into()
-    } else {
-        safe
-    }
-}
-fn read_library(path: &Path) -> Result<Vec<u8>> {
-    let file = std::fs::File::open(path).map_err(|_| "无法读取组件库")?;
-    let meta = file.metadata().map_err(|_| "无法检查组件库")?;
-    if !meta.is_file() || meta.len() > FILE_LIMIT {
-        return Err("组件库不是普通文件或超过 32 MB".into());
-    }
-    let mut bytes = Vec::new();
-    file.take(FILE_LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "无法读取组件库")?;
-    if bytes.len() as u64 > FILE_LIMIT {
-        return Err("组件库超过 32 MB".into());
-    }
-    Ok(bytes)
 }
 impl Package {
     fn new(doc: &Document, pending: &Pending) -> Result<Self> {
-        let mut name = filename(&doc.view().map_err(|e| e.to_string())?.name, "circuit.circ");
-        if !name.to_ascii_lowercase().ends_with(".circ") {
-            name.push_str(".circ");
-        }
-        let main = format!("project/{name}");
-        let mut package = Self {
-            displays: Default::default(),
-            entries: BTreeMap::new(),
-            known: BTreeMap::new(),
-            libraries: vec![],
-            issues: vec![],
-            total: doc.bytes().len(),
-            next: 0,
-            depth: 0,
-            main: main.clone(),
-        };
-        if let Some(path) = &doc.path {
-            package.known.insert(path.clone(), main.clone());
-        }
-        let bytes = package.circuit(
-            doc.bytes(),
-            doc.path.as_deref().and_then(Path::parent),
-            &main,
-        )?;
-        package.entries.insert(main.clone(), bytes);
-        if let Err(error) = package.include_images(doc, pending, &main) {
-            package.issues.push(error.to_string());
-        }
-        Ok(package)
-    }
-
-    fn include_images(&mut self, doc: &Document, pending: &Pending, entry: &str) -> Result<()> {
-        let (directory, _) = entry.rsplit_once('/').ok_or("工程包路径无效")?;
-        for path in references(doc)? {
-            let image = pending
-                .read(doc.path.as_deref(), &path)
-                .map_err(|e| format!("无法打包图片 {path} · {e}"))?;
-            let name = format!("{directory}/{path}");
-            if self
-                .entries
-                .get(&name)
-                .is_some_and(|data| data.as_slice() == &*image.bytes)
+        let source = SourcePackage::new(doc, &pending.0)?;
+        let mut displays = std::collections::BTreeSet::new();
+        for (name, bytes) in &source.entries {
+            if name.to_ascii_lowercase().ends_with(".circ")
+                && Element::parse(bytes.as_slice()).is_ok_and(|tree| display::has_display(&tree))
             {
-                continue;
+                displays.insert(name.clone());
             }
-            if self
-                .entries
-                .keys()
-                .any(|old| old.to_lowercase() == name.to_lowercase())
-            {
-                return Err(format!("工程包内存在同名图片 · {name}").into());
-            }
-            self.total = self.total.saturating_add(image.bytes.len());
-            if self.total > PACKAGE_LIMIT {
-                return Err("工程包超过 256 MB".into());
-            }
-            self.add_entry(name, image.bytes.to_vec())?;
         }
-        Ok(())
-    }
-    fn add_json(&mut self, name: String, value: &impl serde::Serialize) -> Result<()> {
-        let bytes = serde_json::to_vec_pretty(value).map_err(|_| "无法保存工程记录")?;
-        self.add_entry(name, bytes)
+        Ok(Self { source, displays })
     }
     fn add_entry(&mut self, name: String, bytes: Vec<u8>) -> Result<()> {
-        if bytes.len() as u64 > FILE_LIMIT {
-            return Err("单份工程记录超过 32 MB".into());
-        }
-        let size = self.entries.values().map(Vec::len).sum::<usize>();
-        if size.saturating_add(bytes.len()) > PACKAGE_LIMIT {
-            return Err("工程包超过 256 MB".into());
-        }
-        if self.entries.contains_key(&name) {
-            return Err("工程记录标识重复，未导出".into());
-        }
-        self.entries.insert(name, bytes);
-        Ok(())
-    }
-    fn evidence(
-        &mut self,
-        id: &str,
-        revision: &str,
-        observations: Vec<ObservationRecord>,
-    ) -> Result<()> {
-        let mut observation_count = 0;
-        for mut record in observations
-            .into_iter()
-            .filter(|record| record.document_id == id && record.revision == revision)
-        {
-            let record_id =
-                uuid::Uuid::parse_str(&record.id).map_err(|_| "观察记录标识无效，未导出")?;
-            // A simulator exception may contain a local runtime path. Keep the
-            // failure visible without publishing its raw exception text.
-            if let Some(failure) = &mut record.frame.clock.failure {
-                failure.message = "仿真故障".into();
-            }
-            self.add_json(format!("observations/{record_id}.json"), &record)?;
-            observation_count += 1;
-        }
-        self.add_json(
-            "project-version.json".into(),
-            &json!({
-                "schemaVersion":1,
-                "documentId":id,
-                "sourceRevision":revision,
-                "entry":self.main,
-                "artifactSha256":digest(&self.entries[&self.main]),
-                "evidence":{
-                    "revision":revision,
-                    "scope":"sourceRevision",
-                    "exportedContentVerified":false,
-                    "observationCount":observation_count
-                }
-            }),
-        )
-    }
-    fn circuit(&mut self, bytes: &[u8], base: Option<&Path>, entry: &str) -> Result<Vec<u8>> {
-        if self.depth >= 32 {
-            return Err("组件库嵌套超过 32 层".into());
-        }
-        self.depth += 1;
-        let result = (|| -> Result<Vec<u8>> {
-            let mut tree = Element::parse(bytes).map_err(|_| "组件库电路格式无效")?;
-            if tree.name != "project" {
-                return Err("组件库不是 Logisim 电路".into());
-            }
-            if display::has_display(&tree) {
-                self.displays.insert(entry.to_owned());
-            }
-            for node in &mut tree.children {
-                let Some(lib) = node.as_mut_element().filter(|n| n.name == "lib") else {
-                    continue;
-                };
-                let Some(desc) = lib.attributes.get("desc").cloned() else {
-                    continue;
-                };
-                if desc.starts_with('#') {
-                    continue;
-                }
-                let result = self.dependency(&desc, base, entry);
-                match result {
-                    Ok((rewritten, info)) => {
-                        lib.attributes.insert("desc".into(), rewritten);
-                        if let Some(info) = info {
-                            self.libraries.push(info);
-                        }
-                    }
-                    Err(error) => {
-                        let name = filename(desc.split('#').nth(1).unwrap_or(&desc), "组件库");
-                        self.issues.push(format!("{name}：{error}"));
-                        self.libraries.push(
-                            json!({"name":name,"kind":"external","available":false,"error":error.to_string()}),
-                        );
-                    }
-                }
-            }
-            Ok(vibe_logisim_runtime::encode_xml(&tree)?)
-        })();
-        self.depth -= 1;
-        result
-    }
-    fn dependency(
-        &mut self,
-        desc: &str,
-        base: Option<&Path>,
-        entry: &str,
-    ) -> Result<(String, Option<Value>)> {
-        let (kind, rest) = desc.split_once('#').ok_or("无法识别组件库引用")?;
-        if !matches!(kind, "jar" | "file") {
-            return Err("无法打包这种组件库引用".into());
-        }
-        let (source, suffix) = rest
-            .split_once('#')
-            .map(|(a, b)| (a, format!("#{b}")))
-            .unwrap_or((rest, String::new()));
-        let expected = if kind == "jar" { "jar" } else { "circ" };
-        let name = filename(source, "library");
-        if Path::new(&name)
-            .extension()
-            .is_none_or(|ext| !ext.eq_ignore_ascii_case(expected))
-        {
-            return Err(format!("需要 .{expected} 组件库").into());
-        }
-        let source = Path::new(source);
-        let candidate = if source.is_absolute() {
-            source.to_owned()
-        } else {
-            base.ok_or("先保存电路以定位相对组件库")?.join(source)
-        };
-        let path = candidate.canonicalize().map_err(|_| "组件库文件不存在")?;
-        let (target, info) = if let Some(existing) = self.known.get(&path) {
-            (existing.clone(), None)
-        } else {
-            if self.next >= 1000 {
-                return Err("组件库数量超过限制".into());
-            }
-            let bytes = read_library(&path)?;
-            self.total = self
-                .total
-                .checked_add(bytes.len())
-                .ok_or("工程包超过大小限制")?;
-            if self.total > PACKAGE_LIMIT {
-                return Err("工程包超过 256 MB".into());
-            }
-            self.next += 1;
-            let target = format!("project/libraries/{}-{name}", self.next);
-            self.known.insert(path.clone(), target.clone());
-            let content = if kind == "file" {
-                use vibe_circuit_document::display::{KEY, LEGACY_KEY};
-                let text = String::from_utf8_lossy(&bytes);
-                if text.contains(KEY) || text.contains(LEGACY_KEY) {
-                    let library = Document::from_bytes(
-                        name.clone(),
-                        Some(path.clone()),
-                        bytes.clone(),
-                        true,
-                    )?;
-                    self.include_images(&library, &Pending::default(), &target)?;
-                }
-                self.circuit(&bytes, path.parent(), &target)?
-            } else {
-                bytes
-            };
-            self.entries.insert(target.clone(), content);
-            (
-                target,
-                Some(json!({"name":name,"kind":kind,"available":true})),
-            )
-        };
-        let parent = Path::new(entry).parent().ok_or("工程包路径无效")?;
-        // The archive layout has only project/ and project/libraries/; references remain relative.
-        let reference = if parent == Path::new("project") {
-            target.strip_prefix("project/").unwrap().to_owned()
-        } else if let Some(name) = target.strip_prefix("project/libraries/") {
-            name.to_owned()
-        } else {
-            format!("../{}", target.strip_prefix("project/").unwrap())
-        };
-        Ok((format!("{kind}#{reference}{suffix}"), info))
-    }
-    fn archive(&self) -> Result<Vec<u8>> {
-        if !self.issues.is_empty() {
-            return Err(self.issues.join("\n").into());
-        }
-        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-        let options = SimpleFileOptions::default()
-            .compression_method(CompressionMethod::Deflated)
-            .unix_permissions(0o644);
-        for (name, bytes) in &self.entries {
-            zip.start_file(name, options)
-                .map_err(|_| "无法创建工程包")?;
-            zip.write_all(bytes).map_err(|_| "无法写入工程包")?;
-        }
-        zip.finish()
-            .map(|cursor| cursor.into_inner())
-            .map_err(|_| "无法完成工程包".into())
+        Ok(self.source.add_entry(name, bytes)?)
     }
 }
 pub(crate) fn export_target(path: &Path) -> Result<Value> {
@@ -361,6 +64,30 @@ pub(crate) fn export_target(path: &Path) -> Result<Value> {
     }
 }
 impl Host {
+    // Runs may still be displaying the previous library after a disk edit.
+    // Do not switch the user's simulation or ship a different circuit.
+    fn publication_sources(&self, doc: &Document) -> Result<LibrarySnapshot> {
+        if doc
+            .library_descriptors()
+            .iter()
+            .all(|desc| desc.starts_with('#'))
+        {
+            return Ok(LibrarySnapshot::default());
+        }
+        let libraries = LibrarySnapshot::read(&doc.snapshot())?;
+        if self
+            .simulation
+            .run()
+            .is_some_and(|run| run.document_id == doc.id && run.revision == doc.revision())
+            && self
+                .simulation
+                .signal_page(doc, &libraries, None, 0, 1)
+                .is_none()
+        {
+            return Err("当前组件库和仿真使用的版本不一致，请重新核对后导出".into());
+        }
+        Ok(libraries)
+    }
     pub(crate) async fn project_info(&self, id: &str, revision: &str) -> Result<Value> {
         let doc = self
             .workspace
@@ -371,7 +98,10 @@ impl Host {
             .clone();
         doc.check(revision).map_err(|e| e.to_string())?;
         let view = doc.view().map_err(|e| e.to_string())?;
-        let package = Package::new(&doc, &self.pending_images(id))?;
+        let mut package = Package::new(&doc, &self.pending_images(id))?;
+        if let Err(error) = self.publication_sources(&doc) {
+            package.source.issues.push(error.to_string());
+        }
         let native = self.native.lock().await;
         let runtime_available = native.runtime().is_ok();
         let pictures = !package.displays.is_empty();
@@ -410,6 +140,7 @@ impl Host {
             .map_err(|e| e.to_string())?
             .clone();
         doc.check(revision).map_err(|e| e.to_string())?;
+        let dependencies = self.publication_sources(&doc)?;
         let mut package = Package::new(&doc, &self.pending_images(id))?;
         if extras.native_display {
             if !package.issues.is_empty() {
@@ -445,16 +176,17 @@ impl Host {
             // Keep the order of the user's summary fields.
             package.add_entry(name, raw.as_bytes().to_vec())?;
         }
-        let observations = self.observation_records(id).await?;
-        package.evidence(id, revision, observations)?;
         let bytes = package.archive()?;
         // Bind publication to the exact draft reviewed when export was requested.
         let workspace = self.workspace.lock().await;
-        workspace
-            .get(id)
-            .map_err(|e| e.to_string())?
-            .check(revision)
-            .map_err(|e| e.to_string())?;
+        let current = workspace.get(id)?;
+        current.check(revision)?;
+        if current.instance() != doc.instance()
+            || !doc.revision_identity().matches(current)
+            || self.publication_sources(current)? != dependencies
+        {
+            return Err("导出期间工程或组件库已改变，请重新核对后导出".into());
+        }
         let name = format!(
             "{}.zip",
             filename(
@@ -491,7 +223,12 @@ impl Host {
 mod tests {
     use super::*;
     fn circuit(libraries: &str, name: &str) -> Vec<u8> {
-        format!(r##"<project source="2.7.1" version="1.0"><lib desc="#Wiring" name="0"/>{libraries}<main name="{name}"/><circuit name="{name}"/></project>"##).into_bytes()
+        let toolbar = if libraries.is_empty() {
+            ""
+        } else {
+            r#"<toolbar><tool lib="1" name="unit"/></toolbar>"#
+        };
+        format!(r##"<project source="2.7.1" version="1.0"><lib desc="#Wiring" name="0"/>{libraries}{toolbar}<main name="{name}"/><circuit name="{name}"/></project>"##).into_bytes()
     }
     #[test]
     fn archive_names_work_on_windows_and_keep_extensions() {
@@ -628,7 +365,7 @@ mod tests {
         assert!(host.workspace.lock().await.get(id).unwrap().path.is_none());
     }
     #[tokio::test]
-    async fn export_keeps_only_current_evidence_and_binds_source_and_packaged_bytes() {
+    async fn export_keeps_local_records_private_and_binds_source_and_packaged_bytes() {
         let temp = tempfile::tempdir().unwrap();
         let state = temp.path().join("state");
         let host = Host::new(temp.path().into(), state.clone(), None).unwrap();
@@ -663,9 +400,9 @@ mod tests {
             }
             let observation = json!({
                 "id":record_id,"documentId":document_id,"documentName":"main.circ",
-                "documentPath":null,"revision":record_revision,"circuit":"main",
+                "documentPath":source,"revision":record_revision,"circuit":"main",
                 "rootCircuit":"main","instancePath":[],"viewId":"fixture",
-                "frameSequence":1,"createdAt":1.0,"title":"State",
+                "frameSequence":1,"createdAt":1.0,"title":"private-title",
                 "signals":[{"key":"pin:0","label":"Q","bits":"1"}],
                 "frame":{
                     "frameSequence":1,"commandSequence":1,"viewId":"fixture","circuit":"main",
@@ -691,7 +428,17 @@ mod tests {
             .unwrap();
         let bytes = B64.decode(result["data"].as_str().unwrap()).unwrap();
         let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-        assert_eq!(zip.len(), 4); // Main, library, current observation, manifest.
+        assert_eq!(zip.len(), 3); // Main, library and manifest only.
+        for index in 0..zip.len() {
+            let mut entry = String::new();
+            zip.by_index(index)
+                .unwrap()
+                .read_to_string(&mut entry)
+                .unwrap();
+            assert!(!entry.contains(temp.path().to_str().unwrap()));
+            assert!(!entry.contains("private-title"));
+            assert!(!entry.contains(id));
+        }
         let read_json = |zip: &mut zip::ZipArchive<Cursor<Vec<u8>>>, name: &str| {
             let mut bytes = Vec::new();
             zip.by_name(name).unwrap().read_to_end(&mut bytes).unwrap();
@@ -703,11 +450,15 @@ mod tests {
         assert_eq!(metadata["evidence"]["revision"], revision);
         assert_eq!(metadata["evidence"]["scope"], "sourceRevision");
         assert_eq!(metadata["evidence"]["exportedContentVerified"], false);
-        assert_eq!(metadata["evidence"]["observationCount"], 1);
+        assert_eq!(metadata["evidence"]["observationCount"], 0);
         assert!(zip.by_name("evidence/verification.json").is_err());
-        let observed = read_json(&mut zip, &current_observation);
-        assert_eq!(observed["signals"][0]["bits"], "1");
-        assert_eq!(observed["frame"]["clock"]["failure"]["message"], "仿真故障");
+        assert!(metadata.get("documentId").is_none());
+        assert!(zip.by_name(&current_observation).is_err());
+        assert!(
+            std::fs::read_to_string(state.join(&current_observation))
+                .unwrap()
+                .contains("private-title")
+        );
         let mut packaged = Vec::new();
         zip.by_name("project/main.circ")
             .unwrap()
@@ -717,6 +468,72 @@ mod tests {
         assert_ne!(metadata["artifactSha256"], revision);
         assert_eq!(std::fs::read(source).unwrap(), original);
     }
+    #[tokio::test]
+    #[ignore = "requires the installed compatibility JAR and JDK (npm run setup)"]
+    async fn export_refuses_a_library_changed_under_the_running_simulation() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let host = Host::new(root, temp.path().join("state"), None).unwrap();
+        let source = temp.path().join("board.circ");
+        let library = temp.path().join("part.circ");
+        let target = temp.path().join("board.zip");
+        let logic = |kind: &str| {
+            format!(
+                r##"<project source="2.7.1" version="1.0">
+            <lib desc="#Wiring" name="0"/><lib desc="#Gates" name="1"/>
+            <main name="unit"/><circuit name="unit">
+            <comp lib="0" name="Pin" loc="(100,100)"/>
+            <comp lib="1" name="{kind}" loc="(130,100)"/>
+            <comp lib="0" name="Pin" loc="(130,100)"><a name="output" val="true"/><a name="facing" val="west"/></comp>
+            </circuit></project>"##
+            )
+        };
+        std::fs::write(&library, logic("NOT Gate")).unwrap();
+        let original = r#"<project source="2.7.1" version="1.0">
+            <lib desc="file#stale/part.circ" name="1"/><main name="main"/>
+            <circuit name="main"><comp lib="1" name="unit" loc="(100,100)"/></circuit></project>"#;
+        std::fs::write(&source, original).unwrap();
+        let doc = host
+            .dispatch(crate::DocumentRequest::Open {
+                path: source.clone(),
+            })
+            .await
+            .unwrap();
+        let id = doc["id"].as_str().unwrap();
+        let revision = doc["revision"].as_str().unwrap();
+        let run = host
+            .dispatch(
+                crate::Request::from_value(json!({"op":"simulationStart","documentId":id,
+            "revision":revision,"circuit":"main","engine":"compatibility"}))
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let export = || host.project_export(id, revision, Some(&target), None, Extras::default());
+        assert_eq!(
+            host.project_info(id, revision).await.unwrap()["exportable"],
+            true
+        );
+        export().await.unwrap();
+        let zip = zip::ZipArchive::new(Cursor::new(std::fs::read(&target).unwrap())).unwrap();
+        assert_eq!(zip.len(), 3);
+        std::fs::remove_file(&target).unwrap();
+        std::fs::write(library, logic("Buffer")).unwrap();
+        assert_eq!(
+            host.project_info(id, revision).await.unwrap()["exportable"],
+            false
+        );
+        let error = export().await.unwrap_err();
+        assert!(error.to_string().contains("仿真"), "{error}");
+        assert!(!target.exists());
+        assert_eq!(std::fs::read_to_string(source).unwrap(), original);
+        assert_eq!(host.simulation.run().unwrap().run_id, run["runId"]);
+        host.shutdown().await;
+    }
+
     #[tokio::test]
     #[ignore = "requires the installed compatibility JAR and JDK (npm run setup)"]
     async fn extracted_package_loads_in_logisim_without_original_sources() {

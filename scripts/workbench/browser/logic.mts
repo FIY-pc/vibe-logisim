@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { verifyTableDrop } from "./logic-drop.mts";
 import type { Page } from "playwright";
-import type { DocumentView } from "../../../apps/workbench/src/generated/DocumentView.ts";
+import type { DocumentView } from "../../../sdk/typescript/index.ts";
 
 export async function verifyLogic(
   page: Page,

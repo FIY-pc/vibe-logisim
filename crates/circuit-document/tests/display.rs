@@ -544,3 +544,86 @@ fn extra_xml_changes_or_ambiguous_anchors_cannot_be_hidden_by_a_drawing_edit() {
         assert!(!before.display_only_change(&doc.snapshot()));
     }
 }
+
+#[test]
+fn hand_drawn_receiver_can_change_artwork_without_replacing_its_pinout() {
+    // This appearance has a custom outline and the pins were drawn in reverse order.
+    let receiver = r##"<circuit name="VibeDisplay_4_4"><appear>
+        <rect x="80" y="60" width="75" height="40" fill="#eeeeee"/>
+        <circ-anchor x="77" y="67" width="6" height="6" facing="east"/>
+        <circ-port x="76" y="66" width="8" height="8" pin="140,60"/>
+        <circ-port x="76" y="86" width="8" height="8" pin="100,90"/>
+    </appear>
+    <comp lib="5" name="Pin" loc="(100,90)">
+        <a name="label" val="D1"/><a name="width" val="4"/>
+        <a name="tristate" val="false"/><a name="output" val="false"/>
+    </comp>
+    <comp lib="5" name="Pin" loc="(140,60)">
+        <a name="label" val="D0"/><a name="width" val="4"/>
+    </comp></circuit>"##;
+    let initial = r#"{"version":1,"size":[100,60],"inputs":[{"name":"X","width":4},{"name":"Y","width":4}],"update":"live","layers":[]}"#;
+    let changed = initial.replace("100,60", "200,120");
+    let open = |child: &str| {
+        let source = format!(
+            r##"<project version="1.0"><lib name="5" desc="#Wiring"/>
+            <main name="main"/><circuit name="main">
+            <comp name="VibeDisplay_4_4" loc="(300,100)"><a name="{KEY}">{initial}</a></comp>
+            </circuit>{child}</project>"##
+        );
+        Document::from_bytes("hand.circ".into(), None, source.into_bytes(), true).unwrap()
+    };
+    let mut doc = open(receiver);
+    let previous = doc.snapshot();
+    doc.edit(
+        &doc.revision(),
+        "main",
+        change_drawing("c300_100", changed.clone()),
+    )
+    .unwrap();
+    assert!(previous.display_only_change(&doc.snapshot()));
+    assert!(std::str::from_utf8(doc.bytes()).unwrap().contains(receiver));
+    assert_eq!(doc.view().unwrap().circuits[1].display_carrier, None);
+    assert!(
+        doc.edit(
+            &doc.revision(),
+            "main",
+            change_drawing("c300_100", definition(8))
+        )
+        .is_err()
+    );
+    doc.edit(
+        &doc.revision(),
+        "main",
+        Edit::Delete {
+            ids: vec!["c300_100".into()],
+        },
+    )
+    .unwrap();
+    assert!(std::str::from_utf8(doc.bytes()).unwrap().contains(receiver));
+    for bad in [
+        receiver.replace("D1", "D0"),
+        receiver.replace("D1", "D9"),
+        receiver
+            .replace("D1", "T")
+            .replace("D0", "D1")
+            .replace("val=\"T\"", "val=\"D0\""),
+        receiver.replace("pin=\"140,60\"", "pin=\"100,90\""),
+        receiver.replace("y=\"86\"", "y=\"96\""),
+        receiver.replace("val=\"false\"", "val=\"true\""),
+        receiver.replace("val=\"4\"", "val=\"8\""),
+        receiver.replace(
+            "</circuit>",
+            r#"<wire from="(100,90)" to="(130,90)"/></circuit>"#,
+        ),
+    ] {
+        let mut damaged = open(&bad);
+        let rev = damaged.revision();
+        assert!(
+            damaged
+                .edit(&rev, "main", change_drawing("c300_100", changed.clone()))
+                .is_err(),
+            "{bad}"
+        );
+        assert_eq!(damaged.revision(), rev);
+    }
+}

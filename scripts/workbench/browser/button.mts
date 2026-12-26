@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { unzipSync } from "fflate";
 import type { Page } from "playwright";
-import type { DocumentView } from "../../../apps/workbench/src/generated/DocumentView.ts";
+import type { DocumentView } from "../../../sdk/typescript/index.ts";
 import { editorControls } from "./controls.mts";
 
 // No I/O library yet. Browsing must not install it, even when offered both
@@ -56,6 +58,34 @@ export async function verifyButton(
   await button("绑定按键").click();
   await commit(() => key("Space"));
   await cap.getByText("空格").waitFor();
+  // The button is the only picture consumer. A downloaded copy still
+  // needs to contain its icon beside the circuit.
+  const bytes = Buffer.from(
+    await page.evaluate(() => {
+      const c = document.createElement("canvas");
+      c.width = c.height = 8;
+      c.getContext("2d")!.fillRect(0, 0, 8, 8);
+      return c.toDataURL("image/png").split(",")[1];
+    }),
+    "base64",
+  );
+  const withIcon = await commit(() =>
+    page.getByLabel("选择图标", { exact: true }).setInputFiles({
+      name: "key.png",
+      mimeType: "image/png",
+      buffer: bytes,
+    }),
+  );
+  const { icon } = JSON.parse(
+    withIcon.components.find((c) => c.id === placedPart.id)!.attributes
+      .buttonDefinition,
+  );
+  const copy = page.waitForEvent("download");
+  await canvas.focus();
+  await key("Control+s");
+  const archive = unzipSync(await readFile(await (await copy).path()));
+  assert.equal(Object.keys(archive).length, 2);
+  assert.deepEqual(Buffer.from(archive[icon]), bytes);
   const grip = canvas.locator('[data-button-grip="radius"]');
   await grip.hover();
   const box = await grip.boundingBox();

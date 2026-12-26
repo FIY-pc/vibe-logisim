@@ -16,7 +16,7 @@ pub(super) struct Sheet {
     pub nets: Nets,
 }
 
-fn center(e: &Element) -> Result<Point> {
+pub(super) fn center(e: &Element) -> Result<Point> {
     let int = |k: &str| {
         e.attributes
             .get(k)
@@ -30,7 +30,11 @@ fn center(e: &Element) -> Result<Point> {
     ))
 }
 
-fn instance(revision: &Revision, name: &str, wiring: &BTreeMap<String, String>) -> Result<Device> {
+pub(super) fn instance(
+    revision: &Revision,
+    name: &str,
+    wiring: &BTreeMap<String, String>,
+) -> Result<Device> {
     let child = revision
         .circuit_view(name)
         .map_err(|e| e.to_string())?
@@ -211,31 +215,7 @@ pub(super) fn load(
             devices.insert(p.id.clone(), device);
         }
         covered_spans(&mut circuit.wires);
-        let nets = Nets::resolve(&circuit, |part| {
-            let device = &devices[&part.id];
-            let tunnel = match device {
-                Device::Part(c) if c.kind == Kind::Tunnel => Some(c.label.as_str()),
-                _ => None,
-            };
-            let ports = device
-                .terminals()
-                .into_iter()
-                .map(|(offset, bits)| {
-                    let x = part
-                        .location
-                        .x
-                        .checked_add(offset.x)
-                        .ok_or("端口坐标越界")?;
-                    let y = part
-                        .location
-                        .y
-                        .checked_add(offset.y)
-                        .ok_or("端口坐标越界")?;
-                    Ok(([x, y], bits))
-                })
-                .collect::<Result<_>>()?;
-            Ok(Terminals { tunnel, ports })
-        })?;
+        let nets = contacts(&circuit, &devices, true)?;
         for (id, ports) in &nets.ports {
             if ports
                 .iter()
@@ -254,4 +234,48 @@ pub(super) fn load(
         );
     }
     Ok(sheets)
+}
+
+fn contacts(
+    circuit: &vibe_circuit_document::Circuit,
+    devices: &BTreeMap<String, Device>,
+    join_tunnels: bool,
+) -> Result<Nets> {
+    Nets::resolve(circuit, |part| {
+        let device = &devices[&part.id];
+        let tunnel = match device {
+            Device::Part(c) if join_tunnels && c.kind == Kind::Tunnel => Some(c.label.as_str()),
+            _ => None,
+        };
+        let ports = device
+            .terminals()
+            .into_iter()
+            .map(|(offset, bits)| {
+                let x = part
+                    .location
+                    .x
+                    .checked_add(offset.x)
+                    .ok_or("端口坐标越界")?;
+                let y = part
+                    .location
+                    .y
+                    .checked_add(offset.y)
+                    .ok_or("端口坐标越界")?;
+                Ok(([x, y], bits))
+            })
+            .collect::<Result<_>>()?;
+        Ok(Terminals { tunnel, ports })
+    })
+}
+
+/// Reuse exactly the supported 2.15 port geometry. Keep physical bundles
+/// separate even when two tunnels or a splitter tie them electrically.
+/// Reject overlaps here, including spans the evaluator can simplify.
+pub(crate) fn physical_wires(source: &Revision, name: &str, bank: Option<&str>) -> Result<Nets> {
+    let circuit = source
+        .circuit_view(name)
+        .map_err(|e| e.to_string())?
+        .ok_or("找不到电路")?;
+    let sheets = load(source, name, bank)?;
+    contacts(&circuit, &sheets[name].devices, false)
 }

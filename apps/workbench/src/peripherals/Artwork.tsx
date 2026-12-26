@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { IconButton, Button } from "../design/ui";
 import type { Component, Document, Point } from "../shared/types";
-import type { Peripheral } from "../generated/Peripheral";
+import type { Peripheral } from "../../../../sdk/typescript/index.ts";
 import { canPress, nameOf } from "./parts";
 import { LegacyPicture } from "./PictureView";
 import { Display } from "./Display";

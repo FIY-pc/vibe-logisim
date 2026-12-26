@@ -331,6 +331,13 @@ pub enum DocumentRequest {
         #[ts(optional)]
         scale: Option<f64>,
     },
+    /// Re-run data-only expectations against this revision in isolation.
+    CheckCases {
+        id: String,
+        revision: String,
+        circuit: String,
+        input: String,
+    },
     /// Runs 1–1024 input vectors through a circuit of the given revision in a
     /// separate runtime, each from fresh state, and compares the output pins
     /// named in `expected`. Isolated from the live run: it neither reads nor
@@ -549,6 +556,7 @@ impl DocumentRequest {
         "properties",
         "catalog",
         "render",
+        "checkCases",
         "simulate",
         "trace",
         "logicRead",
@@ -628,6 +636,7 @@ impl DocumentRequest {
             Self::Render { .. } => Meta::new(Read).stage(Stage::Render).agent(),
             Self::Symbols { .. } => Meta::new(Read).stage(Stage::Render),
             Self::Connections { .. } => Meta::new(Read).stage(Stage::Observe),
+            Self::CheckCases { .. } => Meta::new(Read).stage(Stage::Verify),
             Self::Simulate { .. } | Self::Trace { .. } => {
                 Meta::new(Read).stage(Stage::Verify).agent()
             }
@@ -668,54 +677,7 @@ pub(crate) fn fitted_viewport(observation: &Value) -> Viewport {
     viewport_fit(observation).0
 }
 
-/// Keep the render limit for large sheets, but let reviewers require a
-/// complete image. The selection bounds of a pin exclude its label.
-pub(crate) fn viewport_fit(observation: &Value) -> (Viewport, bool) {
-    // JSON numbers arrive as integers; a float would lose the grid.
-    let number = |value: &Value| {
-        value
-            .as_i64()
-            .or_else(|| value.as_f64().map(|n| n.round() as i64))
-            .unwrap_or(0)
-    };
-    let bounds = &observation["focus"]["bounds"];
-    let mut left = number(&bounds["x"]);
-    let mut top = number(&bounds["y"]);
-    let mut right = left + number(&bounds["width"]);
-    let mut bottom = top + number(&bounds["height"]);
-    for c in observation["focus"]["components"]
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
-        let label = &c["labelBounds"];
-        if label.is_object() {
-            let x = number(&label["x"]);
-            let y = number(&label["y"]);
-            left = left.min(x);
-            top = top.min(y);
-            right = right.max(x + number(&label["width"]));
-            bottom = bottom.max(y + number(&label["height"]));
-        }
-    }
-    let margin = 24;
-    let full_width = right - left + margin * 2;
-    let full_height = bottom - top + margin * 2;
-    let width = full_width.clamp(160, 8000);
-    let height = full_height.clamp(100, 8000);
-    (
-        Viewport {
-            x: (left - margin) as i32,
-            y: (top - margin) as i32,
-            width: width as u32,
-            height: height as u32,
-            scale: (1400. / width as f64)
-                .min(900. / height as f64)
-                .clamp(0.05, 2.),
-        },
-        full_width <= width && full_height <= height,
-    )
-}
+pub(crate) use vibe_circuit_services::picture::viewport_fit;
 
 /// Which component records each key: the first of the circuit with exactly
 /// that key, otherwise one made from the library tool.
@@ -757,24 +719,7 @@ fn symbol_sources(
         .collect()
 }
 
-/// Attribute name/value pairs of the first serialized `<comp>` in a native reply.
-pub(crate) fn component_attributes(component: &Value) -> Option<BTreeMap<String, String>> {
-    component["children"].as_array().map(|all| {
-        all.iter()
-            .filter_map(|n| {
-                Some((
-                    n["attributes"]["name"].as_str()?.to_string(),
-                    n["attributes"]["val"]
-                        .as_str()
-                        .or_else(|| n["text"].as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                ))
-            })
-            .collect()
-    })
-}
-
+pub(crate) use vibe_logisim_runtime::{component_attributes, serialized_component};
 /// The edit result: the view change plus the history title and the selection
 /// the canvas restores. `noop` means nothing was written.
 pub(crate) fn edit_result(outcome: &EditOutcome, change: DocumentChange, noop: bool) -> EditResult {
@@ -815,13 +760,6 @@ fn edit_value(mut result: EditResult) -> Result<Value> {
 
 pub(crate) fn view_value(view: DocumentView) -> Result<Value> {
     Ok(view.to_json().map_err(|e| e.to_string())?)
-}
-
-pub(crate) fn serialized_component(reply: &Value) -> Result<&Value> {
-    Ok(reply["children"]
-        .as_array()
-        .and_then(|all| all.iter().find(|n| n["tag"] == "comp"))
-        .ok_or("元件序列化失败")?)
 }
 
 fn placed_values(template: &Value) -> Result<(String, BTreeMap<String, String>)> {
@@ -915,16 +853,7 @@ impl Host {
         let (palette, id) = builtin_palette(doc, circuit, library)?;
         let revision = palette.snapshot();
         let palette = self.native.lock().await.catalog(&revision, circuit).await?;
-        let group = palette["children"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|g| {
-                g["attributes"]["id"] == id
-                    && g["children"].as_array().is_some_and(|tools| {
-                        tools.iter().any(|t| t["attributes"]["disabled"].is_null())
-                    })
-            });
+        let group = vibe_circuit_services::usable_group(&palette, &id);
         Ok(group
             .ok_or_else(|| format!("当前运行时无法提供 {} 元件库。", library.descriptor()))?
             .clone())
@@ -945,83 +874,14 @@ impl Host {
             Edit::AddCircuitLibrary { path } => {
                 let doc = self.checked_document(id, revision).await?;
                 crate::documents::interfaces::source_ready(&doc)?;
-                let source = doc
-                    .path
-                    .as_deref()
-                    .ok_or("请先保存当前电路，再添加外部库")?;
-                let base = source.parent().ok_or("无法确定电路目录")?;
-                let file = PathBuf::from(path);
-                let file = if file.is_absolute() {
-                    file
-                } else {
-                    base.join(file)
-                }
-                .canonicalize()?;
-                let meta = file.metadata()?;
-                if !meta.is_file()
-                    || meta.len() > 32 * 1024 * 1024
-                    || !file
-                        .extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("circ"))
-                {
-                    return Err("请选择不超过 32 MB 的 .circ 电路库".into());
-                }
-                if file == source
-                    || doc.library_descriptors().iter().any(|desc| {
-                        desc.strip_prefix("file#").is_some_and(|path| {
-                            vibe_circuit_document::library_file_path(base, path)
-                                .canonicalize()
-                                .ok()
-                                .as_ref()
-                                == Some(&file)
-                        })
-                    })
-                {
-                    return Err("不能添加当前电路或已经存在的元件库".into());
-                }
-                let nested = vibe_logisim_runtime::library_dependencies(&file)?;
-                if nested
-                    .keys()
-                    .any(|path| path.canonicalize().is_ok_and(|p| p == source || p == file))
-                {
-                    return Err("电路库不能循环引用".into());
-                }
-                let path = file
-                    .strip_prefix(base)
-                    .unwrap_or(&file)
-                    .to_str()
-                    .ok_or("无法读取库路径")?
-                    .to_owned();
-                let edit = Edit::AddCircuitLibrary { path: path.clone() };
-                let mut preview = doc.preview(revision, circuit, edit.clone())?;
-                preview.id = format!("{id}:palette:file");
-                let added = preview
-                    .view()?
-                    .libraries
-                    .into_iter()
-                    .find(|lib| lib.descriptor == format!("file#{path}"))
-                    .ok_or("无法确认元件库")?;
-                let palette = self
-                    .native
-                    .lock()
-                    .await
-                    .catalog(&preview.snapshot(), circuit)
-                    .await?;
-                if !palette["children"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|group| {
-                        group["attributes"]["id"] == added.id
-                            && group["children"].as_array().is_some_and(|tools| {
-                                tools
-                                    .iter()
-                                    .any(|tool| tool["attributes"]["disabled"].is_null())
-                            })
-                    })
-                {
-                    return Err("没有可放置的子电路，请检查电路库和依赖".into());
-                }
+                let edit = vibe_circuit_services::circuit_library(
+                    &mut *self.native.lock().await,
+                    &doc,
+                    circuit,
+                    path,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
                 Ok((edit, None))
             }
             Edit::AddLibrary { library } => {
@@ -1265,7 +1125,7 @@ impl Host {
         placement_source: Option<&vibe_circuit_document::Revision>,
     ) -> Result<Vec<Edit>> {
         let mut resolved = Vec::with_capacity(edits.len());
-        let mut placed: Vec<(String, Point, Vec<Point>)> = Vec::new();
+        let mut placed = vibe_logisim_runtime::Placements::default();
         for (index, edit) in edits.into_iter().enumerate() {
             if !matches!(
                 edit,
@@ -1293,38 +1153,9 @@ impl Host {
                     error
                 })?;
             if let (Edit::Place { name, location, .. }, Some(template)) = (&edit, &template) {
-                let exclusive: Vec<Point> = template["children"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|n| n["tag"] == "port" && n["attributes"]["exclusive"] == "true")
-                    .filter_map(|n| {
-                        let at = |key: &str| n["attributes"][key].as_str()?.parse::<i32>().ok();
-                        Some(Point {
-                            x: location.x + at("x")?,
-                            y: location.y + at("y")?,
-                        })
-                    })
-                    .collect();
-                for (other, at, ports) in &placed {
-                    if other == name && at == location {
-                        return Err(format!(
-                            "第 {} 项（{}）：此位置已有相同元件",
-                            index + 1,
-                            description
-                        )
-                        .into());
-                    }
-                    if exclusive.iter().any(|p| ports.contains(p)) {
-                        return Err(format!(
-                            "第 {} 项（{}）：此位置与同一批放置的元件冲突，请换一个位置",
-                            index + 1,
-                            description
-                        )
-                        .into());
-                    }
-                }
-                placed.push((name.clone(), *location, exclusive));
+                placed
+                    .add(name, *location, template)
+                    .map_err(|e| format!("第 {} 项（{}）：{e}", index + 1, description))?;
             }
             resolved.push(edit);
         }
@@ -1791,6 +1622,17 @@ impl Host {
                         "scale": viewport.scale,
                     },
                 }))
+            }
+            DocumentRequest::CheckCases {
+                id,
+                revision,
+                circuit,
+                input,
+            } => {
+                let doc = self.checked_document(&id, &revision).await?;
+                let result = crate::documents::checks::run(self, &doc, &circuit, &input).await?;
+                self.checked_document(&id, &revision).await?;
+                Ok(result)
             }
             DocumentRequest::Simulate {
                 id,

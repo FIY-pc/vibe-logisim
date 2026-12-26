@@ -13,6 +13,9 @@ pub(super) struct Builder {
     parts: usize,
     instances: usize,
     pub clocks: ClockTree,
+    pub boundaries: BTreeSet<Id>,
+    /// Only requested while proving a change to an already running machine.
+    pub bindings: Option<Vec<Vec<usize>>>,
 }
 type Bus = usize;
 
@@ -108,6 +111,9 @@ impl Builder {
             link.label = format!("b{bus}");
             let id = self.circuit.add_component(link);
             self.index.probes.entry(bus).or_insert(id);
+        }
+        if let Some(bindings) = &mut self.bindings {
+            bindings.push(buses.to_vec());
         }
         Ok(self.circuit.add_component(c))
     }
@@ -290,7 +296,8 @@ impl Builder {
                             .entry(buses[1])
                             .or_default()
                             .push(buses[0]);
-                        self.add(component(Kind::Gate(Gate::Buffer), c.bits), &buses)?;
+                        let link = self.add(component(Kind::Gate(Gate::Buffer), c.bits), &buses)?;
+                        self.boundaries.insert(link);
                     }
                     Kind::DotMatrix => {
                         // The stable solver does not accept matrix components.

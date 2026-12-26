@@ -1,0 +1,29 @@
+.ai-service-row.codex-integration {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+.codex-integration:has(.codex-access) .ai-service-choice {
+  padding-block: var(--space-2);
+}
+.codex-access {
+  flex: 0 0 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 0 var(--space-2) var(--space-3) var(--choice-indent);
+  display: grid;
+  gap: var(--space-2);
+  overflow-wrap: anywhere;
+}
+.codex-access > .ui-button {
+  justify-self: start;
+}
+.codex-access .rt-Text {
+  text-wrap: balance;
+}
+.codex-access bdi {
+  white-space: nowrap;
+}
+.codex-access [role="switch"][aria-disabled="true"] {
+  cursor: progress;
+  opacity: 0.6;
+}

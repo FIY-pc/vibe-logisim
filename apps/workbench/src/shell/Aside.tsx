@@ -29,7 +29,7 @@ export function Aside() {
       tabIndex={layout.narrow ? -1 : undefined}
       aria-label={
         right === "chat"
-          ? "AI 助手面板"
+          ? "助手面板"
           : right === "changes"
             ? "改动面板"
             : right === "peripherals"

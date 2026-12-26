@@ -1,25 +1,31 @@
 import { defaultSpeed, requestedFrequency } from "./clockSpeed";
-import { MIN_CLOCK_FREQUENCY } from "../generated/clock";
-import type { MirrorFrame } from "../generated/MirrorFrame";
+import {
+  MIN_CLOCK_FREQUENCY,
+  mergeReadings,
+  type LiveFrame,
+} from "../../../../sdk/typescript/index.ts";
+import type {
+  MirrorFrame,
+  Command,
+  MemoryPage,
+  ObservationRecord,
+  PaintEvent,
+  SimulationRequest,
+  Reply,
+  RunInfo,
+  SimulationEvent,
+} from "../../../../sdk/typescript/index.ts";
 import { otherPage, rootOf, simulationPath } from "../editor/circuitPages";
-import type { Command } from "../generated/Command";
-import type { MemoryPage } from "../generated/MemoryPage";
-import type { ObservationRecord } from "../generated/ObservationRecord";
-import type { PaintEvent } from "../generated/PaintEvent";
-import type { Request } from "../generated/Request";
 import {
   pointerValues,
   type MousePorts,
   type PointerValue,
   type WritePointer,
 } from "../peripherals/pointer";
-import type { RunInfo } from "../generated/RunInfo";
-import type { SimulationEvent } from "../generated/SimulationEvent";
-import { observeAssignment, type AssignmentReceipt } from "./assignment";
-import { traced } from "./simulation";
+import { observeAssignment } from "./assignment";
 import { rootStimuli } from "./refresh";
-import { command } from "../shared/transport";
-import type { Component, Document, Point } from "../shared/types";
+import { workbench } from "../shared/transport";
+import type { Component, Point } from "../shared/types";
 import { libraryDescriptor } from "../editor/componentLabels";
 import { sourceStatusOf } from "../workspace/documents";
 import {
@@ -204,17 +210,17 @@ export function createSimulationActions(stores: Stores) {
   let acknowledged = 0;
   /** Sends a request after the ones before it. A failure is shown and reads
    * as `null`. */
-  const request = <T>(
-    body: Request | (() => Promise<Request | null>),
+  const request = <R extends SimulationRequest>(
+    body: R | (() => Promise<R | null>),
     silent: boolean | (() => boolean) = false,
     valid?: () => boolean,
-  ): Promise<T | null> => {
+  ): Promise<Reply<R> | null> => {
     const next = queue.then(async () => {
       if (valid && !valid()) return null;
       const payload = typeof body === "function" ? await body() : body;
       if (!payload) return null;
       const run = state().run;
-      const reply = await command<T>(payload);
+      const reply = await workbench.request(payload);
       if (
         run &&
         sameRun(state().run, run) &&
@@ -248,7 +254,7 @@ export function createSimulationActions(stores: Stores) {
     valid?: () => boolean,
   ) =>
     (
-      await request<{ commandSequence: number }>(
+      await request(
         { op: "simulationCommand", runId: owner.runId, command: change },
         silent,
         valid,
@@ -354,9 +360,16 @@ export function createSimulationActions(stores: Stores) {
     (frame.rootCircuit ?? owner.rootCircuit) === owner.rootCircuit &&
     !frame.instancePath.length;
   const mirrorTarget = () => {
-    const page = otherPage(editor.getState().pages);
-    if (!page || stores.files.getState().readerMode === "pane") return null;
     const { run } = state();
+    const { pages, location } = editor.getState();
+    // A link must not navigate the running instance (which clears its
+    // waveform). Borrow an unused mirror only within the same machine.
+    const page =
+      otherPage(pages) ??
+      (location?.preview && rootOf(location.page) === run?.rootCircuit
+        ? location.page
+        : undefined);
+    if (!page || stores.files.getState().readerMode === "pane") return null;
     const view = currentView(stores);
     const { doc } = view;
     if (!run || run.documentId !== doc?.id) return null;
@@ -465,12 +478,14 @@ export function createSimulationActions(stores: Stores) {
       circuit: doc.main,
       engine: engine(),
     };
-    const sent = command({ ...hint, active: true }).catch(() => {});
+    const sent = workbench.request({ ...hint, active: true }).catch(() => {});
     return () => {
       // Selecting a command also dismisses the menu. In that case the
       // start itself takes or discards the pending process.
       if (starting || state().run) return;
-      void sent.then(() => command({ ...hint, active: false })).catch(() => {});
+      void sent
+        .then(() => workbench.request({ ...hint, active: false }))
+        .catch(() => {});
     };
   };
   const ensureRun = (
@@ -479,6 +494,9 @@ export function createSimulationActions(stores: Stores) {
   ): Promise<RunInfo | null> | null => {
     const { doc } = view;
     if (!doc || !view.root || !stillHere(view)) return null;
+    // A deliberate interaction makes this the input page again.
+    if (editor.getState().location?.preview)
+      editor.setState({ location: null });
     if (refresh && !sameRoot(view, refresh.previous)) cancelRefresh();
     const root = refresh?.previous.rootCircuit ?? doc.main;
     const scope = runKey(doc.id, doc.revision, root);
@@ -502,7 +520,7 @@ export function createSimulationActions(stores: Stores) {
       opened === documents.getState().opening(doc.id) &&
       generation === job?.generation &&
       stillHere(view);
-    const done = request<RunInfo>(
+    const done = request(
       job
         ? {
             op: "simulationRefresh",
@@ -551,10 +569,8 @@ export function createSimulationActions(stores: Stores) {
     stopping = owner.runId;
     try {
       return !!(
-        await request<{ stopped: boolean }>(
-          { op: "simulationStop", runId: owner.runId },
-          false,
-          () => sameRun(state().run, owner),
+        await request({ op: "simulationStop", runId: owner.runId }, false, () =>
+          sameRun(state().run, owner),
         )
       )?.stopped;
     } finally {
@@ -1109,7 +1125,7 @@ export function createSimulationActions(stores: Stores) {
       if (!live(state(), view)) throw new Error("当前仿真已变化，请重新核对。");
     }
     const owner = state().run;
-    const result = await request<AssignmentReceipt>(
+    const result = await request(
       {
         op: "simulationInputs",
         documentId: doc.id,
@@ -1194,7 +1210,7 @@ export function createSimulationActions(stores: Stores) {
   ): Promise<MemoryPage | null> => {
     if (component.name === "ROM") {
       if (!view.doc || !view.circuit) return null;
-      return command<MemoryPage>({
+      return workbench.request({
         op: "memory",
         id: view.doc.id,
         revision: view.doc.revision,
@@ -1258,7 +1274,7 @@ export function createSimulationActions(stores: Stores) {
       return false;
     if (component.name === "ROM") {
       const document = await shell.getState().busy(() =>
-        command<Document>({
+        workbench.request({
           op: "memoryWrite",
           id: doc.id,
           revision: doc.revision,
@@ -1383,7 +1399,7 @@ export function createSimulationActions(stores: Stores) {
       const record = await shell.getState().busy(async () => {
         await awaitInput(valid);
         if (!valid()) throw new Error("仿真实例已切换，请重新留存。");
-        const snapshot = await command<{ token: string; paint: PaintEvent }>({
+        const snapshot = await workbench.request({
           op: "observationPrepare",
           run,
           ...(frame.rootCircuit ? { rootCircuit: frame.rootCircuit } : {}),
@@ -1391,7 +1407,7 @@ export function createSimulationActions(stores: Stores) {
           instancePath: frame.instancePath,
         });
         if (!valid()) throw new Error("仿真实例已切换，请重新留存。");
-        return command<ObservationRecord>({
+        return workbench.request({
           op: "observationCapture",
           token: snapshot.token,
           title: "",
@@ -1491,7 +1507,7 @@ export function createSimulationActions(stores: Stores) {
 
   /** Folds one run event into the store. Each subscription starts with the
    * run and a whole frame, so a reloaded page gets the whole picture. */
-  const onEvent = (event: SimulationEvent) => {
+  const onEvent = (event: SimulationEvent, readings?: LiveFrame | null) => {
     const current = state();
     if (event.kind === "run") {
       if (discarded(event.run)) return;
@@ -1610,6 +1626,7 @@ export function createSimulationActions(stores: Stores) {
     if (!event.instancePath.length && event.circuit === current.run.rootCircuit)
       stimuli?.record(event.components, full);
     else if (stimuli) stimuli.recordRootPins(event.peripheral.pins);
+    const values = readings ?? mergeReadings(current, event);
     patch({
       peripheral: event.peripheral,
       frame: {
@@ -1619,17 +1636,11 @@ export function createSimulationActions(stores: Stores) {
         commandSequence: event.commandSequence,
         clock: event.clock,
       },
-      components: full
-        ? event.components
-        : { ...current.components, ...event.components },
+      components: values.components,
+      trace: values.trace,
+      page: values.page,
       paint: painted(full ? null : current.paint, event.paint),
       mirror: mirrorFrame(current.mirror, event.mirror),
-      trace: full
-        ? (event.trace ?? null)
-        : event.trace
-          ? traced(current.trace, event.trace)
-          : current.trace,
-      page: full ? (event.memory ?? null) : (event.memory ?? current.page),
       pending: current.pending.length
         ? current.pending.filter(
             (item) =>
@@ -1649,6 +1660,7 @@ export function createSimulationActions(stores: Stores) {
    * going up, or showing the root circuit again moves the view, and the run
    * follows. A run the page did not start moves the page instead, once. */
   const follow = () => {
+    if (editor.getState().location?.preview) return;
     const view = currentView(stores);
     // A press in the new instance may already be waiting for its first frame.
     releaseOutside(view);
@@ -1703,15 +1715,28 @@ export function createSimulationActions(stores: Stores) {
     // off the previously shown graph. Only the machine and visible peer tick.
     const resolved = resolvedView(view, run);
     if (!resolved && atOrigin(frame, run)) return;
+    // A reader can cover the other pane without closing its circuit.
+    // Follow focus without replacing a watch still open in that pane.
+    const peer = otherPage(editor.getState().pages);
+    const path = peer && simulationPath(view.doc, run.rootCircuit, peer);
+    const keepTrace =
+      path &&
+      (!current.trace?.signals.length ||
+        (rootOf(path) === (frame.rootCircuit ?? run.rootCircuit) &&
+          samePath(
+            path.ancestors.map((step) => step.id),
+            frame.instancePath,
+          )));
     const target: Moving = { run, view };
     const valid = () => sameRun(state().run, run) && stillHere(view);
     rejectedView = undefined;
     moving = target;
     patch({ navigating: true });
-    void request<{ commandSequence: number }>(
+    void request(
       {
         op: "simulationNavigate",
         runId: run.runId,
+        ...(keepTrace ? { keepTrace: true } : {}),
         ...(resolved && view.root !== run.rootCircuit
           ? { rootCircuit: view.root }
           : {}),
@@ -1808,6 +1833,7 @@ export function createSimulationActions(stores: Stores) {
           frame?.rootCircuit,
           frame?.instancePath.join("/"),
           frame?.commandSequence,
+          editor.getState().location?.preview,
         ] as const;
       },
       follow,

@@ -13,11 +13,12 @@ import { verifyMemory } from "./memory";
 import { verifyPinPresets } from "./pin-presets";
 import { verifySearchControls } from "./search-controls";
 import { verifyMenusUI } from "./menus";
-import { verifySourceEditor } from "./source-editor";
 import { verifyEditorRequestLifetimes } from "./editor-request-lifetimes";
 import { verifyLogicDialog } from "./logic";
 import { verifyDocumentLoadError } from "./document-load-error";
 import { verifyCanvasTiming } from "./canvas-timing";
+import { verifyCanvasReference } from "./canvas-reference";
+import { verifyLocations } from "./locations";
 import { verifyCanvasPaths } from "./canvas-paths";
 import { createSettingsStore } from "../../../apps/workbench/src/shared/settings";
 import { verifyStraightWires } from "./straight-wires";
@@ -335,7 +336,7 @@ console.log(
 );
 await render(chat(doc("B"), true, false));
 assert(document.querySelector('[aria-label="消息编辑器"]'));
-assert(document.body.textContent?.includes("当前电路 · B.circ"));
+assert.equal(document.querySelector(".chat-empty h3")?.textContent, "B-main");
 assert.equal(
   document.querySelector<HTMLTextAreaElement>("textarea")!.disabled,
   false,
@@ -388,9 +389,7 @@ const agentCalls = () => calls.filter((call) => call.op === "agent");
 const beforeManual = agentCalls().length;
 await render(<App />);
 assert.equal(
-  document
-    .querySelector('[aria-label="AI 助手"]')
-    ?.getAttribute("aria-expanded"),
+  document.querySelector('[aria-label="助手"]')?.getAttribute("aria-expanded"),
   "false",
 );
 await click(document.querySelector('.titlebar [aria-label="改动"]'));
@@ -445,7 +444,7 @@ assert.equal(
 );
 await input("working draft");
 await click(document.querySelector('[aria-label="收起工作栏"]'));
-await click(document.querySelector('[aria-label="AI 助手"]'));
+await click(document.querySelector('[aria-label="助手"]'));
 assert.equal(
   document.querySelector<HTMLTextAreaElement>('[aria-label="消息"]')?.value,
   "working draft",
@@ -1901,9 +1900,30 @@ console.log(
   "PASS: complete shortcut settings capture combinations, reject conflicts and restore defaults",
 );
 const providerCalls: any[] = [];
+const catalogRefresh = Promise.withResolvers<boolean>();
+let freshCatalog = false;
 let saved = false;
 const providerRequest = async (method: string, args: any) => {
   providerCalls.push({ method, args });
+  if (method === "refreshModelCatalog") {
+    assert.deepEqual(args, { baseUrl: "http://fixture.invalid/v1", model: "" });
+    return catalogRefresh.promise;
+  }
+  if (method === "modelParameters") {
+    assert.deepEqual(Object.keys(args).sort(), [
+      "api",
+      "apiKey",
+      "baseUrl",
+      "contextWindow",
+      "effort",
+      "id",
+      "maxOutput",
+      "model",
+    ]);
+    return freshCatalog && args.model === "fixture-new"
+      ? { contextWindow: 64000, maxOutput: 16000, vision: true }
+      : null;
+  }
   return method === "discover"
     ? { ok: true, models: ["fixture-new"] }
     : { ok: true, elapsedMs: 12 };
@@ -1925,7 +1945,18 @@ await click(
     (n) => n.textContent === "添加自定义 API",
   )!,
 );
+assert.ok(
+  document.querySelector('[aria-label="协议"]'),
+  "An address and key can be entered right away",
+);
+await pickOption("服务类型", "OpenAI");
+assert.equal(document.querySelector('[aria-label="协议"]'), null);
 await pickOption("服务类型", "自定义接口");
+assert.match(
+  document.querySelector('[aria-label="协议"]')!.textContent!,
+  /Responses/,
+);
+await pickOption("协议", "Chat Completions");
 const field = (text: string) =>
   [...document.querySelectorAll("label")]
     .find((n) => n.firstChild?.textContent === text)!
@@ -1939,26 +1970,45 @@ const inputValue = async (el: HTMLInputElement, value: string) => {
     el.dispatchEvent(new Event("input", { bubbles: true }));
   });
 };
-assert.equal(
-  document.querySelector('[role="checkbox"]')!.getAttribute("aria-checked"),
-  "false",
-);
 await inputValue(field("接口地址"), "http://fixture.invalid/v1");
-await inputValue(
-  document.querySelector('input[aria-label="模型"]')!,
-  "fixture",
+await inputValue(field("API 密钥"), "fake-value");
+const modelField = document.querySelector<HTMLInputElement>(
+  'input[aria-label="模型"]',
+)!;
+const parameterSummary = () =>
+  document.querySelector<HTMLElement>(".provider-parameters-trigger")!;
+assert.ok(
+  !providerCalls.some((c) =>
+    ["probe", "discover", "refreshModelCatalog"].includes(c.method),
+  ),
 );
-await click(
-  [...document.querySelectorAll("button")].find(
-    (n) => n.textContent === "读取模型列表",
-  )!,
+await act(async () => modelField.focus());
+assert.equal(modelField.getAttribute("aria-expanded"), "true");
+await inputValue(modelField, "fixture");
+assert.match(
+  parameterSummary().textContent!,
+  /上下文暂按 256K.*输出由服务决定/,
 );
-await click(document.querySelector('button[aria-label="展开接口模型"]')!);
+assert.doesNotMatch(parameterSummary().textContent!, /匹配|附图/);
+assert.equal(providerCalls.filter((c) => c.method === "discover").length, 1);
+assert.ok(!providerCalls.some((c) => c.method === "probe"));
 assert.equal(
   document.querySelector('[role="option"]')!.textContent,
   "fixture-new",
 );
 await click(document.querySelector('[role="option"]')!);
+assert.equal(modelField.value, "fixture-new");
+assert.match(parameterSummary().textContent!, /上下文暂按 256K/);
+await act(async () => {
+  freshCatalog = true;
+  catalogRefresh.resolve(true);
+});
+assert.equal(modelField.value, "fixture-new");
+assert.equal(
+  providerCalls.filter((c) => c.method === "refreshModelCatalog").length,
+  1,
+);
+assert.match(parameterSummary().textContent!, /上下文 64K.*输出上限 16K/);
 await click(
   [...document.querySelectorAll("button")].find(
     (n) => n.textContent === "检测连接",
@@ -1966,8 +2016,24 @@ await click(
 );
 assert.match(
   document.querySelector('[role="status"]')!.textContent!,
-  /基本响应正常/,
+  /文本请求成功/,
 );
+await click(parameterSummary());
+assert.match(
+  document.querySelector(".provider-parameters-body")!.textContent!,
+  /自动匹配/,
+);
+await pickOption("图片输入", "关闭");
+assert.match(parameterSummary().textContent!, /自定义.*图片已关闭/);
+const resetParameters = () =>
+  document.querySelector<HTMLButtonElement>(
+    'button[aria-label="重置模型参数"]',
+  );
+await inputValue(field("服务名称"), "Local");
+await click(resetParameters()!);
+assert.equal(field("服务名称").value, "Local");
+assert.equal(resetParameters(), null);
+assert.doesNotMatch(parameterSummary().textContent!, /自定义|图片/);
 await inputValue(
   document.querySelector('input[aria-label="上下文窗口"]')!,
   "128000",
@@ -1976,7 +2042,16 @@ await inputValue(
   document.querySelector('input[aria-label="最大输出 token"]')!,
   "65536",
 );
-await click(document.querySelector('[role="checkbox"]'));
+await pickOption("图片输入", "开启");
+await inputValue(modelField, "another");
+assert.match(parameterSummary().textContent!, /上下文暂按 256K/);
+assert.match(
+  document.querySelector(".provider-parameters-body")!.textContent!,
+  /未匹配.*图片支持未知/,
+);
+await inputValue(modelField, "fixture-new");
+// Display effective limits while retaining the user's original preferences.
+assert.match(parameterSummary().textContent!, /自定义.*上下文 64K.*输出 16K/);
 await act(async () =>
   document
     .querySelector("form")!
@@ -1998,6 +2073,8 @@ await verifyDialogControls();
 await verifyRestoredInteractions();
 verifyCanvasPaths();
 await verifyCanvasTiming();
+await verifyCanvasReference();
+await verifyLocations();
 await verifyStraightWires();
 await verifyFilesUI();
 await verifyFileClipboard();
@@ -2019,7 +2096,6 @@ await verifyConversationTurns();
 await verifyContextUsage();
 await verifyAISettings();
 await verifySearchControls();
-await verifySourceEditor();
 await verifyEditorRequestLifetimes();
 await verifyLogicDialog();
 await verifyDocumentLoadError();

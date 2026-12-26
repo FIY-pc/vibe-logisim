@@ -1,41 +1,37 @@
+import { isDraft, draftTitle } from "./store";
 import { isComposing } from "../shared/shortcuts";
 import { ReviewClose } from "../shell/ReviewClose";
-import {
-  ActionRow,
-  Button,
-  IconButton,
-  MessageComposer,
-  TextArea,
-} from "../design/ui";
+import { Button, IconButton, MessageComposer, Text } from "../design/ui";
+import { FollowUpDialog } from "./FollowUpDialog";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   AssistantRuntimeProvider,
   ComposerPrimitive,
 } from "@assistant-ui/react";
 import { useWorkbench } from "../app/provider";
+import { describeSelection, selectionPrompt } from "./quotation";
 import { useImageDrop } from "./useImageDrop";
 import {
-  ArrowUpRight,
-  BookOpen,
-  CircuitBoard,
+  ArrowUp,
+  ChevronDown,
   Pencil,
   Paperclip,
   Plus,
   Play,
-  ScanSearch,
-  Send,
   Settings2,
   Square,
-  Timer,
 } from "lucide-react";
-import type { JsonValue } from "../generated/serde_json/JsonValue";
+import type { JsonValue } from "../../../../sdk/typescript/index.ts";
 import { subscribeEvents } from "../shared/events";
 import { Menu, MenuItem } from "../shared/Menu";
 import type { Quotation } from "./references";
-import { useConversation } from "../app/hooks";
-import { command } from "../shared/transport";
+import { useConversation, useEditor } from "../app/hooks";
+import { command, desktop } from "../shared/transport";
+import { pasteThread } from "../codex/link";
+import { CodexPanel } from "../codex/Panel";
+import { useCodexDiscovery } from "../codex/Navigation";
 import type { Document } from "../shared/types";
-import { useChatReferences } from "./ChatReferences";
+import { loadDraftReferences, useChatReferences } from "./ChatReferences";
 import { ContextUsageRing, type ContextUsage } from "./ContextUsageRing";
 import {
   ConversationPicker,
@@ -57,15 +53,19 @@ import {
   type ModelListResult,
   type ModelOption,
 } from "./ModelPicker";
+import { configurationName } from "./AssistantServices";
 import {
   ProviderSettings,
   type ProviderConfiguration,
 } from "./ProviderSettings";
 import { TextPrompt } from "../shared/TextPrompt";
-import { Select } from "../shared/Select";
+import { conversationReasoning } from "./RuntimeReasoning";
+import { acceptsReasoning } from "../../../../packages/agent-runtime/src/models/choice.mts";
+import type { ReasoningControl } from "../../../../packages/agent-runtime/src/models/parameters.mts";
 import { useAutoSize } from "../shared/useAutoSize";
 import { ConversationExport } from "./ConversationExport";
 import { ChatEmpty } from "./ChatEmpty";
+import "./Chat.css";
 export type { Message } from "./ConversationContent";
 
 /** The sidecar's `status` snapshot; the host adds `eventCursor`. Only
@@ -80,14 +80,18 @@ interface RuntimeState {
   conversationId: string | null;
   model: string | null;
   effort: string | null;
+  defaultEffort?: string | null;
+  reasoning?: ReasoningControl;
+  vision?: boolean;
   customProvider: Partial<ProviderConfiguration> | null;
   services: ProviderConfiguration[];
   defaultServiceId?: string | null;
+  preferCodex?: boolean;
   /** The conversation; only `history` carries it. */
   messages?: Message[];
   /** The stream retry notice while the model service is busy. */
   transmission?: { phase: string; message: string } | null;
-  modelConfigurationError?: { message: string } | null;
+  modelConfigurationError?: { code?: string; message: string } | null;
   contextUsage?: ContextUsage | null;
 }
 interface Props {
@@ -106,84 +110,14 @@ interface Props {
   referenceDrop?: boolean;
   onFollowReference?: (href: string, message: Message) => void;
 }
-// One-click first prompts. Build prompts adapt to what is open: an empty
-// circuit is built in place, otherwise a new file keeps existing work intact.
-const STARTER_HOW =
-  "优先用结构化的电路工具放置元件和连线，再用仿真核对真值表；用清晰的连线和布局表达电路。";
-function starterActions(
-  emptyOpen: boolean,
-  readable: boolean,
-  selected: boolean,
-  standalone: boolean,
-) {
-  const adder = {
-    id: "build",
-    label: "构建一个全加器",
-    icon: CircuitBoard,
-    prompt:
-      (emptyOpen
-        ? "在当前打开的这个空电路里构建一个全加器，输入为 A、B、Cin，输出为 Sum、Cout。"
-        : standalone
-          ? "请在当前文档中添加一个新的全加器子电路，保留已有定义，输入为 A、B、Cin，输出为 Sum、Cout。"
-          : "帮我在工作区中新建一份全加器电路，输入为 A、B、Cin，输出为 Sum、Cout。保留已有文件。") +
-      STARTER_HOW +
-      "最后简要说明原理和如何操作它。",
-  };
-  if (!readable)
-    return [
-      adder,
-      {
-        id: "explain",
-        label: "认识与门、或门和非门",
-        icon: BookOpen,
-        prompt:
-          "我是逻辑电路新手。用简单的输入输出例子，讲解与门、或门和非门分别做什么，以及怎样在画布上操作和观察它们。",
-      },
-      {
-        id: "check",
-        label: "构建一个计数器",
-        icon: Timer,
-        prompt:
-          (emptyOpen
-            ? "在当前打开的这个空电路里构建一个四位二进制计数器，带时钟和复位输入，能直观看到计数变化。"
-            : "帮我在工作区中新建一份四位二进制计数器电路，带时钟和复位输入，能直观看到计数变化。保留已有文件。") +
-          STARTER_HOW +
-          "最后简要说明怎么启动、单步和复位。",
-      },
-    ];
-  const target = selected ? "选中的部分" : "当前电路";
-  return [
-    adder,
-    {
-      id: "explain",
-      label: `讲解一下${target}`,
-      icon: BookOpen,
-      prompt: `请结合实际电路讲解${target}：它要完成什么功能，输入和输出是什么，信号怎样流动，各部分为什么这样连接。用初学者能理解的方式说明，先不要修改文件。`,
-    },
-    {
-      id: "check",
-      label: selected ? "检查选中部分的问题" : "检查电路中的问题",
-      icon: ScanSearch,
-      prompt: `帮我检查${target}中可能的问题，结合实际连线、元件属性和可用的运行反馈，指出具体位置和原因。不确定的地方请说明，先不要修改文件。`,
-    },
-  ];
-}
 const runtime = <T,>(method: string, args: unknown = {}) =>
   command<T>({ op: "agent", method, args: args as JsonValue });
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
-const defaultEfforts = [
-  ["none", "默认"],
-  ["low", "轻度"],
-  ["medium", "中"],
-  ["high", "高"],
-  ["xhigh", "极高"],
-  ["max", "最高"],
-];
 
 export function Chat({
   onNewCircuit,
-  visible,
+  visible: panelVisible,
   doc,
   folder,
   circuit,
@@ -205,10 +139,20 @@ export function Chat({
     [stopping, setStopping] = useState(false),
     [runtimeError, setRuntimeError] = useState(""),
     [renameConversation, setRenameConversation] = useState(false),
-    [editingMessage, setEditingMessage] = useState<Message | null>(null),
-    [editedText, setEditedText] = useState("");
+    [editingMessage, setEditingMessage] = useState<Message | null>(null);
   // Projects share a conversation; standalone circuits retain their own scope.
   const scope = folder ? folder.id : doc ? "document:" + doc.id : "global";
+  const startRequest = useConversation((state) => state.startRequest);
+  const projections = useConversation((state) => state.projections);
+  const showProjection = useConversation((state) => state.showProjection);
+  const threads = projections.filter((item) => item.scope === scope);
+  const projected = threads.find((item) => item.active);
+  const newProjection = useConversation((s) => s.newProjection);
+  const localChosen = useConversation((s) => s.localScopes.has(scope));
+  const discovery = useCodexDiscovery(panelVisible);
+  const codex = discovery.status === "ready";
+  const requestedHere = !!quotation;
+  const visible = panelVisible && !projected;
   const workspaceKey = state?.workspaceKey || scope;
   const destination = useMemo(
     () => ({ scope, documentId: doc?.id, documentPath: doc?.path }),
@@ -230,7 +174,7 @@ export function Chat({
   }, [busy]);
   const conversationList = useRef<ConversationListHandle>(null);
   const composerInput = useRef<HTMLTextAreaElement>(null);
-  const editInput = useRef<HTMLTextAreaElement>(null);
+  const openModels = useRef<() => void>(null);
 
   // Runtime calls that change the conversation run one after another.
   const queue = useRef<Promise<unknown>>(Promise.resolve());
@@ -437,7 +381,7 @@ export function Chat({
       setConversations([]);
       return;
     }
-    if ((!visible && !busy) || bound.current === destination) return;
+    if ((!panelVisible && !busy) || bound.current === destination) return;
     if (busy && boundTo && boundTo.scope !== destination.scope) return;
     const current = () => target.current === destination;
     void enqueue(async () => {
@@ -451,16 +395,16 @@ export function Chat({
       await refresh(true);
       if (!current()) return;
       bound.current = destination;
-      setBoundTo(destination);
       setRuntimeError("");
       await loadConversations();
+      if (current()) setBoundTo(destination);
     }).catch(async (error) => {
       if (!current()) return;
       // Another folder's turn is still running; the binding follows its end.
       const next = await refresh().catch(() => null);
       if (current() && !next?.busy) setRuntimeError(errorText(error));
     });
-  }, [destination, busy, connection, visible]);
+  }, [destination, busy, connection, panelVisible]);
   const reconnect = () =>
     runtime("reconnect")
       .then(() => {
@@ -470,30 +414,26 @@ export function Chat({
       })
       .catch((error) => setRuntimeError(errorText(error)));
 
+  const draftPrefix = "vibe.draft:" + workspaceKey + ":";
   const draftKey = scopeReady
-    ? "vibe.draft:" + workspaceKey + ":" + (state?.conversationId || "")
+    ? draftPrefix + (state?.conversationId || "")
     : "";
-  useAutoSize(editInput, editedText);
-  // Editing a question starts typing at its end, as the composer would.
-  useEffect(() => {
-    const input = editInput.current;
-    if (!editingMessage || !input) return;
-    input.focus();
-    input.setSelectionRange(input.value.length, input.value.length);
-  }, [editingMessage]);
-  const cancelEdit = () => {
-    setEditingMessage(null);
-    requestAnimationFrame(() => composerInput.current?.focus());
-  };
+  // Opening a linked conversation never depends on a local model service.
+  const needsService =
+    ready &&
+    !busy &&
+    (state?.status === "auth-required" ||
+      Boolean(state?.modelConfigurationError) ||
+      (!state?.available && !state?.services.length));
   const references = useChatReferences({
     draftKey,
     documentId: doc?.id,
-    quotation,
+    quotation: projected ? null : quotation,
     onQuoted,
     onError,
     ready: ready && Boolean(state?.conversationId),
     busy,
-    sendDisabled: pending || !state?.available,
+    sendDisabled: pending || needsService || !state?.available,
     messages: scopeReady ? messages : [],
     onSend: async (question, ids) => {
       if (!ready || busy) throw new Error("对话尚未就绪，请稍后重试");
@@ -513,16 +453,101 @@ export function Chat({
         .catch(onError);
     },
   });
-  const draft = references.text;
+  // The first paste can arrive before the local conversation has even
+  // started. Never block navigation on that runtime or send text on bind.
+  const initial = useConversation(
+    (state) => state.initialDrafts.get(scope) || "",
+  );
+  const setInitial = useConversation((state) => state.setInitialDraft);
+  const preparing = !scopeReady;
+  const keepFocus = useRef(false);
+  const draft = preparing ? initial : references.text;
+  useEffect(() => {
+    if (!ready || !state?.conversationId || !initial) return;
+    const saved = references.assistant.thread.composer.getState().text;
+    references.setText(saved ? saved + "\n" + initial : initial);
+    setInitial(scope, "");
+  }, [
+    scope,
+    initial,
+    ready,
+    state?.conversationId,
+    references.assistant,
+    setInitial,
+  ]);
+  useEffect(() => {
+    if (visible && desktop())
+      composerInput.current?.focus({ preventScroll: true });
+  }, [visible]);
+  useEffect(() => {
+    if (visible && keepFocus.current && !preparing)
+      composerInput.current?.focus({ preventScroll: true });
+    if (!preparing) keepFocus.current = false;
+  }, [preparing, visible]);
   // Hidden panes have zero width in WebKit; retain the workspace-aware sizing.
   useAutoSize(composerInput, draft);
-  const changeDraft = references.setText;
+  const capture = useEditor((s) => s.captureSelection);
+  const attachSelection = () => {
+    const captured = capture.current?.();
+    if (!captured || !doc) {
+      onError(new Error("选区已变化，请重新选择。"));
+      return;
+    }
+    const { data } = captured;
+    void captured.image.catch(() => null);
+    if (
+      references.references.some(
+        (r) =>
+          r.target?.documentId === doc.id &&
+          r.revision === doc.revision &&
+          r.target?.circuit === data.circuit &&
+          JSON.stringify(r.target.selection) === JSON.stringify(data.selection),
+      )
+    )
+      return data;
+    workbench.stores.conversation.getState().queueQuotation({
+      documentId: doc.id,
+      folderId: folder?.id,
+      id: crypto.randomUUID(),
+      references: [
+        {
+          kind: "material",
+          label: data.label,
+          path: "",
+          text: describeSelection(data),
+          revision: data.revision,
+          target: {
+            documentId: data.id,
+            circuit: data.circuit,
+            selection: data.selection,
+          },
+        },
+      ],
+    });
+    return data;
+  };
+  const suggest = (prompt: string) => {
+    if (selection.length && readable) {
+      const data = attachSelection();
+      if (!data) return;
+      prompt = selectionPrompt(prompt, data);
+    }
+    // Rebinding within one folder temporarily suspends draft persistence.
+    // Append new text after the saved draft is restored in that case, too.
+    const staging = !ready || !state?.conversationId;
+    const text = staging ? initial : draft;
+    const next = text ? text + "\n" + prompt : prompt;
+    if (staging) setInitial(scope, next);
+    else references.setText(next);
+    composerInput.current?.focus();
+  };
   const workbench = useWorkbench();
   const nativeImageDrop = useImageDrop(
-    ready,
+    visible && ready,
     references.addImage,
     onError,
     draftKey + ":" + doc?.id,
+    references.addTemporary,
   );
   useEffect(() => {
     const clearTextCopy = (event: Event) => {
@@ -538,7 +563,6 @@ export function Chat({
   }, [workbench]);
   useEffect(() => {
     setEditingMessage(null);
-    setEditedText("");
     setRuntimeError("");
   }, [scope, state?.conversationId]);
   const turns = useMemo(
@@ -556,58 +580,74 @@ export function Chat({
       ? latestTurn.id
       : null;
 
-  const send = (text = draft) => {
-    if (!ready || busy || references.unresolved) return;
-    if (text !== draft) changeDraft(text);
-    references.send();
-  };
-  /** Editing intentionally replaces the conversation from this question. */
-  const resubmit = (message: Message, text: string) => {
-    if (
-      !ready ||
-      (!text.trim() && !message.context?.references?.length) ||
-      busy
-    )
-      return;
-    conversationList.current?.latest();
-    void act(async () => {
+  const askFromHistory = async (
+    source: Message,
+    question: string,
+    action:
+      | { followUpMessageId: string }
+      | { retryTurnId: string }
+      | { continueTurnId: string },
+  ) => {
+    if (!ready || busy || pending) throw new Error("请先等待或停止当前回答");
+    const context = source.context;
+    await act(async () => {
       await runtime("ask", {
-        question: text,
+        ...action,
+        question,
         references:
-          message.context?.references?.map((reference) => reference.id) || [],
+          "continueTurnId" in action
+            ? []
+            : context?.references?.map((ref) => ref.id) || [],
         documentId: doc?.id,
-        circuit: circuit ?? undefined,
-        selection,
-        editMessageId: message.id,
+        circuit: context?.circuit,
+        selection: context?.selection || [],
       });
-      setEditingMessage(null);
-      await refresh();
-      await loadConversations();
-    });
+      conversationList.current?.latest();
+    }, true);
+    void refresh()
+      .then(() => loadConversations())
+      .catch(onError);
   };
   const continueTurn = (turnId: string) => {
-    if (!ready || busy || pending) return;
-    conversationList.current?.latest();
-    void act(async () => {
-      await runtime("ask", {
-        question: "继续",
-        references: [],
-        documentId: doc?.id,
-        circuit: circuit ?? undefined,
-        selection,
-        continueTurnId: turnId,
-      });
-      await refresh();
-      await loadConversations();
+    const user = turns.at(-1)?.user;
+    if (user)
+      void askFromHistory(user, "继续", { continueTurnId: turnId }).catch(
+        onError,
+      );
+  };
+  const newLocalConversation = async () => {
+    await runtime("conversations", {
+      action: "new",
+      reuseEmpty:
+        !draft && !references.references.length && !references.unresolved,
+      draftTitle: draft,
     });
+    const next = await refresh(true);
+    await loadConversations();
+    return next;
   };
   const switchConversation = (action: string, id?: string) => {
-    if (!ready || busy) return;
-    void act(async () => {
-      await runtime("conversations", { action, id });
-      await refresh(true);
-      await loadConversations();
-    });
+    if (!ready || busy || pending) return;
+    return act(
+      async () => {
+        if (action === "new") await newLocalConversation();
+        else {
+          await runtime("conversations", {
+            action,
+            id,
+            ...(action === "restore" ? { activate: true } : {}),
+          });
+          await refresh(true);
+          await loadConversations();
+        }
+        if (target.current === destination) {
+          showProjection(scope);
+          if (action !== "archive")
+            composerInput.current?.focus({ preventScroll: true });
+        }
+      },
+      action === "select" || action === "restore",
+    );
   };
   const [review, setReview] = useState<{
     folderId: string;
@@ -640,19 +680,9 @@ export function Chat({
       warning,
     });
   };
-  const startRequest = useConversation((state) => state.startRequest);
-  useEffect(() => {
-    if (!startRequest) return;
-    const requests = workbench.stores.conversation.getState();
-    if (requests.startRequest !== startRequest) return;
-    const matches =
-      startRequest.document === doc?.id && startRequest.folder === folder?.id;
-    if (matches && visible && !busy && (!ready || runtimeError)) return;
-    requests.setStartRequest(null);
-    if (matches && visible && !runtimeError) switchConversation("new");
-  }, [startRequest, visible, ready, runtimeError, busy, doc?.id, folder?.id]);
-
+  const [serviceVersion, setServiceVersion] = useState(0);
   const modelScope = JSON.stringify([
+    serviceVersion,
     scope,
     state?.conversationId,
     state?.customProvider?.id,
@@ -666,96 +696,392 @@ export function Chat({
     const response = await runtime<ModelListResult>("models", {
       refresh: force,
     });
+    // Subscription model discovery can change the active model's controls
+    // even on first open, before an explicit refresh.
+    if (
+      (force || state?.customProvider?.auth === "chatgpt") &&
+      modelScope === modelScopeRef.current
+    )
+      await refresh();
     if (modelScope !== modelScopeRef.current)
       throw new Error("模型服务已变化，请重新打开列表");
     setModels(response.models);
     return response;
   };
   const currentModel = models.find((model) => model.model === state?.model);
-  const effortOptions = [...defaultEfforts];
-  if (state?.effort && !effortOptions.some(([value]) => value === state.effort))
-    effortOptions.unshift([state.effort, state.effort]);
+  const reasoning = conversationReasoning(
+    state?.reasoning ?? currentModel?.reasoning,
+    state?.effort ?? "none",
+    state?.defaultEffort ?? currentModel?.defaultEffort ?? "none",
+  );
   const shown = doc?.circuits.find((c) => c.name === circuit);
   const readable = Boolean(
     shown && (shown.components.length || shown.wires.length),
   );
   const locked = !ready || pending || busy;
+  const first = turns.length === 0;
+  const placeholder = busy
+    ? "可以先写草稿，回答结束后再发送"
+    : first
+      ? "想搭什么，或遇到了什么问题？"
+      : "输入消息…";
+  const canConfigureToSend =
+    !locked &&
+    !references.unresolved &&
+    (Boolean(draft.trim()) || references.references.length > 0);
+  const chooseService = () => {
+    // After setup the trigger may be replaced by the selected model.
+    // Give the settings dialog a stable element to restore focus to.
+    composerInput.current?.focus({ preventScroll: true });
+    setConfigure(true);
+  };
+  const empty = {
+    name:
+      doc || folder
+        ? circuit || doc?.name || folder?.name || "电路"
+        : undefined,
+    circuit: readable
+      ? ("existing" as const)
+      : shown
+        ? ("empty" as const)
+        : ("none" as const),
+    selected: selection.length > 0,
+    onStart: onNewCircuit,
+  };
+  const plain =
+    first && !references.references.length && !references.unresolved;
+
+  const provider =
+    state?.modelConfigurationError?.code === "unbound-history"
+      ? null
+      : state?.customProvider;
+  const activeName = projected
+    ? "Codex"
+    : scopeReady && provider
+      ? configurationName(provider, state?.services || [])
+      : undefined;
+  const activeChoice = projected
+    ? "codex"
+    : provider?.id
+      ? "service:" + provider.id
+      : null;
+  // Only a first installation without a configured local service can
+  // discover a default. Opening history never makes it a preference.
+  const automaticCodex =
+    codex && !state?.services.length && !state?.defaultServiceId;
+  const useCodex = state?.preferCodex || automaticCodex;
+  const selectedChoice = useCodex
+    ? "codex"
+    : state?.defaultServiceId
+      ? "service:" + state.defaultServiceId
+      : null;
+  const imageNotice =
+    !needsService &&
+    references.references.some((r) => r.hasImage) &&
+    state?.vision !== true;
+  const unsupported = imageNotice && state?.vision === false;
+  // The runtime keeps a blank record for the editor. Only offer work the
+  // user can return to, including drafts made entirely of attachments.
+  const savedDrafts = useMemo(() => {
+    const saved = new Map<string, string>();
+    if (scopeReady) {
+      for (const c of conversations) {
+        if (c.id === state?.conversationId) continue;
+        const key = draftPrefix + c.id;
+        const text = [
+          localStorage.getItem(key)?.trim(),
+          ...loadDraftReferences(key).map((ref) => ref.label),
+          references.jobs.some((job) => job.key === key) ? "待发送引用" : "",
+        ]
+          .filter(Boolean)
+          .join("\n");
+        if (text) saved.set(c.id, text);
+      }
+    }
+    return saved;
+  }, [
+    scopeReady,
+    draftPrefix,
+    state?.conversationId,
+    conversations,
+    references.jobs,
+  ]);
+  const localDraft =
+    draft.trim().split("\n")[0]?.slice(0, 60) ||
+    references.references[0]?.label ||
+    (references.unresolved ? "待发送引用" : "");
+  const localList = scopeReady
+    ? conversations.flatMap((item) => {
+        const current = item.id === state?.conversationId;
+        const text = current
+          ? [draft.trim(), ...references.references.map((ref) => ref.label)]
+              .filter(Boolean)
+              .join("\n")
+          : savedDrafts.get(item.id);
+        const label = current ? localDraft : text?.split("\n")[0].slice(0, 60);
+        const hasHistory = current ? !first : !!item.preview;
+        if (
+          !item.customTitle &&
+          !item.archived &&
+          !hasHistory &&
+          !label &&
+          item.title === "新对话"
+        )
+          return [];
+        return [
+          {
+            ...item,
+            title:
+              !item.customTitle && !hasHistory && label ? label : item.title,
+            draft: text,
+            source: label ? (hasHistory ? "有草稿" : "草稿") : undefined,
+          },
+        ];
+      })
+    : [];
+  // Never let a late availability check redirect a draft or replace an
+  // already configured service. Only decide on a pristine workspace.
+  const openCodexOnFirstVisit =
+    visible &&
+    useCodex &&
+    plain &&
+    !locked &&
+    !requestedHere &&
+    !localChosen &&
+    !threads.length &&
+    !configure &&
+    !draft &&
+    !initial &&
+    !localStorage.getItem(draftKey) &&
+    !loadDraftReferences(draftKey).length &&
+    !localList.length &&
+    !conversations.some((c) => c.preview || c.title !== "新对话");
+  useEffect(() => {
+    if (openCodexOnFirstVisit && !startRequest) newProjection(scope);
+  }, [openCodexOnFirstVisit, startRequest, scope, newProjection]);
+  const fresh = () => {
+    if (useCodex) newProjection(scope);
+    else switchConversation("new");
+  };
+  useEffect(() => {
+    if (!startRequest) return;
+    const requests = workbench.stores.conversation.getState();
+    if (requests.startRequest !== startRequest) return;
+    const matches =
+      startRequest.document === doc?.id && startRequest.folder === folder?.id;
+    if (
+      matches &&
+      panelVisible &&
+      !runtimeError &&
+      (!ready || pending || (desktop() && !discovery.status))
+    )
+      return;
+    requests.setStartRequest(null);
+    if (matches && panelVisible && (projected || !runtimeError)) fresh();
+  }, [
+    startRequest,
+    panelVisible,
+    ready,
+    runtimeError,
+    busy,
+    doc?.id,
+    folder?.id,
+    projected,
+    discovery.status,
+    useCodex,
+    pending,
+  ]);
+
+  const chooseConfiguration = (id: string) =>
+    act(async () => {
+      const changed = () =>
+        target.current !== destination || bound.current !== destination;
+      if (changed() || !ready || busy)
+        throw new Error("当前工作区已改变，请重新选择。");
+      const transfer = projected
+        ? isDraft(projected) &&
+          !projected.materials?.length &&
+          !projected.attaching &&
+          !projected.submitting
+        : plain && !requestedHere;
+      if (id === selectedChoice && (!transfer || id === activeChoice)) return;
+      if (id === "codex") {
+        if (!codex) throw new Error("Codex 暂不可用，请重新检查。");
+        await runtime("defaultProvider", { codex: true });
+      } else {
+        const service = state?.services.find(
+          (item) => "service:" + item.id === id,
+        );
+        if (!service?.id) throw new Error("服务已变化，请重新选择。");
+        await runtime("defaultProvider", {
+          id: service.id,
+          ...(transfer && !projected && state?.conversationId
+            ? { draftId: state.conversationId }
+            : {}),
+        });
+      }
+      await refresh();
+      if (changed() || !transfer || id === activeChoice) return;
+      if (!projected) {
+        if (id === "codex") {
+          newProjection(scope, draft);
+          if (draft) references.setText("");
+        }
+        return;
+      }
+      // The local editor behind Codex may hold another conversation.
+      // Only reuse an empty editor, exactly as for “+”.
+      const next = await newLocalConversation();
+      if ("service:" + next.customProvider?.id !== id || next.messages?.length)
+        throw new Error("对话或服务已变化，草稿仍保留在 Codex。");
+      const store = workbench.stores.conversation.getState();
+      const current = store.projections.find(
+        (t) => t.scope === scope && t.link === projected.link && t.active,
+      );
+      if (
+        changed() ||
+        !current ||
+        current.submitting ||
+        current.attaching ||
+        current.materials?.length
+      )
+        return;
+      if (current.draft) {
+        setInitial(scope, current.draft);
+        store.updateProjection(scope, current.link, () => ({ draft: "" }));
+      }
+      showProjection(scope);
+    }, true);
+  const linked = threads.flatMap((t) => {
+    const label = draftTitle(t);
+    if (isDraft(t) && !label && !t.attaching && !t.submitting) return [];
+    return [
+      {
+        title: isDraft(t) ? label || "正在附上选区…" : t.title || "未命名对话",
+        source: isDraft(t) ? "Codex 草稿" : label ? "Codex · 有草稿" : "Codex",
+        draft: [t.draft, ...(t.materials ?? []).map((m) => m.label)]
+          .filter(Boolean)
+          .join("\n"),
+        link: t.link,
+      },
+    ];
+  });
+  const starting = projected ? isDraft(projected) : first;
+  const setup = (
+    <Button
+      type="button"
+      variant="ghost"
+      color="gray"
+      className="composer-setup"
+      disabled={locked}
+      onClick={chooseService}
+    >
+      选择模型
+      <ChevronDown size={16} aria-hidden />
+    </Button>
+  );
+  const current = conversations.find((c) => c.id === state?.conversationId);
+  const canStart =
+    !starting ||
+    !!(projected ? draftTitle(projected) : localDraft || current?.customTitle);
+  const heading = projected
+    ? starting
+      ? "新对话"
+      : projected.title || "未命名对话"
+    : scopeReady
+      ? current?.title
+      : undefined;
+  const settingsButton = panelVisible && (
+    <Button
+      className="assistant-settings"
+      variant="ghost"
+      color="gray"
+      data-tip={activeName ? "助手设置 · " + activeName : "助手设置"}
+      aria-description={activeName}
+      aria-label="助手设置"
+      onClick={() => setConfigure(true)}
+    >
+      {activeName && <span>{activeName}</span>}
+      <Settings2 size={16} aria-hidden />
+    </Button>
+  );
+  const picker = panelVisible && (
+    <ConversationPicker
+      key={folder ? scope : JSON.stringify([scope, doc?.path])}
+      scope={scope}
+      title={heading}
+      threads={linked}
+      catalog={codex}
+      onThread={desktop() ? (link) => showProjection(scope, link) : undefined}
+      conversations={localList}
+      active={projected?.link || state?.conversationId || null}
+      disabled={locked}
+      onSelect={(id) =>
+        id === state?.conversationId
+          ? showProjection(scope)
+          : switchConversation("select", id)
+      }
+      onRestore={(id) => switchConversation("restore", id)}
+      onExport={scopeReady ? () => setExportOpen(true) : undefined}
+    />
+  );
+  const newButton = canStart && (
+    <IconButton
+      variant="ghost"
+      color="gray"
+      data-tip="新建对话"
+      aria-label="新建对话"
+      disabled={locked && !useCodex}
+      onClick={fresh}
+    >
+      <Plus size={16} />
+    </IconButton>
+  );
   const userMessage = (m: Message) => (
     <div className="message user">
-      {editingMessage?.id === m.id ? (
-        <div className="message-edit">
-          <TextArea
-            ref={editInput}
-            className="message-edit-input"
-            aria-label="编辑消息"
-            value={editedText}
-            onChange={(e) => setEditedText(e.target.value)}
-            onKeyDown={(e) => {
-              if (isComposing(e.nativeEvent)) return;
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                resubmit(m, editedText);
-              } else if (e.key === "Escape" && !pending) {
-                e.preventDefault();
-                cancelEdit();
-              }
-            }}
-          />
-          <div className="message-edit-actions">
-            <Button
-              variant="ghost"
-              color="gray"
-              disabled={pending}
-              onClick={cancelEdit}
-            >
-              取消
-            </Button>
-            <Button
-              variant="solid"
-              disabled={
-                pending ||
-                (!editedText.trim() && !m.context?.references?.length)
-              }
-              onClick={() => resubmit(m, editedText)}
-            >
-              重新发送
-            </Button>
-          </div>
-        </div>
-      ) : (
-        m.text
-      )}
+      {m.text}
       {references.renderContext(m.context)}
-      {!editingMessage && (
-        <div className="message-actions">
-          <CopyButton text={m.text || ""} onError={onError} />
-          {!busy && m.canEdit && (
-            <IconButton
-              variant="ghost"
-              color="gray"
-              data-tip="编辑并重新发送"
-              aria-label="编辑并重新发送"
-              disabled={pending}
-              onClick={() => {
-                setEditingMessage(m);
-                setEditedText(m.text || "");
-              }}
-            >
-              <Pencil size={16} />
-            </IconButton>
-          )}
-        </div>
-      )}
+      <div className="message-actions">
+        <CopyButton text={m.text || ""} onError={onError} />
+        {!busy && m.canEdit && (
+          <IconButton
+            variant="ghost"
+            color="gray"
+            data-tip="改写后追问"
+            aria-label="改写后追问"
+            disabled={locked}
+            onClick={() => setEditingMessage(m)}
+          >
+            <Pencil size={16} />
+          </IconButton>
+        )}
+      </div>
     </div>
   );
   return (
     <AssistantRuntimeProvider runtime={references.assistant}>
+      {projected && (
+        <CodexPanel
+          key={JSON.stringify([scope, projected.link])}
+          thread={projected}
+          picker={picker}
+          newButton={newButton}
+          empty={empty}
+          discovery={discovery}
+          settingsButton={settingsButton}
+          setup={setup}
+          quote={quotation}
+          take={onQuoted}
+          referenceDrop={!!referenceDrop}
+          visible={panelVisible}
+        />
+      )}
       <div
         className="chat"
         style={visible ? undefined : { display: "none" }}
         // Files dragged from the tree or the desktop become references here.
-        data-reference-drop={ready ? "" : undefined}
-        data-image-drop={ready ? "" : undefined}
+        data-reference-drop={ready && visible ? "" : undefined}
+        data-image-drop={ready && visible ? "" : undefined}
       >
         {review &&
           folder?.id === review.folderId &&
@@ -781,6 +1107,22 @@ export function Chat({
               }
             />
           )}
+        {visible && editingMessage && (
+          <FollowUpDialog
+            source={editingMessage}
+            references={references.renderContext(editingMessage.context)}
+            disabled={locked}
+            onSend={(question) =>
+              askFromHistory(editingMessage, question, {
+                followUpMessageId: editingMessage.id,
+              })
+            }
+            onSentFocus={() =>
+              composerInput.current?.focus({ preventScroll: true })
+            }
+            onClose={() => setEditingMessage(null)}
+          />
+        )}
         {renameConversation && (
           <TextPrompt
             title="重命名对话"
@@ -802,318 +1144,426 @@ export function Chat({
           <ConversationExport
             key={workspaceKey}
             workspaceKey={workspaceKey}
+            active={state?.conversationId}
             workspaceName={folder?.name || doc?.name || "电路"}
             conversations={conversations}
             onClose={() => setExportOpen(false)}
           />
         )}
         <div className="chat-header">
-          <ConversationPicker
-            conversations={conversations}
-            active={state?.conversationId || null}
-            disabled={locked}
-            onSelect={(id) => switchConversation("select", id)}
-            onRestore={(id) => switchConversation("restore", id)}
-            onExport={scopeReady ? () => setExportOpen(true) : undefined}
-          />
-          <IconButton
-            variant="ghost"
-            color="gray"
-            data-tip="新建对话"
-            aria-label="新建对话"
-            disabled={locked}
-            onClick={() => switchConversation("new")}
-          >
-            <Plus size={16} />
-          </IconButton>
-          <Menu label="对话操作">
-            <MenuItem
-              disabled={!scopeReady}
-              onSelect={() => setExportOpen(true)}
-            >
-              导出会话…
-            </MenuItem>
-            <MenuItem
-              disabled={locked || !state?.conversationId}
-              onSelect={() => setRenameConversation(true)}
-            >
-              重命名…
-            </MenuItem>
-            <MenuItem
-              disabled={locked || !state?.conversationId}
-              onSelect={() =>
-                switchConversation(
-                  "archive",
-                  state?.conversationId || undefined,
-                )
-              }
-            >
-              归档
-            </MenuItem>
-          </Menu>
-          <IconButton
-            variant="ghost"
-            color="gray"
-            data-tip="AI 设置"
-            aria-label="AI 设置"
-            onClick={() => setConfigure(!configure)}
-          >
-            <Settings2 size={16} />
-          </IconButton>
+          {visible && picker}
+          {visible && !preparing && newButton}
+          {visible &&
+            !preparing &&
+            (canStart || conversations.some((c) => c.archived)) && (
+              <Menu label="对话操作">
+                <MenuItem
+                  disabled={!scopeReady}
+                  onSelect={() => setExportOpen(true)}
+                >
+                  导出会话…
+                </MenuItem>
+                <MenuItem
+                  disabled={locked || !state?.conversationId}
+                  onSelect={() => setRenameConversation(true)}
+                >
+                  重命名…
+                </MenuItem>
+                <MenuItem
+                  disabled={locked || !state?.conversationId}
+                  onSelect={() =>
+                    switchConversation(
+                      "archive",
+                      state?.conversationId || undefined,
+                    )
+                  }
+                >
+                  归档
+                </MenuItem>
+              </Menu>
+            )}
+          {visible && settingsButton}
           {visible && <ReviewClose />}
         </div>
-        {(!runtimeError || turns.length > 0) &&
-          (runtimeError || state?.detail || state?.modelConfigurationError) && (
-            <div className="error-bar" role="alert">
+        {(runtimeError ||
+          (scopeReady &&
+            (state?.detail || state?.modelConfigurationError))) && (
+          <div className="error-bar" role="alert">
+            <span>
               {runtimeError ||
                 state?.modelConfigurationError?.message ||
                 state?.detail}
-              {!runtimeError && state?.modelConfigurationError ? (
-                <Button
-                  variant="ghost"
-                  color="gray"
-                  onClick={() => setConfigure(true)}
-                >
-                  {state.services.length ? "选择模型服务" : "添加模型服务"}
-                </Button>
-              ) : (
-                <Button
-                  variant="ghost"
-                  color="gray"
-                  onClick={() => void reconnect()}
-                >
-                  重新连接
-                </Button>
-              )}
-            </div>
-          )}
+            </span>
+            {!runtimeError && state?.modelConfigurationError ? (
+              <Button
+                variant="ghost"
+                color="gray"
+                onClick={() => setConfigure(true)}
+              >
+                {state.services.length ? "选择模型服务" : "添加模型服务"}
+              </Button>
+            ) : (
+              <Button
+                variant="ghost"
+                color="gray"
+                onClick={() => void reconnect()}
+              >
+                重新连接
+              </Button>
+            )}
+          </div>
+        )}
         {configure && (
           <ProviderSettings
             services={state?.services || []}
-            provider={state?.customProvider || null}
+            provider={projected ? null : provider || null}
+            choice={{
+              selected: selectedChoice,
+              choose: chooseConfiguration,
+              currentName:
+                selectedChoice && activeChoice !== selectedChoice
+                  ? activeName
+                  : undefined,
+              start: () => {
+                setConfigure(false);
+                fresh();
+              },
+            }}
+            discovery={desktop() ? discovery : undefined}
+            preserveConversation={!!projected || !!provider || !plain}
             defaultServiceId={state?.defaultServiceId}
-            conversationId={ready ? state?.conversationId : null}
+            conversationId={
+              ready && !projected && (!first || needsService)
+                ? state?.conversationId
+                : null
+            }
             hasHistory={messages.some((message) => message.type === "user")}
-            configurationError={state?.modelConfigurationError?.message}
-            busy={pending || busy}
+            configurationError={
+              projected ? undefined : state?.modelConfigurationError?.message
+            }
+            busy={locked || !!projected?.attaching || !!projected?.submitting}
             request={runtime}
             onSaved={async () => {
-              setModels([]);
-              await refresh();
+              setServiceVersion((version) => version + 1);
+              const updated = await refresh();
+              // Adding the first API or account must not change a checked Codex card.
+              if (
+                automaticCodex &&
+                !updated.preferCodex &&
+                updated.defaultServiceId
+              ) {
+                await runtime("defaultProvider", { codex: true });
+                await refresh();
+              }
             }}
             onClose={() => setConfigure(false)}
           />
         )}
-        <ConversationList
-          key={draftKey}
-          ref={conversationList}
-          visible={visible}
-          items={turns}
-          empty={
-            <ChatEmpty
-              phase={
-                !folder && !doc
-                  ? "start"
-                  : runtimeError
-                    ? "error"
-                    : !ready
-                      ? "connecting"
-                      : !state?.services.length
-                        ? "configure"
-                        : "ready"
-              }
-              error={runtimeError}
-              documentName={doc?.name}
-              standalone={!folder}
-              onStart={onNewCircuit}
-              onConfigure={() => setConfigure(true)}
-              onReconnect={() => void reconnect()}
-            >
-              {!draft.trim() && (
-                <div className="conversation-starters">
-                  {starterActions(
-                    Boolean(shown) && !readable,
-                    readable,
-                    selection.length > 0,
-                    !folder,
-                  ).map((starter) => (
-                    <ActionRow
-                      variant="soft"
-                      color="gray"
-                      key={starter.id}
-                      className="conversation-starter"
-                      data-tip="立即发送"
-                      disabled={
-                        locked || references.unresolved || !state?.available
-                      }
-                      onClick={() => {
-                        changeDraft(starter.prompt);
-                        send(starter.prompt);
-                      }}
-                    >
-                      <starter.icon size={16} />
-                      <span>{starter.label}</span>
-                      <ArrowUpRight size={16} />
-                    </ActionRow>
-                  ))}
-                </div>
-              )}
-            </ChatEmpty>
-          }
-          renderItem={(segment, index) => {
-            const live =
-              busy &&
-              index === turns.length - 1 &&
-              (!segment.turn || segment.turn.status === "running");
-            const user = segment.user;
-            return (
-              <Fragment key={segment.key}>
-                {user && userMessage(user)}
-                <Turn
-                  segment={segment}
-                  live={live}
-                  notice={
-                    live && state?.transmission?.phase === "retrying"
-                      ? state.transmission.message
-                      : null
-                  }
-                  locked={locked}
-                  onReview={reviewFiles}
-                  onContinue={
-                    index === turns.length - 1 &&
-                    segment.turn &&
-                    (segment.turn.status === "failed" ||
-                      (segment.turn.status === "interrupted" &&
-                        !segment.turn.stoppedByUser))
-                      ? () => continueTurn(segment.turn!.id)
-                      : undefined
-                  }
-                  onError={onError}
-                  onConfigure={
-                    index === turns.length - 1 &&
-                    segment.turn?.status === "failed" &&
-                    segment.turn.recovery === "settings"
-                      ? () => setConfigure(true)
-                      : undefined
-                  }
-                  onFollowReference={
-                    onFollowReference
-                      ? (href, item) =>
-                          onFollowReference(href, {
-                            ...item,
-                            context: item.context || user?.context,
-                          })
-                      : undefined
-                  }
-                />
-              </Fragment>
-            );
-          }}
-        />
-        {(folder || doc) && (
+        {!first && (
+          <ConversationList
+            key={draftKey}
+            ref={conversationList}
+            visible={visible}
+            items={turns}
+            empty={null}
+            renderItem={(segment, index) => {
+              const live =
+                busy &&
+                index === turns.length - 1 &&
+                (!segment.turn || segment.turn.status === "running");
+              const user = segment.user;
+              const last = index === turns.length - 1 ? segment.turn : null;
+              const failure = last?.status === "failed" ? last : null;
+              return (
+                <Fragment key={segment.key}>
+                  {user && !segment.turn?.retryOf && userMessage(user)}
+                  <Turn
+                    segment={segment}
+                    live={live}
+                    notice={
+                      live && state?.transmission?.phase === "retrying"
+                        ? state.transmission.message
+                        : null
+                    }
+                    locked={locked}
+                    onReview={reviewFiles}
+                    onContinue={
+                      user &&
+                      last &&
+                      ((failure &&
+                        (!failure.recovery ||
+                          failure.recovery === "continue")) ||
+                        (last.status === "interrupted" && !last.stoppedByUser))
+                        ? () => continueTurn(last.id)
+                        : undefined
+                    }
+                    onRetry={
+                      failure?.recovery === "retry" && user
+                        ? () =>
+                            void askFromHistory(user, user.text || "", {
+                              retryTurnId: failure.id,
+                            }).catch(onError)
+                        : undefined
+                    }
+                    onError={onError}
+                    onConfigure={
+                      failure?.recovery === "settings"
+                        ? chooseService
+                        : failure?.recovery === "model"
+                          ? () =>
+                              openModels.current
+                                ? openModels.current()
+                                : chooseService()
+                          : undefined
+                    }
+                    onEdit={
+                      failure &&
+                      user?.canEdit &&
+                      failure.recovery &&
+                      ["settings", "model", "review"].includes(failure.recovery)
+                        ? () => setEditingMessage(user)
+                        : undefined
+                    }
+                    onFollowReference={
+                      onFollowReference
+                        ? (href, item) =>
+                            onFollowReference(href, {
+                              ...item,
+                              context: item.context || user?.context,
+                            })
+                        : undefined
+                    }
+                  />
+                </Fragment>
+              );
+            }}
+          />
+        )}
+        <ChatEmpty first={first} {...empty} onSuggest={suggest}>
           <ComposerPrimitive.AttachmentDropzone asChild>
             <ComposerPrimitive.Root
-              className="ui-message-composer composer"
+              className="ui-message-composer composer local-composer"
               aria-label="消息编辑器"
+              onSubmit={(event) => {
+                // The editor requests submission on Enter. The arrow uses its
+                // own action. Never submit via a nested control like a preview.
+                if (
+                  event.nativeEvent.submitter ||
+                  busy ||
+                  (!draft.trim() && !references.references.length)
+                ) {
+                  event.preventDefault();
+                  return;
+                }
+                if (unsupported) {
+                  event.preventDefault();
+                  return;
+                }
+                if (!needsService) return;
+                event.preventDefault();
+                if (canConfigureToSend) chooseService();
+              }}
               data-reference-drop={
                 referenceDrop || nativeImageDrop || undefined
               }
             >
               {references.composer}
-              <ComposerPrimitive.Input
-                ref={composerInput}
-                className="ui-message-composer-input composer-input"
-                placeholder="描述你的想法，或粘贴图片与文件…"
-                aria-label="消息"
-                render={<textarea />}
-                cancelOnEscape={false}
-                unstable_focusOnRunStart={false}
-                unstable_focusOnThreadSwitched={false}
-                onKeyDown={(event) => {
-                  if (
-                    resumeTurnId &&
-                    event.key === "Enter" &&
-                    !event.shiftKey &&
-                    !isComposing(event.nativeEvent)
-                  ) {
+              {imageNotice && (
+                <div className="composer-image-notice" role="status">
+                  {unsupported
+                    ? "当前模型未启用图片，请换模型或移除图片。"
+                    : "尚不确定当前模型能否接收图片，可以尝试发送。"}
+                </div>
+              )}
+              {preparing ? (
+                <textarea
+                  key={scope}
+                  disabled={busy || pending}
+                  ref={composerInput}
+                  aria-label="消息"
+                  className="ui-message-composer-input composer-input"
+                  placeholder={placeholder}
+                  value={initial}
+                  onFocus={() => {
+                    keepFocus.current = true;
+                  }}
+                  onBlur={() => {
+                    keepFocus.current = false;
+                  }}
+                  onChange={(event) =>
+                    setInitial(scope, event.currentTarget.value)
+                  }
+                  onPaste={(event) =>
+                    pasteThread(event, (link) => showProjection(scope, link))
+                  }
+                  onKeyDown={(event) => {
+                    if (
+                      event.key === "Enter" &&
+                      !event.shiftKey &&
+                      !isComposing(event.nativeEvent)
+                    )
+                      event.preventDefault();
+                  }}
+                />
+              ) : (
+                <ComposerPrimitive.Input
+                  ref={composerInput}
+                  className="ui-message-composer-input composer-input"
+                  placeholder={placeholder}
+                  aria-label="消息"
+                  render={<textarea />}
+                  cancelOnEscape={false}
+                  unstable_focusOnRunStart={false}
+                  unstable_focusOnThreadSwitched={false}
+                  onKeyDown={(event) => {
+                    if (
+                      event.key === "Enter" &&
+                      !event.shiftKey &&
+                      !isComposing(event.nativeEvent) &&
+                      (busy || !event.currentTarget.value.trim())
+                    ) {
+                      event.preventDefault();
+                    }
+                  }}
+                  onPaste={(event) => {
+                    if (
+                      !references.references.length &&
+                      !references.unresolved &&
+                      pasteThread(event, (link) => showProjection(scope, link))
+                    )
+                      return;
+                    const files = workbench.stores.files.getState();
+                    const copied = files.copiedFile;
+                    if (!copied || !ready || event.clipboardData.files.length)
+                      return;
+                    if (
+                      copied.text !==
+                        event.clipboardData.getData("text/plain") ||
+                      copied.folderId !== folder?.id
+                    ) {
+                      files.setCopiedFile(null);
+                      return;
+                    }
                     event.preventDefault();
-                    continueTurn(resumeTurnId);
-                  }
-                }}
-                onPaste={(event) => {
-                  const files = workbench.stores.files.getState();
-                  const copied = files.copiedFile;
-                  if (!copied || !ready || event.clipboardData.files.length)
-                    return;
-                  if (
-                    copied.text !== event.clipboardData.getData("text/plain") ||
-                    copied.folderId !== folder?.id
-                  ) {
-                    files.setCopiedFile(null);
-                    return;
-                  }
-                  event.preventDefault();
-                  references.addFiles(copied.folderId, [copied.path]);
-                }}
-              />
+                    references.addFiles(copied.folderId, [copied.path]);
+                  }}
+                />
+              )}
+              {busy && (draft.trim() || references.references.length > 0) && (
+                <Text
+                  role="status"
+                  kind="meta"
+                  color="gray"
+                  className="composer-busy"
+                >
+                  草稿未发送。可停止回答后再发送。
+                </Text>
+              )}
               <MessageComposer.Actions>
+                {preparing || needsService ? (
+                  setup
+                ) : (
+                  <>
+                    <ModelPicker
+                      openModelsRef={openModels}
+                      scope={modelScope}
+                      composer={composerInput}
+                      placement={first ? "bottom" : "top"}
+                      reasoning={
+                        reasoning && {
+                          ...reasoning,
+                          select: async (effort) => {
+                            await runtime("selectModel", {
+                              model: state?.model,
+                              effort,
+                            });
+                            await refresh();
+                          },
+                        }
+                      }
+                      model={state?.model || null}
+                      name={currentModel?.name || currentModel?.label}
+                      disabled={!ready || pending}
+                      busy={busy}
+                      configurationError={
+                        state?.modelConfigurationError?.message
+                      }
+                      allowCustom={Boolean(
+                        state?.customProvider &&
+                        state.customProvider.auth !== "chatgpt",
+                      )}
+                      load={loadModels}
+                      select={async (model) => {
+                        if (model.model === state?.model) return;
+                        await runtime("selectModel", {
+                          model: model.model,
+                          effort:
+                            state?.effort &&
+                            model.reasoning &&
+                            acceptsReasoning(model.reasoning, state.effort)
+                              ? state.effort
+                              : (model.defaultEffort ?? "none"),
+                        });
+                        await refresh();
+                      }}
+                    />
+                    <ContextUsageRing
+                      usage={scopeReady ? state?.contextUsage : null}
+                    />
+                  </>
+                )}
+                {ready &&
+                  selection.length > 0 &&
+                  !references.references.some(
+                    (r) =>
+                      r.target?.documentId === doc?.id &&
+                      r.revision === doc?.revision &&
+                      r.target?.circuit === circuit &&
+                      JSON.stringify(r.target.selection) ===
+                        JSON.stringify(selection),
+                  ) && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      color="gray"
+                      disabled={pending || references.pending}
+                      onClick={() => {
+                        attachSelection();
+                        composerInput.current?.focus();
+                      }}
+                    >
+                      <Plus size={16} />
+                      附上选区
+                    </Button>
+                  )}
                 <ComposerPrimitive.AddAttachment asChild>
                   <IconButton
                     type="button"
-                    aria-label="添加图片"
-                    data-tip="添加图片（也可粘贴或拖入）"
+                    aria-label="添加附件"
+                    data-tip="添加附件"
                   >
                     <Paperclip size={16} />
                   </IconButton>
                 </ComposerPrimitive.AddAttachment>
-                <ModelPicker
-                  scope={modelScope}
-                  model={state?.model || null}
-                  name={currentModel?.name || currentModel?.label}
-                  disabled={!ready || pending}
-                  busy={busy}
-                  configurationError={state?.modelConfigurationError?.message}
-                  allowCustom={Boolean(
-                    state?.customProvider &&
-                    state.customProvider.auth !== "chatgpt",
-                  )}
-                  load={loadModels}
-                  select={async (model) => {
-                    await runtime("selectModel", {
-                      model: model.model,
-                      effort: model.efforts
-                        ? model.efforts.some(
-                            (entry) => entry.value === state?.effort,
-                          )
-                          ? state?.effort
-                          : (model.defaultEffort ?? null)
-                        : state?.effort || "none",
-                    });
-                    await refresh();
-                  }}
-                />
-                <Select
-                  label="思考深度"
-                  variant="plain"
-                  className="composer-effort"
-                  value={state?.effort || "none"}
-                  disabled={locked || !state?.model}
-                  options={effortOptions.map(([value, label]) => ({
-                    value,
-                    label,
-                  }))}
-                  onChange={(effort) =>
-                    void runtime("selectModel", { model: state?.model, effort })
-                      .then(() => refresh())
-                      .catch(onError)
-                  }
-                />
-                <ContextUsageRing
-                  usage={scopeReady ? state?.contextUsage : null}
-                />
-                {busy ? (
+                {preparing || needsService ? (
                   <IconButton
+                    type="button"
                     variant="solid"
+                    radius="full"
+                    className="composer-send"
+                    aria-label="发送"
+                    data-tip="先选择模型"
+                    data-tip-key="Enter"
+                    disabled={!canConfigureToSend}
+                    onClick={chooseService}
+                  >
+                    <ArrowUp size={18} strokeWidth={2.2} />
+                  </IconButton>
+                ) : busy ? (
+                  <IconButton
+                    type="button"
+                    variant="solid"
+                    radius="full"
                     className="composer-stop"
                     aria-label="停止回答"
                     data-tip={stopping ? "正在停止…" : "停止回答"}
@@ -1134,31 +1584,33 @@ export function Chat({
                   <IconButton
                     type="button"
                     variant="solid"
+                    radius="full"
                     aria-label="继续回答"
-                    data-tip="继续回答"
-                    data-tip-key="Enter"
+                    data-tip="发送「继续」，接着上次的进度回答"
                     disabled={!ready || pending}
                     onClick={() => continueTurn(resumeTurnId)}
                   >
                     <Play size={16} />
                   </IconButton>
                 ) : (
-                  <ComposerPrimitive.Send asChild>
+                  <ComposerPrimitive.Send asChild disabled={unsupported}>
                     <IconButton
                       type="button"
                       variant="solid"
+                      radius="full"
+                      className="composer-send"
                       aria-label="发送"
                       data-tip="发送"
                       data-tip-key="Enter"
                     >
-                      <Send size={16} />
+                      <ArrowUp size={18} strokeWidth={2.2} />
                     </IconButton>
                   </ComposerPrimitive.Send>
                 )}
               </MessageComposer.Actions>
             </ComposerPrimitive.Root>
           </ComposerPrimitive.AttachmentDropzone>
-        )}
+        </ChatEmpty>
       </div>
     </AssistantRuntimeProvider>
   );

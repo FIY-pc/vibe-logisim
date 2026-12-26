@@ -21,11 +21,16 @@ try {
         : `import { verifyConversationTurns } from ${JSON.stringify(path.join(root, "scripts/workbench/ui/conversation-turns.tsx"))};\nawait verifyConversationTurns();process.exit(0);`,
     );
   await build({
-    entryPoints: [
+    entryPoints:
       turnsOnly || updatesOnly
-        ? entry
-        : path.join(root, "scripts/workbench/ui/scenarios.tsx"),
-    ],
+        ? { scenarios: entry }
+        : {
+            scenarios: path.join(root, "scripts/workbench/ui/scenarios.tsx"),
+            sourceEditor: path.join(
+              root,
+              "scripts/workbench/ui/source-editor.tsx",
+            ),
+          },
     bundle: true,
     format: "esm",
     platform: "node",
@@ -37,7 +42,8 @@ try {
       path.join(root, "apps/workbench/node_modules"),
       path.join(root, "node_modules"),
     ],
-    outfile: path.join(temp, "scenarios.mjs"),
+    outdir: temp,
+    outExtension: { ".js": ".mjs" },
     plugins: [
       {
         name: "host-fixture",
@@ -51,7 +57,7 @@ try {
           }));
           builder.onLoad({ filter: /[\\/]shared[\\/]transport\.ts$/ }, () => ({
             contents:
-              "export const command=(v)=>globalThis.__command(v);export const desktop=()=>globalThis.__desktop??false;export const openPath=async()=>null;export const savePath=async()=>null;",
+              "import {createClient} from '../../../../sdk/typescript/index.ts';export const workbench=createClient({request:(v)=>globalThis.__command(v)});export const command=workbench.request;export const desktop=()=>globalThis.__desktop??false;export const openPath=async()=>null;export const savePath=async()=>null;",
           }));
           builder.onLoad(
             { filter: /@tauri-apps[\\/]plugin-dialog[\\/].*\.js$/ },
@@ -144,21 +150,31 @@ document.elementFromPoint=()=>document.querySelector('.canvas');
 dom.window.HTMLCanvasElement.prototype.getContext=()=>null;
 HTMLElement.prototype.scrollIntoView=()=>{};HTMLElement.prototype.setPointerCapture=()=>{};HTMLElement.prototype.releasePointerCapture=()=>{};HTMLElement.prototype.hasPointerCapture=()=>false;
 HTMLDialogElement.prototype.showModal=function(){this.open=true};HTMLDialogElement.prototype.close=function(){this.open=false};
+if (process.argv[2] === 'sourceEditor') {
+  const {verifySourceEditor} = await import('./sourceEditor.mjs');
+  await verifySourceEditor();
+  process.exit(0);
+}
 await import('./scenarios.mjs');
 `,
   );
   // A failed DOM identity assertion can otherwise inspect the entire React
   // object graph. Keep a bad test from exhausting the developer's machine.
-  execFileSync(
-    process.execPath,
-    ["--max-old-space-size=768", path.join(temp, "setup.mjs")],
-    {
-      stdio: "inherit",
-      // The classroom scenario waits on a one-second grading poller.
-      timeout: turnsOnly || updatesOnly ? 60000 : 240000,
-      killSignal: "SIGKILL",
-    },
-  );
+  // Rendering two large XML documents in jsdom needs a fresh heap. Keep
+  // the same cap and release it before mounting the workbench scenarios.
+  for (const suite of turnsOnly || updatesOnly
+    ? ["scenarios"]
+    : ["sourceEditor", "scenarios"])
+    execFileSync(
+      process.execPath,
+      ["--max-old-space-size=768", path.join(temp, "setup.mjs"), suite],
+      {
+        stdio: "inherit",
+        // The classroom scenario waits on a one-second grading poller.
+        timeout: turnsOnly || updatesOnly ? 60000 : 240000,
+        killSignal: "SIGKILL",
+      },
+    );
 } finally {
   await fs.rm(temp, { recursive: true, force: true });
 }

@@ -1,3 +1,4 @@
+mod conversations;
 pub(crate) mod file_history;
 pub(crate) mod file_references;
 pub(crate) mod recent;

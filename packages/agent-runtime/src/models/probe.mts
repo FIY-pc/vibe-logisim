@@ -1,3 +1,7 @@
+import { providerFor, type Declarations } from "./catalog-data.mts";
+import { accountDeclaration } from "./inventory.mts";
+import { isModelId } from "./validate.mts";
+import { hasCredential } from "./public-fields.mts";
 import type { ProtocolObject } from "../protocol/types.mts";
 interface ProbeOptions {
   baseUrl: string;
@@ -16,9 +20,10 @@ interface ProbeOptions {
 
 const DEFAULT_TIMEOUT_MS = 20000;
 const MAX_BODY_BYTES = 4 * 1024 * 1024;
-const MAX_MODELS = 400;
+const MAX_MODELS = 10000;
+const MAX_PAGES = 100;
 
-// Models that are never usable for an agentic Responses turn.
+// Third-party name heuristics are only a fallback for unstructured lists.
 const NON_CHAT_MODEL =
   /(^|[-_/:.])(embed|embedding|embeddings|tts|whisper|transcribe|transcription|dall-e|dalle|image|images|imagen|flux|stable-diffusion|sd3|sdxl|sora|veo|video|audio|realtime|rerank|reranker|moderation|guard|ocr|vision-embedding|voice|speech|music|clip|bge|e5|jina)([-_/:.]|$)/i;
 
@@ -60,7 +65,7 @@ async function readBodyText(response: Response, limit = MAX_BODY_BYTES) {
     chunks.push(value);
     if (size > limit) {
       await reader.cancel().catch(() => {});
-      break;
+      throw new ProbeError("size", "模型列表过大");
     }
   }
   return Buffer.concat(chunks.map((chunk: any) => Buffer.from(chunk))).toString(
@@ -189,18 +194,19 @@ function networkError(error: any, seconds: any, network: any = null) {
   );
 }
 
-function authError(status: any, body: any, text: any) {
+function authError(status: any, body: any, text: any, secret: string) {
   const detail = errorMessageOf(body, text);
   return new ProbeError("auth", "API 密钥无效或没有权限", {
     status,
-    hint: detail ? `接口返回：${detail}` : "重新复制一次密钥，注意不要带空格。",
+    hint:
+      detail && !hasCredential(detail, secret)
+        ? `接口返回：${detail}`
+        : "重新复制一次密钥，注意不要带空格。",
   });
 }
 
-// Model ids from GET /models. Returns {models: string[], filtered: number} or
-// null when the endpoint has no list (404/405/501/HTML/empty). Temporary HTTP,
-// authentication and network failures stay visible; a missing list still
-// allows a model name to be entered manually.
+// Follow cursors on the configured endpoint only. A partial response must not
+// replace a complete account inventory. One deadline covers every page/body.
 async function discoverModels({
   baseUrl,
   apiKey,
@@ -210,68 +216,129 @@ async function discoverModels({
   network = null,
 }: ProbeOptions) {
   const anthropic = api === "anthropic-messages";
-  const url = joinUrl(baseUrl, anthropic ? "/v1/models" : "/models");
+  const provider = providerFor({ baseUrl });
+  const router = provider === "openrouter";
+  const endpoint = joinUrl(
+    baseUrl,
+    router
+      ? "/models/user"
+      : anthropic && !/\/v1\/*$/.test(baseUrl)
+        ? "/v1/models"
+        : "/models",
+  );
   const started = Date.now();
-  let response, text;
+  const ids = new Set<string>();
+  const details: Declarations = Object.create(null);
+  const cursors = new Set<string>();
+  const incomplete = () =>
+    new ProbeError("incomplete", "模型列表不完整，仍使用上次的列表");
+  let filtered = 0;
   try {
-    ({ response, text } = await withTimeout(timeoutMs, async (signal: any) => {
-      const response = await fetchImpl(url, {
-        method: "GET",
-        headers: anthropic
-          ? {
-              "x-api-key": apiKey,
-              "anthropic-version": "2023-06-01",
-              Accept: "application/json",
-            }
-          : { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
-        redirect: "follow",
-        signal,
-      });
-      return { response, text: await readBodyText(response) };
-    }));
-  } catch (error: any) {
+    return await withTimeout(timeoutMs, async (signal) => {
+      let query = "";
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const response = await fetchImpl(endpoint + query, {
+          method: "GET",
+          headers: anthropic
+            ? {
+                "x-api-key": apiKey,
+                "anthropic-version": "2023-06-01",
+                Accept: "application/json",
+              }
+            : { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
+          redirect: "error",
+          signal,
+        });
+        const text = await readBodyText(response);
+        const body = parseJson(text);
+        if (response.status === 401 || response.status === 403)
+          throw authError(response.status, body, text, apiKey);
+        if ([404, 405, 501].includes(response.status)) {
+          if (page) throw incomplete();
+          return null;
+        }
+        if (!response.ok)
+          throw new ProbeError(
+            response.status === 429 ? "rate-limit" : "server",
+            `读取模型列表失败（HTTP ${response.status}）`,
+            { status: response.status },
+          );
+        const raw = Array.isArray(body?.data)
+          ? body.data
+          : Array.isArray(body?.models)
+            ? body.models
+            : Array.isArray(body)
+              ? body
+              : null;
+        if (!raw) {
+          if (
+            page ||
+            text.trimStart().startsWith("[") ||
+            text.trimStart().startsWith("{")
+          )
+            throw incomplete();
+          return null;
+        }
+        let valid = 0;
+        for (const item of raw) {
+          const id =
+            typeof item === "string"
+              ? item
+              : (item?.id ?? item?.model ?? item?.name);
+          if (!isModelId(id) || hasCredential(id, apiKey)) continue;
+          valid++;
+          const outputs = item?.architecture?.output_modalities;
+          if (
+            router &&
+            (id.endsWith(":batch") ||
+              (Array.isArray(outputs) && !outputs.includes("text")))
+          ) {
+            filtered++;
+            continue;
+          }
+          ids.add(id);
+          if (ids.size > MAX_MODELS) throw incomplete();
+          if (typeof item === "object") {
+            const fields = accountDeclaration(item, api, provider, apiKey);
+            if (Object.keys(fields).length) details[id] = fields;
+          }
+        }
+        if (raw.length && !valid) throw incomplete();
+        if (body.has_more === true || body.next_page_token) {
+          const token = body.next_page_token ?? body.last_id ?? raw.at(-1)?.id;
+          if (
+            typeof token !== "string" ||
+            !token ||
+            token.length > 1024 ||
+            cursors.has(token)
+          )
+            throw incomplete();
+          cursors.add(token);
+          const param = body.next_page_token
+            ? "page_token"
+            : anthropic
+              ? "after_id"
+              : "after";
+          query = "?" + new URLSearchParams({ [param]: token });
+          continue;
+        }
+        const all = [...ids].sort((a, b) => a.localeCompare(b, "en"));
+        const chat = router
+          ? all
+          : all.filter((id) => !NON_CHAT_MODEL.test(id));
+        const models = chat.length ? chat : all;
+        return {
+          models,
+          details,
+          filtered: filtered + all.length - models.length,
+          elapsedMs: Date.now() - started,
+        };
+      }
+      throw incomplete();
+    });
+  } catch (error) {
+    if (error instanceof ProbeError) throw error;
     throw networkError(error, Math.round(timeoutMs / 1000), network);
   }
-  const body = parseJson(text || "");
-  if (response.status === 401 || response.status === 403)
-    throw authError(response.status, body, text);
-  if ([404, 405, 501].includes(response.status)) return null;
-  if (!response.ok)
-    throw new ProbeError(
-      response.status === 429 ? "rate-limit" : "server",
-      `读取模型列表失败（HTTP ${response.status}）`,
-      { status: response.status },
-    );
-  if (!body) return null;
-  const raw = Array.isArray(body.data)
-    ? body.data
-    : Array.isArray(body.models)
-      ? body.models
-      : Array.isArray(body)
-        ? body
-        : null;
-  if (!raw) return null;
-  const ids = new Set<string>();
-  for (const item of raw) {
-    const id =
-      typeof item === "string" ? item : (item?.id ?? item?.model ?? item?.name);
-    if (
-      typeof id === "string" &&
-      /^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,127}$/.test(id)
-    )
-      ids.add(id);
-    if (ids.size >= MAX_MODELS) break;
-  }
-  const all = [...ids].sort((a: any, b: any) => a.localeCompare(b, "en"));
-  const chat = all.filter((id: any) => !NON_CHAT_MODEL.test(id));
-  // If the filter would remove everything the heuristic is wrong for this
-  // provider; show the raw list rather than an empty one.
-  const models = chat.length ? chat : all;
-  return {
-    models,
-    filtered: all.length - models.length,
-    elapsedMs: Date.now() - started,
-  };
 }
-
 export { discoverModels, ProbeError };

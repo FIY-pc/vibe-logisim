@@ -1,3 +1,5 @@
+mod output;
+
 use super::super::model::TraceKey;
 use super::*;
 use vibe_circuit_document::Document;
@@ -225,8 +227,11 @@ fn check_display(doc: &Document) {
     s.sim.set("c100_140", 5).unwrap();
     s.ticks(4).unwrap();
     s.sim.set("c100_140", 7).unwrap();
-    s.apply(&Action::Navigate(vec!["c200_100".into()]), &sheets)
-        .unwrap();
+    let focus = |id: &str| Action::Navigate {
+        path: vec![id.into()],
+        keep_trace: true,
+    };
+    s.apply(&focus("c200_100"), &sheets).unwrap();
     s.apply(&Action::Mirror(Some(vec!["c200_300".into()])), &sheets)
         .unwrap();
     let frame = s.frame(&sheets);
@@ -235,8 +240,34 @@ fn check_display(doc: &Document) {
         display(&frame.mirror.unwrap().components).display,
         image("0", "1", "1001")
     );
+    // The first instance sees the fast clock. The same pin on its
+    // sibling is grounded, so sampling the focused instance would fail.
+    s.command(
+        &Command::Trace {
+            signals: vec![TraceKey {
+                component_id: "c100_100".into(),
+                port: 0,
+            }],
+        },
+        &sheets,
+    )
+    .unwrap();
+    let trace = s.frame(&sheets).trace.unwrap();
+    s.apply(&focus("c200_300"), &sheets).unwrap();
+    s.ticks(1).unwrap();
+    let hidden = s.frame(&sheets);
+    assert!(hidden.trace_hidden);
+    let delta = hidden.trace.unwrap();
+    assert_eq!(delta.id, trace.id);
+    assert_eq!(delta.samples[0].values, ["1"]);
     s.command(&Command::Reset, &sheets).unwrap();
-    let initial = display(&s.frame(&sheets).components);
+    let reset = s.frame(&sheets);
+    assert!(reset.trace_hidden);
+    assert_ne!(reset.trace.unwrap().id, trace.id);
+    s.apply(&focus("c200_100"), &sheets).unwrap();
+    let frame = s.frame(&sheets);
+    assert!(!frame.trace_hidden);
+    let initial = display(&frame.components);
     assert_eq!(initial.display, image("0", "0", "0000"));
     // The fast clock toggles every tick. Sync rises at 2 and falls at 3.
     // At 4 both wires have returned to 0 but D was high when Sync fell.

@@ -11,8 +11,7 @@ import {
   isDisplayCircuit,
   placeDisplay,
 } from "../../apps/workbench/src/display/device.ts";
-import type { DocumentView } from "../../apps/workbench/src/generated/DocumentView.ts";
-import type { Edit } from "../../apps/workbench/src/generated/Edit.ts";
+import type { DocumentView, Edit } from "../../sdk/typescript/index.ts";
 import type { simulationClient, Transport } from "./simulation-client.mts";
 import { documentViews } from "./document-views.mts";
 

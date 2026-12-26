@@ -2,7 +2,7 @@ import { Button, TextArea } from "../design/ui";
 
 import { useEffect, useRef, useState } from "react";
 import { command, desktop } from "../shared/transport";
-import type { JsonValue } from "../generated/serde_json/JsonValue";
+import type { JsonValue } from "../../../../sdk/typescript/index.ts";
 import { Download, ExternalLink } from "lucide-react";
 import { DialogFrame, DialogBody, DialogFooter } from "../shared/Dialog";
 

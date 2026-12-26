@@ -15,7 +15,9 @@ export interface RuntimeMessage {
   startedAt?: number;
   elapsedMs?: number;
   error?: string | null;
-  recovery?: "settings" | "continue";
+  recovery?: "settings" | "model" | "continue" | "retry" | "review";
+  /** A manual retry of a failed request adds a turn but no user message. */
+  retryOf?: string;
   stoppedByUser?: boolean;
   context?: ProtocolObject;
   turnId?: string | null;
@@ -69,6 +71,7 @@ export interface ConversationIndex {
 export interface ConversationChange {
   id?: string;
   title?: string;
+  activate?: boolean;
   reuseEmpty?: boolean;
   draftTitle?: string;
 }

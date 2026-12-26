@@ -21,7 +21,7 @@ import {
   pointerWord,
 } from "../../../apps/workbench/src/peripherals/pointer";
 import { rootStimuli } from "../../../apps/workbench/src/simulation/refresh";
-import type { RunInfo } from "../../../apps/workbench/src/generated/RunInfo";
+import type { RunInfo } from "../../../sdk/typescript/index.ts";
 
 export async function verifyPeripheralRecovery(base: Document) {
   const root = "main";

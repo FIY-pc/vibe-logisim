@@ -1,5 +1,10 @@
 /* Only layout belongs here; controls, type, colors and states come from Themes. */
 
+/* The heading announces a page change. Tab still focuses the first action. */
+.ai-settings-panel .dialog-title span[tabindex="-1"]:focus,
+.ai-settings-panel h3[tabindex="-1"]:focus {
+  outline: none;
+}
 .ai-settings-content {
   display: flex;
   flex-direction: column;
@@ -18,17 +23,137 @@
   flex-direction: column;
   gap: var(--space-2);
 }
+.ai-settings-list.dialog-frame > .dialog-header {
+  border-bottom: none;
+  padding: var(--space-4) var(--space-3) var(--space-2)
+    calc(var(--space-4) + var(--space-1));
+}
+.ai-settings-list .dialog-title {
+  font-size: var(--font-size-4);
+}
+.ai-settings-list .ai-settings-content {
+  padding-top: 0;
+}
+.ai-service-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-1) 0 var(--space-1) var(--space-1);
+}
+.ai-service-heading .ai-add-service:not(:disabled) {
+  color: var(--indigo-11);
+}
+.ai-service-heading .ai-add-service {
+  margin-inline-end: calc(-1 * var(--space-2));
+  gap: var(--space-1);
+}
 .ai-service-options {
+  --choice-indent: calc(2 * var(--space-3) + 18px);
   list-style: none;
-  margin: 0;
+  margin: 0 calc(-1 * var(--space-2));
   padding: 0;
 }
-.ai-service-options .ai-service-option {
-  box-sizing: border-box;
+.ai-service-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding-inline-end: var(--space-1);
+}
+.ai-service-row + .ai-service-row::before {
+  content: "";
+  position: absolute;
+  inset: 0 var(--space-3) auto var(--choice-indent);
+  height: 1px;
+  background-color: var(--gray-a4);
+  pointer-events: none;
+}
+.ai-service-choice {
+  display: flex;
+  align-items: center;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: calc(var(--space-3) + 2px) var(--space-3);
+  gap: var(--space-3);
+  border-radius: var(--radius-3);
+}
+@media (max-width: 380px) {
+  .ai-service-choice {
+    gap: var(--space-2);
+    padding-inline: var(--space-2) var(--space-1);
+  }
+  .ai-service-options {
+    --choice-indent: calc(2 * var(--space-2) + 18px);
+  }
+}
+.ai-choice-mark {
+  color: var(--accent-9);
+  flex: none;
+  position: relative;
+  width: 18px;
+  height: 18px;
+}
+.ai-choice-mark input {
+  position: absolute;
+  inset: 0;
+  height: 100%;
   width: 100%;
-  justify-content: space-between;
+  margin: 0;
+  cursor: inherit;
+  opacity: 0;
+}
+.ai-service-choice:has(input[aria-disabled="false"]) {
+  cursor: pointer;
+}
+.ai-service-choice:has(input[aria-disabled="false"]):hover {
+  background: var(--gray-a3);
+}
+:root[data-keyboard-focus="true"] .ai-service-choice:has(input:focus),
+:root:not([data-keyboard-focus]) .ai-service-choice:has(input:focus-visible) {
+  outline: 2px solid var(--focus-8);
+  outline-offset: -2px;
+}
+.ai-service-choice .ai-service-details {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+}
+.ai-service-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  max-width: 45%;
+}
+.ai-service-actions .ui-button {
   white-space: normal;
-  text-align: left;
+  min-height: var(--control-height);
+  height: auto;
+}
+.ai-service-start {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-top: var(--space-2);
+  margin-inline: calc(-1 * var(--space-2));
+}
+.ai-service-start .ui-action-row > span {
+  flex: 1;
+}
+.ai-choice-current {
+  flex: none;
+  overflow-wrap: anywhere;
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--gray-6);
+}
+/* A duplicate service name may include the full endpoint. Keep the rows
+ * usable even if it wraps onto many lines in a narrow window. */
+.ai-choice-current [role="status"] {
+  max-height: min(20dvh, calc(4 * var(--line-height-2)));
+  overflow-y: auto;
+}
+.ai-choice-current button {
+  flex: none;
 }
 .ai-model-trigger {
   min-width: 0;
@@ -40,21 +165,75 @@
   text-overflow: ellipsis;
 }
 .ai-model-trigger svg,
-.ai-model-option svg,
-.ai-service-option svg {
+.ai-model-option svg {
   flex: none;
 }
-.ai-model-popover,
-.ai-provider-model-popover {
+.ai-model-popover {
   max-width: calc(100vw - 24px);
   max-height: var(--radix-popover-content-available-height);
   overflow: auto;
 }
-.ai-model-list,
-.ai-provider-model-options {
+.ai-model-list {
   min-height: 0;
   max-height: 320px;
   overflow: auto;
   /* Keep the Themes focus ring inside the scrolling region. */
   padding: var(--space-1);
+}
+.provider-parameters {
+  border-block: 1px solid var(--gray-a5);
+}
+.provider-parameters-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-3) 0;
+  width: 100%;
+  background: none;
+  color: inherit;
+  border: none;
+  font: inherit;
+  cursor: pointer;
+  outline: none;
+}
+/* Focus belongs to the disclosure, not the read-only summary. */
+:root[data-keyboard-focus="true"]
+  .provider-parameters-trigger:focus
+  .provider-parameters-label,
+:root:not([data-keyboard-focus])
+  .provider-parameters-trigger:focus-visible
+  .provider-parameters-label {
+  color: var(--accent-11);
+  text-decoration: underline;
+  text-underline-offset: 0.24em;
+}
+.provider-parameters-trigger:hover svg {
+  color: var(--accent-11);
+}
+.provider-parameters-trigger[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+.provider-parameters-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  min-width: 0;
+  margin-inline-start: auto;
+  font-variant-numeric: tabular-nums;
+}
+.provider-parameters-body {
+  padding-bottom: var(--space-4);
+}
+.provider-parameter-grid {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
+}
+.provider-parameter-grid > * {
+  min-width: 0;
+}
+.provider-verified {
+  color: var(--green-11);
 }

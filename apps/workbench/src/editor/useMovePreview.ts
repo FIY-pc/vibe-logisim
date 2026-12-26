@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { MovePreview } from "../generated/MovePreview";
+import type { MovePreview } from "../../../../sdk/typescript/index.ts";
 import { command } from "../shared/transport";
 import type { Point } from "../shared/types";
 type Move = {
@@ -17,7 +17,10 @@ export function useMovePreview(move: Move | null) {
   const latest = useRef(key);
   latest.current = key;
   const busy = useRef(false);
-  const [preview, setPreview] = useState({ key: "", wires: null as MovePreview | null });
+  const [preview, setPreview] = useState({
+    key: "",
+    wires: null as MovePreview | null,
+  });
   const ask = useRef(() => {});
   ask.current = () => {
     const asked = latest.current;

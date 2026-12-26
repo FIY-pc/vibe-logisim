@@ -4,18 +4,18 @@ import { Button } from "../design/ui";
 import { MessagesSquare, History, PanelsTopLeft } from "lucide-react";
 import type { FeedbackController } from "./Feedback";
 import { UpdatePopover } from "./UpdatePopover";
+import { useCodexConnection } from "../external/CodexIntegration";
 import { ExternalConnection } from "../external/ExternalConnection";
 import { useWorkspaceLayout } from "./WorkspaceLayout";
 import { InstanceStatus } from "../simulation/InstanceBar";
 import { SimulationTransportRegion } from "../simulation/SimulationTransportRegion";
+import type { LoadedCases } from "../simulation/caseFile";
 import { SimulationMenuRegion } from "../simulation/SimulationMenuRegion";
 import { CircuitActions } from "../editor/CircuitActions";
 import { brandIcon, brandName } from "../../brand";
 import { Settings } from "./Settings";
 import { FileMenu } from "../workspace/FileMenu";
 import { FileTitle } from "../workspace/FileTitle";
-import { bindingLabel } from "../shared/shortcuts";
-import { tip } from "../shared/Tooltips";
 import { readingOnly } from "../workspace/filesStore";
 import { useWorkbench } from "../app/provider";
 import { useFiles, useShell, useView } from "../app/hooks";
@@ -30,6 +30,10 @@ export function Titlebar({ feedback }: { feedback: FeedbackController }) {
   const reading = useFiles(readingOnly);
   const right = useShell((state) => state.right);
   const setRight = useShell((state) => state.setRight);
+  const [lastCases, rememberCases] = useState<LoadedCases>();
+  const hasFolder = useFiles((s) => !!s.folder);
+  const codex = useCodexConnection();
+  const [externalOpen, setExternalOpen] = useState(false);
   const [speedOpen, setSpeedOpen] = useState(false);
   useEffect(() => setSpeedOpen(false), [view.scope, reading]);
   const toggle = (tab: "chat" | "changes", trigger: HTMLButtonElement) => {
@@ -50,10 +54,14 @@ export function Titlebar({ feedback }: { feedback: FeedbackController }) {
           draggable={false}
         />
         <nav className="main-menus" aria-label="主菜单">
-          <FileMenu />
+          <FileMenu onExternal={() => setExternalOpen(true)} />
           {!reading && <CircuitActions />}
           {!reading && (
-            <SimulationMenuRegion onSpeed={() => setSpeedOpen(true)} />
+            <SimulationMenuRegion
+              last={lastCases}
+              remember={rememberCases}
+              onSpeed={() => setSpeedOpen(true)}
+            />
           )}
         </nav>
         <FileTitle />
@@ -70,7 +78,12 @@ export function Titlebar({ feedback }: { feedback: FeedbackController }) {
       <div className="title-actions">
         <UpdatePopover feedback={feedback} />
         <Settings feedback={feedback} />
-        <ExternalConnection />
+        <ExternalConnection
+          linked={!!codex.connected}
+          menu={externalOpen}
+          setMenu={setExternalOpen}
+          rememberCases={rememberCases}
+        />
         {doc && circuit && !reading && legacy && (
           <Button
             variant={showRight && right === "peripherals" ? "soft" : "ghost"}
@@ -105,19 +118,21 @@ export function Titlebar({ feedback }: { feedback: FeedbackController }) {
             <span>改动</span>
           </Button>
         )}
-        <Button
-          variant={showRight && right === "chat" ? "soft" : "ghost"}
-          color="gray"
-          className="review-toggle"
-          {...tip("AI 助手 · 新建对话", bindingLabel("Mod+Shift+O"))}
-          aria-label="AI 助手"
-          aria-controls="workspace-review"
-          aria-expanded={showRight && right === "chat"}
-          onClick={(event) => toggle("chat", event.currentTarget)}
-        >
-          <MessagesSquare size={16} />
-          <span>AI 助手</span>
-        </Button>
+        {(!!doc || hasFolder) && (
+          <Button
+            variant={showRight && right === "chat" ? "soft" : "ghost"}
+            color="gray"
+            className="review-toggle"
+            data-tip="助手"
+            aria-label="助手"
+            aria-controls="workspace-review"
+            aria-expanded={showRight && right === "chat"}
+            onClick={(event) => toggle("chat", event.currentTarget)}
+          >
+            <MessagesSquare size={16} />
+            <span>助手</span>
+          </Button>
+        )}
       </div>
     </header>
   );

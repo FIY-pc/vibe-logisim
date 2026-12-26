@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { TextPrompt } from "../shared/TextPrompt";
 import type { ProjectFolder } from "./Files";
-import { command, desktop } from "../shared/transport";
+import { workbench, desktop } from "../shared/transport";
 
 /** Opens the folder at `path` as the project folder. */
 export async function openFolderPath(
@@ -9,7 +9,7 @@ export async function openFolderPath(
   onFolder: (folder: ProjectFolder) => void,
   onError: (error: unknown) => void,
 ) {
-  const folder = await command<ProjectFolder>({ op: "folderOpen", path });
+  const folder = await workbench.openFolder(path);
   onFolder(folder);
   if (folder.historyWarning)
     onError(`文件夹已打开；文件历史暂不可用：${folder.historyWarning}`);

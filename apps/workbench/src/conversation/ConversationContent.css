@@ -1,6 +1,11 @@
-.conversation-picker {
-  justify-content: flex-start;
+.conversation-heading {
   flex: 1;
+  min-width: 0;
+}
+.conversation-picker {
+  --button-padding-inline: 6px;
+  justify-content: flex-start;
+  max-width: 100%;
   min-width: 0;
 }
 .conversation-picker > span,
@@ -12,6 +17,10 @@
 }
 .conversation-picker > svg {
   flex: none;
+}
+.conversation-source {
+  flex: none;
+  white-space: nowrap;
 }
 .conversation-popover {
   max-width: calc(100vw - var(--space-5));
@@ -77,4 +86,65 @@
   display: flow-root;
   padding: 0 var(--space-4);
   min-width: 0;
+}
+
+.chat-header {
+  gap: 5px;
+  min-height: 48px;
+  padding: 0 9px;
+}
+.chat-header .conversation-picker {
+  display: flex;
+  align-items: center;
+  color: var(--gray-12);
+  font-weight: 550;
+  padding-inline: 6px;
+}
+.chat-header .assistant-settings {
+  min-width: 0;
+  flex: none;
+  max-width: 32%;
+  gap: 6px;
+  padding-inline: 6px;
+}
+.assistant-settings > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.assistant-settings > svg {
+  flex: none;
+}
+.conversation-popover .conversation-list {
+  overscroll-behavior: contain;
+}
+.conversation-popover .command-list .ui-action-row {
+  min-height: 36px;
+}
+.conversation-list .conversation-title {
+  flex: 1;
+  text-align: start;
+}
+.conversation-list [cmdk-item] svg {
+  flex: none;
+  color: var(--accent-11);
+}
+.history-search .rt-TextFieldRoot {
+  flex: 1;
+  min-width: 0;
+}
+.history-external > span {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.conversation-popover:not([data-empty-project]) .history-source {
+  padding-top: var(--space-2);
+  margin-top: var(--space-2);
+  border-top: 1px solid var(--gray-a5);
+}
+.conversation-popover[data-empty-project]
+  .conversation-list:not(:has([role="alert"], [role="status"])) {
+  display: none;
 }

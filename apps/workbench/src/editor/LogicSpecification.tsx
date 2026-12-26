@@ -9,7 +9,7 @@ import {
 import { SegmentedControl } from "@radix-ui/themes";
 import { LockKeyhole, PanelRightOpen, Parentheses } from "lucide-react";
 import { Button, IconButton, TextField } from "../design/ui";
-import type { LogicRead } from "../generated/LogicRead";
+import type { LogicRead } from "../../../../sdk/typescript/index.ts";
 import { LogicGateMenu } from "./LogicGateMenu";
 import { blankPage, canConnect } from "./logicEntry";
 import {

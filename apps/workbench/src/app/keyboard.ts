@@ -17,7 +17,9 @@ export function handleShortcuts(stores: Stores, actions: Actions): () => void {
     if (e.defaultPrevented || e.isComposing || !(e.target instanceof Element))
       return;
     if (e.target.closest(".document-reader")) return;
-    if (eventBinding(e) === "Mod+Shift+O") {
+    const key = eventBinding(e);
+    if (!key) return;
+    if (key === "Mod+Shift+O") {
       const { doc } = currentView(stores);
       const folder = stores.files.getState().folder;
       if (!doc && !folder) return;
@@ -30,15 +32,19 @@ export function handleShortcuts(stores: Stores, actions: Actions): () => void {
         .setStartRequest({ document: doc?.id, folder: folder?.id });
       return;
     }
-    // Typing goes to fields; keys in a menu, list or popover belong to it.
+    if (e.target.closest("[data-radix-popper-content-wrapper]")) return;
+    // A reply can change the circuit while focus stays in the composer.
+    // Keep typing and text undo local, even after shortcuts are rebound.
     if (
-      (e.target as HTMLElement).closest(
-        'input,textarea,select,[contenteditable="true"],[data-radix-popper-content-wrapper]',
+      e.target.closest('input,textarea,select,[contenteditable="true"]') &&
+      !(
+        (e.ctrlKey || e.metaKey) &&
+        key !== "Mod+Z" &&
+        key === settings.getState().bindings.save &&
+        e.target.matches("textarea.composer-input")
       )
     )
       return;
-    const key = eventBinding(e);
-    if (!key) return;
     const view = currentView(stores);
     const { doc } = view;
     const shortcut = Object.entries(settings.getState().bindings).find(

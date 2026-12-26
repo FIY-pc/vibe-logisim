@@ -4,9 +4,7 @@ import {
   prepareCopy,
 } from "../peripherals/binding";
 import { absolutePath, type ProjectFolder } from "./Files";
-import type { SourceStatus } from "../generated/SourceStatus";
-import type { RecentProject } from "../generated/RecentProject";
-import { command, desktop, openPath, savePath } from "../shared/transport";
+import { workbench, desktop, openPath, savePath } from "../shared/transport";
 import type { Document } from "../shared/types";
 import { chooseFolder, openFolderPath } from "./useFolderPicker";
 import type { Stores } from "../app/createWorkbench";
@@ -29,7 +27,7 @@ export function createWorkspaceActions(stores: Stores) {
     const request = ++recentRequest;
     files.setState({ recentLoading: true });
     try {
-      const recentProjects = await command<RecentProject[]>({
+      const recentProjects = await workbench.request({
         op: "folderRecent",
       });
       if (request === recentRequest)
@@ -46,7 +44,7 @@ export function createWorkspaceActions(stores: Stores) {
   const forgetRecentProject = (path: string) =>
     busy(async () => {
       ++recentRequest;
-      await command({ op: "folderForget", path });
+      await workbench.request({ op: "folderForget", path });
       notices.getState().clearFileError("open");
       await refreshRecentProjects();
     }).catch((error) => {
@@ -130,7 +128,7 @@ export function createWorkspaceActions(stores: Stores) {
               );
         }
         const id = documents.getState().active;
-        if (id) void command({ op: "activate", id }).catch(onError);
+        if (id) void workbench.request({ op: "activate", id }).catch(onError);
       }
     }
   };
@@ -142,9 +140,7 @@ export function createWorkspaceActions(stores: Stores) {
       files.getState().setNewFilePrompt(true);
       return Promise.resolve();
     }
-    return loadDocument("未命名.circ", () =>
-      command<Document>({ op: "new", name: "未命名.circ" }),
-    );
+    return loadDocument("未命名.circ", () => workbench.create("未命名.circ"));
   };
 
   /** Creates a circuit file in the project folder and opens it. */
@@ -154,7 +150,7 @@ export function createWorkspaceActions(stores: Stores) {
     if (/[\\/]/.test(name)) throw new Error("文件名不能包含路径分隔符");
     const path = name.endsWith(".circ") ? name : name + ".circ";
     const current = beginVisit();
-    await command({
+    await workbench.request({
       op: "folderCreate",
       folder_id: folder.id,
       path,
@@ -167,10 +163,10 @@ export function createWorkspaceActions(stores: Stores) {
 
   // Never delay the system picker (or its required user gesture) for a hint.
   // Preserve the order of open and cancel even over separate HTTP requests.
-  let pickerHint: Promise<void> | undefined;
+  let pickerHint: Promise<null | void> | undefined;
   const prepareOpen = (active: boolean) => {
     const send = () =>
-      command<void>({ op: "prepareOpen", active }).catch(() => {});
+      workbench.request({ op: "prepareOpen", active }).catch(() => {});
     pickerHint = pickerHint?.then(send) ?? send();
   };
   const cancelOpen = () => prepareOpen(false);
@@ -200,7 +196,7 @@ export function createWorkspaceActions(stores: Stores) {
       const name = path.split(/[\\/]/).at(-1) || path;
       return loadDocument(
         name,
-        () => command<Document>({ op: "open", path }),
+        () => workbench.open(path),
         () => void openDocument(path),
       );
     }
@@ -210,7 +206,7 @@ export function createWorkspaceActions(stores: Stores) {
     files.getState().showCircuit();
     if (open.id !== active) {
       documents.getState().setActive(open.id);
-      void command({ op: "activate", id: open.id }).catch(onError);
+      void workbench.request({ op: "activate", id: open.id }).catch(onError);
     }
     return Promise.resolve(open);
   };
@@ -219,12 +215,7 @@ export function createWorkspaceActions(stores: Stores) {
   const importFile = (file: File) =>
     loadDocument(
       file.name,
-      async () =>
-        command<Document>({
-          op: "import",
-          name: file.name,
-          xml: await file.text(),
-        }),
+      async () => workbench.importXml(file.name, await file.text()),
       openFile,
     ).finally(cancelOpen);
 
@@ -252,20 +243,14 @@ export function createWorkspaceActions(stores: Stores) {
       if (!path) return null;
       if (copy && target.path && samePath(path, target.path))
         throw new Error("原文件已变化，请为副本选择另一个文件名。");
-      const destination = await command<{ revision: string | null }>({
+      const destination = await workbench.request({
         op: "saveTarget",
         path,
       });
       target_revision = destination.revision || undefined;
     }
     if (path !== target.path && target.path) await prepareCopy(target);
-    const saved = await command<Document>({
-      op: "save",
-      id: target.id,
-      revision: target.revision,
-      path,
-      target_revision,
-    });
+    const saved = await workbench.save(target, { path, target_revision });
     transferBindings(target, saved, undefined, true);
     // The mounted view reads both files when it receives the new path.
     // Publish that path only after the sidecar has its final digest.
@@ -286,7 +271,7 @@ export function createWorkspaceActions(stores: Stores) {
   const save = ({ doc }: View, saveAs = false) => {
     if (!doc) return;
     const opening = documents.getState().opening(doc.id);
-    void busy(() => saveDocument(doc, saveAs)).catch((e) => {
+    return busy(() => saveDocument(doc, saveAs)).catch((e) => {
       const state = documents.getState();
       if (opening !== state.opening(doc.id)) return;
       notices
@@ -304,15 +289,8 @@ export function createWorkspaceActions(stores: Stores) {
 
   const closeDocument = async (target: Document, discard = false) => {
     if (!files.getState().folder && documents.getState().active === target.id)
-      await command({ op: "agent", method: "stop", args: {} });
-    await busy(() =>
-      command({
-        op: "close",
-        id: target.id,
-        revision: target.revision,
-        discard,
-      }),
-    );
+      await workbench.request({ op: "agent", method: "stop", args: {} });
+    await busy(() => workbench.close(target, discard));
     const index = documents
       .getState()
       .docs.findIndex((d) => d.id === target.id);
@@ -323,7 +301,7 @@ export function createWorkspaceActions(stores: Stores) {
       const { docs } = documents.getState();
       const next = docs[index] ?? docs.at(-1);
       documents.getState().setActive(next?.id || null);
-      if (next) await command({ op: "activate", id: next.id });
+      if (next) await workbench.request({ op: "activate", id: next.id });
     }
     // A run of the closed document ends on the host, which sends `ended` to
     // this window like any other run event.
@@ -368,10 +346,7 @@ export function createWorkspaceActions(stores: Stores) {
   /** Replaces the document with its source file, asking first when it has unsaved changes. */
   const requestReload = async ({ doc }: View) => {
     if (!doc) return;
-    const status = await command<SourceStatus>({
-      op: "sourceStatus",
-      id: doc.id,
-    });
+    const status = await workbench.sourceStatus(doc.id);
     if (status.state !== "unchanged" && status.state !== "modified")
       throw new Error(
         status.state === "missing"
@@ -380,7 +355,7 @@ export function createWorkspaceActions(stores: Stores) {
       );
     const reload = async (discard: boolean) => {
       const next = await busy(() =>
-        command<Document>({
+        workbench.request({
           op: "reload",
           id: doc.id,
           revision: doc.revision,
@@ -431,7 +406,7 @@ export function createWorkspaceActions(stores: Stores) {
     busy(async () => {
       const folder = files.getState().folder;
       if (!folder) return;
-      await command({ op: "agent", method: "stop", args: {} });
+      await workbench.request({ op: "agent", method: "stop", args: {} });
       await documents.getState().refreshWorkspace();
       if (files.getState().folder?.id !== folder.id) return;
       const targets = documents.getState().docs;
@@ -450,7 +425,7 @@ export function createWorkspaceActions(stores: Stores) {
               expected[saved.id] = saved.revision;
             }
           }
-          await command({
+          await workbench.request({
             op: "folderClose",
             folder_id: folder.id,
             documents: expected,
@@ -464,7 +439,7 @@ export function createWorkspaceActions(stores: Stores) {
           editor.getState().setPlace(null);
           files.getState().setFolder(null);
           files.getState().setNewFilePrompt(false);
-          stores.conversation.getState().pruneQuotations(undefined, []);
+          stores.conversation.getState().pruneWorkspace(undefined, []);
           stores.conversation.getState().setReferenceDrop(false);
         });
       if (!dirty.length) {

@@ -248,17 +248,26 @@ public final class CircuitWorkbench {
             }
         }
         // Bind and validate once; append in XML order so each tick retains event order.
-        Map<Integer, List<TraceEvent>> inputEventsByTick = new HashMap<>();
+        Map<Integer, List<List<TraceEvent>>> inputEventsByTick = new HashMap<>();
         NodeList inputEvents = request.getElementsByTagName("input-event");
         for (int i = 0, count = inputEvents.getLength(); i < count; i++) {
             Element event = (Element) inputEvents.item(i);
             int tick = Integer.parseInt(event.getAttribute("tick"));
             // Events outside this trace were ignored by the original tick loop.
             if (tick < 0 || tick > ticks) continue;
-            Component pin = inputPins.get(event.getAttribute("name"));
-            if (pin == null) throw new IllegalArgumentException("Stimulus target is not an input Pin " + event.getAttribute("name"));
-            inputEventsByTick.computeIfAbsent(tick, ignored -> new ArrayList<>())
-                .add(new TraceEvent(pin, inputValue(pin, event, "input event at tick " + tick)));
+            NodeList values = event.getElementsByTagName("set");
+            boolean single = event.hasAttribute("name");
+            if (single != (values.getLength() == 0)) throw new IllegalArgumentException("Invalid input event");
+            List<TraceEvent> batch = new ArrayList<>();
+            Set<String> names = new HashSet<>();
+            for (int j = 0; j < (single ? 1 : values.getLength()); j++) {
+                Element item = single ? event : (Element) values.item(j);
+                String name = item.getAttribute("name");
+                Component pin = inputPins.get(name);
+                if (pin == null || !names.add(name)) throw new IllegalArgumentException("Unknown or duplicate input " + name);
+                batch.add(new TraceEvent(pin, inputValue(pin, item, "input event at tick " + tick)));
+            }
+            inputEventsByTick.computeIfAbsent(tick, ignored -> new ArrayList<>()).add(batch);
         }
         Map<Integer, List<TraceEvent>> buttonEventsByTick = new HashMap<>();
         NodeList buttonEvents = request.getElementsByTagName("button-event");
@@ -276,10 +285,14 @@ public final class CircuitWorkbench {
             // Each propagation can clear the previous oscillation flag.
             // Stop at the first unstable state, even between two inputs
             // on one tick, so no later event can turn it into a pass.
-            for (TraceEvent event : inputEventsByTick.getOrDefault(tick, Collections.emptyList())) {
+            for (List<TraceEvent> batch : inputEventsByTick.getOrDefault(tick, Collections.emptyList())) {
                 if (state.getPropagator().isOscillating()) break;
-                Pin.FACTORY.setValue(state.getInstanceState(event.component), event.value);
-                state.markComponentAsDirty(event.component);
+                // One event corresponds to one set in an interactive simulation.
+                // A separate event at the same tick still sees a settled circuit.
+                for (TraceEvent event : batch) {
+                    Pin.FACTORY.setValue(state.getInstanceState(event.component), event.value);
+                    state.markComponentAsDirty(event.component);
+                }
                 state.getPropagator().propagate();
             }
             for (TraceEvent event : buttonEventsByTick.getOrDefault(tick, Collections.emptyList())) {

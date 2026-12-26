@@ -77,11 +77,12 @@ public final class ExactRuntimeObserver {
         courseRuntime = COURSE_RUNTIME_SHA256.equals(runtimeDigest);
     }
 
-    private static final Comparator<Component> COMPONENT_ORDER =
+    private static final Comparator<Component> POSITION_ORDER =
         Comparator.comparingInt((Component c) -> c.getLocation().getY())
             .thenComparingInt(c -> c.getLocation().getX())
-            .thenComparing(c -> c.getFactory().getName())
-            .thenComparing(c -> attributeFingerprint(c.getAttributeSet()));
+            .thenComparing(c -> c.getFactory().getName());
+    private static final Comparator<Component> COMPONENT_ORDER =
+        POSITION_ORDER.thenComparing(c -> attributeFingerprint(c.getAttributeSet()));
 
     private final LogisimFile file;
     private final Project project;
@@ -90,6 +91,7 @@ public final class ExactRuntimeObserver {
         new IdentityHashMap<Circuit, Map<Component, String>>();
     private final DocumentIds.Sheet sheet;
     private final Map<Component, String> focusIds;
+    private final List<Component> ordered;
     private final List<Object> unknowns = new ArrayList<Object>();
     private final Coverage coverage = new Coverage();
     private final List<Object> loaderMessages;
@@ -100,17 +102,28 @@ public final class ExactRuntimeObserver {
         this.file = file;
         this.project = project;
         this.focus = focus;
-        for (Circuit circuit : file.getCircuits()) idsByCircuit.put(circuit, ids.sheet(circuit).ids());
         this.sheet = ids.sheet(focus);
         this.focusIds = sheet.ids();
+        if (project == null) {
+            // The host already bound collocated components to distinct ids.
+            // Sorting by native attribute strings would resolve fonts here.
+            ordered = new ArrayList<>(focus.getNonWires());
+            if (!focusIds.keySet().containsAll(ordered))
+                throw new IllegalArgumentException("Missing document component ids");
+            ordered.sort(POSITION_ORDER.thenComparing(focusIds::get));
+        } else {
+            for (Circuit circuit : file.getCircuits()) idsByCircuit.put(circuit, ids.sheet(circuit).ids());
+            ordered = sortedComponents(focus);
+        }
         this.loaderMessages = loaderMessages;
     }
 
     /**
      * One circuit of a loaded revision, named the document's way: components
      * by their document ids, wires by the document wire over each stretch.
-     * The worker keeps the project (and its Project, so drawing leaves no
-     * listeners behind).
+     * Pass the worker's drawing Project for a full observation. A null
+     * Project requests only electrical facts, without creating a simulator
+     * or resolving fonts, even if a prior request drew this revision.
      */
     public static String observeLoaded(LogisimFile file, Project project, DocumentIds ids,
             String document, String revision, String name, Path runtime, String runtimeDigest,
@@ -137,10 +150,13 @@ public final class ExactRuntimeObserver {
     private Map<String, Object> observe(
         String document, String revisionId, Path runtimeJar, String runtimeDigest, String loaderStdout
     ) throws Exception {
-        measureGeometry();
-        phase("geometry");
+        boolean full = project != null;
+        if (full) {
+            measureGeometry();
+            phase("geometry");
+        }
         NetIndex nets = new NetIndex(focus, sheet, coverage, unknowns, true);
-        nets.compute();
+        nets.compute(ordered);
         phase("nets");
 
         List<Object> components = observeComponents(nets);
@@ -148,11 +164,22 @@ public final class ExactRuntimeObserver {
         List<Object> states = observeStateElements(nets);
         List<Object> tunnels = observeTunnels(nets);
         phase("tunnels");
-        List<Object> circuitSummaries = observeCircuitSummaries();
-        phase("summaries");
-        List<Object> paths = observePathsToFocus();
+        Map<String, Object> focusObject = obj("circuit", focus.getName());
+        Map<String, Object> projectInfo = obj(
+            "name", file.getName(),
+            "mainCircuit", file.getMainCircuit() == null ? null : file.getMainCircuit().getName(),
+            "runtimeLoaderStdout", nonEmptyLines(loaderStdout),
+            "loaderMessages", loaderMessages
+        );
+        if (full) {
+            projectInfo.put("libraries", observeLibraries());
+            projectInfo.put("circuits", observeCircuitSummaries());
+            phase("summaries");
+            focusObject.put("bounds", bounds(focus.getBounds()));
+            focusObject.put("instancePaths", observePathsToFocus());
+            phase("paths");
+        }
         List<Object> widthErrors = observeWidthErrors();
-        phase("paths");
 
         addStandingUnknowns();
         if (!widthErrors.isEmpty()) {
@@ -163,7 +190,6 @@ public final class ExactRuntimeObserver {
             ));
         }
 
-        List<Object> loaderMessages = new ArrayList<Object>(this.loaderMessages);
         if (!loaderMessages.isEmpty()) {
             unknowns.add(obj(
                 "code", "LOADER_MESSAGES_PRESENT",
@@ -194,46 +220,32 @@ public final class ExactRuntimeObserver {
             "expectedJarSha256", courseRuntime ? COURSE_RUNTIME_SHA256 : EXPECTED_RUNTIME_SHA256,
             "javaVersion", System.getProperty("java.version")
         );
-        Map<String, Object> project = obj(
-            "name", file.getName(),
-            "mainCircuit", file.getMainCircuit() == null ? null : file.getMainCircuit().getName(),
-            "runtimeLoaderStdout", nonEmptyLines(loaderStdout),
-            "loaderMessages", loaderMessages,
-            "libraries", observeLibraries(),
-            "circuits", circuitSummaries
-        );
-        Map<String, Object> focusObject = obj(
-            "circuit", focus.getName(),
-            "bounds", bounds(focus.getBounds()),
-            "instancePaths", paths,
-            "components", components,
-            "wires", nets.wiresJson(),
-            "wireBundles", nets.bundlesJson(true),
-            "bitNets", nets.netsJson(),
-            "stateElements", states,
-            "tunnels", tunnels,
-            "widthIncompatibilities", widthErrors
-        );
+        focusObject.put("components", components);
+        focusObject.put("wires", nets.wiresJson());
+        focusObject.put("wireBundles", nets.bundlesJson(true));
+        focusObject.put("bitNets", nets.netsJson());
+        focusObject.put("stateElements", states);
+        focusObject.put("tunnels", tunnels);
+        focusObject.put("widthIncompatibilities", widthErrors);
 
         phase("ledger");
-        Map<String, Object> full = obj(
+        return obj(
             "schema", SCHEMA,
-            "mode", "full-ledger",
+            "mode", full ? "full-ledger" : "electrical",
             "observer", observer,
             "revision", revision,
             "runtime", runtime,
-            "project", project,
+            "project", projectInfo,
             "focus", focusObject,
-            "coverage", coverage.toJson(),
+            "coverage", coverage.toJson(full),
             "unknowns", unknowns
         );
-        return full;
     }
 
     /** Some native components cache approximate bounds until their first paint,
      * then overwrite them with the current (possibly zoomed) font metrics.
      * Establish geometry in one canonical, unscaled graphics context before
-     * every observation. Display rendering must not change subsequent facts.
+     * every full observation. Display rendering must not change subsequent facts.
      * A one-pixel surface bounds memory; drawing each component explicitly
      * avoids viewport culling and never starts simulation.
      */
@@ -246,7 +258,7 @@ public final class ExactRuntimeObserver {
                 project.getCircuitState(focus), g, g, true);
             context.setShowState(false);
             context.setShowColor(true);
-            for (Component component : sortedComponents(focus)) component.draw(context);
+            for (Component component : ordered) component.draw(context);
         } finally { g.dispose(); }
     }
 
@@ -279,9 +291,9 @@ public final class ExactRuntimeObserver {
     }
 
     private List<Object> observeComponents(NetIndex nets) {
-        List<Component> ordered = sortedComponents(focus);
         List<Object> result = new ArrayList<Object>();
-        Graphics2D measurement = new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB).createGraphics();
+        Graphics2D measurement = project == null ? null
+            : new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB).createGraphics();
         try {
         for (Component component : ordered) {
             coverage.components++;
@@ -331,44 +343,47 @@ public final class ExactRuntimeObserver {
                 ends.add(observedEnd);
             }
 
-            String provenance = factoryProvenance(component.getFactory());
-            if (provenance == null) {
-                coverage.unresolvedFactoryProvenance++;
+            ComponentFactory factory = component.getFactory();
+            Map<String, Object> part = obj("componentId", id);
+            if (measurement != null) {
+                part.put("selector", obj(
+                    "circuit", focus.getName(),
+                    "factory", factory.getName(),
+                    "location", location(component.getLocation()),
+                    "label", componentLabel(component)
+                ));
             }
-            Map<String, Object> selector = obj(
-                "circuit", focus.getName(),
-                "factory", component.getFactory().getName(),
-                "location", location(component.getLocation()),
-                "label", componentLabel(component)
-            );
-            result.add(obj(
-                "componentId", id,
-                "selector", selector,
-                "factoryName", component.getFactory().getName(),
-                "displayName", safeDisplayName(component.getFactory()),
-                "factoryClass", component.getFactory().getClass().getName(),
-                "factoryProvenance", provenance,
-                "location", location(component.getLocation()),
-                "bounds", bounds(componentBounds),
-                "visualBounds", bounds(component.getBounds(measurement)),
-                "labelBounds", pinLabelBounds(component, measurement),
-                "attributes", attributes(component.getAttributeSet()),
-                "ends", ends,
-                "subcircuit", component.getFactory() instanceof SubcircuitFactory
-                    ? ((SubcircuitFactory) component.getFactory()).getSubcircuit().getName()
-                    : null,
-                "storage", storageKind(component)
-            ));
+            part.put("factoryName", factory.getName());
+            if (measurement != null) part.put("displayName", safeDisplayName(factory));
+            part.put("factoryClass", factory.getClass().getName());
+            if (measurement != null) {
+                String provenance = factoryProvenance(factory);
+                if (provenance == null) coverage.unresolvedFactoryProvenance++;
+                part.put("factoryProvenance", provenance);
+            }
+            part.put("location", location(component.getLocation()));
+            // Basic bounds support coordinate checks. Only the full view
+            // establishes canonical geometry for layout and label avoidance.
+            part.put("bounds", bounds(componentBounds));
+            if (measurement != null) {
+                part.put("visualBounds", bounds(component.getBounds(measurement)));
+                part.put("labelBounds", pinLabelBounds(component, measurement));
+                part.put("attributes", attributes(component.getAttributeSet()));
+            }
+            part.put("ends", ends);
+            part.put("subcircuit", factory instanceof SubcircuitFactory sub ? sub.getSubcircuit().getName() : null);
+            part.put("storage", storageKind(component));
+            result.add(part);
         }
         } finally {
-            measurement.dispose();
+            if (measurement != null) measurement.dispose();
         }
         return result;
     }
 
     private List<Object> observeStateElements(NetIndex nets) {
         List<Object> result = new ArrayList<Object>();
-        for (Component component : sortedComponents(focus)) {
+        for (Component component : ordered) {
             if (!NativePortSemantics.isVerifiedRegister(component)) continue;
             coverage.knownStateElements++;
             List<Object> ports = new ArrayList<Object>();
@@ -393,7 +408,7 @@ public final class ExactRuntimeObserver {
 
     private List<Object> observeTunnels(NetIndex nets) {
         Map<String, List<String>> peers = new LinkedHashMap<String, List<String>>();
-        for (Component component : sortedComponents(focus)) {
+        for (Component component : ordered) {
             if (!(component.getFactory() instanceof Tunnel)) continue;
             String label = componentLabel(component);
             peers.computeIfAbsent(label == null ? "" : label, k -> new ArrayList<String>())
@@ -401,7 +416,7 @@ public final class ExactRuntimeObserver {
         }
 
         List<Object> result = new ArrayList<Object>();
-        for (Component component : sortedComponents(focus)) {
+        for (Component component : ordered) {
             if (!(component.getFactory() instanceof Tunnel)) continue;
             String label = componentLabel(component);
             EndData end = component.getEnd(0);
@@ -699,7 +714,7 @@ public final class ExactRuntimeObserver {
         Set<Component> storage = Collections.newSetFromMap(new IdentityHashMap<Component, Boolean>());
         Set<Component> logic = Collections.newSetFromMap(new IdentityHashMap<Component, Boolean>());
         boolean stateInside = false;
-        for (Component component : sortedComponents(circuit)) {
+        for (Component component : project == null ? circuit.getNonWires() : sortedComponents(circuit)) {
             String kind = storageKind(component);
             if (kind != null) {
                 storage.add(component);
@@ -810,8 +825,8 @@ public final class ExactRuntimeObserver {
             return end.isOutput() && !end.isInput() ? "circuitInput"
                 : end.isInput() && !end.isOutput() ? "circuitOutput" : "circuitInOut";
         }
-        String registerRole = NativePortSemantics.registerRole(component, index);
-        if (registerRole != null) return registerRole;
+        String verifiedRole = NativePortSemantics.verifiedRole(component, index);
+        if (verifiedRole != null) return verifiedRole;
         if (courseRuntime) return null;
         if ("Decoder".equals(factoryName)) {
             boolean enabled = booleanAttribute(component.getAttributeSet(), "enable");
@@ -981,8 +996,8 @@ public final class ExactRuntimeObserver {
         int knownStateElements;
         int widthIncompatibilities;
 
-        Map<String, Object> toJson() {
-            return obj(
+        Map<String, Object> toJson(boolean full) {
+            Map<String, Object> counts = obj(
                 "components", components,
                 "ends", ends,
                 "mappedEnds", mappedEnds,
@@ -992,11 +1007,12 @@ public final class ExactRuntimeObserver {
                 "invalidBundleEnds", invalidBundleEnds,
                 "endsWithoutWireBundle", endsWithoutBundle,
                 "endsWithSemanticRole", endsWithRole,
-                "endsWithoutSemanticRole", endsWithoutRole,
-                "unresolvedFactoryProvenance", unresolvedFactoryProvenance,
-                "knownRegisterStateElements", knownStateElements,
-                "widthIncompatibilities", widthIncompatibilities
+                "endsWithoutSemanticRole", endsWithoutRole
             );
+            if (full) counts.put("unresolvedFactoryProvenance", unresolvedFactoryProvenance);
+            counts.put("knownRegisterStateElements", knownStateElements);
+            counts.put("widthIncompatibilities", widthIncompatibilities);
+            return counts;
         }
     }
 
@@ -1084,13 +1100,13 @@ public final class ExactRuntimeObserver {
             return bundle == null ? null : bundles.get(bundle.find());
         }
 
-        void compute() {
+        void compute(List<Component> ordered) {
             circuit.wires.ensureComputed();
             for (Wire wire : circuit.getWires()) {
                 collectBundle(circuit.wires.getWireBundle(wire.getEnd0()));
                 collectBundle(circuit.wires.getWireBundle(wire.getEnd1()));
             }
-            for (Component component : sortedComponents(circuit)) {
+            for (Component component : ordered) {
                 for (EndData end : component.getEnds()) {
                     collectBundle(circuit.wires.getWireBundle(end.getLocation()));
                 }
@@ -1118,7 +1134,7 @@ public final class ExactRuntimeObserver {
                 record.id = "n:" + shortHash(threadSignature(record.root));
             }
 
-            for (Component component : sortedComponents(circuit)) {
+            for (Component component : ordered) {
                 String componentId = componentIds.get(component);
                 for (int endIndex = 0; endIndex < component.getEnds().size(); endIndex++) {
                     EndData end = component.getEnd(endIndex);

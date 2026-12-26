@@ -213,6 +213,22 @@ async fn save_as_and_export_copy_only_used_pictures_and_never_clobber() {
     assert_eq!(fs::read(&asset).unwrap(), content);
     let copied = request(&host, &saved, save_as).await.unwrap();
     assert_eq!(fs::read(fresh.join(&name)).unwrap(), content);
+    let mut other = Cursor::new(Vec::new());
+    DynamicImage::new_rgb8(3, 2)
+        .write_to(&mut other, ImageFormat::Png)
+        .unwrap();
+    fs::write(fresh.join(&name), other.into_inner()).unwrap();
+    for query in [
+        json!({"op":"readDisplayImage","path":name}),
+        json!({"op":"projectExport"}),
+    ] {
+        let error = request(&host, &copied, query).await.unwrap_err();
+        assert!(error.to_string().contains("图片内容已改变"), "{error}");
+    }
+    let info = request(&host, &copied, json!({"op":"projectInfo"}))
+        .await
+        .unwrap();
+    assert_eq!(info["exportable"], false);
     fs::remove_file(fresh.join(&name)).unwrap();
     assert!(
         request(&host, &copied, json!({"op":"readDisplayImage","path":name}))
@@ -291,7 +307,10 @@ async fn library_images_resolve_beside_their_own_circuits_and_collisions_stop_ex
         <lib desc="#Wiring" name="0"/>
         <lib desc="file#left/device.circ" name="1"/>
         <lib desc="file#right/device.circ" name="2"/>
-        <main name="main"/><circuit name="main"/></project>"##,
+        <main name="main"/><circuit name="main">
+          <comp lib="1" name="main" loc="(100,100)"/>
+          <comp lib="2" name="main" loc="(200,100)"/>
+        </circuit></project>"##,
     )
     .unwrap();
     let main = open(main).await.unwrap();
@@ -569,5 +588,46 @@ async fn button_placement_and_live_edit_preserve_the_native_output() {
     command(json!({"kind":"tick"})).await;
     command(json!({"kind":"tick"})).await;
     assert_eq!(level("c300_300"), 2);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn importing_an_image_cannot_displace_a_library_on_auto_or_manual_save() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("project");
+    fs::create_dir(&dir).unwrap();
+    let host = Host::new(temp.path().into(), temp.path().join("state"), None).unwrap();
+    let filename = format!("{}.png", digest(&picture(ImageFormat::Png)));
+    let path = format!("display-assets/{filename}");
+    let source = dir.join("project.circ");
+    let initial = EMPTY_CIRCUIT.replacen(
+        "<main ",
+        &format!(r#"<lib name="99" desc="file#{path}"/><main "#),
+        1,
+    );
+    fs::write(dir.join(&filename), EMPTY_CIRCUIT).unwrap();
+    fs::write(&source, &initial).unwrap();
+    host.dispatch(FolderRequest::FolderOpen { path: dir.clone() })
+        .await
+        .unwrap();
+    let doc = host
+        .dispatch(DocumentRequest::Open {
+            path: source.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(import(&host, &doc).await, path);
+    let edited = place(&host, &doc, &path).await;
+    assert_eq!(edited["dirty"], true);
+    let error = request(&host, &edited, json!({"op":"save"}))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("电路库"), "{error}");
+    assert_eq!(fs::read_to_string(&source).unwrap(), initial);
+    assert_eq!(
+        fs::read_to_string(dir.join(filename)).unwrap(),
+        EMPTY_CIRCUIT
+    );
+    assert!(!dir.join("display-assets").exists());
     host.shutdown().await;
 }

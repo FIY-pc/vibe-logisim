@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { unzipSync } from "fflate";
 import type { Locator, Page } from "playwright";
-import type { DocumentView } from "../../../apps/workbench/src/generated/DocumentView.ts";
+import type { DocumentView } from "../../../sdk/typescript/index.ts";
 import { editorControls } from "./controls.mts";
 
 /** A real one-bit circuit. Check the rendered receiver, not only the drive requests. */
@@ -145,8 +145,15 @@ export async function verifyDisplay(
     .locator(".ds-paper [data-layer] text")
     .filter({ hasText: "Score:" })
     .waitFor();
-  await content.press("Enter");
+  await content.press("Control+s");
   await page.locator('.ds-properties [role="alert"]').waitFor();
+  assert.equal(await content.inputValue(), "Score: {Key");
+  assert.equal(
+    await content.evaluate((el) => document.activeElement === el),
+    true,
+  );
+  assert.equal(await revision(), original);
+  await content.press("Enter");
   await content.press("Escape");
   assert.equal(await revision(), original);
 
@@ -168,6 +175,35 @@ export async function verifyDisplay(
     () => document.activeElement?.getAttribute("aria-label") === "内容",
   );
   assert.equal(await content.inputValue(), "{Key}");
+  // The WebView may report composition either way. Leave both forms to
+  // the IME, including a Ctrl+S used to choose a candidate.
+  const untouched = await content.evaluate((el) =>
+    [true, false].every((modern) =>
+      el.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "s",
+          code: "KeyS",
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+          isComposing: modern,
+          keyCode: modern ? 0 : 229,
+        }),
+      ),
+    ),
+  );
+  assert(untouched);
+  assert.equal(await revision(), original);
+  // Capture the edited text, even with the caret still in the field.
+  // A save follows the native edit without a blur or a second shortcut.
+  const drawingCopy = page.waitForEvent("download");
+  await content.press("Control+s");
+  const copyText = await readFile(await (await drawingCopy).path(), "utf8");
+  assert.match(copyText, /"content":\s*"\{Key\}"/);
+  assert.equal(
+    await content.evaluate((el) => document.activeElement === el),
+    true,
+  );
   await content.press("Enter");
   const layers = page.locator(".display-page [data-layer]");
   await layers.waitFor();

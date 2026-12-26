@@ -6,6 +6,9 @@ import type {
 interface ServiceRegistry {
   version: 2;
   defaultId: string | null;
+  // Codex owns its sessions and credentials. Keep the last local default
+  // independently for clients that only support model services.
+  preferCodex?: boolean;
   services: ServiceConfig[];
 }
 import type { Model } from "@earendil-works/pi-ai";
@@ -18,7 +21,8 @@ import { validate, maskKey } from "./validate.mts";
 import { atomic } from "./storage.mts";
 import type { ChatGPTAccounts } from "./chatgpt.mts";
 import { publicText } from "./public-fields.mts";
-import { outputLimit } from "./generation.mts";
+import { resolveParameters } from "./parameters.mts";
+import type { ModelFacts } from "./capabilities.mts";
 const APIS = ["openai-completions", "openai-responses", "anthropic-messages"];
 // Stable service records own credentials; conversations hold only their IDs.
 const serviceEndpoint = (c: Partial<ServiceConfig> | null | undefined) =>
@@ -99,7 +103,7 @@ class ServiceStore {
     const old = input.id ? this.read(input.id) : null;
     if (old?.auth === "chatgpt" || input.auth === "chatgpt")
       throw new Error("ChatGPT 账号请通过登录管理");
-    const same = old && serviceEndpoint(input) === serviceEndpoint(old);
+    const same = old && matches(input, old);
     const value = validate(
       { ...input, effort: input.effort || "none" },
       { storedApiKey: same ? old.apiKey : null },
@@ -110,7 +114,7 @@ class ServiceStore {
       ...value,
       effort: value.effort as ServiceConfig["effort"],
       api,
-      vision: input.vision === true,
+      vision: typeof input.vision === "boolean" ? input.vision : undefined,
     };
   }
   save(input: Partial<ServiceConfig>) {
@@ -130,11 +134,15 @@ class ServiceStore {
     });
     return publicService(next)!;
   }
-  setDefault(id: string) {
+  setDefault(choice: string | { codex: true }, { initial = false } = {}) {
     const r = this.registry();
-    if (!r.services.some((c: any) => c.id === id))
-      throw new Error("模型服务不存在");
-    r.defaultId = id;
+    if (typeof choice !== "string") r.preferCodex = true;
+    else {
+      if (!r.services.some((c) => c.id === choice))
+        throw new Error("模型服务不存在");
+      r.defaultId = choice;
+      if (!initial) delete r.preferCodex;
+    }
     atomic(this.file, {
       ...r,
       services: r.services.filter((c) => c.auth !== "chatgpt"),
@@ -155,25 +163,16 @@ class ServiceStore {
 }
 function modelFor(
   config: Omit<ServiceConfig, "id"> & { id?: string },
-  metadata: any = null,
+  metadata: ModelFacts | null = null,
 ): Model<any> {
-  // Pi otherwise clamps xhigh/max to high. Manual choices must reach the
-  // service unchanged; an unsupported value should fail visibly there.
-  const extended = config.effort === "xhigh" || config.effort === "max";
-  const adaptive =
-    config.api === "anthropic-messages" &&
-    (extended || (metadata?.efforts?.length && !metadata.budgetThinking));
+  const parameters = resolveParameters(config, metadata);
   // Pi omits the strict flag for Responses unless this compatibility switch is
   // set. With it, ordinary tool declarations are sent as strict:false. Omitting
   // strict lets Responses normalize optional fields into required fields,
   // breaking omission-based views such as inspect_circuit. Keep the executable
   // schema intact; validation still belongs to the tool host and domain.
   const compat =
-    config.api === "openai-responses"
-      ? { supportsStrictMode: true }
-      : adaptive
-        ? { forceAdaptiveThinking: true }
-        : null;
+    config.api === "openai-responses" ? { supportsStrictMode: true } : null;
   return {
     id: config.model,
     name: config.model,
@@ -192,14 +191,13 @@ function modelFor(
         .slice(0, 24),
     baseUrl: config.baseUrl,
     reasoning: config.effort !== "none",
-    input: config.vision ? ["text", "image"] : ["text"],
+    input: parameters.vision === false ? ["text"] : ["text", "image"],
     thinkingLevelMap: { xhigh: "xhigh", max: "max" },
     ...(compat ? { compat } : {}),
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: config.contextWindow,
-    // Unknown output capacity is not an 8K model. generationPayload omits the
-    // SDK default on protocols that let the endpoint choose its own limit.
-    maxTokens: outputLimit(config, metadata) ?? config.contextWindow,
+    contextWindow: parameters.contextWindow,
+    // This ceiling is for SDK accounting. Only the request decides the wire limit.
+    maxTokens: parameters.maxOutput ?? parameters.contextWindow,
   };
 }
 async function transport(api: string): Promise<{ streamSimple: StreamFn }> {

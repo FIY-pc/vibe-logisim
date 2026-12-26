@@ -1,5 +1,5 @@
 import { command } from "../shared/transport";
-import { openPdf } from "./pdf";
+import { openPdf, pageText } from "./pdf";
 import type { ReferenceInput } from "../conversation/references";
 import { PPTX_MIME, usesFolderPreview } from "./materialPreview";
 
@@ -12,6 +12,7 @@ interface Read {
 export async function fileReference(
   folderId: string,
   path: string,
+  inline = false,
 ): Promise<ReferenceInput> {
   const label = path.split("/").at(-1) || path;
   const base = { kind: "material", label, path, folderId } as const;
@@ -32,6 +33,7 @@ export async function fileReference(
         ...read,
         image: `data:${file.mime};base64,${file.data}`,
       };
+    if (inline) return { ...base, ...read, text: await pdfText(file.data) };
     const pdf = await openPdf(file.data);
     try {
       return {
@@ -54,4 +56,21 @@ export async function fileReference(
     pathVersion: file.pathVersion,
     text: file.text,
   };
+}
+
+export async function pdfText(data: string) {
+  const pdf = await openPdf(data);
+  try {
+    let text = "";
+    for (let i = 1; i <= pdf.numPages; i++) {
+      text += (await pageText(pdf, i)) + "\n";
+      if (text.length > 24000)
+        throw new Error("PDF 较长，请在资料阅读器里引用需要的页或选区。");
+    }
+    if (!text.trim())
+      throw new Error("这份 PDF 没有可提取的文字，请引用页面截图。");
+    return text;
+  } finally {
+    await pdf.loadingTask.destroy();
+  }
 }

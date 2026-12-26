@@ -19,14 +19,34 @@ pub(super) struct Timing {
     connections: Vec<(Port, Port)>,
 }
 
+fn clock_port(kind: Kind) -> Option<usize> {
+    match kind {
+        Kind::Ram => Some(4),
+        k if k.is_storage() => Some(2),
+        _ => None,
+    }
+}
+
+/// An individual event settles after one assignment. A batch may change a
+/// clock pin and data together, before either has propagated.
+#[derive(Clone, Copy)]
+pub(super) enum Stimulus {
+    Individual,
+    Batch,
+}
+
 impl Timing {
     pub fn check(
         parts: &[Element<'_>],
         ids: &[Id],
         drives: &BTreeMap<u32, Source>,
+        stimulus: Stimulus,
     ) -> Result<Self> {
         let mut timing = Self::default();
-        if !parts.iter().any(|p| p.component.kind.is_sequential()) {
+        if !parts
+            .iter()
+            .any(|p| p.component.kind.is_sequential() || p.component.kind == Kind::Ram)
+        {
             return Ok(timing);
         }
         timing.stateful = true;
@@ -53,12 +73,21 @@ impl Timing {
             Err("时序信号跨越过多子电路边界".into())
         };
 
+        let batch = matches!(stimulus, Stimulus::Batch)
+            && parts
+                .iter()
+                .filter(|p| {
+                    matches!(p.component.kind, Kind::Button)
+                        || (p.component.kind == Kind::Pin && !p.component.output)
+                })
+                .nth(1)
+                .is_some();
         let mut domain = None;
         for (&id, part) in &by_id {
             let component = &part.component;
-            if !component.kind.is_storage() {
+            let Some(clock_input) = clock_port(component.kind) else {
                 continue;
-            }
+            };
             for (i, end) in part.ends.iter().enumerate() {
                 if component.drives_port(i) {
                     continue;
@@ -66,6 +95,7 @@ impl Timing {
                 let Some(source) = drives.get(&end.bits[0]) else {
                     let optional = match component.kind {
                         Kind::Register => i >= 3,
+                        Kind::Ram => i == 6,
                         Kind::FlipFlop(_) => i >= part.ends.len() - 2,
                         Kind::Counter => {
                             i >= 3
@@ -96,7 +126,8 @@ impl Timing {
                 timing.connections.push(((id, i), source.port));
             }
 
-            let (source, depth, owner) = origin(part.ends[2].bits[0])?.ok_or("无法确认时钟")?;
+            let (source, depth, owner) =
+                origin(part.ends[clock_input].bits[0])?.ok_or("无法确认时钟")?;
             if !matches!(owner.component.kind, Kind::Pin | Kind::Clock) || owner.component.bits != 1
             {
                 return Err("派生时钟需要原版仿真".into());
@@ -110,14 +141,15 @@ impl Timing {
             }
             let controls = match component.kind {
                 Kind::Register => 4..7,
-                Kind::Counter => 6..9,
+                Kind::Counter => 6..part.ends.len(),
+                Kind::Ram => 6..7,
                 Kind::FlipFlop(_) => (part.ends.len() - 2)..part.ends.len(),
                 _ => return Err("未核对的存储元件".into()),
             };
             let mut asynchronous_pin = None;
             for i in controls {
                 let net = part.ends[i].bits[0];
-                let Some((source, _, driver)) = origin(net)? else {
+                let Some((source, control_depth, driver)) = origin(net)? else {
                     continue;
                 };
                 let level = match driver.component.kind {
@@ -134,13 +166,13 @@ impl Timing {
                         // the storage element through another instance. ITA
                         // latches that pulse. Settling both first loses it.
                         // A pin assignment also changes all bus bits at once.
-                        if let Some((pin, other)) = asynchronous_pin
-                            && pin == source.port
+                        if let Some((pin, other, other_depth)) = asynchronous_pin
                             && other != net
+                            && (pin == source.port || (batch && other_depth != control_depth))
                         {
-                            return Err("同一输入经不同路径控制预置和清零，需要原版仿真".into());
+                            return Err("预置和清零经不同路径同时变化，需要原版仿真".into());
                         }
-                        asynchronous_pin = Some((source.port, net));
+                        asynchronous_pin = Some((source.port, net, control_depth));
                         continue;
                     }
                     _ => return Err("动态片选或派生异步信号需要原版仿真".into()),
@@ -155,6 +187,30 @@ impl Timing {
                 // carry on preset/clear differs from the compiled model.
                 if component.kind == Kind::Counter && level != (i == 8) {
                     return Err("此计数器控制模式需要原版仿真".into());
+                }
+            }
+            // With a direct pin clock, ITA samples the old value behind
+            // even one inverter when data and clock change together. A
+            // compiled edge would sample the new value after settling.
+            // A built-in oscillator always ticks separately from a set.
+            if batch && owner.component.kind == Kind::Pin {
+                for (i, end) in part.ends.iter().enumerate() {
+                    if component.drives_port(i) || i == clock_input {
+                        continue;
+                    }
+                    let Some((_, input_depth, driver)) = origin(end.bits[0])? else {
+                        continue;
+                    };
+                    match driver.component.kind {
+                        Kind::Pin if input_depth == depth => {}
+                        Kind::Constant
+                        | Kind::Power
+                        | Kind::Ground
+                        | Kind::Clock
+                        | Kind::Register
+                        | Kind::Counter => {}
+                        _ => return Err("同时改变外部时钟和延迟输入需要原版仿真".into()),
+                    }
                 }
             }
         }
@@ -174,8 +230,7 @@ impl Timing {
                     continue;
                 }
                 for (i, end) in part.ends.iter().enumerate() {
-                    if part.component.drives_port(i) || (part.component.kind.is_storage() && i == 2)
-                    {
+                    if part.component.drives_port(i) || clock_port(part.component.kind) == Some(i) {
                         continue;
                     }
                     for &net in &end.bits {

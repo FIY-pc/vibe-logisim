@@ -6,8 +6,7 @@ import type {
   Component,
   Document,
 } from "../../../apps/workbench/src/shared/types";
-import type { RunInfo } from "../../../apps/workbench/src/generated/RunInfo";
-import type { Request } from "../../../apps/workbench/src/generated/Request";
+import type { RunInfo, Request } from "../../../sdk/typescript/index.ts";
 import { testButtons, verifyButtonInput } from "./button-input";
 
 const documentDefaults = {

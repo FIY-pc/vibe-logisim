@@ -154,3 +154,62 @@
   float: right;
   color: var(--muted);
 }
+
+.case-line {
+  justify-content: flex-start;
+}
+.case-paste {
+  flex: 1;
+  min-width: 10rem;
+  padding: var(--space-2) var(--space-3);
+  border: 1px dashed var(--border);
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  border-radius: var(--radius-2);
+}
+.case-paste:focus {
+  outline: 2px solid var(--focus-8, var(--indigo-8));
+}
+.case-filename {
+  overflow-wrap: anywhere;
+}
+.case-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  cursor: pointer;
+}
+.case-summary {
+  font-weight: var(--font-weight-medium);
+  color: var(--danger);
+}
+.case-summary[data-passed="true"] {
+  color: var(--success);
+}
+.case-rows td:last-child {
+  font-family: inherit;
+}
+.case-rows tr[data-state="failed"] td:is(:nth-last-child(2), :last-child) {
+  color: var(--danger);
+}
+.case-rows tr[data-state="unreached"] td:last-child {
+  color: var(--warning);
+}
+.case-events {
+  list-style: none;
+  font-family: var(--code-font-family);
+  margin: var(--space-2) 0;
+  padding: 0;
+}
+.case-signal {
+  color: var(--indigo-11);
+  font: inherit;
+  cursor: pointer;
+  border: 0;
+  padding: var(--space-1) var(--space-2);
+  background: transparent;
+}
+.case-signal:hover {
+  text-decoration: underline;
+}

@@ -2,7 +2,7 @@ import { createRef, type RefObject } from "react";
 import { createStore } from "zustand/vanilla";
 import type { PreviewFile } from "./FilePreview";
 import type { ProjectFolder } from "./Files";
-import type { RecentProject } from "../generated/RecentProject";
+import type { RecentProject } from "../../../../sdk/typescript/index.ts";
 import { field, type Update } from "../shared/setter";
 import { createCounter, type Counter } from "../shared/counter";
 import { readerKey } from "./reader/types";

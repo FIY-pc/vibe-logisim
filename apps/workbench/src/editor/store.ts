@@ -1,3 +1,4 @@
+import type { CaptureSelection } from "./canvasReference";
 import {
   type CircuitPages,
   navigatePage,
@@ -6,9 +7,11 @@ import {
 } from "./circuitPages";
 import { createRef, type ReactNode, type RefObject } from "react";
 import { createStore } from "zustand/vanilla";
+import type { CircuitLocation } from "./location";
 import type { ConnectionFocus } from "./connectivity";
 import type {
   CatalogGroup,
+  Point,
   CatalogTool,
   Document,
   Tool,
@@ -38,6 +41,7 @@ export interface SourceDraft {
 }
 /** An object to reveal on the canvas; a new token reveals it again. */
 export interface FocusTarget {
+  point?: Point;
   documentId: string;
   revision: string;
   circuit: string;
@@ -76,6 +80,9 @@ export interface EditorState extends CircuitPath {
   /** The component palette's filter. */
   search: string;
   selected: Selected;
+  /** The active canvas still owns an unfinished gesture or command. */
+  canvasBusy: boolean;
+  setCanvasBusy(busy: boolean): void;
   /** Changes whenever the canvas should fit its content. */
   fitToken: number;
   /** Canvas commands requested outside the canvas. */
@@ -92,6 +99,7 @@ export interface EditorState extends CircuitPath {
   /** The open find dialog. */
   find: FindMode | null;
   focusTarget: FocusTarget | null;
+  location: CircuitLocation | null;
   /** Whether the new-circuit prompt is open. */
   circuitPrompt: boolean;
   /** Whether the rename-circuit prompt is open. */
@@ -105,6 +113,7 @@ export interface EditorState extends CircuitPath {
   /** Bumped by every source read and by Escape: only the latest read opens. */
   sourceRequest: Counter;
   /** Receives the next gesture after explicitly choosing a tool or part. */
+  captureSelection: RefObject<CaptureSelection | null>;
   canvas: RefObject<HTMLDivElement | null>;
   /** The component palette's search input. */
   searchInput: RefObject<HTMLInputElement | null>;
@@ -160,6 +169,8 @@ export function createEditorStore() {
     catalog: [],
     search: "",
     selected: { scope: "", ids: [] },
+    canvasBusy: false,
+    setCanvasBusy: (canvasBusy) => set({ canvasBusy }),
     fitToken: 0,
     duplicateRequest: 0,
     deleteRequest: { token: 0, ids: [] },
@@ -169,6 +180,7 @@ export function createEditorStore() {
     circuitSearch: "",
     showGrid: savedGrid(),
     find: null,
+    location: null,
     focusTarget: null,
     circuitPrompt: false,
     renameCircuit: false,
@@ -176,6 +188,7 @@ export function createEditorStore() {
     interfaceTarget: null,
     navigation: createCounter(),
     sourceRequest: createCounter(),
+    captureSelection: createRef<CaptureSelection>(),
     canvas: createRef<HTMLDivElement>(),
     searchInput: createRef<HTMLInputElement>(),
     circuitSearchInput: createRef<HTMLInputElement>(),

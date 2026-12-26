@@ -3,7 +3,7 @@ import { IconButton, Button, TextField } from "../design/ui";
 import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, RefreshCw, X } from "lucide-react";
 import { tip } from "../shared/Tooltips";
-import type { MemoryPage } from "../generated/MemoryPage";
+import type { MemoryPage } from "../../../../sdk/typescript/index.ts";
 import type { Document, Component } from "../shared/types";
 
 const hex = (value: number, bits = 1) =>

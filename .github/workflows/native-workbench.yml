@@ -25,12 +25,13 @@ jobs:
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.scope.outputs.matrix }}
+      migration: ${{ steps.scope.outputs.migration }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: node --test scripts/workbench/ci-scope.test.mts scripts/workbench/icons.test.mts
+      - run: node --test scripts/workbench/ci-scope.test.mts scripts/workbench/icons.test.mts scripts/workbench/bundle-python.test.mts
       - id: scope
         run: node scripts/workbench/ci-scope.mts
 
@@ -91,7 +92,7 @@ jobs:
       - name: Check document and generated contracts
         run: |
           cargo fmt --all --check
-          cargo clippy -p vibe-circuit-document -p vibe-logisim-runtime -p vibe-workbench-host --all-targets
+          cargo clippy -p vibe-circuit-document -p vibe-circuit-sdk -p vibe-circuit-services -p vibe-logisim-runtime -p vibe-workbench-host --all-targets
           npm run check:contracts
           npm run test:core
           npm run check
@@ -100,6 +101,17 @@ jobs:
           npm run test:classroom
           npm run test:ui
           npm run build
+      - name: Verify file editing and programmable simulation
+        run: |
+          cargo test --locked -p vibe-circuit-sdk -p vibe-circuit-services -- --include-ignored
+          cargo test --locked -p vibe-workbench-host --lib external::tests::programs -- --include-ignored
+          cargo build --locked -p vibe-circuit-sdk
+          cargo build --locked -p vibe-workbench-host --bin vibe-workbench-host
+          npm run check:docs
+          node --test scripts/workbench/bundle-typescript.test.mts
+          npm --prefix sdk/typescript test
+          python3 -I -B -S plugins/codex/test_install.py
+          PYTHONPATH="$PWD/sdk/python" python3 -B -m unittest discover -s sdk/python/tests -v
       - name: Verify classroom grading with the real Logisim runtime
         run: |
           node packages/classroom/scripts/build-grader.mts
@@ -160,6 +172,8 @@ jobs:
         run: |
           npm run package:desktop
           npm run test:product
+      - name: Check native Codex discovery, conversations and reply streaming
+        run: cargo test --locked --release -p vibe-logisim-app --bin vibe-logisim-app --features tauri/custom-protocol "codex::"
       - name: Launch Linux portable and Debian packages and verify restart recovery
         if: runner.os == 'Linux'
         run: |
@@ -182,6 +196,13 @@ jobs:
       - name: Verify Windows installation, upgrade and uninstall
         if: runner.os == 'Windows'
         run: npm run test:windows-install
+      - name: Upgrade from the published Windows v26.11.4 installer
+        if: runner.os == 'Windows' && needs.scope.outputs.migration == 'true' && !startsWith(github.ref, 'refs/tags/')
+        run: |
+          curl --fail --location --silent --show-error --retry 3 --max-time 180 \
+            --output .workbench-cache/upgrade-release.exe \
+            https://github.com/FIY-pc/vibe-logisim/releases/download/v26.11.4/vibe-logisim-26.11.4-win32-x64-setup.exe
+          npm run test:windows-install -- --from-release
       - uses: actions/upload-artifact@v4
         if: always()
         with:

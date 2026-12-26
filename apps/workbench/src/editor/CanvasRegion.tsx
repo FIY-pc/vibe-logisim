@@ -7,6 +7,7 @@ import { DisplayPage } from "../display/canvas/DisplayPage";
 import { PictureView } from "../peripherals/Display";
 import { currentView as selectedView, viewOf } from "../app/view";
 import type { CircuitPage } from "./circuitPages";
+import { frameReadings } from "./canvasReference";
 import { CanvasCommands } from "./CanvasCommands";
 import { Canvas, type ZoomRequest } from "./Canvas";
 import type { PlacementState } from "./usePlacement";
@@ -58,6 +59,9 @@ export function CanvasRegion({
   const deleteRequest = useEditor((state) => state.deleteRequest);
   const showGrid = useEditor((state) => state.showGrid);
   const focusTarget = useEditor((state) => state.focusTarget);
+  const location = useEditor((state) =>
+    state.location?.page === page ? state.location : null,
+  );
   // An acknowledgement, clock readout or waveform alone needs no canvas update.
   const paint = useSimulation((state) =>
     live(state, view) ? state.paint : (mirrored(state, view)?.paint ?? null),
@@ -124,7 +128,11 @@ export function CanvasRegion({
           commands={(insert) => <CanvasCommands insert={insert} />}
           active={active}
           viewport={page?.viewport}
+          captureSelection={
+            active ? stores.editor.getState().captureSelection : undefined
+          }
           canvasRef={active ? stores.editor.getState().canvas : undefined}
+          onBusy={active ? stores.editor.getState().setCanvasBusy : undefined}
           partDrag={active ? stores.editor.getState().partDrag : undefined}
           onStartPart={(part) => editing.startPlacing(view, part)}
           accelerateCanvas={accelerateCanvas}
@@ -136,6 +144,13 @@ export function CanvasRegion({
           place={active ? place : null}
           edit={(change) => editing.edit(view, change)}
           live={paint}
+          reference={{
+            opening: opening ?? undefined,
+            ancestors: view.ancestors,
+            current,
+            read: (picture) =>
+              frameReadings(stores.simulation.getState(), view, picture),
+          }}
           onRecorder={active && paint ? simulating.setRecorder : undefined}
           pending={
             active && paint ? pending.map((item) => item.componentId) : []
@@ -178,6 +193,7 @@ export function CanvasRegion({
               single,
             )
           }
+          location={location}
           focusTarget={
             active &&
             focusTarget?.documentId === doc.id &&

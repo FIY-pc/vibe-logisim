@@ -1,0 +1,185 @@
+@layer layout {
+  .codex-panel :is(.composer-send, .composer-stop) {
+    margin-left: auto;
+    flex: none;
+  }
+  .codex-loading-model {
+    color: var(--gray-11);
+    font-size: 13px;
+    padding: 0 5px;
+  }
+  .codex-selection {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-1) var(--space-2);
+    border-radius: var(--radius-2);
+    background: var(--surface-subtle);
+    min-width: 0;
+  }
+  .codex-selection[data-valid="false"] {
+    color: var(--danger);
+  }
+  .codex-selection svg {
+    flex: none;
+  }
+  .codex-selection span,
+  .codex-pending span {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .codex-queue {
+    max-height: min(34%, 280px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    margin: 0 var(--space-3) var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    background: var(--surface-subtle);
+    border-radius: var(--radius-3);
+  }
+  .codex-waiting,
+  .codex-pending,
+  .codex-edit > div {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .codex-waiting {
+    color: var(--muted);
+    font-size: var(--font-size-1);
+    margin-bottom: var(--space-1);
+  }
+  .codex-waiting button {
+    margin-left: auto;
+  }
+  .codex-pending {
+    min-height: var(--control-height);
+    gap: var(--space-1);
+  }
+  .codex-edit {
+    padding: var(--space-1) 0;
+  }
+  .codex-edit textarea {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-2);
+    padding: var(--space-2);
+    color: inherit;
+    background: var(--color-panel-solid);
+    font: inherit;
+    resize: vertical;
+  }
+  .codex-edit > div {
+    justify-content: flex-end;
+    margin-top: var(--space-1);
+    flex-wrap: wrap;
+  }
+  .codex-edit > div span {
+    margin-right: auto;
+    color: var(--muted);
+  }
+  .codex-feed {
+    min-height: 0;
+    overflow-anchor: none;
+    overscroll-behavior: contain;
+    overflow-wrap: anywhere;
+  }
+  .codex-material {
+    margin-top: var(--space-2);
+    border-radius: var(--radius-2);
+    background: var(--gray-a3);
+    padding: var(--space-1) var(--space-2);
+  }
+  .codex-material > summary {
+    cursor: pointer;
+    color: var(--gray-12);
+    font-size: var(--font-size-2);
+    white-space: normal;
+  }
+  .codex-material > div {
+    max-height: 14em;
+    overflow: auto;
+    white-space: pre-wrap;
+    padding-block: var(--space-2);
+  }
+  .codex-quotation {
+    display: inline-block;
+    max-width: 100%;
+    padding-inline: var(--space-2);
+    border-radius: var(--radius-2);
+    background: var(--accent-3);
+    color: var(--accent-11);
+    font-size: var(--font-size-1);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .codex-panel .message.assistant {
+    margin-bottom: var(--space-2);
+  }
+  .codex-panel .message-actions {
+    align-items: center;
+    color: var(--danger);
+  }
+  .codex-panel .message.assistant :is(h1, h2, h3, h4, h5, h6) {
+    font-size: var(--font-size-3);
+    margin: var(--space-3) 0 var(--space-2);
+  }
+  .codex-panel .message.assistant blockquote {
+    border-left: 2px solid var(--border);
+    padding-left: var(--space-3);
+    margin: var(--space-2) 0;
+    color: var(--muted);
+  }
+  .codex-panel .message.assistant :not(pre) > code {
+    border-radius: var(--radius-1);
+    padding-inline: var(--space-1);
+    background-color: var(--surface-subtle);
+  }
+  .codex-progress,
+  .codex-error {
+    display: flex;
+    align-items: center;
+    color: var(--muted);
+    margin: var(--space-2) var(--space-3);
+    gap: var(--space-2);
+  }
+  .codex-error {
+    color: var(--danger);
+    overflow-wrap: anywhere;
+    max-height: 25vh;
+    overflow: auto;
+    margin: var(--space-2) var(--space-3);
+    gap: var(--space-2);
+  }
+  .codex-error span {
+    flex: 1;
+    min-width: 0;
+  }
+}
+
+.codex-pictures {
+  display: flex;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+  margin-bottom: var(--space-1);
+}
+.codex-pictures button {
+  cursor: zoom-in;
+  border: 1px solid var(--border);
+  padding: 0;
+  border-radius: var(--radius-2);
+  overflow: hidden;
+  background: var(--color-panel-solid);
+}
+.codex-pictures img {
+  display: block;
+  object-fit: contain;
+  width: 90px;
+  height: 60px;
+}

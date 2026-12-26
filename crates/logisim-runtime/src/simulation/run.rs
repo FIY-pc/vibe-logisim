@@ -11,7 +11,7 @@ use super::{
         LiveComponent, LiveEngine, MemoryPage, MirrorFrame, RunInfo, SimulationEvent, Timing,
         TraceDelta, TraceSample, TraceSignal,
     },
-    paint::{PaintEvent, Picture},
+    paint::{PaintEvent, Picture, Routes},
     protocol::{self, Line, RawFrame},
     registry::Resume,
 };
@@ -213,6 +213,7 @@ impl LatestMirror {
 /// The run's newest whole state: every frame laid over the previous ones.
 #[derive(Default)]
 struct Latest {
+    routes: BTreeMap<String, Arc<Routes>>,
     run_id: String,
     peripheral: super::model::Peripheral,
     mirror: Option<LatestMirror>,
@@ -227,9 +228,16 @@ struct Latest {
     memory: Option<MemoryPage>,
     picture: Picture,
     trace: TraceRing,
+    // Frames, new subscribers and kept observations only expose signals
+    // on the shown instance. Keep sampling the original in the same ring.
+    empty_trace: Option<TraceRing>,
 }
 
 impl Latest {
+    fn shown_trace(&self) -> TraceDelta {
+        self.empty_trace.as_ref().unwrap_or(&self.trace).whole()
+    }
+
     fn record(&self) -> Option<(Frame, TraceDelta)> {
         let frame = Frame {
             command_sequence: self.command_sequence,
@@ -246,7 +254,7 @@ impl Latest {
             timing: self.timing,
             at: self.at,
         };
-        Some((frame, self.trace.whole()))
+        Some((frame, self.shown_trace()))
     }
 
     /// Lays a frame over the state; returns the frame as subscribers get it.
@@ -259,6 +267,9 @@ impl Latest {
             self.components.insert(id.clone(), component.clone());
             components.insert(id, component);
         }
+        if raw.full {
+            self.picture.routes = self.routes.get(&raw.circuit).cloned();
+        }
         let paint = self.picture.apply(raw.full, raw.paint);
         let memory = (raw.full || raw.memory != self.memory)
             .then(|| raw.memory.clone())
@@ -267,12 +278,26 @@ impl Latest {
         if let Some(trace) = &raw.trace {
             self.trace.update(trace);
         }
+        if raw.trace_hidden {
+            self.empty_trace.get_or_insert_with(|| TraceRing {
+                id: uuid::Uuid::new_v4().to_string(),
+                ..Default::default()
+            });
+        } else {
+            self.empty_trace = None;
+        }
         self.circuit.clone_from(&raw.circuit);
         self.root_circuit.clone_from(&raw.root_circuit);
         self.instance_path.clone_from(&raw.instance_path);
         self.peripheral.clone_from(&raw.peripheral);
         let mirror = match raw.mirror {
-            Some(part) => Some(self.mirror.get_or_insert_with(Default::default).apply(part)),
+            Some(part) => {
+                let mirror = self.mirror.get_or_insert_with(Default::default);
+                if part.full {
+                    mirror.picture.routes = self.routes.get(&part.circuit).cloned();
+                }
+                Some(mirror.apply(part))
+            }
             None => {
                 self.mirror = None;
                 None
@@ -299,7 +324,13 @@ impl Latest {
             clock: raw.clock,
             components,
             memory,
-            trace: raw.trace,
+            trace: if raw.full {
+                Some(self.shown_trace())
+            } else if raw.trace_hidden {
+                None
+            } else {
+                raw.trace
+            },
             paint,
             timing: raw.timing,
         }
@@ -318,7 +349,7 @@ impl Latest {
             clock: clock.clone(),
             components: self.components.clone(),
             memory: self.memory.clone(),
-            trace: Some(self.trace.whole()),
+            trace: Some(self.shown_trace()),
             paint: self.picture.event(),
             timing: self.timing,
         }
@@ -359,6 +390,9 @@ pub(crate) struct Run {
     deadlines: Deadlines,
     state: Mutex<State>,
     commands: mpsc::UnboundedSender<Request>,
+    // The worker and a proved output edit both operate between whole
+    // commands. Neither holds this guard while waiting for a clock edge.
+    clocked: OnceLock<Box<tokio::sync::Mutex<super::clocked::Session>>>,
     ended: OnceLock<Ended>,
     kill: Mutex<Option<oneshot::Sender<()>>>,
     exited: watch::Receiver<bool>,
@@ -398,6 +432,7 @@ impl Run {
                 },
             }),
             commands,
+            clocked: OnceLock::new(),
             ended: OnceLock::new(),
             kill: Mutex::new(Some(kill)),
             exited,
@@ -410,8 +445,10 @@ impl Run {
             Backend::Java(io) => serve(weak.clone(), *io, queue, killed, exit, None, 0),
             Backend::Clocked(session) => {
                 let (session, first) = *session;
+                run.clocked
+                    .get_or_init(|| Box::new(tokio::sync::Mutex::new(session)));
                 run.frame(first);
-                tokio::spawn(simulate(weak.clone(), session, queue, killed, exit));
+                tokio::spawn(simulate(weak.clone(), queue, killed, exit));
             }
             Backend::Inputs(session) => {
                 let (inputs, first, resume) = *session;
@@ -454,6 +491,86 @@ impl Run {
                 run: state.info.clone(),
             }));
         }
+    }
+
+    pub(super) fn clocked(&self) -> Option<&tokio::sync::Mutex<super::clocked::Session>> {
+        self.clocked.get().map(Box::as_ref)
+    }
+
+    /// Session ownership is held by reconciliation through publication or
+    /// termination. No partially changed simulator can emit another frame.
+    pub(super) fn revise_outputs(
+        &self,
+        doc: &vibe_circuit_document::Document,
+        session: &mut super::clocked::Session,
+        change: crate::evaluation::clocked::OutputChange,
+    ) -> bool {
+        let mut state = self.lock();
+        if !self.stable(&state)
+            || !state.latest.routes.is_empty()
+            || !session.revise_outputs(change)
+        {
+            return false;
+        }
+        state.last_frame_at = Instant::now();
+        state.latest.apply(session.frame(&self.circuits));
+        self.republish(&mut state, doc)
+    }
+
+    fn stable(&self, state: &State) -> bool {
+        self.ended.get().is_none()
+            && state.announced
+            && state.waiting.is_empty()
+            && state
+                .latest
+                .clock
+                .as_ref()
+                .is_some_and(|c| c.automatic && !c.pending && !c.oscillating && c.failure.is_none())
+    }
+
+    /// Publish the new revision and a complete repaint under the frame
+    /// lock. An omitted segment in a delta would leave a ghost wire.
+    pub(super) fn reroute(
+        &self,
+        doc: &vibe_circuit_document::Document,
+        name: String,
+        routes: Routes,
+    ) -> bool {
+        let mut state = self.lock();
+        if !self.stable(&state) {
+            return false;
+        }
+        let view = &mut state.latest;
+        let primary = (view.circuit == name).then_some(&mut view.picture);
+        let mirror = view
+            .mirror
+            .as_mut()
+            .filter(|m| m.circuit == name)
+            .map(|m| &mut m.picture);
+        if (primary.is_none() && mirror.is_none())
+            || primary.as_ref().is_some_and(|p| !routes.matches(p))
+            || mirror.as_ref().is_some_and(|p| !routes.matches(p))
+        {
+            return false;
+        }
+        let routes = Arc::new(routes);
+        for picture in primary.into_iter().chain(mirror) {
+            picture.routes = Some(routes.clone());
+        }
+        view.routes.insert(name, routes);
+        self.republish(&mut state, doc)
+    }
+
+    fn republish(&self, state: &mut State, doc: &vibe_circuit_document::Document) -> bool {
+        state.prepared = None;
+        state.info.revision = doc.revision();
+        if let Some(events) = self.whole_events(state) {
+            for event in events {
+                let _ = self.events.send(event);
+            }
+            return true;
+        }
+        false
     }
 
     pub(super) fn was_playing(&self) -> bool {
@@ -826,13 +943,16 @@ impl Drop for Run {
 // be handed off without a complete snapshot of internal state.
 async fn simulate(
     run: Weak<Run>,
-    mut session: super::clocked::Session,
     mut queue: mpsc::UnboundedReceiver<Request>,
     mut killed: oneshot::Receiver<()>,
     exit: watch::Sender<bool>,
 ) {
     loop {
-        let deadline = session.deadline();
+        let deadline = {
+            let Some(current) = run.upgrade() else { break };
+            let session = current.clocked().expect("clocked backend").lock().await;
+            session.deadline()
+        };
         let request = tokio::select! {
             biased;
             _ = &mut killed => break,
@@ -843,6 +963,7 @@ async fn simulate(
             }} => None,
         };
         let Some(current) = run.upgrade() else { break };
+        let mut session = current.clocked().expect("clocked backend").lock().await;
         if current.ended().is_some() {
             break;
         }
@@ -850,6 +971,7 @@ async fn simulate(
             Ok(true) => current.frame(session.frame(current.circuits())),
             Ok(false) => {}
             Err(error) => {
+                drop(session);
                 current.end(EndReason::Failed, Some(error), None);
                 break;
             }
@@ -861,6 +983,7 @@ async fn simulate(
                     current.acknowledge(Ok(session.sequence));
                 }
                 Err(e) if e.code == Code::ClockFailure => {
+                    drop(session);
                     current.end(EndReason::Failed, Some(e), None);
                     break;
                 }

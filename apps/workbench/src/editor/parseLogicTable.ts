@@ -1,4 +1,4 @@
-import type { LogicRead } from "../generated/LogicRead";
+import type { LogicRead } from "../../../../sdk/typescript/index.ts";
 import { names, type LogicFields } from "./logicDraft";
 import {
   readCell,

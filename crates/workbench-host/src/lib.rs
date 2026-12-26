@@ -15,6 +15,7 @@ pub use api::{
 };
 pub use app::auto_save::AutoSaveMode;
 use app::{diagnostics, feedback};
+pub use documents::checks::validate_test_file;
 pub use documents::images::MAX_DISPLAY_IMAGE_BYTES;
 pub use documents::{
     ButtonEvent, HistoryList, HistoryReview, InputEvent, InterfaceImpact, InterfacePreview,
@@ -30,7 +31,8 @@ pub use simulation::{ObservationRecord, ObservationSummary};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use tokio::sync::Mutex;
 use vibe_circuit_document::{
-    Document, DocumentView, Revision, Workspace, history::DocumentHistory,
+    Document, DocumentView, Revision, Workspace,
+    history::{DocumentHistory, HistoryEntry},
 };
 pub use vibe_logisim_runtime::timing;
 use vibe_logisim_runtime::{Launcher, Native, RuntimeFacts, simulation::SimulationRegistry};
@@ -50,6 +52,7 @@ pub struct Host {
     /// Folder/session transitions are serialized outside history and document locks.
     lifecycle: Arc<Mutex<()>>,
     external: Arc<external::Access>,
+    programs: Arc<external::Programs>,
     auto_save: Arc<std::sync::Mutex<AutoSaveMode>>,
     display_images: Arc<std::sync::Mutex<documents::images::Imports>>,
     // Covers the gap between selecting a revision and publishing the
@@ -128,7 +131,7 @@ fn value<T: Serialize>(v: T) -> Result<Value> {
 }
 impl Host {
     pub async fn shutdown(&self) {
-        self.external.close();
+        self.external_close_all();
         self.stopping.send_replace(true);
         if let Some(agent) = self.agent.lock().await.take() {
             agent.shutdown().await;
@@ -176,9 +179,11 @@ impl Host {
             state.clone(),
         );
         let workspace = Arc::new(Mutex::new(workspace));
+        let programs = Arc::new(external::Programs::default());
         Ok(Self {
             _lease: Arc::new(lease),
-            external: Arc::default(),
+            external: programs.primary.clone(),
+            programs,
             display_images: Arc::new(std::sync::Mutex::new(display_images)),
             auto_save: Arc::new(std::sync::Mutex::new(AutoSaveMode::load(&state))),
             simulation_start: Arc::default(),
@@ -392,6 +397,7 @@ impl Host {
             }
         })
         .await
+        .map(|(reply, _)| reply)
     }
 
     /// The caller holds history_gate for writes. Local window confirmations
@@ -402,7 +408,7 @@ impl Host {
         closing_workspace: bool,
         source: Option<&vibe_circuit_document::FileStamp>,
         operation: impl std::future::Future<Output = Result<Reply>>,
-    ) -> Result<Reply> {
+    ) -> Result<(Reply, Option<HistoryEntry>)> {
         let writes = meta.effect != Effect::Read;
         if writes && let Some(error) = &self.recovery_error {
             return Err(HostError::new(ErrorCode::RecoveryFailed, error.clone()));
@@ -425,17 +431,17 @@ impl Host {
         } else {
             None
         };
-        let mut result = operation.await;
+        let mut result = operation.await?;
         // Only reads answer with text.
-        let Ok(Reply::Value(document)) = &mut result else {
-            return result;
+        let Reply::Value(document) = &mut result else {
+            return Ok((result, None));
         };
         let unchanged = match (&revision_before, target) {
             (Some(before), Some(id)) => self.revision(id).await.as_ref() == Some(before),
             _ => false,
         };
         if !writes || unchanged {
-            return result;
+            return Ok((result, None));
         }
         // An edit result nests the document change so it can also carry the
         // selection and title; other auto-saving ops return the view itself.
@@ -454,6 +460,7 @@ impl Host {
                 self.auto_save_edit(document, source).await;
             }
         }
+        let mut recorded = None;
         let title = document["title"].as_str().map(str::to_owned);
         if let Some(action) = &meta.history {
             let action = match title {
@@ -461,9 +468,12 @@ impl Host {
                 None => action.clone(),
             };
             let _history = timing::span("history.after");
-            if let Err(error) = self.history_after(&action, history_before).await {
-                document["historyWarning"] =
-                    json!(format!("修改已保留，但工程历史未能记录：{error}"));
+            match self.history_after(&action, history_before).await {
+                Ok(entry) => recorded = entry,
+                Err(error) => {
+                    document["historyWarning"] =
+                        json!(format!("修改已保留，但工程历史未能记录：{error}"));
+                }
             }
         }
         let _persist = timing::span("persist");
@@ -490,7 +500,7 @@ impl Host {
                 self.emit(Event::Workspace(active));
             }
         }
-        result
+        Ok((result, recorded))
     }
     /// What a write changed, for the window: each document's change, and for
     /// the AI's requests also the documents opened or closed. The reply's own
@@ -560,7 +570,7 @@ impl Host {
     /// the applied change in place and is reported as a warning. After a
     /// failed restore nothing is written, so the old records stay intact.
     pub(crate) async fn persist(&self, workspace: &mut Workspace) {
-        self.external.reconcile(workspace);
+        self.programs.each(|e| e.reconcile(workspace));
         if self.recovery_error.is_some() {
             return;
         }

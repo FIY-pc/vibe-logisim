@@ -307,6 +307,116 @@ export async function verifySearchControls() {
       /switch refused/,
     );
     assert.ok(document.querySelector(".conversation-popover"));
+    await key("Escape");
+
+    // The workspace remains searchable before its linked titles arrive.
+    // Only the explicit source page searches outside the workspace.
+    const host = globalThis as any;
+    const previousInvoke = host.__nativeInvoke;
+    try {
+      const reads: { query: string; cursor?: string }[] = [];
+      const report = { link: "report", title: "实验报告", updatedAt: 200 };
+      const newer = { link: "design", title: "控制器", updatedAt: 300 };
+      const older = { link: "trace", title: "访存时序", updatedAt: 100 };
+      let release!: () => void;
+      let fail = true;
+      host.__nativeInvoke = async (
+        name: string,
+        args: (typeof reads)[number],
+      ) => {
+        if (name === "codex_workspace_threads") {
+          assert.deepEqual(args, { scope: "scope" });
+          return { threads: [report, newer] };
+        }
+        assert.equal(name, "codex_thread_list");
+        reads.push(args);
+        if (args.query) return { threads: [] };
+        if (args.cursor) {
+          assert.equal(args.cursor, "more");
+          if (fail) throw "查询 Codex 对话超时。";
+          return { threads: [newer, older] };
+        }
+        if (reads.length === 1)
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        return { threads: [report, newer], nextCursor: "more" };
+      };
+      const props = {
+        ...conversationProps,
+        scope: "scope",
+        conversations: [
+          { ...conversations[0], updatedAt: 1000 },
+          { ...conversations[1], updatedAt: 250000 },
+          conversations.at(-1)!,
+        ],
+        threads: [{ ...report, source: "Codex" }],
+        catalog: true,
+        onThread: (link: string) => selected.push(link),
+      };
+      await render(<ConversationPicker {...props} />);
+      const rows = () =>
+        Array.from(document.querySelectorAll(".conversation-list [cmdk-item]"));
+      const ids = () => rows().map((node) => node.getAttribute("data-value"));
+      assert.equal(reads.length, 0);
+      await click(".conversation-picker");
+      assert.equal(reads.length, 0);
+      assert.ok(
+        document.querySelector(
+          '[aria-current="true"][data-local-conversation]',
+        ),
+      );
+      assert.equal(
+        document.querySelector(
+          "[data-local-conversation] .conversation-source",
+        ),
+        null,
+      );
+      await click(".history-external");
+      assert.equal(reads.length, 1);
+      await click(".history-back");
+      await type("实验");
+      await act(async () => release());
+      assert.deepEqual(
+        ids(),
+        ["report"],
+        "Stale results cannot replace an active search",
+      );
+      await type("");
+      assert.deepEqual(ids(), ["chat-0", "design", "chat-1", "report"]);
+      assert.equal(
+        rows().filter((node) => node.textContent?.includes("Codex")).length,
+        2,
+      );
+      await click(".history-external");
+      assert.deepEqual(ids(), ["design", "report"]);
+      await click(".conversation-list .history-more");
+      assert.match(
+        document.querySelector(".conversation-list [role='alert']")!
+          .textContent!,
+        /超时/,
+      );
+      assert.deepEqual(ids(), ["design", "report"]);
+      fail = false;
+      await click(".conversation-list [role='alert'] button");
+      assert.deepEqual(ids(), ["design", "report", "trace"]);
+      await click(".history-back");
+      assert.deepEqual(ids(), ["chat-0", "design", "chat-1", "report"]);
+      assert.equal(input(), document.activeElement);
+      const count = reads.length;
+      await click('.conversation-archive [role="checkbox"]');
+      assert.deepEqual(ids(), ["archived"]);
+      assert.equal(reads.length, count);
+      await key("Escape");
+      await render(<ConversationPicker {...props} catalog={false} />);
+      await click(".conversation-picker");
+      assert.equal(reads.length, count);
+      assert.ok(!ids().includes("design"));
+      await key("Escape");
+    } finally {
+      host.__nativeInvoke = previousInvoke;
+    }
+
     console.log(
       "PASS: command pickers navigate long matches, preserve exact model IDs and service scope, respect IME/disabled input, and keep async failures open",
     );

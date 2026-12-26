@@ -1,6 +1,8 @@
 import { Button } from "../design/ui";
-import type { LogicDraft } from "../generated/LogicDraft";
-import type { LogicPreview } from "../generated/LogicPreview";
+import type {
+  LogicDraft,
+  LogicPreview,
+} from "../../../../sdk/typescript/index.ts";
 
 const bitAt = (row: number, n: number, i: number) => (row >> (n - i - 1)) & 1;
 

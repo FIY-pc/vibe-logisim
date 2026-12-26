@@ -1,6 +1,6 @@
 import { createContext, useContext } from "react";
 import { SegmentedControl } from "@radix-ui/themes";
-import type { CheckEngine } from "../generated/CheckEngine";
+import type { CheckEngine } from "../../../../sdk/typescript/index.ts";
 
 import type { CompatibilityIssue } from "../workspace/documents";
 

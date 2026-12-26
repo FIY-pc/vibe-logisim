@@ -215,7 +215,7 @@ public final class CircuitPalette {
             Map<String,Object> direction=new LinkedHashMap<>();
             NativePortSemantics.putDirection(direction,component,index);
             for(Map.Entry<String,Object> entry:direction.entrySet())port.setAttribute(entry.getKey(),String.valueOf(entry.getValue()));
-            String role=NativePortSemantics.registerRole(component,index);
+            String role=NativePortSemantics.verifiedRole(component,index);
             if(role!=null)port.setAttribute("semanticRole",role);
             if(index<nativePorts.size()) {
                 try {

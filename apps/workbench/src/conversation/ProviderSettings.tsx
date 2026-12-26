@@ -1,39 +1,25 @@
+import { Button, Heading, IconButton, Text, TextField } from "../design/ui";
 import {
-  ActionRow,
-  Button,
-  Heading,
-  IconButton,
-  Text,
-  TextField,
-} from "../design/ui";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import {
-  ArrowLeft,
-  Check,
-  ChevronDown,
-  ChevronRight,
-  RefreshCw,
-  Search,
-} from "lucide-react";
-import {
-  Badge,
-  Box,
-  Callout,
-  Card,
-  Checkbox,
-  DataList,
-  Flex,
-  Popover,
-  Select,
-  Separator,
-} from "@radix-ui/themes";
-import { Command } from "cmdk";
-import { CommandButton, CommandSearch } from "../shared/command";
-import { preventComposingDismiss } from "../shared/shortcuts";
-import { DialogFrame, DialogBody } from "../shared/Dialog";
-import { ChatGPTLogin } from "./ChatGPTLogin";
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { ArrowLeft, Check } from "lucide-react";
+import { Box, Callout, DataList, Flex, Select } from "@radix-ui/themes";
+import { DialogFrame, DialogBody, DialogFooter } from "../shared/Dialog";
+import type { Discovery } from "../codex/Navigation";
+import { AssistantServices, configurationName } from "./AssistantServices";
+import type { AssistantChoice } from "./AssistantChoiceRow";
 import { publicText } from "../../../../packages/agent-runtime/src/models/public-fields.mts";
-export interface ProviderConfiguration {
+import { ProviderModelInput } from "./ProviderModelInput";
+import { ProviderParameters, useModelSpecs } from "./ProviderParameters";
+import { runtimeReasoning } from "./RuntimeReasoning";
+import type { ParameterOverrides } from "../../../../packages/agent-runtime/src/models/parameters.mts";
+export interface ProviderConfiguration extends ParameterOverrides {
+  models?: string[];
   id?: string;
   auth?: "chatgpt";
   account?: { email: string; connected: boolean; planEnabled: boolean };
@@ -44,9 +30,6 @@ export interface ProviderConfiguration {
   api: string;
   model: string;
   effort: string;
-  contextWindow: number;
-  maxOutput?: number;
-  vision: boolean;
 }
 interface ProbeResult {
   ok: boolean;
@@ -62,8 +45,6 @@ const empty = (): ProviderConfiguration => ({
   api: "openai-completions",
   model: "",
   effort: "none",
-  contextWindow: 256000,
-  vision: false,
 });
 function ProviderForm({
   provider,
@@ -73,7 +54,13 @@ function ProviderForm({
   onSaved,
   onClose,
   onWorking,
+  heading,
+  onRemove,
+  preserveConversation,
 }: {
+  heading: ReactNode;
+  onRemove?: () => void;
+  preserveConversation?: boolean;
   provider: Partial<ProviderConfiguration> | null;
   container?: HTMLElement;
   busy: boolean;
@@ -87,9 +74,7 @@ function ProviderForm({
     ...provider,
     apiKey: "",
   }));
-  const [working, setWorking] = useState<"discover" | "probe" | "save" | null>(
-    null,
-  );
+  const [working, setWorking] = useState<"probe" | "save" | null>(null);
   const presets = {
     custom: { name: "自定义接口", baseUrl: "", api: "openai-completions" },
     openai: {
@@ -116,11 +101,33 @@ function ProviderForm({
   const [preset, setPreset] = useState(
     provider
       ? Object.entries(presets).find(
-          ([, value]) => value.baseUrl === provider.baseUrl,
+          ([, value]) =>
+            value.baseUrl === provider.baseUrl && value.api === provider.api,
         )?.[0] || "custom"
-      : "",
+      : "custom",
   );
-  const [models, setModels] = useState<string[]>([]);
+  const [source, setSource] = useState(0);
+  const [catalogVersion, setCatalogVersion] = useState(0);
+  const specs = useModelSpecs(request, form, catalogVersion);
+  const sameEndpoint = Boolean(
+    form.apiKeyHint &&
+    form.api === provider?.api &&
+    form.baseUrl.replace(/\/+$/, "") === provider?.baseUrl?.replace(/\/+$/, ""),
+  );
+  const canLoad = Boolean(
+    form.baseUrl.trim() && (form.apiKey.trim() || sameEndpoint),
+  );
+  const drafts = useRef(
+    new Map<string, ParameterOverrides & { effort: string }>(),
+  );
+  const identity = (config: ProviderConfiguration) =>
+    JSON.stringify([
+      config.baseUrl.trim().replace(/\/+$/, ""),
+      config.api,
+      config.model.trim(),
+    ]);
+  const inventory = useRef(provider?.models);
+  const inventoryVersion = useRef(0);
   useEffect(() => {
     onWorking(Boolean(working));
     return () => onWorking(false);
@@ -129,6 +136,10 @@ function ProviderForm({
     error: boolean;
     message: string;
   } | null>(null);
+  const alert = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (result?.error) alert.current?.scrollIntoView({ block: "nearest" });
+  }, [result]);
   const generation = useRef(0);
   useEffect(
     () => () => {
@@ -138,21 +149,78 @@ function ProviderForm({
   );
   const update = (values: Partial<ProviderConfiguration>) => {
     generation.current++;
-    setForm((previous) => ({ ...previous, ...values }));
-    setResult(null);
+    const next = { ...form, ...values };
+    if (identity(next) !== identity(form)) {
+      const { contextWindow, maxOutput, vision, effort } = form;
+      if (
+        contextWindow != null ||
+        maxOutput != null ||
+        vision != null ||
+        effort !== "none"
+      ) {
+        drafts.current.set(identity(form), {
+          contextWindow,
+          maxOutput,
+          vision,
+          effort,
+        });
+      } else drafts.current.delete(identity(form));
+      Object.assign(
+        next,
+        drafts.current.get(identity(next)) ?? {
+          contextWindow: undefined,
+          maxOutput: undefined,
+          vision: undefined,
+          effort: "none",
+        },
+      );
+    }
     if (
-      values.baseUrl !== undefined ||
-      values.api !== undefined ||
-      values.apiKey !== undefined
-    )
-      setModels([]);
+      next.baseUrl !== form.baseUrl ||
+      next.api !== form.api ||
+      next.apiKey !== form.apiKey
+    ) {
+      next.models = undefined;
+      inventory.current = undefined;
+      setSource(++inventoryVersion.current);
+    }
+    setForm(next);
+    setResult(null);
   };
-  const probe = async (method: "discover" | "probe") => {
+  const load = async () => {
+    const { id, api, baseUrl, apiKey } = form;
+    // The account list and public specifications are independent. A slow
+    // metadata download must not hold up the list or replace a typed name.
+    void request<boolean>("refreshModelCatalog", {
+      baseUrl,
+      model: form.model.trim(),
+    })
+      .then((changed) => {
+        if (changed && source === inventoryVersion.current)
+          setCatalogVersion((version) => version + 1);
+      })
+      .catch(() => {});
+    const response = await request<ProbeResult>("discover", {
+      id,
+      api,
+      baseUrl,
+      apiKey,
+    });
+    if (!response.ok) throw new Error(response.message || "读取失败");
+    const models = response.models || [];
+    if (source === inventoryVersion.current) {
+      inventory.current = models;
+      // The account list may include limits and controls for a typed name.
+      setCatalogVersion((version) => version + 1);
+    }
+    return models;
+  };
+  const probe = async () => {
     const token = ++generation.current;
-    setWorking(method);
+    setWorking("probe");
     setResult(null);
     try {
-      const response = await request<ProbeResult>(method, form);
+      const response = await request<ProbeResult>("probe", form);
       if (token !== generation.current) return;
       if (!response.ok)
         throw new Error(
@@ -160,19 +228,10 @@ function ProviderForm({
             .filter(Boolean)
             .join("。"),
         );
-      if (method === "discover") {
-        setModels(response.models || []);
-        setResult({
-          error: false,
-          message: response.models?.length
-            ? `已读取 ${response.models.length} 个模型`
-            : "接口没有提供模型列表，可以手动填写模型名。",
-        });
-      } else
-        setResult({
-          error: false,
-          message: `基本响应正常${response.elapsedMs ? ` · ${response.elapsedMs} ms` : ""}`,
-        });
+      setResult({
+        error: false,
+        message: `文本请求成功${response.elapsedMs ? ` · ${response.elapsedMs} ms` : ""}`,
+      });
     } catch (e) {
       if (token === generation.current)
         setResult({
@@ -184,28 +243,43 @@ function ProviderForm({
     }
   };
   const locked = busy || Boolean(working);
+  const reasoning =
+    specs === undefined
+      ? undefined
+      : runtimeReasoning(specs?.reasoningControl, form.effort);
+  const canSubmit =
+    !locked &&
+    !!preset &&
+    canLoad &&
+    !!form.model.trim() &&
+    (form.effort === "none" || (reasoning && !reasoning.unavailable));
   return (
-    <Flex asChild direction="column" gap="4">
-      <form
-        className="ai-provider-form"
-        aria-busy={Boolean(working)}
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (locked) return;
-          setWorking("save");
-          setResult(null);
-          void request("configure", form)
-            .then(onSaved)
-            .then(onClose)
-            .catch((e) =>
-              setResult({
-                error: true,
-                message: e instanceof Error ? e.message : String(e),
-              }),
-            )
-            .finally(() => setWorking(null));
-        }}
-      >
+    <form
+      className="dialog-form ai-provider-form"
+      aria-busy={Boolean(working)}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!canSubmit) return;
+        setWorking("save");
+        setResult(null);
+        void request("configure", {
+          ...form,
+          models: inventory.current,
+          preserveConversation,
+        })
+          .then(onSaved)
+          .then(onClose)
+          .catch((e) =>
+            setResult({
+              error: true,
+              message: e instanceof Error ? e.message : String(e),
+            }),
+          )
+          .finally(() => setWorking(null));
+      }}
+    >
+      <DialogBody className="ai-settings-content">
+        {heading}
         <Flex direction="column" gap="2">
           <Text weight="medium">服务</Text>
           <Select.Root
@@ -214,10 +288,15 @@ function ProviderForm({
             onValueChange={(value) => {
               const key = value as keyof typeof presets;
               setPreset(key);
+              if (key === "custom") {
+                const previous = presets[preset as keyof typeof presets];
+                if (form.name === previous.name) update({ name: "" });
+                return;
+              }
               const selected = presets[key];
               update({
-                ...(key === "custom" ? {} : selected),
-                api: selected.api,
+                ...selected,
+                apiKey: selected.baseUrl === form.baseUrl ? form.apiKey : "",
               });
             }}
           >
@@ -233,35 +312,43 @@ function ProviderForm({
         </Flex>
         {preset && (
           <>
-            <Text as="label" className="ai-settings-field">
-              接口地址
-              <TextField.Root
-                required
-                disabled={locked}
-                value={form.baseUrl}
-                onChange={(e) => update({ baseUrl: e.target.value })}
-                placeholder="https://…/v1"
-              />
-            </Text>
-            <Flex direction="column" gap="2">
-              <Text weight="medium">协议</Text>
-              <Select.Root
-                disabled={locked}
-                value={form.api}
-                onValueChange={(api) => update({ api })}
-              >
-                <Select.Trigger aria-label="协议" />
-                <Select.Content container={container}>
-                  <Select.Item value="openai-completions">
-                    Chat Completions
-                  </Select.Item>
-                  <Select.Item value="openai-responses">Responses</Select.Item>
-                  <Select.Item value="anthropic-messages">
-                    Anthropic Messages
-                  </Select.Item>
-                </Select.Content>
-              </Select.Root>
-            </Flex>
+            {preset === "custom" ? (
+              <div className="provider-parameter-grid">
+                <Text as="label" className="ai-settings-field">
+                  接口地址
+                  <TextField.Root
+                    required
+                    disabled={locked}
+                    value={form.baseUrl}
+                    onChange={(e) => update({ baseUrl: e.target.value })}
+                    placeholder="https://…/v1"
+                  />
+                </Text>
+                <Flex direction="column" gap="2">
+                  <Text weight="medium">协议</Text>
+                  <Select.Root
+                    disabled={locked}
+                    value={form.api}
+                    onValueChange={(api) => update({ api })}
+                  >
+                    <Select.Trigger aria-label="协议" />
+                    <Select.Content container={container}>
+                      <Select.Item value="openai-completions">
+                        Chat Completions
+                      </Select.Item>
+                      <Select.Item value="openai-responses">
+                        Responses
+                      </Select.Item>
+                      <Select.Item value="anthropic-messages">
+                        Anthropic Messages
+                      </Select.Item>
+                    </Select.Content>
+                  </Select.Root>
+                </Flex>
+              </div>
+            ) : (
+              <Text color="gray">{form.baseUrl}</Text>
+            )}
             <Text as="label" className="ai-settings-field">
               API 密钥
               <TextField.Root
@@ -270,14 +357,7 @@ function ProviderForm({
                 value={form.apiKey}
                 onChange={(e) => update({ apiKey: e.target.value })}
                 autoComplete="off"
-                placeholder={
-                  form.apiKeyHint &&
-                  form.api === provider?.api &&
-                  form.baseUrl.replace(/\/+$/, "") ===
-                    provider?.baseUrl?.replace(/\/+$/, "")
-                    ? "留空保留现有密钥"
-                    : ""
-                }
+                placeholder={sameEndpoint ? "留空保留现有密钥" : ""}
               />
             </Text>
             <Box>
@@ -287,165 +367,97 @@ function ProviderForm({
               <ProviderModelInput
                 value={form.model}
                 disabled={locked}
-                models={models}
+                key={source}
+                load={load}
+                canLoad={canLoad}
                 onChange={(model) => update({ model })}
               />
             </Box>
-            <Flex gap="3" wrap="wrap">
-              <Button
-                type="button"
-                variant="soft"
-                loading={working === "discover"}
-                disabled={locked || !form.baseUrl.trim()}
-                onClick={() => void probe("discover")}
-              >
-                <RefreshCw size={16} />
-                {working === "discover" ? "正在读取…" : "读取模型列表"}
-              </Button>
+            {form.model.trim() && (
+              <ProviderParameters
+                form={form}
+                update={update}
+                specs={specs}
+                reasoning={reasoning}
+                disabled={locked}
+                container={container}
+              />
+            )}
+            <Flex gap="3" wrap="wrap" align="center">
               <Button
                 type="button"
                 variant="soft"
                 loading={working === "probe"}
-                disabled={locked || !form.baseUrl.trim() || !form.model.trim()}
-                onClick={() => void probe("probe")}
+                disabled={!canSubmit}
+                onClick={() => void probe()}
               >
                 {working === "probe" ? "正在检测…" : "检测连接"}
               </Button>
+              {result && !result.error ? (
+                <Text role="status" className="provider-verified">
+                  {result.message}
+                </Text>
+              ) : (
+                <Text color="gray">发送一次文本请求，可能消耗额度</Text>
+              )}
             </Flex>
-            <Text color="gray">
-              检测连接会向所选模型发送一次测试请求，可能消耗额度。
-            </Text>
-            {result && (
-              <Callout.Root
-                color={result.error ? "red" : "green"}
-                role={result.error ? "alert" : "status"}
-                size="2"
-              >
+            {result?.error && (
+              <Callout.Root color="red" role="alert" ref={alert} size="2">
                 <Callout.Text>{result.message}</Callout.Text>
               </Callout.Root>
             )}
-            <Card asChild>
-              <details>
-                <Text asChild weight="medium">
-                  <summary>高级设置</summary>
-                </Text>
-                <Flex direction="column" gap="4" mt="4">
-                  <Text as="label" className="ai-settings-field">
-                    名称
-                    <TextField.Root
-                      disabled={locked}
-                      value={form.name}
-                      onChange={(e) => update({ name: e.target.value })}
-                      placeholder="可选，用于区分服务"
-                    />
-                  </Text>
-                  <Text as="label" className="ai-settings-field">
-                    上下文窗口
-                    <TextField.Root
-                      aria-label="上下文窗口"
-                      type="number"
-                      min={1}
-                      step={1}
-                      required
-                      disabled={locked}
-                      value={form.contextWindow}
-                      onChange={(e) =>
-                        update({ contextWindow: Number(e.target.value) })
-                      }
-                    />
-                  </Text>
-                  <Text as="label" className="ai-settings-field">
-                    最大输出 token
-                    <TextField.Root
-                      aria-label="最大输出 token"
-                      type="number"
-                      min={1}
-                      step={1}
-                      disabled={locked}
-                      value={form.maxOutput ?? ""}
-                      placeholder="自动"
-                      onChange={(e) =>
-                        update({
-                          maxOutput:
-                            e.target.value === ""
-                              ? undefined
-                              : Number(e.target.value),
-                        })
-                      }
-                    />
-                  </Text>
-                  <Text as="label">
-                    <Flex as="span" gap="2" align="center">
-                      <Checkbox
-                        size="2"
-                        disabled={locked}
-                        checked={form.vision}
-                        onCheckedChange={(vision) =>
-                          update({ vision: vision === true })
-                        }
-                      />
-                      图片输入
-                    </Flex>
-                  </Text>
-                  <Flex direction="column" gap="2">
-                    <Text weight="medium">默认思考深度</Text>
-                    <Select.Root
-                      disabled={locked}
-                      value={form.effort}
-                      onValueChange={(effort) => update({ effort })}
-                    >
-                      <Select.Trigger aria-label="服务默认思考深度" />
-                      <Select.Content container={container}>
-                        {[
-                          ["none", "默认"],
-                          ["low", "轻度"],
-                          ["medium", "中"],
-                          ["high", "高"],
-                          ["xhigh", "极高"],
-                          ["max", "最高"],
-                        ].map(([value, label]) => (
-                          <Select.Item key={value} value={value}>
-                            {label}
-                          </Select.Item>
-                        ))}
-                      </Select.Content>
-                    </Select.Root>
-                  </Flex>
-                </Flex>
-              </details>
-            </Card>
           </>
         )}
-        <Flex gap="3" justify="end" wrap="wrap">
+      </DialogBody>
+      <DialogFooter>
+        {onRemove && (
           <Button
             type="button"
             variant="soft"
-            color="gray"
-            disabled={working === "save"}
-            onClick={onClose}
+            color="red"
+            disabled={locked}
+            onClick={onRemove}
+            style={{ marginInlineEnd: "auto" }}
           >
-            取消
+            移除服务…
           </Button>
-          <Button
-            type="submit"
-            loading={working === "save"}
-            disabled={locked || !preset}
-          >
-            <Check size={16} />
-            {working === "save" ? "正在保存…" : "保存"}
-          </Button>
-        </Flex>
-      </form>
-    </Flex>
+        )}
+        <Button
+          type="button"
+          variant="soft"
+          color="gray"
+          disabled={working === "save"}
+          onClick={onClose}
+        >
+          取消
+        </Button>
+        <Button
+          type="submit"
+          loading={working === "save"}
+          disabled={!canSubmit}
+        >
+          <Check size={16} />
+          {working === "save" ? "正在保存…" : "保存"}
+        </Button>
+      </DialogFooter>
+    </form>
   );
 }
 
 interface SettingsProps {
+  choice?: {
+    selected: string | null;
+    choose: (id: string) => Promise<void>;
+    currentName?: string;
+    start?: () => void;
+  };
   services: ProviderConfiguration[];
   provider: Partial<ProviderConfiguration> | null;
   defaultServiceId?: string | null;
   conversationId?: string | null;
   hasHistory?: boolean;
+  discovery?: Discovery;
+  preserveConversation?: boolean;
   configurationError?: string;
   busy: boolean;
   request: <T>(method: string, args?: unknown) => Promise<T>;
@@ -453,10 +465,16 @@ interface SettingsProps {
   onClose: () => void;
 }
 
-/** The model services: which one this conversation and new conversations
- * use, and adding, editing or removing one. */
+/** Selecting a destination for new conversations is independent of repairing
+ * the current conversation and managing the individual services. */
 export function ProviderSettings(props: SettingsProps) {
-  const { services, provider, request, onSaved, onClose } = props;
+  const { services, provider, request, onSaved, onClose, discovery, choice } =
+    props;
+  const group = useId();
+  const canBind = Boolean(
+    props.conversationId &&
+    (!choice || props.configurationError || !provider?.id),
+  );
   const [opener] = useState(() =>
     document.activeElement instanceof HTMLElement
       ? document.activeElement
@@ -472,6 +490,7 @@ export function ProviderSettings(props: SettingsProps) {
     );
   }, []);
   const heading = useRef<HTMLHeadingElement>(null);
+  const home = useRef<HTMLSpanElement>(null);
   const [page, setPage] = useState<"services" | "edit" | "confirm">("services");
   const [editing, setEditing] = useState<Partial<ProviderConfiguration> | null>(
     null,
@@ -484,27 +503,53 @@ export function ProviderSettings(props: SettingsProps) {
   const [working, setWorking] = useState(false);
   const [formWorking, setFormWorking] = useState(false);
   const [error, setError] = useState("");
+  const alert = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (error) alert.current?.scrollIntoView({ block: "nearest" });
+  }, [error]);
   const locked = props.busy || working || formWorking;
   useEffect(() => {
-    heading.current?.focus();
+    (heading.current ?? home.current)?.focus();
   }, [page]);
   const navigate = (next: typeof page) => {
     setError("");
     setPage(next);
   };
-  const action = async (work: () => Promise<unknown>, next?: typeof page) => {
+  const run = async (work: () => Promise<unknown>, next?: typeof page) => {
     if (locked) return;
     setWorking(true);
     setError("");
     try {
       await work();
-      await onSaved();
       if (next) setPage(next);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setWorking(false);
     }
+  };
+  const action = (work: () => Promise<unknown>, next?: typeof page) =>
+    run(async () => {
+      await work();
+      await onSaved();
+    }, next);
+  // The classroom settings can also open on their own, without a Codex
+  // destination or chat draft. There only the runtime default is available.
+  const selection: AssistantChoice = {
+    group,
+    selected: choice
+      ? choice.selected
+      : props.defaultServiceId
+        ? `service:${props.defaultServiceId}`
+        : null,
+    busy: locked,
+    choose: (value) => {
+      if (choice) void run(() => choice.choose(value));
+      else
+        void action(() =>
+          request("defaultProvider", { id: value.slice("service:".length) }),
+        );
+    },
   };
   const bind = (
     service: Partial<ProviderConfiguration>,
@@ -516,7 +561,7 @@ export function ProviderSettings(props: SettingsProps) {
       api: service.api,
       conversationId,
     });
-  const choose = (service: ProviderConfiguration) => {
+  const chooseForConversation = (service: ProviderConfiguration) => {
     if (props.hasHistory) {
       setConfirmation({
         kind: "bind",
@@ -541,245 +586,118 @@ export function ProviderSettings(props: SettingsProps) {
           : "更换此对话的模型服务"
         : "模型服务";
   const back = () => navigate("services");
+  if (container === null) return <span ref={origin} hidden />;
+  const pageHeading = (
+    <Flex align="center" gap="3">
+      {page !== "services" && (
+        <IconButton
+          type="button"
+          aria-label="返回模型服务"
+          variant="soft"
+          color="gray"
+          disabled={working || formWorking}
+          onClick={back}
+        >
+          <ArrowLeft size={16} />
+        </IconButton>
+      )}
+      <Heading as="h3" ref={heading} tabIndex={-1}>
+        {title}
+      </Heading>
+    </Flex>
+  );
   return (
     <>
       <span ref={origin} hidden />
-      {container !== null && (
-        <DialogFrame
-          title="AI 设置"
-          closeLabel="关闭 AI 设置"
-          closeDisabled={working || formWorking}
-          onClose={onClose}
-          container={container}
-          className="ai-settings-panel"
-          aria-modal="true"
-          maxWidth="760px"
-          align="start"
-          aria-describedby={undefined}
-          onOpenAutoFocus={(event) => {
+      <DialogFrame
+        title={
+          <span ref={home} tabIndex={-1}>
+            助手设置
+          </span>
+        }
+        closeLabel="关闭助手设置"
+        closeDisabled={working || formWorking}
+        onClose={onClose}
+        container={container}
+        className={
+          page === "services"
+            ? "ai-settings-panel ai-settings-list"
+            : "ai-settings-panel"
+        }
+        aria-modal="true"
+        maxWidth={
+          page === "edit"
+            ? "min(720px, calc(100vw - 2 * var(--space-4)))"
+            : "min(448px, calc(100vw - 2 * var(--space-4)))"
+        }
+        align="center"
+        aria-describedby={undefined}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          (heading.current ?? home.current)?.focus();
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          if (opener?.isConnected) opener.focus();
+        }}
+        onEscapeKeyDown={(event) => {
+          if (working || formWorking) event.preventDefault();
+          else if (page !== "services") {
             event.preventDefault();
-            heading.current?.focus();
-          }}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            if (opener?.isConnected) opener.focus();
-          }}
-          onEscapeKeyDown={(event) => {
-            if (working || formWorking) event.preventDefault();
-            else if (page !== "services") {
-              event.preventDefault();
-              back();
+            back();
+          }
+        }}
+        onInteractOutside={(event) => event.preventDefault()}
+      >
+        {page === "edit" ? (
+          <ProviderForm
+            container={container}
+            preserveConversation={props.preserveConversation}
+            key={editing?.id || editing?.baseUrl || "new"}
+            provider={editing}
+            busy={props.busy}
+            request={request}
+            onSaved={onSaved}
+            onWorking={setFormWorking}
+            onClose={back}
+            heading={pageHeading}
+            onRemove={
+              editing
+                ? () => {
+                    setConfirmation({ kind: "remove", service: editing });
+                    navigate("confirm");
+                  }
+                : undefined
             }
-          }}
-          onInteractOutside={(event) => event.preventDefault()}
-        >
+          />
+        ) : (
           <DialogBody className="ai-settings-content">
-            <Flex align="center" gap="3">
-              {page !== "services" && (
-                <IconButton
-                  aria-label="返回模型服务"
-                  variant="soft"
-                  color="gray"
-                  disabled={working || formWorking}
-                  onClick={back}
-                >
-                  <ArrowLeft size={16} />
-                </IconButton>
-              )}
-              <Heading as="h3" ref={heading} tabIndex={-1}>
-                {title}
-              </Heading>
-            </Flex>
+            {page !== "services" && pageHeading}
             {page === "services" && (
               <>
-                <Flex
-                  asChild
-                  direction="column"
-                  gap="3"
-                  className="ai-service-options"
-                >
-                  <ul aria-label="模型服务">
-                    <li>
-                      <ChatGPTLogin
-                        services={services}
-                        busy={locked}
-                        request={request}
-                        onSaved={onSaved}
-                        providerId={provider?.id}
-                        canBind={Boolean(props.conversationId)}
-                        onChoose={choose}
-                      />
-                    </li>
-                    {services
-                      .filter((service) => service.auth !== "chatgpt")
-                      .map((service) => (
-                        <li key={service.id || service.baseUrl}>
-                          <Card>
-                            <Flex
-                              gap="4"
-                              justify="between"
-                              align="start"
-                              wrap="wrap"
-                            >
-                              <Flex
-                                direction="column"
-                                gap="2"
-                                className="ai-service-details"
-                                flexGrow="1"
-                              >
-                                <Flex gap="2" align="center" wrap="wrap">
-                                  <Text weight="medium">
-                                    {publicText(
-                                      service.name || service.baseUrl,
-                                    )}
-                                  </Text>
-                                  {props.conversationId &&
-                                    service.id === provider?.id && (
-                                      <Badge size="2">此对话</Badge>
-                                    )}
-                                </Flex>
-                                {!service.baseUrl.includes(
-                                  "/api/classrooms/",
-                                ) && (
-                                  <Text color="gray">
-                                    {publicText(service.baseUrl)}
-                                  </Text>
-                                )}
-                                <Text color="gray">
-                                  {publicText(service.model)}
-                                </Text>
-                                {service.baseUrl.includes(
-                                  "/api/classrooms/",
-                                ) && (
-                                  <Text color="gray">
-                                    课堂提供 · 配置由教师管理
-                                  </Text>
-                                )}
-                              </Flex>
-                              <Flex gap="2" wrap="wrap">
-                                {service.baseUrl.includes(
-                                  "/api/classrooms/",
-                                ) ? (
-                                  <Button
-                                    variant="soft"
-                                    color="red"
-                                    disabled={locked}
-                                    onClick={() => {
-                                      setConfirmation({
-                                        kind: "remove",
-                                        service,
-                                      });
-                                      navigate("confirm");
-                                    }}
-                                  >
-                                    移除
-                                  </Button>
-                                ) : (
-                                  <Button
-                                    variant="soft"
-                                    color="gray"
-                                    disabled={locked}
-                                    onClick={() => edit(service)}
-                                    aria-label={`编辑 ${service.name || service.baseUrl}`}
-                                  >
-                                    编辑
-                                  </Button>
-                                )}
-                                {(service.id !== provider?.id ||
-                                  props.configurationError) && (
-                                  <Button
-                                    variant="soft"
-                                    disabled={locked || !props.conversationId}
-                                    onClick={() => choose(service)}
-                                  >
-                                    用于此对话
-                                  </Button>
-                                )}
-                              </Flex>
-                            </Flex>
-                          </Card>
-                        </li>
-                      ))}
-                    <li>
-                      <ActionRow
-                        className="ai-service-option"
-                        variant="soft"
-                        color="gray"
-                        disabled={locked}
-                        onClick={() => edit(null)}
-                      >
-                        添加自定义 API
-                        <ChevronRight size={16} aria-hidden="true" />
-                      </ActionRow>
-                    </li>
-                  </ul>
-                </Flex>
                 {props.configurationError && (
                   <Callout.Root color="red" role="alert">
                     <Callout.Text>{props.configurationError}</Callout.Text>
                   </Callout.Root>
                 )}
-                {services.length > 0 && (
-                  <>
-                    <Separator size="4" />
-                    <Flex direction="column" gap="2">
-                      <Text weight="medium">新对话默认服务</Text>
-                      <Select.Root
-                        disabled={locked}
-                        value={props.defaultServiceId || ""}
-                        onValueChange={(id) =>
-                          void action(() => request("defaultProvider", { id }))
-                        }
-                      >
-                        <Select.Trigger
-                          aria-label="新对话默认服务"
-                          placeholder="选择服务"
-                        />
-                        <Select.Content container={container}>
-                          {[...services]
-                            .sort(
-                              (a, b) =>
-                                Number(b.auth === "chatgpt") -
-                                Number(a.auth === "chatgpt"),
-                            )
-                            .filter((service) => service.id)
-                            .map((service) => (
-                              <Select.Item key={service.id} value={service.id!}>
-                                {publicText(service.name || service.baseUrl)}
-                              </Select.Item>
-                            ))}
-                        </Select.Content>
-                      </Select.Root>
-                    </Flex>
-                  </>
-                )}
+                <AssistantServices
+                  selection={selection}
+                  discovery={choice ? discovery : undefined}
+                  services={services}
+                  providerId={
+                    props.configurationError ? undefined : provider?.id
+                  }
+                  canBind={canBind}
+                  onBind={chooseForConversation}
+                  onEdit={edit}
+                  onRemove={(service) => {
+                    setConfirmation({ kind: "remove", service });
+                    navigate("confirm");
+                  }}
+                  request={request}
+                  onSaved={onSaved}
+                />
               </>
-            )}
-            {page === "edit" && (
-              <ProviderForm
-                container={container}
-                key={editing?.id || editing?.baseUrl || "new"}
-                provider={editing}
-                busy={props.busy}
-                request={request}
-                onSaved={onSaved}
-                onWorking={setFormWorking}
-                onClose={back}
-              />
-            )}
-            {page === "edit" && editing && (
-              <Button
-                variant="soft"
-                color="red"
-                disabled={locked}
-                onClick={() => {
-                  setConfirmation({ kind: "remove", service: editing });
-                  navigate("confirm");
-                }}
-                style={{ alignSelf: "start" }}
-              >
-                移除服务…
-              </Button>
             )}
             {page === "confirm" && confirmation && (
               <>
@@ -790,9 +708,10 @@ export function ProviderSettings(props: SettingsProps) {
                       <DataList.Value>
                         <Flex direction="column" gap="1">
                           <Text weight="medium">
-                            {publicText(
-                              provider?.name || provider?.model || "未绑定",
-                            )}
+                            {provider
+                              ? configurationName(provider, services) ||
+                                publicText(provider.model || "未绑定")
+                              : "未绑定"}
                           </Text>
                           <Text color="gray">
                             {publicText(provider?.baseUrl || "")}
@@ -808,11 +727,7 @@ export function ProviderSettings(props: SettingsProps) {
                     <DataList.Value>
                       <Flex direction="column" gap="1">
                         <Text weight="medium">
-                          {publicText(
-                            confirmation.service.name ||
-                              confirmation.service.model ||
-                              "",
-                          )}
+                          {configurationName(confirmation.service, services)}
                         </Text>
                         <Text color="gray">
                           {publicText(confirmation.service.baseUrl || "")}
@@ -860,135 +775,30 @@ export function ProviderSettings(props: SettingsProps) {
               </>
             )}
             {error && (
-              <Callout.Root color="red" role="alert">
+              <Callout.Root color="red" role="alert" ref={alert}>
                 <Callout.Text>{error}</Callout.Text>
               </Callout.Root>
             )}
           </DialogBody>
-        </DialogFrame>
-      )}
-    </>
-  );
-}
-
-function ProviderModelInput({
-  value,
-  disabled,
-  models,
-  onChange,
-}: {
-  value: string;
-  disabled: boolean;
-  models: string[];
-  onChange: (value: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const search = useRef<HTMLInputElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const titleId = useId();
-  return (
-    <Popover.Root
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (next) setQuery("");
-      }}
-    >
-      <TextField.Root
-        required
-        aria-label="模型"
-        disabled={disabled}
-        value={value}
-        placeholder="选择或输入模型名称"
-        autoComplete="off"
-        spellCheck={false}
-        onChange={(event) => onChange(event.target.value)}
-      >
-        <TextField.Slot side="right">
-          <Popover.Trigger>
-            <IconButton
-              ref={trigger}
-              type="button"
-              variant="ghost"
-              aria-label="展开接口模型"
-              disabled={disabled || !models.length}
-            >
-              <ChevronDown size={16} />
-            </IconButton>
-          </Popover.Trigger>
-        </TextField.Slot>
-      </TextField.Root>
-      <Popover.Content
-        container={
-          trigger.current?.closest<HTMLDialogElement>("dialog[open]") ??
-          undefined
-        }
-        className="ai-provider-model-popover"
-        width="360px"
-        aria-labelledby={titleId}
-        onOpenAutoFocus={(event) => {
-          event.preventDefault();
-          search.current?.focus();
-        }}
-        onEscapeKeyDown={preventComposingDismiss}
-      >
-        <Flex direction="column" gap="3">
-          <Heading as="h3" id={titleId}>
-            接口提供的模型
-          </Heading>
-          <Command
-            label="接口提供的模型"
-            loop
-            filter={(model, query) =>
-              model.toLowerCase().includes(query.toLowerCase()) ? 1 : 0
-            }
+        )}
+        {page === "services" && choice?.currentName && (
+          <Flex
+            className="ai-choice-current"
+            align="center"
+            justify="between"
+            gap="2"
           >
-            <CommandSearch
-              value={query}
-              onValueChange={setQuery}
-              inputRef={search}
-              aria-label="搜索接口模型"
-              placeholder="搜索模型"
-            >
-              <TextField.Slot>
-                <Search size={16} />
-              </TextField.Slot>
-            </CommandSearch>
-            <Command.List
-              className="command-list ai-provider-model-options"
-              label="接口提供的模型"
-            >
-              {models.map((model) => (
-                <Command.Item
-                  asChild
-                  key={model}
-                  value={model}
-                  disabled={disabled}
-                  onSelect={() => {
-                    onChange(model);
-                    setOpen(false);
-                  }}
-                >
-                  <CommandButton
-                    className="ai-model-option"
-                    variant={model === value ? "soft" : "ghost"}
-                    color={model === value ? undefined : "gray"}
-                    type="button"
-                    aria-current={model === value ? "true" : undefined}
-                    disabled={disabled}
-                  >
-                    {model}
-                  </CommandButton>
-                </Command.Item>
-              ))}
-              <Command.Empty>
-                <Text color="gray">没有匹配的模型，可直接输入名称。</Text>
-              </Command.Empty>
-            </Command.List>
-          </Command>
-        </Flex>
-      </Popover.Content>
-    </Popover.Root>
+            <Text role="status" color="gray">
+              当前对话仍使用 {publicText(choice.currentName)}
+            </Text>
+            {choice.start && (
+              <Button variant="soft" disabled={locked} onClick={choice.start}>
+                新建对话
+              </Button>
+            )}
+          </Flex>
+        )}
+      </DialogFrame>
+    </>
   );
 }

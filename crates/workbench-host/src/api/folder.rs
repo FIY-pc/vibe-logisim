@@ -261,7 +261,7 @@ impl Host {
                 if let Some(warning) = history_warning {
                     result["historyWarning"] = json!(warning);
                 }
-                self.external.close();
+                self.external_close_all();
                 *current = Some(folder);
                 Ok(result)
             }

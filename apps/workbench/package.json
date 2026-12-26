@@ -1,6 +1,6 @@
 {
   "name": "@vibe-logisim/workbench",
-  "version": "26.11.4",
+  "version": "26.12.1",
   "private": true,
   "type": "module",
   "scripts": {

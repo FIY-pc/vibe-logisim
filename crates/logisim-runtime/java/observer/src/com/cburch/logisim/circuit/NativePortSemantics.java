@@ -3,7 +3,9 @@ package com.cburch.logisim.circuit;
 import com.cburch.logisim.comp.Component;
 import com.cburch.logisim.comp.EndData;
 import com.cburch.logisim.std.arith.Adder;
+import com.cburch.logisim.std.memory.Ram;
 import com.cburch.logisim.std.memory.Register;
+import com.cburch.logisim.std.memory.Rom;
 import java.io.File;
 import java.io.InputStream;
 import java.security.MessageDigest;
@@ -25,9 +27,17 @@ public final class NativePortSemantics {
         "q", "d", "clock", "clear", "enable", "chipSelect", "preset"
     };
 
+    // Mem.configureStandardPorts supplies the first three contacts. Ram.configurePorts
+    // replaces D with a bidirectional contact on shared buses and appends controls.
+    private static final Class<?> MEM = Ram.class.getSuperclass();
+    private static final String[] MEMORY_ROLES = {
+        "dataOut", "address", "chipSelect", "load", "clear", "clock", "store", "dataIn"
+    };
+
     private static final ClassValue<String> VERIFIED_CLASS_SHA256 = new ClassValue<String>() {
         @Override protected String computeValue(Class<?> type) {
-            if (type != Adder.class && type != Register.class) return "";
+            if (type != Adder.class && type != Register.class &&
+                    type != Ram.class && type != Rom.class && type != MEM) return "";
             try {
                 File archive = new File(type.getProtectionDomain().getCodeSource().getLocation().toURI());
                 try (JarFile jar = new JarFile(archive)) {
@@ -48,6 +58,15 @@ public final class NativePortSemantics {
                     if (type == Register.class && (
                         sha.equals("365de402742cce6bc23223c10b24dd9004cd88a7140240972fffd08229d77205") ||
                         sha.equals("5193cc3414285a1d217140e6dd415fe7a41d03c7c802fde50cc6708e6d01d5af"))) return sha;
+                    if (type == MEM && (
+                        sha.equals("d112e5da86125b25f219d3ecb3402236416bf14d471e7180db1fd90920b651c5") ||
+                        sha.equals("5380f818c185416453bd612fe1d3209664521848230e741ff550ef87e7ff4a21"))) return sha;
+                    if (type == Ram.class && (
+                        sha.equals("f198ab448b4dca85eaf0f5760c6f05ff9976c1871d1115b4993776444307469e") ||
+                        sha.equals("72db1313bc9ef2208c10fa2a424c27c4d82efc61278202ba9785aaca4d5edf89"))) return sha;
+                    if (type == Rom.class && (
+                        sha.equals("b0a92b472467a0d88b711abc09d66ad7e82fb9609c8df8eba7356da81eda6671") ||
+                        sha.equals("5096b4088c2a906634490504f46ba72bfc10a866e0854619a1c50f620788ff80"))) return sha;
                 }
             } catch (Exception unavailable) {
                 // An unverified implementation keeps its native declaration.
@@ -92,6 +111,28 @@ public final class NativePortSemantics {
     public static String registerRole(Component component, int index) {
         return isVerifiedRegister(component) && index >= 0 && index < REGISTER_ROLES.length
             ? REGISTER_ROLES[index] : null;
+    }
+
+    public static String verifiedRole(Component component, int index) {
+        Class<?> type = component.getFactory().getClass();
+        if (type == Register.class) return registerRole(component, index);
+        int count = component.getEnds().size();
+        if (type == Ram.class) {
+            if (count != 5 && count != 6 && count != 8) return null;
+        } else if (type != Rom.class || count != 3) return null;
+        if (index < 0 || index >= count || type.getSuperclass() != MEM ||
+                verifiedSha(component).isEmpty() || VERIFIED_CLASS_SHA256.get(MEM).isEmpty()) return null;
+
+        boolean shared = count == 5 || count == 6;
+        EndData data = component.getEnd(0);
+        if (!data.isOutput() || data.isInput() != shared) return null;
+        for (int i = 1; i < count; i++) {
+            EndData end = component.getEnd(i);
+            if (!end.isInput() || end.isOutput()) return null;
+            if (i > 1 && i < 7 && end.getWidth().getWidth() != 1) return null;
+            if (i == 7 && !end.getWidth().equals(data.getWidth())) return null;
+        }
+        return shared && index == 0 ? "data" : MEMORY_ROLES[index];
     }
 
     public static String registerProfile(Component component) {

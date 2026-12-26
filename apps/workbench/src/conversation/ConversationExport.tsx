@@ -10,15 +10,19 @@ import type { ConversationSummary } from "./ConversationContent";
 export function ConversationExport({
   workspaceKey,
   workspaceName,
+  active,
   conversations,
   onClose,
 }: {
   workspaceKey: string;
   workspaceName: string;
+  active?: string | null;
   conversations: ConversationSummary[];
   onClose: () => void;
 }) {
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [selected, setSelected] = useState(
+    () => new Set(active ? [active] : []),
+  );
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -29,12 +33,14 @@ export function ConversationExport({
   const ids = conversations
     .filter((item) => selected.has(item.id))
     .map((item) => item.id);
-  const shown = conversations.filter((item) =>
-    [item.title, item.preview || ""]
-      .join(" ")
-      .toLocaleLowerCase()
-      .includes(search.trim().toLocaleLowerCase()),
-  );
+  const shown = conversations
+    .filter((item) =>
+      [item.title, item.preview || ""]
+        .join(" ")
+        .toLocaleLowerCase()
+        .includes(search.trim().toLocaleLowerCase()),
+    )
+    .sort((a, b) => Number(b.id === active) - Number(a.id === active));
   const save = async () => {
     if (busy || !ids.length) return;
     setBusy(true);
@@ -102,42 +108,45 @@ export function ConversationExport({
         <Flex direction="column" gap="3">
           <Text>当前工作区：{workspaceName}</Text>
           <Text color="gray">
-            仅导出勾选的会话，包含消息、思考摘要、工具记录及已保存的完整输出。每条会话提供
-            Markdown、JSON 和输出文件，共同保存为一个 ZIP。
+            ZIP 包含对话、思考摘要、工具记录和已保存的完整输出。草稿不会作为消息导出。
           </Text>
-          <TextField.Root
-            aria-label="查找要导出的会话"
-            placeholder="查找会话"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            disabled={busy || Boolean(replacement)}
-          />
-          <Flex gap="3" align="center" wrap="wrap">
-            <Button
-              variant="ghost"
-              color="gray"
-              disabled={busy || Boolean(replacement) || !shown.length}
-              onClick={() =>
-                setSelected(
-                  (current) =>
-                    new Set([...current, ...shown.map((item) => item.id)]),
-                )
-              }
-            >
-              {search.trim() ? "全选当前结果" : "全选"}
-            </Button>
-            <Button
-              variant="ghost"
-              color="gray"
-              disabled={busy || Boolean(replacement) || !ids.length}
-              onClick={() => setSelected(new Set())}
-            >
-              取消全选
-            </Button>
-            <Text kind="meta" color="gray" role="status">
-              已选 {ids.length} / {conversations.length} 条
-            </Text>
-          </Flex>
+          {conversations.length > 1 && (
+            <>
+              <TextField.Root
+                aria-label="查找要导出的会话"
+                placeholder="查找会话"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                disabled={busy || Boolean(replacement)}
+              />
+              <Flex gap="3" align="center" wrap="wrap">
+                <Button
+                  variant="ghost"
+                  color="gray"
+                  disabled={busy || Boolean(replacement) || !shown.length}
+                  onClick={() =>
+                    setSelected(
+                      (current) =>
+                        new Set([...current, ...shown.map((item) => item.id)]),
+                    )
+                  }
+                >
+                  {search.trim() ? "全选当前结果" : "全选"}
+                </Button>
+                <Button
+                  variant="ghost"
+                  color="gray"
+                  disabled={busy || Boolean(replacement) || !ids.length}
+                  onClick={() => setSelected(new Set())}
+                >
+                  取消全选
+                </Button>
+                <Text kind="meta" color="gray" role="status">
+                  已选 {ids.length} / {conversations.length} 条
+                </Text>
+              </Flex>
+            </>
+          )}
           <Flex direction="column" gap="3" role="group" aria-label="工作区会话">
             {shown.map((item) => (
               <Flex asChild key={item.id} align="start" gap="3">
@@ -160,12 +169,13 @@ export function ConversationExport({
                       {item.title}
                     </Text>
                     <Text kind="meta" color="gray">
+                      {item.id === active ? "当前对话 · " : ""}
                       {item.archived ? "已归档 · " : ""}
                       {item.updatedAt
                         ? new Date(item.updatedAt).toLocaleString()
                         : ""}
                     </Text>
-                    {item.preview && (
+                    {item.preview && item.preview !== item.title && (
                       <Text kind="meta" color="gray" truncate>
                         {item.preview}
                       </Text>

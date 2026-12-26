@@ -56,6 +56,8 @@ export async function verifyChatAttachments() {
   globals.__desktop = true;
   globals.__subscribe = () => () => {};
   globals.__nativeInvoke = async (name: string) => {
+    if (name === "read_chat_material")
+      return new TextEncoder().encode("temporary text").buffer;
     if (name === "read_chat_image")
       return { name: "native.png", mime: "image/png", data: png };
   };
@@ -319,6 +321,18 @@ export async function verifyChatAttachments() {
       "Removing the last attachment restores continue",
     );
     assert.equal(container.querySelector('[aria-label="发送"]'), null);
+    await act(async () =>
+      globals.__fileDropHandler({
+        payload: {
+          type: "drop",
+          paths: ["/outside/extra.txt"],
+          position: { x: 10, y: 10 },
+        },
+      }),
+    );
+    await settle();
+    assert(container.querySelector('[aria-label="取消引用 extra.txt"]'));
+    assert(!calls.some((call) => call.op === "folderImportPrepare"));
     console.log(
       "PASS: file-tree copy becomes a chat reference; screenshot and native image drop share attachments, image-only sends recover on failure and survive history reload without project writes",
     );

@@ -7,6 +7,13 @@ use vibe_logisim_runtime::simulation::SimulationRegistry;
 #[derive(Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Inspect {
+    /// Private candidate ID from propose_edits(previewOnly=true). Omit for the original.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::candidate_id"
+    )]
+    pub(super) candidate: Option<String>,
     /// Circuit in the shared file. Defaults to the page visible in the window.
     pub circuit: Option<String>,
     /// Snapshot returned by inspect_circuit. Required for subsequent pages and IDs.
@@ -107,12 +114,26 @@ impl Context {
                     },
                     None => "unknown",
                 };
-                let attrs: serde_json::Map<_, _> = c
+                let mut attrs: serde_json::Map<_, _> = c
                     .attributes
                     .iter()
                     .filter(|(key, value)| shared_attribute(origin, &c.name, key, value))
                     .map(|(k, v)| (k.clone(), json!(v.chars().take(256).collect::<String>())))
                     .collect();
+                // Only the button's user-facing name and binding are shared.
+                if origin == "builtIn"
+                    && c.name == "Button"
+                    && let Some(raw) = c.attributes.get("buttonDefinition")
+                    && let Ok(def) = serde_json::from_str::<Value>(raw)
+                {
+                    let mut binding = json!({});
+                    for key in ["label", "key"] {
+                        if let Some(text) = def[key].as_str().filter(|s| s.len() <= 256) {
+                            binding[key] = json!(text);
+                        }
+                    }
+                    attrs.insert("buttonDefinition".into(), json!(binding.to_string()));
+                }
                 json!({"kind":"component","id":c.id,"part":c.name,"location":c.location,
                     "origin":origin,"subcircuit":origin=="local", "attributes":attrs})
             });
@@ -124,6 +145,9 @@ impl Context {
             );
         }
         Ok(json!({
+            "scope":self.lab.scope, "document":self.document_id,
+            "portSnapshot":self.port_token(name),
+            "dependencies":self.dependencies.libraries.fingerprint(),
             "snapshot":snapshot, "revision":self.doc.revision(),"dirty":self.doc.dirty(),
             "main":summary.main, "circuits":summary.circuits,
             "proposals": self.proposals,
@@ -135,11 +159,28 @@ impl Context {
         }))
     }
 
-    pub(super) fn signals(&self, sim: &SimulationRegistry, query: Signals) -> Result<Value> {
+    pub(super) fn signals(
+        &self,
+        sim: &SimulationRegistry,
+        query: Signals,
+        complete: bool,
+    ) -> Result<Value> {
         if query.snapshot != self.token(&self.view.circuit) {
             return Err(STALE);
         }
-        let (offset, limit) = page(query.offset, query.limit, &query.ids)?;
+        // A running clock can advance between page requests. Take one bounded
+        // copy under the existing frame lock or return no components at all.
+        const MAX_SAMPLE: usize = 2048;
+        let (offset, limit) = if complete {
+            if query.offset.unwrap_or(0) != 0
+                || query.ids.as_ref().is_some_and(|ids| ids.len() > MAX_SAMPLE)
+            {
+                return Err(INVALID);
+            }
+            (0, MAX_SAMPLE)
+        } else {
+            page(query.offset, query.limit, &query.ids)?
+        };
         let unavailable = || json!({"snapshot":query.snapshot,"available":false});
         let Some((run, frame, total)) = sim.signal_page(
             &self.doc,
@@ -156,6 +197,9 @@ impl Context {
             || frame.circuit != self.view.circuit
         {
             return Ok(unavailable());
+        }
+        if complete && total > limit {
+            return Err("现场元件过多，请按 ID 选择最多 2048 个元件。");
         }
         let clock = frame.clock;
         Ok(json!({

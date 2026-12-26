@@ -4,4 +4,4 @@
  * Optional native libraries that the application can enable explicitly.
  * External descriptors and filesystem paths are never accepted here.
  */
-export type BuiltinLibrary = "Wiring" | "Gates" | "I/O" | "TTL";
+export type BuiltinLibrary = "Wiring" | "Gates" | "Memory" | "Plexers" | "Arithmetic" | "Base" | "I/O" | "TTL";

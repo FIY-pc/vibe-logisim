@@ -3,7 +3,7 @@ import { Popover } from "@radix-ui/themes";
 import { ChevronDown, RotateCcw } from "lucide-react";
 import { Button } from "../design/ui";
 import { keepKeys } from "../shared/layer";
-import { MIN_CLOCK_FREQUENCY } from "../generated/clock";
+import { MIN_CLOCK_FREQUENCY } from "../../../../sdk/typescript/index.ts";
 import type { ClockSpeed } from "./clockSpeed";
 import "./speed.css";
 

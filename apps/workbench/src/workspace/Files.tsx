@@ -1,3 +1,7 @@
+import type {
+  ProjectFolder,
+  FolderEntry as Entry,
+} from "../../../../sdk/typescript/index.ts";
 import type { PreviewFile } from "./FilePreview";
 import { usesFolderPreview } from "./materialPreview";
 import { TextPrompt } from "../shared/TextPrompt";
@@ -34,7 +38,7 @@ import { bindingLabel, eventBinding } from "../shared/shortcuts";
 import { ContextMenu } from "../shared/ContextMenu";
 import { Menu, MenuItem, MenuSeparator } from "../shared/Menu";
 import { useFolderPicker } from "./useFolderPicker";
-import type { ImportAction } from "../generated/ImportAction";
+import type { ImportAction } from "../../../../sdk/typescript/index.ts";
 import { Checkbox } from "../shared/Checkbox";
 import { nativeDropPoint, useFileDragHover } from "./useFileDragHover";
 import { useClipboardMenu } from "../shared/useClipboardMenu";
@@ -42,19 +46,7 @@ import { DialogBody, DialogFooter, DialogFrame } from "../shared/Dialog";
 import { Button, IconButton } from "../design/ui";
 import { FileHistoryDialog } from "./FileHistoryDialog";
 import { fullText } from "../shared/Tooltips";
-export interface ProjectFolder {
-  historyWarning?: string;
-  recentWarning?: string;
-  id: string;
-  path: string;
-  name: string;
-}
-interface Entry {
-  name: string;
-  path: string;
-  directory: boolean;
-  size: number;
-}
+export type { ProjectFolder } from "../../../../sdk/typescript/index.ts";
 interface OperationResult {
   historyWarning?: string | null;
 }
@@ -931,21 +923,8 @@ function FolderFiles({
             dragHover.cancel();
             setDropTarget(null);
             hoverReference(false);
-            // Files dropped on the conversation land in the project root.
-            if (reference) {
-              // Chat owns image drops, including standalone circuits. Only
-              // other materials retain the project's import-and-reference flow.
-              const imageTarget = document
-                .elementFromPoint(x, y)
-                ?.closest("[data-image-drop]");
-              const paths = imageTarget
-                ? payload.paths.filter(
-                    (path) => !/\.(png|jpe?g|webp)$/i.test(path),
-                  )
-                : payload.paths;
-              if (paths.length)
-                void importSources(paths, "", true).catch(onError);
-            } else if (parent !== null)
+            // Only the file tree imports. The active message owns its drops.
+            if (!reference && parent !== null)
               void importSources(payload.paths, parent).catch(onError);
           } else if (
             !pending &&

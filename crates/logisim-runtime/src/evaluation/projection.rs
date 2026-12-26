@@ -7,7 +7,7 @@ use super::{
     Plan, Result,
     hierarchy::{Element, Expanded},
     terminals::{Driver, Drives},
-    timing::Timing,
+    timing::{Stimulus, Timing},
 };
 use logisim_core::{Arithmetic, Bit, Circuit, Component, Kind, Point};
 use logisim_sim::combinational::{BoundaryReason, CompiledCircuit, Port, Source};
@@ -275,12 +275,18 @@ pub(super) fn compile(expanded: Expanded<'_>, mode: Mode) -> Result<Plan> {
         .into_iter()
         .map(|(name, bits)| (name, bits.iter().map(|bit| drives.driver(bit)).collect()))
         .collect();
-    let timing = Timing::check(parts, &ids, &drives.single)?;
+    let timing = Timing::check(parts, &ids, &drives.single, Stimulus::Individual)?;
+    let batch_error = if timing.stateful {
+        Timing::check(parts, &ids, &drives.single, Stimulus::Batch).err()
+    } else {
+        None
+    };
     super::timing::check_propagation(parts, &ids, &compiled)?;
     Ok(Plan {
         compiled,
         circuit: wiring.circuit,
         timing,
+        batch_error,
         ports: expanded.ports,
         drives,
         disabled,

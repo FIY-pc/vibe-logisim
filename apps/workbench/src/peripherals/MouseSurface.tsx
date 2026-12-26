@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
 import { MousePointer2 } from "lucide-react";
-import type { Peripheral } from "../generated/Peripheral";
+import type { Peripheral } from "../../../../sdk/typescript/index.ts";
 import type { Component } from "../shared/types";
 import { Display } from "./Display";
 import { pictureData } from "./picture";

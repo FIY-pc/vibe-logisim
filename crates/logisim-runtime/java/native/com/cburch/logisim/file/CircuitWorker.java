@@ -1,5 +1,7 @@
 package com.cburch.logisim.file;
 
+import com.cburch.logisim.LogisimVersion;
+import com.cburch.logisim.Main;
 import com.cburch.logisim.circuit.Circuit;
 import com.cburch.logisim.circuit.CircuitConnections;
 import com.cburch.logisim.circuit.CircuitMoves;
@@ -27,11 +29,28 @@ import org.w3c.dom.*;
  * base64 of the payload, and the request's timing phases: "ok", "error"
  * (the payload is the message) or "reload" (the worker does not hold the
  * base or cannot apply the change in place: send the revision whole).
+ * A standalone {@code <release/>} drops every held revision. Only an
+ * empty "ok" response allows the host to reuse the process for a new file.
  */
 public final class CircuitWorker {
+    private final LogisimVersion initialVersion = Main.FILE_VERSION;
+    private CircuitExperiment experiment;
     private final Map<String,LoadedProject> documents=new LinkedHashMap<String,LoadedProject>(4,.75f,true) {
         protected boolean removeEldestEntry(Map.Entry<String,LoadedProject> entry) { return size()>3; }
     };
+    private void release(String runtimeDigest) {
+        documents.clear();
+        Main.FILE_VERSION = initialVersion;
+        if (experiment != null) {
+            experiment.release();
+            experiment = null;
+        }
+        RecordingGraphics2D.clearImages();
+        // LibraryManager caches external files across loaders. It has no
+        // supported reset, and third-party factories can keep their own state.
+        if (!ExactRuntimeObserver.isKnownRuntime(runtimeDigest) || NativeCircuitLoader.usedExternalFiles())
+            throw new IllegalStateException("此运行时或外部组件库需要独立进程");
+    }
     private static String digest(byte[] bytes) throws Exception {
         StringBuilder result=new StringBuilder();
         for(byte b:MessageDigest.getInstance("SHA-256").digest(bytes))result.append(String.format("%02x",b&255));
@@ -101,7 +120,7 @@ public final class CircuitWorker {
             factory.setFeature("http://xml.org/sax/features/external-general-entities",false);
             factory.setFeature("http://xml.org/sax/features/external-parameter-entities",false);
             TransformerFactory transformers=TransformerFactory.newInstance();
-            reply(protocol,"ok",("ready "+com.cburch.logisim.Main.VERSION).getBytes(StandardCharsets.UTF_8));
+            reply(protocol,"ok",("ready "+Main.VERSION).getBytes(StandardCharsets.UTF_8));
             BufferedReader reader=new BufferedReader(new InputStreamReader(System.in,StandardCharsets.UTF_8));
             String line;
             while((line=reader.readLine())!=null) {
@@ -117,7 +136,13 @@ public final class CircuitWorker {
                     for(Node n=request.getFirstChild();n!=null;n=n.getNextSibling())
                         if(n instanceof Element&&!((Element)n).getTagName().equals("load")&&!((Element)n).getTagName().equals("change")){operation=(Element)n;break;}
                     if(operation==null)throw new IllegalArgumentException("缺少原生操作");
-                    if(operation.getTagName().equals("prepare")) {
+                    String kind=operation.getTagName();
+                    if(kind.equals("release")) {
+                        worker.release(args[1]);
+                        reply(protocol,"ok",new byte[0]);
+                        continue;
+                    }
+                    if(kind.equals("prepare")) {
                         // Load the built-in tools and font metrics while the
                         // picker is open, without creating a document or state.
                         new NativeCircuitLoader.CheckedLoader(null);
@@ -128,7 +153,7 @@ public final class CircuitWorker {
                         reply(protocol,"ok",new byte[0]);
                         continue;
                     }
-                    if(operation.getTagName().equals("input-pictures")) {
+                    if(kind.equals("input-pictures")) {
                         // Never run on a held project. Its listeners, state and
                         // revision cache belong to the editor.
                         LoadedProject fresh=new LoadedProject(request.getAttribute("document"),
@@ -138,7 +163,8 @@ public final class CircuitWorker {
                             operation.getElementsByTagName("view"),args[1],factory.newDocumentBuilder()));
                         continue;
                     }
-                    Thread fonts = "true".equals(request.getAttribute("prepareFonts")) ? prepareFonts() : null;
+                    boolean electrical = kind.equals("observe") && operation.getAttribute("mode").equals("electrical");
+                    Thread fonts = !electrical && "true".equals(request.getAttribute("prepareFonts")) ? prepareFonts() : null;
                     LoadedProject loaded;
                     try {
                         loaded = worker.project(request, text);
@@ -150,14 +176,24 @@ public final class CircuitWorker {
                         }
                     }
                     if(loaded==null){reply(protocol,"reload",new byte[0]);continue;}
-                    String kind=operation.getTagName();byte[] response;
-                    if(kind.equals("observe")) {
+                    byte[] response;
+                    if(kind.equals("experiment")) {
+                        if(operation.getAttribute("op").equals("start"))
+                            worker.experiment = new CircuitExperiment(loaded, operation);
+                        if(worker.experiment == null) throw new IllegalStateException("Experiment lost");
+                        response = worker.experiment.execute(loaded, operation);
+                    } else if(kind.equals("observe")) {
                         String circuit=operation.getAttribute("circuit");
-                        response=loaded.results.get(circuit);
-                        if(response==null)response=loaded.remember(circuit,ExactRuntimeObserver.observeLoaded(loaded.file,
-                            loaded.project(),loaded.ids,loaded.document,loaded.revision,circuit,runtime,args[1],
-                            loaded.stdout,loaded.messages).getBytes(StandardCharsets.UTF_8));
-                        WorkerTiming.mark(kind);
+                        // Only full observations live here. The host caches
+                        // the electrical projection at its own revision.
+                        response = electrical ? null : loaded.results.get(circuit);
+                        if (response == null) {
+                            response = ExactRuntimeObserver.observeLoaded(loaded.file,
+                                electrical ? null : loaded.project(), loaded.ids, loaded.document, loaded.revision,
+                                circuit, runtime, args[1], loaded.stdout, loaded.messages).getBytes(StandardCharsets.UTF_8);
+                            if (!electrical) loaded.remember(circuit, response);
+                        }
+                        WorkerTiming.mark(electrical ? "electrical" : kind);
                     } else if(kind.equals("netlist")) {
                         if(!loaded.messages.isEmpty())throw new IllegalArgumentException("加载工程时有兼容性提示");
                         response=CircuitNetlist.read(loaded.file,loaded.ids,operation.getAttribute("circuit"),args[1]);

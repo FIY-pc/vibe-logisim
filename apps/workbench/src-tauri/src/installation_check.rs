@@ -63,6 +63,20 @@ pub fn page_loaded(webview: &tauri::Webview, payload: &PageLoadPayload<'_>) {
         let _ = webview.eval(
             r#"(() => {
           const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+          const visible = selector => [...document.querySelectorAll(selector)]
+            .find(node => node.getClientRects().length);
+          // Binding the local conversation replaces the temporary textarea.
+          // Check the visible editor, including after the settings dialog closes.
+          const message = () => visible('textarea[aria-label="消息"]');
+          const until = async (read, reason) => {
+            const limit = performance.now() + 5000;
+            do {
+              await frame();
+              const value = read();
+              if (value) return value;
+            } while (performance.now() < limit);
+            throw new Error(reason);
+          };
           let startedCircuit = false;
           let openedChat = false;
           const timer = setInterval(async () => {
@@ -77,34 +91,46 @@ pub fn page_loaded(webview: &tauri::Webview, payload: &PageLoadPayload<'_>) {
             }
             // The workbench starts with the assistant closed. Use the same
             // entry point as a first-time user, including after draft recovery.
-            const assistant = document.querySelector('.app[data-workspace="circuit"] button[aria-label="AI 助手"]');
+            const assistant = document.querySelector('.app[data-workspace="circuit"] button[aria-label="助手"]');
             if (!assistant) return;
-            if (assistant.getAttribute('aria-expanded') !== 'true') {
-              if (!assistant.disabled && !openedChat) {
-                openedChat = true;
-                assistant.click();
-              }
+            if (!openedChat) {
+              if (assistant.disabled) return;
+              if (assistant.getAttribute('aria-expanded') !== 'true') assistant.click();
+              openedChat = true;
               return;
             }
-            const settings = document.querySelector('button[aria-label="AI 设置"]');
+            // Exercise the installed local assistant without sending any message.
+            const settings = visible('button[aria-label="助手设置"]');
             if (!settings || settings.disabled) return;
             clearInterval(timer);
             let error = null;
             try {
               await frame(); await frame();
-              const composer = document.querySelector('textarea[aria-label="消息"]');
+              const composer = message();
               if (!composer || composer.getBoundingClientRect().height > 100)
                 throw new Error('Empty AI composer is oversized in the installed WebView: ' + composer?.getBoundingClientRect().height);
-              settings.click();
-              await frame(); await frame();
-              const dialog = document.querySelector('.ai-settings-panel[role="dialog"][data-state="open"]');
+              const first = composer.closest(".chat-empty");
+              if (first) {
+                const sources = document.querySelectorAll('button[aria-label="助手设置"]');
+                const suggestion = first.querySelector(".conversation-starter");
+                if (sources.length !== 1 || !suggestion || !first.querySelector('button[aria-label="发送"]'))
+                  throw new Error('Missing entry points in the installed assistant');
+                suggestion.click();
+                await until(() => message()?.value.trim(), 'Starter did not fill the draft');
+              }
+              const draft = message().value;
+              visible('button[aria-label="助手设置"]').click();
+              const dialog = await until(() => visible('.ai-settings-panel[role="dialog"][data-state="open"]'),
+                'Assistant settings did not open');
+              await frame();
               const content = dialog;
               if (!content || content.clientHeight < content.scrollHeight - 1)
                 throw new Error('AI settings service list is clipped in the installed WebView');
               if (dialog.getBoundingClientRect().bottom > innerHeight)
                 throw new Error('AI settings exceed the installed window height');
-              dialog.querySelector('button[aria-label="关闭 AI 设置"]').click();
-              await frame();
+              dialog.querySelector('button[aria-label="关闭助手设置"]').click();
+              await until(() => !dialog.isConnected && message()?.value === draft,
+                'Setup discarded the message draft');
             } catch (reason) { error = String(reason); }
             window.__TAURI_INTERNALS__.invoke('installation_ready', { error });
           }, 50);

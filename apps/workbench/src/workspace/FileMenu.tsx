@@ -17,7 +17,7 @@ import { readingOnly } from "./filesStore";
 import { useWorkbench } from "../app/provider";
 
 /** Document and project commands. */
-export function FileMenu() {
+export function FileMenu({ onExternal }: { onExternal?: () => void }) {
   const { stores, actions } = useWorkbench();
   const view = useView();
   const reader = useFiles((state) =>
@@ -171,6 +171,12 @@ export function FileMenu() {
             </MenuItem>
           </>
         ))}
+      {desktop() && onExternal && (
+        <>
+          <MenuSeparator />
+          <MenuItem onSelect={onExternal}>外部连接…</MenuItem>
+        </>
+      )}
     </Menu>
   );
 }

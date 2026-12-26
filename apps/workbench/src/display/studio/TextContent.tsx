@@ -1,4 +1,5 @@
 import { useRef, useState, type RefObject } from "react";
+import { eventBinding, isComposing } from "../../shared/shortcuts";
 import { compileText } from "./text";
 import { Braces } from "lucide-react";
 import { TextArea } from "../../design/ui";
@@ -14,6 +15,7 @@ export function TextContent({
   autoFocus,
   declare,
   onChange,
+  saveKey,
   onCommit,
   onCancel,
 }: {
@@ -24,7 +26,8 @@ export function TextContent({
   autoFocus: boolean;
   declare: FieldContext["declare"];
   onChange: (value: string) => void;
-  onCommit: () => void;
+  saveKey?: string | null;
+  onCommit: (persist?: boolean) => void;
   onCancel: () => void;
 }) {
   // Keep the last complete preview on the canvas while a formula is open.
@@ -49,9 +52,9 @@ export function TextContent({
     setUnfinished(undefined);
     onChange(next);
   }
-  function finish() {
+  function finish(persist = false) {
     if (unfinished) setUnfinished({ ...unfinished, report: true });
-    else onCommit();
+    else onCommit(persist);
   }
   function cancel() {
     setUnfinished(undefined);
@@ -78,6 +81,23 @@ export function TextContent({
     <div
       className="ds-text ds-formula"
       data-error={!!error}
+      onKeyDownCapture={(e) => {
+        // The input and its insertion button share one uncommitted value.
+        // Plain printable bindings still belong to the text field.
+        if (
+          !saveKey ||
+          e.defaultPrevented ||
+          !e.currentTarget.contains(e.target as Node) ||
+          ((e.target as Element).matches("input,textarea") &&
+            !(e.ctrlKey || e.metaKey || e.altKey) &&
+            e.key.length === 1) ||
+          eventBinding(e.nativeEvent) !== saveKey
+        )
+          return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) finish(true);
+      }}
       onBlur={(e) => {
         if (
           !choosing.current &&
@@ -100,7 +120,7 @@ export function TextContent({
         value={value}
         onChange={(e) => change(e.currentTarget.value.replace(/[\r\n]+/g, " "))}
         onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing) return;
+          if (isComposing(e.nativeEvent)) return;
           if (e.key === "Escape") {
             e.stopPropagation();
             cancelling.current = true;

@@ -1,0 +1,20 @@
+[package]
+name = "vibe-circuit-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "vibe-sdk"
+path = "src/main.rs"
+
+[dependencies]
+vibe-circuit-services = { path = "../circuit-services" }
+serde.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,11 +1,12 @@
 import { displayAttribute, isDisplay } from "../display/device";
 import { parseDisplay, referencedAssets } from "../display/studio/definition";
 import { readDisplayImage } from "../display/canvas/resources";
+import { buttonData } from "../peripherals/button";
 import type { Document } from "../shared/types";
 import { command } from "../shared/transport";
 
 // A browser cannot write sibling image files next to a downloaded circuit.
-// Keep this copy limited to the source and the files its screens actually use.
+// Keep this copy limited to the source and the files its components actually use.
 export async function downloadCircuit(doc: Document) {
   const { xml } = await command<{ xml: string }>({
     op: "source",
@@ -15,6 +16,8 @@ export async function downloadCircuit(doc: Document) {
   const paths = new Set<string>();
   for (const circuit of doc.circuits) {
     for (const part of circuit.components) {
+      const icon = buttonData(doc, part)?.icon;
+      if (icon) paths.add(icon);
       if (!isDisplay(part)) continue;
       const drawing = parseDisplay(displayAttribute(part));
       for (const key of referencedAssets(drawing))

@@ -16,6 +16,18 @@ export function segments(messages: Message[]): Segment[] {
   const out: Segment[] = [];
   let current: Segment | null = null;
   for (const message of messages) {
+    if (message.type === "turn" && message.retryOf && current) {
+      // Repeating a request has its own result and status, but the prompt
+      // still belongs to the original question and appears only once.
+      current = {
+        key: message.id,
+        user: current.user,
+        turn: message,
+        items: [],
+      };
+      out.push(current);
+      continue;
+    }
     if (message.type === "user" || !current) {
       const user = message.type === "user" ? message : null;
       current = { key: user?.id ?? "start", user, turn: null, items: [] };
@@ -23,7 +35,7 @@ export function segments(messages: Message[]): Segment[] {
       if (user) continue;
     }
     if (message.type === "turn") current.turn = message;
-    else if (message.type === "activity" || message.text)
+    else if (message.type === "activity" || message.text?.trim())
       current.items.push(message);
   }
   return out;

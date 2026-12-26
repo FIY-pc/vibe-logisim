@@ -206,7 +206,7 @@ export async function verifyDocumentWorkspace() {
       stores.conversation.getState().quotations[0],
       conversation.quotations[1],
     );
-    conversation.pruneQuotations("another-folder", [otherDoc.id]);
+    conversation.pruneWorkspace("another-folder", [otherDoc.id]);
     assert.equal(stores.conversation.getState().quotations.length, 0);
     await act(async () => {
       stores.documents.getState().setActive(doc.id);

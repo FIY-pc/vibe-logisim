@@ -28,6 +28,98 @@ pub(super) fn prepare_fonts(revision: &super::Revision, operation: &xmltree::Ele
 
 type Started = (Worker, Option<String>);
 
+/// Resources backing an already running VM. A new project must never inherit
+/// a process from a replaced installation, even at an unchanged path.
+#[derive(PartialEq, Eq)]
+pub(super) struct Installation {
+    runtime: crate::FileStamp,
+    bridge: Vec<crate::FileStamp>,
+    java: crate::FileStamp,
+}
+
+impl Installation {
+    fn read(runtime: &Path, classes: &Path, launcher: &Launcher) -> Option<Self> {
+        let bridge = if classes.is_dir() {
+            // Development class directories are content-addressed. Also
+            // detect replacement of the entry points in legacy directories.
+            [
+                "file/CircuitWorker.class",
+                "circuit/ExactRuntimeObserver.class",
+            ]
+            .iter()
+            .map(|name| crate::FileStamp::at(&classes.join("com/cburch/logisim").join(name)).ok())
+            .collect::<Option<_>>()?
+        } else {
+            vec![crate::FileStamp::at(classes).ok()?]
+        };
+        let java = launcher.java_executable("java");
+        let binary = if java.is_absolute() {
+            java
+        } else {
+            std::env::split_paths(&std::env::var_os("PATH")?)
+                .map(|dir| dir.join(&java))
+                .find(|p| p.is_file())?
+        };
+        Some(Self {
+            runtime: crate::FileStamp::at(runtime).ok()?,
+            bridge,
+            java: crate::FileStamp::at(&binary).ok()?,
+        })
+    }
+}
+
+/// A process with no document, analysis or experiment attached.
+pub struct IdleWorker(Box<Worker>, Option<String>);
+
+impl IdleWorker {
+    pub async fn shutdown(mut self) {
+        let _ = self.0.child.kill().await;
+    }
+
+    pub(super) async fn resume(mut self, launcher: &Launcher, runtime: &Path) -> Option<Started> {
+        if self.0.runtime != runtime || !matches!(self.0.child.try_wait(), Ok(None)) {
+            return None;
+        }
+        let classes = launcher.classes(runtime).await.ok()?;
+        if self.0.installation != Installation::read(runtime, &classes, launcher) {
+            return None;
+        }
+        Some((*self.0, self.1))
+    }
+}
+
+impl Native {
+    /// Check resource identity lazily, when the next operation actually needs Java.
+    pub fn with_idle_worker(mut self, worker: Option<IdleWorker>) -> Self {
+        self.idle = worker;
+        self
+    }
+
+    /// End a file session. Only the built-in libraries can be safely reused:
+    /// external libraries can leave process-wide state in Logisim.
+    pub async fn release_worker(mut self) -> Option<IdleWorker> {
+        let Some(mut worker) = self.worker.take() else {
+            return self.idle.take();
+        };
+        if !worker.awaiting
+            && worker.installation.is_some()
+            && worker.dependencies == Default::default()
+        {
+            let mut line = B64.encode("<request><release/></request>");
+            line.push('\n');
+            if let Ok(Ok(Reply::Ok(data))) =
+                tokio::time::timeout(Duration::from_secs(2), worker.exchange(&line)).await
+                && data.is_empty()
+            {
+                worker.held.clear();
+                return Some(IdleWorker(Box::new(worker), self.observed_version));
+            }
+        }
+        let _ = worker.child.kill().await;
+        None
+    }
+}
+
 impl Worker {
     pub(super) async fn start(
         launcher: &Launcher,
@@ -50,6 +142,7 @@ impl Worker {
             input,
             lines,
             runtime: runtime.into(),
+            installation: Installation::read(runtime, classes, launcher),
             dependencies: Default::default(),
             awaiting: false,
             held: Vec::new(),

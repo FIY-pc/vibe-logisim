@@ -10,6 +10,7 @@ use crate::simulation::{
 pub(super) struct Trace {
     id: String,
     signals: Vec<TraceSignal>,
+    path: Vec<String>,
     recording: bool,
     total: u64,
     pending: Vec<TraceSample>,
@@ -18,6 +19,16 @@ pub(super) struct Trace {
 }
 
 impl Trace {
+    pub(super) fn hidden(&self, path: &[String]) -> bool {
+        !self.signals.is_empty() && self.path != path
+    }
+
+    pub(super) fn affected(&self, change: &super::OutputChange) -> bool {
+        self.signals
+            .iter()
+            .any(|s| change.affects(&self.path, &s.component_id, s.port as usize))
+    }
+
     pub fn reset(&mut self) {
         self.id = uuid::Uuid::new_v4().to_string();
         self.total = 0;
@@ -51,6 +62,7 @@ impl Trace {
             });
         }
         self.reset();
+        self.path = path.to_vec();
         self.signals = signals;
         self.recording = !keys.is_empty();
         Ok(())
@@ -61,7 +73,7 @@ impl Trace {
         self.changed = true;
     }
 
-    pub fn sample(&mut self, sim: &Clocked, path: &[String], tick: u64, cause: &str) {
+    pub fn sample(&mut self, sim: &Clocked, tick: u64, cause: &str) {
         if !self.recording {
             return;
         }
@@ -73,7 +85,7 @@ impl Trace {
                 .signals
                 .iter()
                 .map(|s| {
-                    sim.port(path, &s.component_id, s.port as usize)
+                    sim.port(&self.path, &s.component_id, s.port as usize)
                         .expect("trace validated on immutable instance")
                         .binary()
                         .replace('X', "x")

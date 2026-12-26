@@ -1,7 +1,7 @@
 use super::*;
 use std::path::Path;
 
-fn write_project(dir: &Path) {
+pub(super) fn write_project(dir: &Path) {
     let with_library = |source: &str, name: &str| {
         source.replace(
             "<main",
@@ -23,7 +23,7 @@ fn write_project(dir: &Path) {
 
 /// Replace the path twice without accessing the host in between. Restore
 /// both the bytes and mtime, leaving a different file at the same path.
-fn replace_and_restore(path: &Path) {
+pub(super) fn replace_and_restore(path: &Path) {
     let stamp = fs::metadata(path).unwrap().modified().unwrap();
     let original = fs::read(path).unwrap();
     let copy = path.with_extension("copy");
@@ -301,7 +301,7 @@ async fn preparing_a_connection_does_not_block_edits_or_publish_a_stale_grant() 
     let (release, blocked) = std::sync::mpsc::channel();
     let h = host.clone();
     let pending = tokio::spawn(async move {
-        h.open_with(v, move |doc, project| {
+        h.open_with(v, Origin::Peer, move |doc, project| {
             let result = dependencies(doc, project);
             entered.send(()).unwrap();
             blocked.recv_timeout(Duration::from_secs(5)).unwrap();

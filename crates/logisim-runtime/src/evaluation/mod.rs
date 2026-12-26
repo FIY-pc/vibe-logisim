@@ -26,6 +26,8 @@ struct Plan {
     compiled: CompiledCircuit,
     circuit: Circuit,
     timing: timing::Timing,
+    /// Multiple pins driven before settling need stricter timing checks.
+    batch_error: Option<String>,
     ports: BTreeMap<String, Vec<Vec<u32>>>,
     drives: terminals::Drives,
     /// For a terminal three-state driver, the enable source and inactive level.

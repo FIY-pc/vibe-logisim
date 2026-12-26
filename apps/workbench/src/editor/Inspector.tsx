@@ -9,7 +9,7 @@ import { PictureInspector } from "../peripherals/PictureInspector";
 import { Button, IconButton } from "../design/ui";
 import { Eye } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { ComponentState } from "../generated/ComponentState";
+import type { ComponentState } from "../../../../sdk/typescript/index.ts";
 import type { Circuit, Document, Edit, XmlNode } from "../shared/types";
 import type { ConnectionComponent } from "./connectivity";
 import { portName } from "./connectivity";

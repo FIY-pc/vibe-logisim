@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>电路位置 · Vibe Logisim</title>
+<style nonce="__NONCE__">
+  :root { color-scheme: light dark; font: 16px system-ui,sans-serif }
+  body { display: grid; min-height: 100dvh; margin: 0; place-items: center }
+  main { width: min(90%, 28rem); text-align: center }
+  svg { color: light-dark(#3053ce,#91a9ff) }
+  h1 { font-size: 1.2rem; font-weight: 600; margin: .7rem 0 }
+  p { line-height: 1.6; margin: .5em 0 1.2em }
+  p:empty { display: none }
+  button { color: white; background: #3053ce; font: inherit; padding: .55em 1em; border: 0; border-radius: .5em; cursor: pointer }
+  button:disabled { opacity: .6 }
+</style>
+<main>
+<svg aria-hidden="true" width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+  <circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.5"/><path d="M12 1v5m0 12v5M1 12h5m12 0h5"/>
+</svg>
+<h1>Vibe Logisim</h1>
+<p id="status" role="status"></p>
+<button id="go" hidden>在工作台中查看</button>
+</main>
+<script nonce="__NONCE__">
+  const button = document.querySelector('#go'), text = document.querySelector('#status');
+  let visit = 0;
+  function show(message, action) {
+    text.textContent = message;
+    button.hidden = !action;
+    button.disabled = false;
+    button.textContent = action || '';
+  }
+  async function reveal() {
+    const key = location.hash.slice(1);
+    const current = ++visit;
+    if (!/^[0-9a-f]{32}$/.test(key)) return show('链接不完整，请从原对话重新打开。');
+    button.disabled = true;
+    text.textContent = '正在定位…';
+    try {
+      const result = await fetch('/open', {method:'POST', headers:{'X-Open-Circuit':'1'}, body:key});
+      if (current !== visit) return;
+      if (result.ok) return show('已在工作台中标出', '再次定位');
+      if (result.status === 410) return show('链接已失效。请在原对话中获取新位置。');
+      if (result.status === 409) return show('请切回原电路再试。如果已改图或重新打开过文件，请获取新位置。','重试');
+      if (result.status === 423) return show('请先完成工作台中的操作，再试一次。','重试');
+    } catch {
+      if (current !== visit) return;
+    }
+    show('无法连接原窗口。请检查工作台是否仍在运行。','重试');
+  }
+  button.onclick = reveal;
+  function ready() {
+    ++visit;
+    show('', '在工作台中查看');
+  }
+  // A preview or a fragment change alone cannot move the user's canvas.
+  window.addEventListener('hashchange', ready);
+  if (__ACTIVE__ && document.visibilityState === 'visible') reveal();
+  else ready();
+</script>
+</html>

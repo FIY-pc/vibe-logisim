@@ -434,15 +434,15 @@ try {
   assert.equal(runner.snapshot().contextUsage?.compactions, count);
   mode = "followup";
   done = await ask({
-    editMessageId: original.id,
+    followUpMessageId: original.id,
     question: "Start a different circuit.",
   });
   assert.equal(done.status, "completed", done.error);
-  assert.equal(runner.snapshot().contextUsage?.compactions, 0);
-  assert.ok(!payloads.at(-1).input.some((x: any) => x.type === "compaction"));
+  assert.equal(runner.snapshot().contextUsage?.compactions, count);
+  assert.deepEqual(payloads.at(-1).input.slice(1, 2), finalPrefix);
   assert.deepEqual(errors, []);
   console.log(
-    "Verified subscription server compaction, canonical replay, tool pairing, restart, account isolation, intact history, rewind, failure and cancellation; no real model calls.",
+    "Verified subscription server compaction, canonical replay, tool pairing, restart, account isolation, intact history, follow-up, failure and cancellation; no real model calls.",
   );
 } finally {
   await runner.stop();

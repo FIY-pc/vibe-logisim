@@ -2,6 +2,12 @@
 
 应用入口为 `apps/workbench`，使用 Rust、Tauri 2、React 和 TypeScript。
 
+## 电路开发库
+
+[安装 Python SDK 并运行首个示例](../sdk/python/README.md)。构建目标为 `cargo build --locked -p vibe-circuit-sdk`。命令行后端与桌面使用相同的工程模型、原生观察和接线检查。
+
+[TypeScript SDK](../sdk/typescript/README.md) 的构建命令为 `npm --prefix sdk/typescript run build`。先构建 `cargo build --locked -p vibe-workbench-host --bin vibe-workbench-host`，再运行 `npm --prefix sdk/typescript test`，可以验证两个客户端对同一份文档与仿真的访问。跨语言用例需 Python 3.10+ 和 Node.js 24。用 `npm run contracts` 同步两端生成文件，`npm run check:contracts` 检查差异。Linux 下可另设 `VIBE_TEST_DESKTOP` 指向便携目录中的可执行文件，使用 Xvfb 和 xdotool 在临时工作区核对提交、撤销、重做和手动保存。
+
 ## 启动
 
 安装 Node.js 24、rustup 和 JDK 17+，以及 [Tauri 平台依赖](https://v2.tauri.app/start/prerequisites/)。Rust 版本由 `rust-toolchain.toml` 固定。

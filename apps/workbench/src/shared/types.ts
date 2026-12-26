@@ -1,10 +1,12 @@
-import type { Point } from "../generated/Point";
-export type { Point } from "../generated/Point";
-export type { Component } from "../generated/Component";
-export type { Wire } from "../generated/Wire";
-export type { Circuit } from "../generated/Circuit";
-export type { DocumentView as Document } from "../generated/DocumentView";
-export type { Edit } from "../generated/Edit";
+import type { Point } from "../../../../sdk/typescript/index.ts";
+export type {
+  Point,
+  Component,
+  Wire,
+  Circuit,
+  DocumentView as Document,
+  Edit,
+} from "../../../../sdk/typescript/index.ts";
 export interface Bounds extends Point {
   width: number;
   height: number;

@@ -24,3 +24,35 @@ pub use model::{
 };
 pub use paint::{Op, PaintEvent};
 pub use registry::{RunDocument, SimulationRegistry, Subscription};
+
+/// Both native experiments and workbench sessions must bind the same receivers.
+pub fn display_binding(
+    circuit: &str,
+    part: &vibe_circuit_document::Component,
+) -> Option<[(&'static str, String); 6]> {
+    let display = vibe_circuit_document::display::Display::of(part)?;
+    if display.widths.is_empty() {
+        return None;
+    }
+    Some([
+        ("circuit", circuit.to_string()),
+        ("factory", part.name.clone()),
+        ("x", part.location.x.to_string()),
+        ("y", part.location.y.to_string()),
+        (
+            "trigger",
+            display
+                .trigger
+                .map_or_else(|| "-1".into(), |i| i.to_string()),
+        ),
+        (
+            "widths",
+            display
+                .widths
+                .iter()
+                .map(u8::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+        ),
+    ])
+}

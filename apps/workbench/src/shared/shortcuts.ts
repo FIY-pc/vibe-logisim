@@ -47,7 +47,7 @@ const reserved = new Map([
   ["Mod+Shift+V", "粘贴"],
   ["Mod+Shift+Z", "重做"],
   ["Mod+Y", "重做"],
-  ["Mod+Shift+O", "新对话"],
+  ["Mod+Shift+O", "助手新对话"],
   ["Mod+Shift+N", "新建文件夹"],
   ["Alt+ArrowLeft", "返回上个位置"],
   ["Mod+Shift+S", "另存为"],

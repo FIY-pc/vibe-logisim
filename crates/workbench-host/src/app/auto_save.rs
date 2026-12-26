@@ -41,7 +41,7 @@ impl Host {
         let mut previews = self.logic_previews.lock().await;
         *self.auto_save.lock().unwrap() = mode;
         *previews = Default::default();
-        self.external.invalidate_previews();
+        self.programs.each(|e| e.invalidate_previews());
         Ok(())
     }
 }

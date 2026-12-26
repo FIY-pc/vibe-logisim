@@ -1,3 +1,5 @@
+import { isLevel } from "./choice.mts";
+import { resolveCapabilities } from "./capabilities.mts";
 /** ChatGPT plan OAuth for a public native client. Tokens never leave the sidecar.
  * https://developers.openai.com/siwc/token-sharing-open-source/sign-in
  */
@@ -46,6 +48,17 @@ export interface ChatGPTModel {
   defaultEffort: string;
   efforts: { value: string }[];
   metadata: { contextWindow: number; vision: boolean; source: string };
+}
+export function accountFacts(row?: ChatGPTModel) {
+  return {
+    ...row?.metadata,
+    provider: "chatgpt",
+    defaultEffort: row?.defaultEffort,
+    efforts:
+      row?.efforts
+        .filter((o) => o.value !== "none")
+        .map((o) => (o.value === "off" ? "none" : o.value)) ?? [],
+  };
 }
 interface Saved {
   version: 1;
@@ -419,10 +432,10 @@ export class ChatGPTAccounts {
   private async accessNow(id: string) {
     const a = this.account(id),
       t = a.tokens;
-    if (!t) throw new Error("请在 AI 设置中重新登录 ChatGPT");
+    if (!t) throw new Error("请在助手设置中重新登录 ChatGPT");
     if (!planEnabled(a))
       throw new Error(
-        "请在 AI 设置中授权使用 ChatGPT 订阅额度，或选择 API 服务",
+        "请在助手设置中授权使用 ChatGPT 订阅额度，或选择 API 服务",
       );
     if (
       t.expiresAt > Date.now() + 60_000 ||
@@ -447,16 +460,24 @@ export class ChatGPTAccounts {
       a.tokens = this.tokens(body, t);
       this.save(a);
       if (!planEnabled(a))
-        throw new Error("ChatGPT 订阅授权已关闭，请在 AI 设置中重新授权");
+        throw new Error("ChatGPT 订阅授权已关闭，请在助手设置中重新授权");
       return a.tokens.access;
     } catch (e: any) {
       if (TERMINAL_REFRESH.has(e.code)) {
         delete a.tokens;
         this.save(a);
-        throw new Error("ChatGPT 登录已失效，请在 AI 设置中重新登录");
+        throw new Error("ChatGPT 登录已失效，请在助手设置中重新登录");
       }
       throw e;
     }
+  }
+  // The subscription advertises its own controls. Never fill gaps with
+  // capabilities of a similarly named API deployment.
+  facts(id: string, model: string) {
+    const row = this.read()
+      .accounts.find((a) => a.id === id)
+      ?.models.find((m) => m.model === model);
+    return accountFacts(row);
   }
   async models(id: string, refresh = false): Promise<ChatGPTModel[]> {
     const a = this.account(id);
@@ -483,13 +504,20 @@ export class ChatGPTAccounts {
       .map((m: any) => ({
         model: m.slug,
         name: m.display_name || m.slug,
-        defaultEffort: m.default_reasoning_level || "none",
-        efforts: [
-          { value: "none" },
-          ...(m.supported_reasoning_levels || []).map((r: any) => ({
-            value: typeof r === "string" ? r : r.effort,
-          })),
-        ],
+        defaultEffort: isLevel(m.default_reasoning_level)
+          ? m.default_reasoning_level
+          : "none",
+        efforts: resolveCapabilities(
+          { api: "openai-responses" },
+          {
+            provider: "chatgpt",
+            efforts: Array.isArray(m.supported_reasoning_levels)
+              ? m.supported_reasoning_levels.map((r: any) =>
+                  typeof r === "string" ? r : r?.effort,
+                )
+              : [],
+          },
+        ).reasoning.options,
         metadata: {
           contextWindow:
             Number.isSafeInteger(m.context_window) && m.context_window > 0

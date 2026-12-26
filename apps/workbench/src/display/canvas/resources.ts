@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useDocuments } from "../../app/hooks";
-import { MAX_DISPLAY_IMAGE_BYTES } from "../../generated/display";
+import { MAX_DISPLAY_IMAGE_BYTES } from "../../../../../sdk/typescript/index.ts";
 import { command } from "../../shared/transport";
 import type { Document } from "../../shared/types";
 import { referencedAssets, type DisplayDefinition } from "../studio/definition";

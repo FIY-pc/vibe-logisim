@@ -1,7 +1,7 @@
 //! Matched static views of both revisions. They never use the live
 //! simulation, and only the desktop receives the images.
 use super::{Context, Result, change::Delta};
-use crate::external::timing::Sequence;
+use crate::documents::checks::timing::BoundSequence;
 use crate::{Host, api::document::viewport_fit, documents::logic::detailed, external::CHANGED};
 use serde::Serialize;
 use serde_json::Value;
@@ -59,7 +59,7 @@ async fn layout(
     revision: &Revision,
     name: &str,
     delta: &Delta,
-    sequence: Option<&Sequence>,
+    sequence: Option<&BoundSequence<'_>>,
 ) -> Result<Layout> {
     let observation = native
         .observe(revision, name)
@@ -200,7 +200,7 @@ pub(super) async fn render(
     ctx: &Context,
     candidate: &Document,
     delta: &Delta,
-    sequence: Option<&Sequence>,
+    targets: Option<(&BoundSequence<'_>, &BoundSequence<'_>)>,
 ) -> Result<(Pictures, Vec<(Point, Point)>)> {
     let name = &ctx.view.circuit;
     let original = ctx.doc.snapshot();
@@ -209,8 +209,23 @@ pub(super) async fn render(
     if native.refresh_snapshot(&original).map_err(|_| CHANGED)? != ctx.dependencies.libraries {
         return Err(CHANGED);
     }
-    let a = layout(&mut native, &original, name, delta, sequence).await?;
-    let b = layout(&mut native, &proposed, name, delta, sequence).await?;
+    let a = layout(&mut native, &original, name, delta, targets.map(|(a, _)| a)).await?;
+    let b = layout(&mut native, &proposed, name, delta, targets.map(|(_, b)| b)).await?;
+    if ctx.direct {
+        // Keep native pin and width checks. Only the external proposal UI
+        // consumes the pair of raster previews.
+        return Ok((
+            Pictures {
+                before: String::new(),
+                after: String::new(),
+                before_areas: Vec::new(),
+                areas: Vec::new(),
+                width_before: a.conflicts.len(),
+                width_after: b.conflicts,
+            },
+            a.ports.into_iter().zip(b.ports).collect(),
+        ));
+    }
     let view = shared(a.view, b.view)?;
     let wires = wire_areas(view, delta)?;
     let marks = |layout: &Layout| -> Result<Vec<Area>> {

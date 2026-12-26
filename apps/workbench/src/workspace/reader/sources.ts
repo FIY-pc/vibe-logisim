@@ -1,6 +1,6 @@
 import type { StoreApi } from "zustand/vanilla";
 import { command } from "../../shared/transport";
-import type { ReferenceRead } from "../../generated/ReferenceRead";
+import type { ReferenceRead } from "../../../../../sdk/typescript/index.ts";
 import type { FilesState } from "../filesStore";
 import { readerKey, type PreviewFile } from "./types";
 

@@ -151,6 +151,10 @@ pub struct ComponentState {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub input: Option<Signal>,
+    // Last received display words in port order, independent of current inputs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub display: Option<Vec<Option<String>>>,
     pub ports: Vec<PortState>,
 }
 
@@ -160,6 +164,7 @@ impl ComponentState {
             id: id.into(),
             control: live.control,
             input: live.input.as_deref().map(Signal::of),
+            display: live.display.clone(),
             ports: (0..)
                 .zip(&live.ports)
                 .map(|(index, bits)| PortState {

@@ -17,8 +17,10 @@ import {
   MenuSeparator,
 } from "../shared/Menu";
 import type { RunAction } from "./actions";
-import type { CheckEngine } from "../generated/CheckEngine";
-import type { LiveEngine } from "../generated/LiveEngine";
+import type {
+  CheckEngine,
+  LiveEngine,
+} from "../../../../sdk/typescript/index.ts";
 import { CheckEngineChoice, CompatibilityProblem } from "./CheckEngineChoice";
 import type { SimulationStatus } from "./store";
 import { DialogFrame, DialogBody, DialogFooter } from "../shared/Dialog";

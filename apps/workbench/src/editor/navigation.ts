@@ -13,7 +13,7 @@ import {
 } from "./circuitPages";
 import { resolvePath, standalone, type CircuitPath } from "./circuitPath";
 import { command } from "../shared/transport";
-import type { Document } from "../shared/types";
+import type { Document, Point } from "../shared/types";
 import type { Stores } from "../app/createWorkbench";
 import type { View } from "../app/view";
 import { mouseIndex } from "../peripherals/mouse";
@@ -148,12 +148,17 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
 
   /** Shows an object of the view's document: selected, revealed on the
    * canvas and in the inspector. */
-  const focusObject = (view: View, name: string, id: string) => {
+  const focusObject = (
+    view: View,
+    name: string,
+    id: string,
+    location?: { path: CircuitPath; point: Point | null },
+  ) => {
     const { doc } = view;
     if (!doc || documents.getState().active !== doc.id) return;
     const parts = doc.circuits.find((c) => c.name === name)?.components;
     if (parts) id = mouseIndex(doc, parts).byId.get(id)?.x.id ?? id;
-    showPath(view, circuitPath(view, name));
+    showPath(view, location?.path ?? circuitPath(view, name));
     editor
       .getState()
       .setSelected({ scope: `${doc.id}:${doc.revision}:${name}`, ids: [id] });
@@ -162,6 +167,7 @@ export function createNavigation(stores: Stores, editing: EditorActions) {
       revision: doc.revision,
       circuit: name,
       id,
+      point: location?.point ?? undefined,
       token: Date.now(),
     });
     if (!shell.getState().narrow) shell.getState().revealInspector();

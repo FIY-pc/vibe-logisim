@@ -1,0 +1,31 @@
+.local-composer {
+  border-radius: 12px;
+  border-color: var(--gray-7);
+}
+.local-composer textarea.composer-input {
+  min-height: 69px;
+  line-height: 1.55;
+  padding: 11px 13px 0;
+}
+.local-composer .ui-message-composer-actions {
+  gap: 2px;
+  padding: 5px 9px 8px;
+  --button-padding-inline: 5px;
+}
+.local-composer .composer-setup {
+  margin-right: auto;
+}
+.composer-image-notice {
+  color: var(--muted);
+  padding: var(--space-2) var(--space-3) 0;
+  font-size: var(--font-size-2);
+}
+.local-composer .composer-setup,
+.local-composer .ai-model-trigger {
+  font-size: 13px;
+  gap: 5px;
+}
+.ui-icon-button.composer-send > svg {
+  width: 18px;
+  height: 18px;
+}

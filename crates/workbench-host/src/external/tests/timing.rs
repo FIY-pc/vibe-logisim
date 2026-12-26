@@ -1,3 +1,4 @@
+mod named;
 use super::*;
 
 fn ask(snapshot: &Value, sequence: Value) -> Call {
@@ -55,8 +56,33 @@ async fn timing_requests_have_bounded_inputs_and_no_program_or_live_controls() {
             json!([{"tick":1,"input":"A","value":0},{"tick":1,"input":"A","value":1}]),
         ),
         ("watches", json!([])),
+        ("watches", json!([{"pin":" "} ])),
+        ("watches", json!([{"pin":""}])),
+        ("watches", json!([{"pin":"A"}])),
+        ("watches", json!([{"pin":"Y "} ])),
+        ("watches", json!([{"pin":"Y"},{"pin":"Y"}])),
+        (
+            "watches",
+            json!([{"pin":"Y"},{"component":"c200_100","port":0}]),
+        ),
+        (
+            "watches",
+            json!([{"component":"c200_100","port":0},{"pin":"Y"}]),
+        ),
+        (
+            "watches",
+            json!([{"pin":"Y","expected":[{"tick":0,"value":2}]}]),
+        ),
+        (
+            "watches",
+            json!([{"pin":"Y","expected":[{"tick":0,"value":0},{"tick":0,"value":1}]}]),
+        ),
         ("watches", json!([{"component":"w0","port":0}])),
         ("watches", json!([{"component":"c200_100","port":256}])),
+        (
+            "watches",
+            json!([{"component":"c200_100","port":0,"expected":[{"tick":0,"value":2}]}]),
+        ),
         (
             "watches",
             json!([{"component":"c200_100","port":0},{"component":"c200_100","port":0}]),
@@ -154,7 +180,18 @@ async fn an_unhelpful_proposal_discloses_new_failures_without_editing() {
     let inspected = host.external_call(id, inspect()).await.unwrap();
     let snapshot = inspected["snapshot"].as_str().unwrap();
     let mut sequence = plan();
-    sequence["watches"][0]["expected"][0]["value"] = json!(0);
+    sequence["watches"][0] =
+        json!({"pin":"Y","expected":[{"tick":0,"value":1},{"tick":2,"value":0}]});
+    let rename = patch(
+        snapshot,
+        json!({
+            "reason":"Rename the watched output.",
+            "attributes":[{"component":"c200_100","values":{"label":"Other"}}],
+            "sequence":sequence,
+        }),
+    );
+    let error = host.external_call(id, rename).await.unwrap_err();
+    assert!(error.contains("输出引脚"), "{error}");
     let edit = patch(
         snapshot,
         json!({
@@ -174,6 +211,13 @@ async fn an_unhelpful_proposal_discloses_new_failures_without_editing() {
     assert_eq!(trace["after"]["failed"], 2);
     assert_eq!(trace["after"]["checks"][0]["value"], Value::Null);
     assert_eq!(trace["events"], sequence["events"]);
+    assert_eq!(trace["ports"][0]["pin"], "Y");
+    assert_eq!(trace["ports"][0]["component"], "c200_100");
+    assert_eq!(trace["ports"][0]["afterComponent"], "c200_100");
+    assert_eq!(trace["ports"][0]["beforeAt"], json!({"x":200, "y":100}));
+    assert_eq!(trace["ports"][0]["afterAt"], trace["ports"][0]["beforeAt"]);
+    assert_eq!(trace["before"]["checks"][0]["pin"], "Y");
+    assert_eq!(trace["after"]["checks"][0]["pin"], "Y");
     assert!(trace["before"].get("samples").is_none());
     assert_eq!(review["checks"]["before"]["passed"], 1);
     assert_eq!(review["checks"]["after"]["failed"], 1);

@@ -174,7 +174,8 @@ async function dispatch(method: RuntimeMethod, args: any) {
         documentId: args.documentId ?? null,
         circuit: args.circuit ?? null,
         selection: Array.isArray(args.selection) ? args.selection : [],
-        editMessageId: args.editMessageId || null,
+        followUpMessageId: args.followUpMessageId || args.editMessageId || null,
+        retryTurnId: args.retryTurnId || null,
         continueTurnId: args.continueTurnId || null,
       });
     }
@@ -210,6 +211,10 @@ async function dispatch(method: RuntimeMethod, args: any) {
       return runner.configureService(args);
     case "removeProvider":
       return runner.removeService(args);
+    case "modelParameters":
+      return runner.modelParameters(args);
+    case "refreshModelCatalog":
+      return runner.refreshModelCatalog(args);
     case "discover":
       return runner.probeService("discover", args);
     case "probe":

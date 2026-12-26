@@ -1,7 +1,9 @@
 import { uniqueParts } from "../peripherals/parts";
-import type { Peripheral } from "../generated/Peripheral";
-import type { RunInfo } from "../generated/RunInfo";
-import type { LiveComponent } from "../generated/LiveComponent";
+import type {
+  Peripheral,
+  RunInfo,
+  LiveComponent,
+} from "../../../../sdk/typescript/index.ts";
 import type { Document } from "../shared/types";
 import { libraryDescriptor } from "../editor/componentLabels";
 

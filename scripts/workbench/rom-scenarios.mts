@@ -2,7 +2,7 @@
  * of a three-state address bus. Test both installed document runtimes. */
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import type { DocumentView } from "../../apps/workbench/src/generated/DocumentView.ts";
+import type { DocumentView } from "../../sdk/typescript/index.ts";
 import type { Transport } from "./simulation-client.mts";
 
 const pin = (x: number, y: number, label: string, width: number) =>

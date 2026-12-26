@@ -19,7 +19,7 @@ import {
   signalTrace,
   wireSignal,
 } from "../../apps/workbench/src/editor/connectivity.ts";
-import { applyDocumentChange } from "../../apps/workbench/src/shared/document-change.ts";
+import { applyDocumentChange } from "../../sdk/typescript/index.ts";
 import { fileTools } from "../../packages/agent-runtime/src/tools/files.mts";
 import { eventStream } from "./event-stream.mts";
 import { sameRun, simulationClient } from "./simulation-client.mts";

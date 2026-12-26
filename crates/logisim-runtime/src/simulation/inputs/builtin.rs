@@ -241,6 +241,7 @@ impl Inputs {
             components,
             paint,
             memory: None,
+            trace_hidden: false,
             trace: Some(inputs.waveform.clear()),
             timing: Timing {
                 capture_ms: start.elapsed().as_secs_f64() * 1000.,

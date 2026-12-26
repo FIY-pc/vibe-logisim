@@ -1,5 +1,5 @@
-import { MIN_CLOCK_FREQUENCY } from "../generated/clock";
-import type { Peripheral } from "../generated/Peripheral";
+import { MIN_CLOCK_FREQUENCY } from "../../../../sdk/typescript/index.ts";
+import type { Peripheral } from "../../../../sdk/typescript/index.ts";
 
 export interface Key {
   code: string;

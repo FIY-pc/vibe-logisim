@@ -2,7 +2,7 @@ use crate::{Host, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-pub use vibe_logisim_runtime::evaluation::{InputEvent, TraceWatch};
+pub use vibe_logisim_runtime::evaluation::TraceWatch;
 use vibe_logisim_runtime::xml;
 use xmltree::{Element, XMLNode};
 
@@ -14,6 +14,8 @@ pub enum CheckEngine {
     Auto,
     Compatibility,
 }
+
+pub(super) const MAX_VECTORS: usize = 1024;
 
 struct Row {
     outputs: Value,
@@ -27,6 +29,44 @@ pub struct TestVector {
     pub inputs: BTreeMap<String, u32>,
     #[serde(default)]
     pub expected: BTreeMap<String, u32>,
+}
+/// One propagation. Events sharing a tick run in list order. Use a
+/// nonempty values map to set several inputs together before settling.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, schemars::JsonSchema, ts_rs::TS)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum InputEvent {
+    Single {
+        tick: u32,
+        input: String,
+        value: u32,
+    },
+    Batch {
+        tick: u32,
+        #[serde(deserialize_with = "super::checks::signals")]
+        values: BTreeMap<String, u32>,
+    },
+}
+
+impl InputEvent {
+    pub(super) fn tick(&self) -> u32 {
+        match self {
+            Self::Single { tick, .. } | Self::Batch { tick, .. } => *tick,
+        }
+    }
+
+    pub(super) fn changes(&self) -> usize {
+        match self {
+            Self::Single { .. } => 1,
+            Self::Batch { values, .. } => values.len(),
+        }
+    }
+
+    pub(super) fn assignments(&self) -> Vec<(&str, u32)> {
+        match self {
+            Self::Single { input, value, .. } => vec![(input, *value)],
+            Self::Batch { values, .. } => values.iter().map(|(k, v)| (k.as_str(), *v)).collect(),
+        }
+    }
 }
 /// A button pressed or released at a tick.
 #[derive(Clone, Debug, Deserialize, Serialize, ts_rs::TS)]
@@ -179,8 +219,8 @@ impl Host {
         watches: &[TraceWatch],
         engine: Option<CheckEngine>,
     ) -> Result<Value> {
-        if vectors.is_empty() || vectors.len() > 1024 {
-            return Err("请提供 1–1024 组测试向量".into());
+        if vectors.is_empty() || vectors.len() > MAX_VECTORS {
+            return Err(format!("请提供 1–{MAX_VECTORS} 组测试向量").into());
         }
         let id = &doc.id;
         let revision = doc.revision();
@@ -340,11 +380,13 @@ impl Host {
         );
         tokio::task::spawn_blocking(move || {
             let samples = evaluation
-                .trace(
+                .trace_batches(
                     ticks,
                     &inputs,
                     &watches,
-                    &events,
+                    events
+                        .iter()
+                        .map(|event| (event.tick(), event.assignments())),
                     program
                         .as_ref()
                         .map(|(target, words)| (target.as_str(), words.as_slice())),
@@ -376,13 +418,16 @@ impl Host {
             ref reset,
             ref program,
         } = plan;
-        let stimulus = events.len() + buttons.len() + program.as_ref().map_or(0, |p| p.1.len());
+        let stimulus = events.iter().map(InputEvent::changes).sum::<usize>()
+            + buttons.len()
+            + program.as_ref().map_or(0, |p| p.1.len());
         if !(1..=10000).contains(&ticks)
             || watches.is_empty()
-            || watches.len() > 24
+            || (watches.len() > 24
+                && (watches.len() > 128 || watches.len() * (ticks as usize + 1) > 8192))
             || stimulus > 6000
         {
-            return Err("时序检查支持 1–10000 tick、1–24 个观察端口及最多 6000 个刺激事件".into());
+            return Err("时序检查支持 1–10000 tick、最多 6000 个刺激事件。观察超过 24 个端口时，最多 128 个端口、8192 个采样值。".into());
         }
         let snapshot = doc.snapshot();
         let selected = doc
@@ -408,18 +453,35 @@ impl Host {
             ));
         }
         for event in events {
-            if event.tick > ticks || !inputs.contains_key(&event.input) {
-                return Err("输入事件超出 tick 范围或未在初始输入中声明".into());
+            let values = event.assignments();
+            if event.tick() > ticks
+                || values.is_empty()
+                || values.iter().any(|(name, _)| !inputs.contains_key(*name))
+            {
+                return Err("输入事件为空、超出 tick 范围或未在初始输入中声明".into());
             }
-            nodes.push(xml(
-                "input-event",
-                &[
-                    ("name", event.input.clone()),
-                    ("tick", event.tick.to_string()),
-                    ("value", event.value.to_string()),
-                ],
-                vec![],
-            ));
+            let tick = ("tick", event.tick().to_string());
+            // Preserve the original wire format for individual changes.
+            // A multi-pin event has no name, so older bridges reject it.
+            nodes.push(if let [(name, value)] = values.as_slice() {
+                xml(
+                    "input-event",
+                    &[tick, ("name", (*name).into()), ("value", value.to_string())],
+                    vec![],
+                )
+            } else {
+                let sets = values
+                    .into_iter()
+                    .map(|(name, value)| {
+                        xml(
+                            "set",
+                            &[("name", name.into()), ("value", value.to_string())],
+                            vec![],
+                        )
+                    })
+                    .collect();
+                xml("input-event", &[tick], sets)
+            });
         }
         for button in buttons {
             if button.tick > ticks {

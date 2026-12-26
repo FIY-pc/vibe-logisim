@@ -109,3 +109,25 @@ async fn closing_the_window_before_handshake_also_ends_the_adapter() {
     .await
     .expect("the adapter did not observe closure before the first request");
 }
+
+#[tokio::test]
+async fn a_program_endpoint_keeps_accepting_while_the_first_handle_is_open() {
+    use vibe_circuit_sdk::ipc;
+    timeout(Duration::from_secs(10), async {
+        let id = Uuid::new_v4();
+        let mut listener = ipc::Listener::bind_many(id).unwrap();
+        let mut connections = Vec::new();
+        for n in 0..2 {
+            let mut client = ipc::connect(id).await.unwrap();
+            let mut server = listener.next(id).await.unwrap();
+            ipc::send(&mut server, &n).await.unwrap();
+            assert_eq!(ipc::receive::<i32>(&mut client, 10).await.unwrap(), n);
+            connections.push((server, client));
+        }
+        let (server, client) = &mut connections[0];
+        ipc::send(server, &42).await.unwrap();
+        assert_eq!(ipc::receive::<i32>(client, 10).await.unwrap(), 42);
+    })
+    .await
+    .unwrap();
+}

@@ -240,7 +240,12 @@ impl Library {
             if library.is_none() {
                 self.check_child(current, name)?;
             }
-            part.validate_placement(&self.sheet(rev, current)?, at)?;
+            // Existing peripheral carriers have an electrical model even when
+            // the standalone palette cannot create their desktop appearance.
+            let sheet = self
+                .sheet(rev, current)
+                .or_else(|_| Library::electrical_library(rev)?.sheet(rev, current))?;
+            part.validate_placement(&sheet, at)?;
             at
         } else {
             Point { x: 0, y: 0 }

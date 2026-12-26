@@ -1,5 +1,5 @@
-//! One new simulation per trace. ITA observes after every individual
-//! event settles, even when several events have the same tick.
+//! One new simulation per trace. ITA settles after every input batch,
+//! including each single assignment sent as an individual event.
 use super::{Evaluation, Plan, Result, Signal, terminals::Driver};
 use logisim_core::{Circuit, Id};
 use logisim_sim::Simulator;
@@ -98,6 +98,25 @@ impl Evaluation {
         events: &[InputEvent],
         program: Option<(&str, &[u32])>,
     ) -> Result<Vec<Sample>> {
+        self.trace_batches(
+            ticks,
+            inputs,
+            watches,
+            events
+                .iter()
+                .map(|e| (e.tick, vec![(e.input.as_str(), e.value)])),
+            program,
+        )
+    }
+
+    pub fn trace_batches<'a>(
+        &self,
+        ticks: u32,
+        inputs: &BTreeMap<String, u32>,
+        watches: &[TraceWatch],
+        events: impl IntoIterator<Item = (u32, Vec<(&'a str, u32)>)>,
+        program: Option<(&str, &[u32])>,
+    ) -> Result<Vec<Sample>> {
         let plan = &self.plan;
         if inputs.len() != plan.inputs.len() || ticks > 10_000 {
             return Err("输入引脚或时长不匹配".into());
@@ -110,11 +129,23 @@ impl Evaluation {
             Ok(id)
         };
         let mut schedule = vec![Vec::new(); ticks as usize + 1];
-        for event in events {
+        for (tick, batch) in events {
+            if batch.is_empty() {
+                return Err("输入事件不能为空".into());
+            }
+            if batch.len() > 1
+                && let Some(reason) = &plan.batch_error
+            {
+                return Err(reason.clone());
+            }
+            let values = batch
+                .into_iter()
+                .map(|(name, value)| Ok((input(name, value)?, value)))
+                .collect::<Result<Vec<_>>>()?;
             schedule
-                .get_mut(event.tick as usize)
+                .get_mut(tick as usize)
                 .ok_or("输入事件超出范围")?
-                .push((input(&event.input, event.value)?, event.value));
+                .push(values);
         }
         let signals = plan.watches(watches)?;
         let mut simulator = Simulator::default();
@@ -141,8 +172,10 @@ impl Evaluation {
                 }
                 settle(&mut simulator, plan)?;
             }
-            for (id, value) in changes {
-                simulator.set_input(id, value);
+            for batch in changes {
+                for (id, value) in batch {
+                    simulator.set_input(id, value);
+                }
                 settle(&mut simulator, plan)?;
             }
             let mut values = BTreeMap::new();

@@ -5,7 +5,7 @@ import {
   expressionDraft,
 } from "../../../apps/workbench/src/editor/logicDraft";
 import { HostError } from "../../../apps/workbench/src/shared/host-error";
-import type { JsonValue } from "../../../apps/workbench/src/generated/serde_json/JsonValue";
+import type { JsonValue } from "../../../sdk/typescript/index.ts";
 
 export function verifyDiagnosticOffsets() {
   const sample = "  X = A + B\n\n   和 ＝   𠀀 & )\nZ = A + Wrong";

@@ -3,8 +3,10 @@ import { Button, Heading } from "../design/ui";
 import { DecisionDialog, type Decision } from "../shared/DecisionDialog";
 import { TextPrompt } from "../shared/TextPrompt";
 import { useEffect, useState } from "react";
-import type { ObservationRecord } from "../generated/ObservationRecord";
-import type { ObservationSummary } from "../generated/ObservationSummary";
+import type {
+  ObservationRecord,
+  ObservationSummary,
+} from "../../../../sdk/typescript/index.ts";
 import type { ReferenceInput } from "../conversation/references";
 import { command } from "../shared/transport";
 import { BusReading, Waveform } from "./Waveform";
@@ -183,7 +185,10 @@ export function Observations({
             {selected.map((record) => (
               <article key={record.id}>
                 <Heading as="h3">{record.title}</Heading>
-                <p className="muted">
+                <p
+                  className="muted"
+                  data-tip={"电路修订 " + record.revision.slice(0, 8)}
+                >
                   {record.documentName !== documentName && (
                     <>{record.documentName} · </>
                   )}
@@ -191,7 +196,6 @@ export function Observations({
                   {record.instancePath.length
                     ? ` › ${record.circuit} (${record.instancePath.join(" / ")})`
                     : ""}{" "}
-                  · 修订 {record.revision.slice(0, 8)}
                 </p>
                 <Picture record={record} />
                 {record.signals.length > 0 && (
@@ -239,7 +243,7 @@ export function Observations({
             onClose();
           }}
         >
-          {selected.length === 2 ? "引用两条观察" : "引用到对话"}
+          {selected.length === 2 ? "引用两条到助手" : "引用到助手"}
         </Button>
       </DialogFooter>
       {renaming && (

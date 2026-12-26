@@ -1,0 +1,36 @@
+{
+  "name": "@vibe-logisim/sdk",
+  "version": "0.1.0-dev.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "import": "./dist/node.js"
+    }
+  },
+  "files": [
+    "dist",
+    "projects.md",
+    "timing.md",
+    "api.md",
+    "host-api.md",
+    "examples/register.circ",
+    "examples/rows.mjs",
+    "examples/clock.mjs",
+    "examples/inverter.circ",
+    "examples/peripherals.mjs",
+    "examples/ram.mjs",
+    "desktop.md",
+    "simulation.md",
+    "structure.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && esbuild ../../apps/workbench/src/display/studio/definition.ts --bundle --format=esm --platform=node --target=node24 --outfile=dist/node/display-parser.js",
+    "test": "tsc -p tsconfig.json && node --test test/*.mts"
+  }
+}

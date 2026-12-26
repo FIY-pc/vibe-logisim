@@ -1,16 +1,18 @@
+import type { VectorResult as Check } from "../../../../sdk/typescript/index.ts";
 import { useEffect, useState } from "react";
 import { Tabs } from "@radix-ui/themes";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Button, IconButton, TextField } from "../design/ui";
 import { LogicPicture } from "../editor/LogicPicture";
 import { suggestedPinNames } from "../editor/logicPinNames";
-import type { ConnectionFocus } from "../editor/connectivity";
-import type { CheckEngine } from "../generated/CheckEngine";
+import type { CheckEngine } from "../../../../sdk/typescript/index.ts";
 import type { Circuit, Document } from "../shared/types";
 import { Checkbox } from "../shared/Checkbox";
 import { DialogBody, DialogFrame } from "../shared/Dialog";
-import { command } from "../shared/transport";
+import { workbench } from "../shared/transport";
 import { CheckEngineChoice } from "./CheckEngineChoice";
+import { CaseCheck } from "./CaseCheck";
+import type { LoadedCases } from "./caseFile";
 import { TraceCheck } from "./TraceCheck";
 import "./VectorCheck.css";
 
@@ -21,17 +23,6 @@ export type Target = {
   pin_names?: Record<string, string>;
 };
 export type Pin = { id: string; name: string; width: number };
-type Check = {
-  engine: "rust" | "compatibility";
-  runtime: { runtimeVersion: string };
-  fallbackReason?: string;
-  rows: {
-    inputs: Record<string, number>;
-    outputs: Record<string, { bits: string }>;
-    oscillating: boolean;
-  }[];
-};
-
 async function pinsOf({ pin_names, ...target }: Target, circuit: Circuit) {
   const components = circuit.components
     .filter((c) => c.library !== null && c.name === "Pin")
@@ -39,12 +30,12 @@ async function pinsOf({ pin_names, ...target }: Target, circuit: Circuit) {
   const inputs: Pin[] = [],
     outputs: Pin[] = [];
   if (!components.length) return { inputs, outputs };
-  const { focus } = await command<{ focus: ConnectionFocus }>({
-    op: "connections",
-    ...target,
-    components,
-    wires: [],
-  });
+  const { focus } = await workbench
+    .circuit(target, target.circuit)
+    .connections({
+      components,
+      wires: [],
+    });
   const pins = focus.components.filter((c) => !c.partial);
   if (pins.length !== components.length)
     throw new Error("引脚已改变，请重新打开。");
@@ -113,6 +104,9 @@ export function VectorCheck({
   onCompare,
   onPlaceInput,
   onPlaceOutput,
+  lastCases,
+  rememberCases,
+  locate,
   onClose,
 }: {
   doc: Document;
@@ -120,6 +114,9 @@ export function VectorCheck({
   onCompare?: () => void;
   onPlaceInput?: () => void;
   onPlaceOutput?: () => void;
+  lastCases?: LoadedCases;
+  rememberCases?: (cases: LoadedCases) => void;
+  locate?: (id: string, sheet: string) => void;
   onClose: () => void;
 }) {
   const [target] = useState(() => ({
@@ -155,7 +152,50 @@ export function VectorCheck({
       active = false;
     };
   }, [target, circuit]);
-  if (pins && !pins.outputs.length) {
+  const sameCircuit = lastCases?.circuit === circuit.name;
+  const [onlyCases, openCases] = useState(sameCircuit);
+  const cases = (
+    <CaseCheck
+      target={target}
+      circuit={circuit}
+      circuits={doc.circuits}
+      last={lastCases}
+      remember={rememberCases}
+      locate={locate}
+    />
+  );
+  if ((pins && !pins.outputs.length) || error) {
+    if (onlyCases)
+      return (
+        <DialogFrame
+          title={`核对用例 · ${target.circuit}`}
+          onClose={onClose}
+          maxWidth="760px"
+        >
+          <DialogBody className="vector-check">{cases}</DialogBody>
+        </DialogFrame>
+      );
+    if (error)
+      return (
+        <DialogFrame
+          title="电路测试"
+          onClose={onClose}
+          dismissOnOutside
+          maxWidth="460px"
+          footer={
+            <Button variant="outline" onClick={() => openCases(true)}>
+              核对用例…
+            </Button>
+          }
+        >
+          <DialogBody>
+            <p role="alert" className="dialog-error">
+              {error}
+            </p>
+          </DialogBody>
+        </DialogFrame>
+      );
+    if (!pins) return null;
     const start = !pins.inputs.length && onPlaceInput;
     return (
       <DialogFrame
@@ -164,20 +204,25 @@ export function VectorCheck({
         dismissOnOutside
         maxWidth="460px"
         footer={
-          (start || onPlaceOutput) && (
-            <>
-              {onPlaceOutput && (
-                <Button
-                  color={start ? "gray" : undefined}
-                  variant={start ? "soft" : "solid"}
-                  onClick={onPlaceOutput}
-                >
-                  放置输出引脚
-                </Button>
-              )}
-              {start && <Button onClick={start}>放置输入引脚</Button>}
-            </>
-          )
+          <>
+            <Button
+              variant="outline"
+              color="gray"
+              onClick={() => openCases(true)}
+            >
+              核对用例…
+            </Button>
+            {onPlaceOutput && (
+              <Button
+                color={start ? "gray" : undefined}
+                variant={start ? "soft" : "solid"}
+                onClick={onPlaceOutput}
+              >
+                放置输出引脚
+              </Button>
+            )}
+            {start && <Button onClick={start}>放置输入引脚</Button>}
+          </>
         }
       >
         <DialogBody>
@@ -199,13 +244,11 @@ export function VectorCheck({
       dismissOnOutside={!!error}
     >
       <DialogBody className="vector-check">
-        {error ? (
-          <p role="alert" className="dialog-error">
-            {error}
-          </p>
-        ) : pins ? (
+        {pins ? (
           <Tabs.Root
-            defaultValue={showVectors ? "vectors" : "trace"}
+            defaultValue={
+              sameCircuit ? "cases" : showVectors ? "vectors" : "trace"
+            }
             onValueChange={(tab) => {
               if (tab === "vectors") allowVectors(true);
               else if (tab === "trace") allowTrace(true);
@@ -217,6 +260,7 @@ export function VectorCheck({
               {target.pin_names && (
                 <Tabs.Trigger value="pin-map">引脚对照</Tabs.Trigger>
               )}
+              <Tabs.Trigger value="cases">核对用例</Tabs.Trigger>
             </Tabs.List>
             {target.pin_names && (
               <Tabs.Content
@@ -230,6 +274,9 @@ export function VectorCheck({
               {showVectors && (
                 <Sweep target={target} {...pins} onCompare={onCompare} />
               )}
+            </Tabs.Content>
+            <Tabs.Content className="vector-pane" value="cases" forceMount>
+              {cases}
             </Tabs.Content>
             <Tabs.Content className="vector-pane" value="trace" forceMount>
               {showTrace && <TraceCheck target={target} {...pins} />}
@@ -248,14 +295,17 @@ function PinMap({ target }: { target: Target }) {
   const [problem, fail] = useState("");
   useEffect(() => {
     let active = true;
-    void command<{ image: string }>({ op: "render", ...target }).then(
-      (result) => {
-        if (active) show(result.image);
-      },
-      (e) => {
-        if (active) fail(String(e.message ?? e));
-      },
-    );
+    void workbench
+      .circuit(target, target.circuit)
+      .render({ pin_names: target.pin_names })
+      .then(
+        (result) => {
+          if (active) show(result.image);
+        },
+        (e) => {
+          if (active) fail(String(e.message ?? e));
+        },
+      );
     return () => {
       active = false;
     };
@@ -300,7 +350,9 @@ function Sweep({
     const vectors = combinations(inputs, submitted, count);
     show(undefined);
     fail("");
-    void command<Check>({ op: "simulate", ...target, vectors, engine })
+    void workbench
+      .circuit(target, target.circuit)
+      .simulate(vectors, { engine, pin_names: target.pin_names })
       .then((data) => {
         if (!active) return;
         const missing = outputs.find(({ name }) =>

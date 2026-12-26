@@ -67,14 +67,13 @@ final class LoadedProject {
     private final Map<String, Library> libraries;
     private Project project;
 
-    /** Observations of this revision, keyed by circuit: the latest few. */
+    /** Full observations of this revision, keyed by circuit: the latest few. */
     final Map<String, byte[]> results = new LinkedHashMap<String, byte[]>(4, .75f, true) {
         @Override protected boolean removeEldestEntry(Map.Entry<String, byte[]> entry) { return size() > 4; }
     };
 
-    byte[] remember(String key, byte[] value) {
+    void remember(String key, byte[] value) {
         if (value.length <= 16_000_000) results.put(key, value);
-        return value;
     }
 
     /** The connection index of each circuit at this revision, built when first read. */

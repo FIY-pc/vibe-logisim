@@ -16,8 +16,7 @@ import {
   checkTrace,
   traceExpectations,
 } from "../../packages/agent-runtime/src/tools/trace-checks.mts";
-import type { DocumentView } from "../../apps/workbench/src/generated/DocumentView.ts";
-import type { InputEvent } from "../../apps/workbench/src/generated/InputEvent.ts";
+import type { DocumentView, InputEvent } from "../../sdk/typescript/index.ts";
 import type { Transport } from "./simulation-client.mts";
 
 const pin = (at: string, label: string, width = 1) =>

@@ -1,0 +1,148 @@
+from itertools import product
+import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from vibelogisim import Project
+
+
+class Commands(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name)
+        self.cases = self.home / "检查.json"
+
+    def call(self, *args, code=0):
+        result = subprocess.run([sys.executable, "-B", "-m", "vibelogisim", *args],
+                                text=True, encoding="utf-8", capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, code, (result.stdout, result.stderr))
+        return result.stdout
+
+    def build(self, index=0):
+        path = self.home / f"line {index}.circ"
+        with Project.new() as p, p.edit() as draft:
+            c = draft.main
+            a = c.input("A", (40, 100))
+            b = c.input("B", (40, 180))
+            y = c.output("Y", (240, 100 + 80 * index))
+            c.connect((a, b)[index], y)
+            p.apply(draft)
+            p.save(path)
+            return path, c.name, y.component.id
+
+    def put(self, data):
+        self.cases.write_text(json.dumps(data), encoding="utf-8-sig")
+
+    def test_inspect_and_compare_two_three_out_of_four_designs(self):
+        before, _, _ = self.build()
+        after, circuit, part = self.build(1)
+        listing = json.loads(self.call("inspect", after, "--circuit", circuit, "--json"))
+        self.assertEqual(listing["circuits"][0]["parts"][-1]["id"], part)
+        self.put([dict(inputs=dict(A=i, B=j), expected=dict(Y=i & j))
+                  for i, j in product(range(2), repeat=2)])
+        args = ("check", after, self.cases, "--before", before)
+        text = self.call(*args, code=1)
+        self.assertIn("退步 1", text)
+        self.assertIn("读到 Y=0 → Y=1", text)
+        self.assertIn("读到 Y=1 → Y=0", text)
+        self.assertIn("修复 1", text)
+        data = json.loads(self.call(*args, "--json", code=1))
+        self.assertEqual(data["passed"], data["before"]["passed"])
+        self.assertEqual(data["changes"]["regressed"][0]["inputs"], {"A": 0, "B": 1})
+        self.assertEqual(data["changes"]["fixed"][0]["inputs"], {"A": 1, "B": 0})
+
+    def test_pin_with_matching_name_from_another_library_is_not_a_drive(self):
+        from vibelogisim import SDKError
+        path, _, _ = self.build()
+        text = path.read_text(encoding="utf-8").replace("#Wiring", "file#other.circ")
+        path.write_text(text, encoding="utf-8")
+        with Project.inspect(path) as drawing:
+            self.assertEqual(drawing.main.one("Pin", label="A").origin, "library")
+            with self.assertRaises(SDKError) as fault:
+                drawing.main.pin("A")
+            self.assertEqual(fault.exception.code, "NOT_FOUND")
+        self.assertEqual(json.loads(self.call("inspect", path, "--json"))["circuits"][0]["pins"], [])
+
+    def test_open_pins_one_explicit_file_and_requires_trust_before_starting_the_app(self):
+        from vibelogisim.__main__ import main
+        path, _, _ = self.build()
+        renamed = path.rename(self.home / "测试 '空 格'.circ")
+        command = ["open", str(renamed), "--app", sys.executable]
+        launch = [sys.executable, "--open-circuit", str(renamed.resolve())]
+        with patch("os.execv") as start:
+            main(command)
+            start.assert_called_once_with(sys.executable, launch)
+            start.reset_mock()
+            text = renamed.read_text(encoding="utf-8")
+            renamed.write_text(text.replace('#Wiring', 'file#absent.circ'), encoding="utf-8")
+            with patch("sys.stderr"):
+                self.assertEqual(main(command), 2)
+            start.assert_not_called()
+            main(command + ["--trust-libraries"])
+            start.assert_called_once_with(sys.executable, launch)
+
+    def test_sequence_and_precise_errors(self):
+        path, _, part = self.build()
+        plan = dict(inputs=dict(A=0, B=0), ticks=2,
+                    events=[dict(tick=1, input="A", value=1)],
+                    watches=[dict(component=part, port=0, expected=[dict(tick=1, value=1)])])
+        self.put(plan)
+        args = ("check", path, self.cases)
+        result = json.loads(self.call(*args, "--json"))
+        self.assertEqual(result["passed"], 1)
+        self.assertEqual(result["throughTick"], 2)
+        plan["watches"][0]["expected"][0]["value"] = 0
+        self.put(plan)
+        self.assertIn("第 1 步", self.call(*args, code=1))
+        plan["watches"][0] = dict(pin="Y", expected=[dict(tick=1, value=0)])
+        self.put(plan)
+        self.assertIn("第 1 步  Y  预期 0  读到 1", self.call(*args, code=1))
+        plan["watches"][0].pop("expected")
+        self.put(plan)
+        self.assertIn("只采样", self.call(*args, code=1))
+        self.cases.write_text('{"ticks": 1, "ticks": 2}', encoding="utf-8")
+        bad = json.loads(self.call(*args, "--json", code=2))
+        self.assertIn("重复", bad["error"]["message"])
+        self.assertIn("error", json.loads(self.call("inspect", self.home / "missing.circ", "--json", code=2)))
+
+    def test_help_ships_with_the_same_local_examples_that_run(self):
+        data = json.loads(self.call("guide", "--json"))
+        self.assertIn("sequence", data["guides"])
+        self.assertIn("repair", data["examples"])
+        example = Path(data["examples"]["inverter"]["path"])
+        self.assertEqual(self.call("guide", "examples/inverter"), example.read_text(encoding="utf-8"))
+        self.assertIn("A=1  Y=0", self.call("run", "--example", "inverter"))
+        self.assertIn("api", data["guides"])
+        self.assertIn("ram", data["examples"])
+        self.assertEqual(self.call("guide", "ram"), self.call("guide", "examples/ram"))
+        entry = json.loads(self.call("guide", "Simulation.memory", "--json"))
+        self.assertEqual(entry["path"], data["guides"]["api"]["path"])
+        self.assertIn("Simulation.memory(", entry["content"])
+        self.assertNotIn("### Simulation.read", entry["content"])
+        section = self.call("guide", "Simulation")
+        self.assertIn(entry["content"], section)
+        self.assertIn("### Simulation.received", section)
+        self.assertNotIn("## Source", section)
+        reports = self.call("guide", "Report")
+        self.assertIn("vibelogisim guide sequence.Report", reports)
+        self.assertIn("vibelogisim guide vectors.Report", reports)
+        self.assertIn("with_expected", reports)
+        self.assertNotIn("###", reports)
+        self.assertEqual(self.call("guide", "report.with_expected"),
+                         self.call("guide", "sequence.Report.with_expected"))
+        fields = json.loads(self.call("guide", "Report.failed", "--json"))["content"]
+        self.assertIn("### sequence.Report.failed", fields)
+        self.assertIn("### vectors.Report.failed", fields)
+        self.assertNotIn("### sequence.Report.record", fields)
+        self.call("guide", "../README", code=2)
+        self.call("run", "--example", "../inverter", code=2)
+
+    def test_run_preserves_arguments_and_script_path(self):
+        path = self.home / "test spaces.py"
+        path.write_text('from vibelogisim import Project\nimport sys\nprint(sys.argv[1])\n', encoding="utf-8")
+        self.assertEqual(self.call("run", path, "--app").strip(), "--app")

@@ -13,6 +13,7 @@ use std::{
 };
 use uuid::Uuid;
 use vibe_circuit_document::{Circuit, Component, Edit, Point};
+use vibe_logisim_runtime::rewire;
 
 const INVALID: &str = "请检查建议中的对象、网格坐标或属性。只可修改当前电路的已有对象。";
 const LIMIT: &str =
@@ -20,15 +21,21 @@ const LIMIT: &str =
 const NO_CHANGE: &str = "建议没有产生可审阅的变化。";
 const UNSUPPORTED: &str = "不支持这项属性或元件，请检查名称、数值和适用范围。";
 
-/// A single proposed patch to the visible circuit. The user must approve
-/// the rendered result in the desktop. No document or file is changed here.
+/// One patch to the visible circuit.
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Propose {
+    /// Prepare a private candidate for experiments. Only finish_preview(submit) offers it to the user.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) preview_only: bool,
     /// Snapshot of the visible circuit from inspect_circuit.
     snapshot: String,
     /// Explain the problem and intended change in one line for the user.
     reason: String,
+    /// Replace one input branch by its source and target port IDs. Send alone
+    /// or with checks, never together with explicit wires or attributes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replace_input: Option<Connection>,
     /// Existing wire segment IDs to remove together, before any additions.
     #[serde(default)]
     remove_wires: Vec<String>,
@@ -49,9 +56,33 @@ pub struct Propose {
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct Connection {
+    source: Endpoint,
+    target: Endpoint,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Endpoint {
+    component: String,
+    /// Zero-based terminal index from trace_connections.
+    port: u32,
+}
+
+impl From<Endpoint> for rewire::Terminal {
+    fn from(value: Endpoint) -> Self {
+        Self {
+            component: value.component,
+            port: value.port,
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Attributes {
     component: String,
-    /// Supported keys when applicable: label, facing, Pin threeState, gate inputs and Constant value.
+    /// Supported keys when applicable: label, facing, Pin threeState, gate inputs, Constant value, Register trigger (rising/falling).
     values: BTreeMap<String, String>,
 }
 
@@ -90,6 +121,7 @@ fn allowed(component: &Component, key: &str, value: &str) -> bool {
     match key {
         "label" => safe_text(value, 80),
         "facing" => matches!(value, "east" | "west" | "south" | "north"),
+        "trigger" => part == "Register" && matches!(value, "rising" | "falling"),
         "threeState" => part == "Pin" && matches!(value, "true" | "false"),
         "inputs" => {
             part.ends_with(" Gate") && value.parse::<u32>().is_ok_and(|n| (2..=32).contains(&n))
@@ -126,7 +158,12 @@ impl Propose {
         {
             return Err(LIMIT);
         }
-        if self.wires.is_empty() && self.attributes.is_empty() && self.remove_wires.is_empty() {
+        let explicit =
+            !(self.wires.is_empty() && self.attributes.is_empty() && self.remove_wires.is_empty());
+        if self.replace_input.is_some() && explicit {
+            return Err(INVALID);
+        }
+        if self.replace_input.is_none() && !explicit {
             return Err(NO_CHANGE);
         }
         let mut seen = BTreeSet::new();
@@ -211,13 +248,53 @@ fn wire_delta(before: &Circuit, after: &Circuit, delta: &mut Delta) -> Result<()
 }
 
 impl Context {
-    pub(super) async fn prepare(&self, host: &Host, request: Propose) -> Result<Proposal> {
+    pub(super) async fn prepare(
+        &self,
+        host: &Host,
+        mut request: Propose,
+    ) -> Result<(Proposal, vibe_circuit_document::Document)> {
         let (name, before) = self.definition(None, &request.snapshot)?;
         request.validate(&before)?;
-        if let Some(sequence) = &request.sequence {
-            sequence.validate_for_review(&self.doc, &before)?;
-        }
+        let original = match &request.sequence {
+            Some(plan) => Some(plan.bind_for_review(host, &self.doc, &before).await?),
+            None => None,
+        };
         let revision = self.doc.snapshot();
+        if let Some(connection) = request.replace_input.take() {
+            let mut native = host.native.lock().await;
+            if native.refresh_snapshot(&revision).map_err(|_| CHANGED)?
+                != self.dependencies.libraries
+            {
+                return Err(CHANGED);
+            }
+            let plan = rewire::plan(
+                &mut native,
+                &self.doc,
+                name,
+                &rewire::Request {
+                    source: connection.source.into(),
+                    target: connection.target.into(),
+                    tap: None,
+                    via: vec![],
+                },
+            )
+            .await
+            .map_err(|_| "无法安全地改接这条支线。请核对端口、位宽、分叉及驱动方向。")?;
+            let Edit::Batch { edits } = plan else {
+                return Err(INVALID);
+            };
+            for edit in edits {
+                match edit {
+                    Edit::Delete { ids } => request.remove_wires.extend(ids),
+                    Edit::Wire { points } => request
+                        .wires
+                        .push(points.into_iter().map(|p| [p.x, p.y]).collect()),
+                    _ => return Err(INVALID),
+                }
+            }
+            // Keep the same review surface and size limits as explicit wire edits.
+            request.validate(&before)?;
+        }
         let mut edits = Vec::new();
         let mut delta = Delta::default();
         if !request.remove_wires.is_empty() {
@@ -241,7 +318,16 @@ impl Context {
                     .ok_or(INVALID)?;
                 if !libraries.iter().any(|(id, desc)| {
                     c.library.as_ref() == Some(id)
-                        && matches!(desc.as_str(), "#Wiring" | "#Gates" | "#Base")
+                        && match desc.as_str() {
+                            "#Wiring" | "#Gates" | "#Base" => {
+                                !update.values.contains_key("trigger")
+                            }
+                            "#Memory" => {
+                                c.name == "Register"
+                                    && update.values.keys().all(|key| key == "trigger")
+                            }
+                            _ => false,
+                        }
                 }) {
                     return Err(UNSUPPORTED);
                 }
@@ -296,8 +382,22 @@ impl Context {
             .map_err(|_| INVALID)?
             .ok_or(INVALID)?;
         wire_delta(&before, &after, &mut delta)?;
-        let (pictures, ports) =
-            picture::render(host, self, &candidate, &delta, request.sequence.as_ref()).await?;
+        // Reassigning a watched name to a second pin could turn an unchanged
+        // circuit into an apparent fix. A physical watch survives a rename.
+        if let Some(bindings) = &original
+            && delta
+                .attributes
+                .iter()
+                .any(|a| a.name == "label" && bindings.watches_label_of(&a.component))
+        {
+            return Err("建议会重命名正在核对的输出引脚。请改用原引脚的 component 和 port 核对。");
+        }
+        let proposed = match &request.sequence {
+            Some(plan) => Some(plan.bind_for_review(host, &candidate, &after).await?),
+            None => None,
+        };
+        let targets = original.as_ref().zip(proposed.as_ref());
+        let (pictures, ports) = picture::render(host, self, &candidate, &delta, targets).await?;
         let checks = if request.vectors.is_empty() {
             None
         } else {
@@ -310,17 +410,8 @@ impl Context {
             vectors::mark_regressions(&before, &mut after)?;
             Some(json!({"before":before,"after":after}))
         };
-        let timing = match request.sequence {
-            Some(sequence) => Some(
-                timing::compare(
-                    host,
-                    (&self.doc, &before),
-                    (&candidate, &after),
-                    &sequence,
-                    ports,
-                )
-                .await?,
-            ),
+        let timing = match targets {
+            Some((a, b)) => Some(timing::compare(host, a, b, ports).await?),
             None => None,
         };
         let review = Review {
@@ -334,10 +425,13 @@ impl Context {
             checks,
             timing,
         };
-        Ok(Proposal {
-            edit,
-            saved: self.doc.saved_revision().map(str::to_owned),
-            review: Arc::new(review),
-        })
+        Ok((
+            Proposal {
+                edit,
+                saved: self.doc.saved_revision().map(str::to_owned),
+                review: Arc::new(review),
+            },
+            candidate,
+        ))
     }
 }

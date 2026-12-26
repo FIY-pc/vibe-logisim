@@ -1,20 +1,36 @@
+import { rejectedLevels } from "./feedback.mts";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { createHash } from "node:crypto";
 import type { ProtocolObject } from "../protocol/types.mts";
 import type { ServiceConfig } from "./types.mts";
-interface Metadata {
-  id: string;
-  name: string;
-  contextWindow: number | null;
-  maxOutput: number | null;
-  vision: boolean | null;
-  reasoning: boolean | null;
-  toolCall: boolean | null;
-  efforts: string[];
-  budgetThinking: boolean;
-  status: string | null;
-}
-type MetadataCatalog = Record<string, Record<string, Metadata>>;
+import bundled from "./catalog.snapshot.json" with { type: "json" };
+import direct from "./catalog.direct.json" with { type: "json" };
+import { atomic } from "./storage.mts";
+import { discoverModels } from "./probe.mts";
+import { readDeclaration } from "./inventory.mts";
+import { overridesFor } from "./parameters.mts";
+import { defaultEffortFor, resolveCapabilities } from "./capabilities.mts";
+import { isModelId, normaliseBaseUrl } from "./validate.mts";
+import { hasCredential } from "./public-fields.mts";
+import {
+  mergeDeclaration,
+  normalize,
+  overlay,
+  providerFor,
+  toFeed,
+  URL,
+  VERSION,
+  type Declarations,
+  type Metadata,
+  type MetadataCatalog,
+} from "./catalog-data.mts";
+
+type Connection = Pick<ServiceConfig, "api" | "apiKey" | "baseUrl">;
 interface Inventory {
   models: string[];
+  details: Declarations;
+  known: boolean;
   error: string | null;
 }
 interface CatalogOptions {
@@ -24,100 +40,17 @@ interface CatalogOptions {
   onUpdate?: () => void;
   timeoutMs?: number;
 }
-import bundled from "./catalog.snapshot.json" with { type: "json" };
-// Public metadata is not an account inventory or a transport configuration.
-// Only exact, locally declared endpoints can borrow provider-scoped metadata.
-import * as fs from "node:fs";
-import * as path from "node:path";
-import { createHash } from "node:crypto";
-import { atomic } from "./services.mts";
-import { discoverModels } from "./probe.mts";
-import { EFFORTS } from "./validate.mts";
-const URL = "https://models.dev/api.json";
-const VERSION = 2;
+type Discovered = Omit<
+  NonNullable<Awaited<ReturnType<typeof discoverModels>>>,
+  "details"
+> | null;
 const TTL = 6 * 60 * 60 * 1000;
 const MAX_BYTES = 12 * 1024 * 1024;
-const ENDPOINTS: Record<string, string> = {
-  "https://api.openai.com/v1": "openai",
-  "https://api.anthropic.com": "anthropic",
-  "https://api.anthropic.com/v1": "anthropic",
-  "https://api.deepseek.com": "deepseek",
-  "https://api.deepseek.com/v1": "deepseek",
-  "https://openrouter.ai/api/v1": "openrouter",
-  "https://api.moonshot.ai/v1": "moonshotai",
-  "https://api.moonshot.cn/v1": "moonshotai-cn",
-  "https://dashscope-intl.aliyuncs.com/compatible-mode/v1": "alibaba",
-  "https://dashscope.aliyuncs.com/compatible-mode/v1": "alibaba-cn",
-  "https://api.z.ai/api/paas/v4": "zai",
-  "https://open.bigmodel.cn/api/paas/v4": "zhipuai",
-  "https://api.minimax.io/anthropic": "minimax",
-  "https://api.minimaxi.com/anthropic": "minimax-cn",
-};
-const providerFor = (c: any) =>
-  ENDPOINTS[String(c?.baseUrl || "").replace(/\/+$/, "")] || null;
-const modelId = (id: unknown): id is string =>
-  typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,127}$/.test(id);
-const finite = (n: any) => (Number.isSafeInteger(n) && n > 0 ? n : null);
-function normalize(data: ProtocolObject): MetadataCatalog {
-  if (!data || typeof data !== "object" || Array.isArray(data))
-    throw new Error("模型目录格式无效");
-  const providers: MetadataCatalog = {};
-  for (const id of new Set(Object.values(ENDPOINTS))) {
-    const source = data[id]?.models;
-    if (!source || typeof source !== "object" || Array.isArray(source))
-      continue;
-    const rows: Record<string, Metadata> = Object.create(null);
-    for (const [key, m] of Object.entries(
-      source as Record<string, ProtocolObject>,
-    ).slice(0, 10000)) {
-      if (
-        !modelId(key) ||
-        !m ||
-        m.id !== key ||
-        typeof m.name !== "string" ||
-        m.name.length > 160
-      )
-        continue;
-      rows[key] = {
-        id: key,
-        name: m.name,
-        contextWindow: finite(m.limit?.context),
-        maxOutput: finite(m.limit?.output),
-        vision: Array.isArray(m.modalities?.input)
-          ? m.modalities.input.includes("image")
-          : null,
-        reasoning: typeof m.reasoning === "boolean" ? m.reasoning : null,
-        toolCall: typeof m.tool_call === "boolean" ? m.tool_call : null,
-        // Preserve advertised effort values; a reasoning boolean alone does not
-        // prove that the API accepts low/medium/high.
-        efforts: EFFORTS.filter(
-          (value: any) =>
-            value !== "none" &&
-            (Array.isArray(m.reasoning_options)
-              ? m.reasoning_options
-              : []
-            ).some(
-              (option: any) =>
-                option?.type === "effort" &&
-                Array.isArray(option.values) &&
-                option.values.includes(value),
-            ),
-        ),
-        budgetThinking:
-          Array.isArray(m.reasoning_options) &&
-          m.reasoning_options.some(
-            (option: any) => option?.type === "budget_tokens",
-          ),
-        status: ["deprecated", "retired"].includes(m.status) ? m.status : null,
-      };
-    }
-    if (Object.keys(rows).length) providers[id] = rows;
-  }
-  if (!Object.keys(providers).length)
-    throw new Error("模型目录没有可识别的数据");
-  return providers;
-}
-function read(file: any) {
+const original = normalize(bundled.providers);
+const current = normalize(direct.providers);
+const offline = overlay(original, current);
+
+function read(file: string) {
   try {
     if (fs.statSync(file).size > MAX_BYTES) return null;
     return JSON.parse(fs.readFileSync(file, "utf8"));
@@ -125,27 +58,66 @@ function read(file: any) {
     return null;
   }
 }
-function inventoryKey(c: any) {
+function save(file: string, data: unknown) {
+  if (Buffer.byteLength(JSON.stringify(data)) > MAX_BYTES)
+    throw new Error("模型目录过大");
+  atomic(file, data);
+}
+function inventoryKey(c: Connection) {
+  // A draft does not have a persisted service ID yet. Changing the account,
+  // API or destination must still invalidate every private declaration.
   return createHash("sha256")
-    .update(JSON.stringify([c.id, c.baseUrl, c.api, c.apiKey]))
+    .update(
+      JSON.stringify([
+        normaliseBaseUrl(c.baseUrl).replace(/\/+$/, ""),
+        c.api,
+        c.apiKey,
+      ]),
+    )
     .digest("hex");
 }
-class ModelCatalog {
-  declare file: string;
-  declare metadata: MetadataCatalog;
-  declare updatedAt: number;
-  declare version: number;
-  declare error: string | null;
-  declare lastAttempt: number;
-  declare inventories: Map<string, Inventory>;
-  declare refreshes: Map<string, Promise<void>>;
-  declare pending: Promise<void> | null;
+function etag(value: unknown) {
+  return typeof value === "string" && /^(?:W\/)?"[!#-~]{0,512}"$/.test(value)
+    ? value
+    : undefined;
+}
+async function download(response: Response) {
+  if (!response.ok) throw new Error("模型资料刷新失败");
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("模型目录为空");
+  const chunks = [];
+  let bytes = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    bytes += value.byteLength;
+    if (bytes > MAX_BYTES) {
+      await reader.cancel();
+      throw new Error("模型目录过大");
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return normalize(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+}
 
-  declare profileDir: string;
-  declare fetchMetadata: () => Promise<typeof fetch>;
-  declare fetchProvider: (config: ServiceConfig) => Promise<typeof fetch>;
-  declare onUpdate: () => void;
-  declare timeoutMs: number;
+export class ModelCatalog {
+  file: string;
+  metadata = offline;
+  private updates: MetadataCatalog = {};
+  private tag?: string;
+  private modified = 0;
+  updatedAt = 0;
+  version = 0;
+  error: string | null = null;
+  lastAttempt = 0;
+  inventories = new Map<string, Inventory>();
+  refreshes = new Map<string, Promise<Discovered>>();
+  pending: Promise<void> | null = null;
+  profileDir: string;
+  fetchMetadata: NonNullable<CatalogOptions["fetchMetadata"]>;
+  fetchProvider: NonNullable<CatalogOptions["fetchProvider"]>;
+  onUpdate: () => void;
+  timeoutMs: number;
   constructor({
     profileDir,
     fetchMetadata = async () => globalThis.fetch,
@@ -153,103 +125,151 @@ class ModelCatalog {
     onUpdate = () => {},
     timeoutMs = 12000,
   }: CatalogOptions) {
-    Object.assign(this, {
-      profileDir,
-      fetchMetadata,
-      fetchProvider,
-      onUpdate,
-      timeoutMs,
-    });
+    this.profileDir = profileDir;
+    this.fetchMetadata = fetchMetadata;
+    this.fetchProvider = fetchProvider;
+    this.onUpdate = onUpdate;
+    this.timeoutMs = timeoutMs;
     this.file = path.join(profileDir, "model-metadata.json");
     const cached = read(this.file);
-    // Cache uses the same public schema as the bundled snapshot and is validated
-    // again before use. A partial/corrupt write cannot replace the fallback.
-    this.metadata = normalize(bundled.providers);
-    this.updatedAt = 0;
-    this.version = 0;
-    this.error = null;
-    this.lastAttempt = 0;
-    // v1 removed extended effort values, so it cannot override the complete
-    // bundled catalog while waiting for the next successful refresh.
-    if (cached?.version === VERSION) {
+    if (cached?.version === VERSION || cached?.version === 2) {
       try {
-        this.metadata = normalize(cached.providers);
-        this.updatedAt = Number(cached.updatedAt) || 0;
+        const saved = normalize(cached.providers);
+        const timestamp = cached.updatedAt;
+        if (
+          !Number.isSafeInteger(timestamp) ||
+          timestamp < 0 ||
+          timestamp > Date.now()
+        )
+          return;
+        if (
+          cached.version === VERSION &&
+          timestamp >= Date.parse(direct.retrievedAt)
+        ) {
+          this.updates = saved;
+          this.updatedAt = timestamp;
+          this.tag = etag(cached.etag);
+          if (Number.isSafeInteger(cached.modified))
+            this.modified = cached.modified;
+        } else {
+          // The v2 writer lost control types. Keep learned IDs, but newer
+          // package specifications win on upgrade, including after re-saving.
+          this.updates = overlay(saved, current);
+        }
+        this.metadata = overlay(offline, this.updates);
       } catch {}
     }
-    this.inventories = new Map();
-    this.refreshes = new Map();
   }
-  metadataFor(c: any, id: any) {
-    const rows = this.metadata[providerFor(c) || ""];
-    return rows && Object.hasOwn(rows, id) ? rows[id] : null;
+  metadataFor(
+    c: Partial<ServiceConfig>,
+    id: string | undefined,
+  ): Metadata | null {
+    if (!isModelId(id)) return null;
+    const provider = providerFor(c);
+    const published = provider ? this.metadata[provider]?.[id] : undefined;
+    const list =
+      c.apiKey && c.api && c.baseUrl
+        ? this.inventory(c as Connection).details
+        : undefined;
+    const local = list?.[id];
+    const rejectedEfforts = list && rejectedLevels(list, this.metadata, id);
+    if (!published && !local && !rejectedEfforts) return null;
+    const fields = local ? mergeDeclaration(published, local) : published!;
+    return {
+      id,
+      name: id,
+      contextWindow: null,
+      maxInput: null,
+      maxOutput: null,
+      vision: null,
+      reasoning: null,
+      toolCall: null,
+      budgetThinking: false,
+      toggleThinking: false,
+      status: null,
+      ...fields,
+      provider,
+      ...(rejectedEfforts ? { rejectedEfforts } : {}),
+      source: rejectedEfforts
+        ? "服务拒绝了该档位"
+        : local
+          ? published
+            ? "服务列表与 models.dev"
+            : "服务列表"
+          : "models.dev",
+    };
   }
-  inventory(c: any) {
+  inventory(c: Connection) {
     const key = inventoryKey(c);
     if (!this.inventories.has(key)) {
       const saved = read(
         path.join(this.profileDir, "model-lists", key + ".json"),
       );
-      this.inventories.set(key, {
-        models: Array.isArray(saved?.models)
-          ? saved.models.filter(modelId).slice(0, 400)
-          : [],
-        error: null,
-      });
+      const known =
+        Array.isArray(saved?.models) &&
+        saved.models.length <= 10000 &&
+        saved.models.every(
+          (id: unknown) => isModelId(id) && !hasCredential(id, c.apiKey),
+        );
+      const models = known ? saved.models : [];
+      const details: Declarations = Object.create(null);
+      for (const id of models) {
+        if (saved.details && Object.hasOwn(saved.details, id))
+          details[id] = readDeclaration(saved.details[id], c.apiKey);
+      }
+      this.inventories.set(key, { models, details, known, error: null });
     }
     return this.inventories.get(key)!;
   }
-  rows(c: any, selected = c) {
+  rows(
+    c: ServiceConfig | null,
+    selected: Pick<ServiceConfig, "model" | "effort"> | null = c,
+  ) {
     if (!c) return [];
-    return [
-      ...new Set(
-        [
-          selected?.model,
-          ...(c.models || []),
-          ...this.inventory(c).models,
-        ].filter(Boolean),
-      ),
-    ].map((id: any) => {
+    const inventory = this.inventory(c);
+    const listed = new Set(inventory.models);
+    // Old saved configurations contained a copy of the whole list. Only use
+    // it until a complete account response supersedes it. Keep selected IDs.
+    const ids = [
+      selected?.model,
+      c.model,
+      ...(inventory.known ? [] : (c.models ?? [])),
+      ...listed,
+    ];
+    return [...new Set(ids.filter(isModelId))].map((id) => {
       const metadata = this.metadataFor(c, id);
-      // Missing metadata (including reasoning models without advertised effort
-      // values) is not evidence that the service rejects manual thinking levels.
-      // Keep the runtime's existing controls; only explicit metadata can narrow
-      // them. These fallback options do not become claimed model capabilities.
-      const manual =
-        c.api === "anthropic-messages" && metadata?.budgetThinking
-          ? ["low", "medium", "high"]
-          : EFFORTS.filter((value: any) => value !== "none");
-      const levels = metadata?.efforts?.length
-        ? metadata.efforts
-        : metadata?.reasoning === false
-          ? []
-          : manual;
-      const effort =
-        id === selected.model
-          ? selected.effort
-          : levels.includes(c.effort)
-            ? c.effort
-            : "none";
-      // Preserve saved overrides even when a later catalog disagrees.
-      const choices = [
-        ...new Set([
-          "none",
-          ...levels,
-          ...(effort && effort !== "none" ? [effort] : []),
-        ]),
-      ];
+      const fields = overridesFor(c, id);
+      const custom = Object.values(fields).some((v) => v != null);
+      const defaultEffort = defaultEffortFor(c, id, metadata);
+      const effort = id === selected?.model ? selected.effort : defaultEffort;
+      const { reasoning, contextWindow, maxOutput, vision } =
+        resolveCapabilities({ ...c, ...fields, effort }, metadata);
       return {
         model: id,
         name: metadata?.name || id,
-        description: "",
-        metadata: metadata ? { ...metadata, source: "models.dev" } : null,
-        isDefault: id === selected.model,
-        defaultEffort: effort || "none",
-        efforts: choices.map((value: any) => ({ value })),
+        description:
+          inventory.known && !listed.has(id) ? "已保存，服务本次未列出" : "",
+        metadata: custom
+          ? {
+              ...metadata,
+              contextWindow:
+                fields.contextWindow != null
+                  ? contextWindow
+                  : (metadata?.contextWindow ?? null),
+              maxOutput: maxOutput ?? null,
+              vision: vision ?? null,
+              source: metadata ? metadata.source + " 与服务设置" : "服务设置",
+            }
+          : metadata,
+        available: inventory.known ? listed.has(id) : null,
+        isDefault: id === selected?.model,
+        defaultEffort,
+        reasoning,
+        efforts: reasoning.options,
       };
     });
   }
-  status(c: any) {
+  status(c: ServiceConfig | null) {
     return {
       version: this.version,
       status:
@@ -263,134 +283,128 @@ class ModelCatalog {
         : null,
     };
   }
-  async refreshMetadata(force = false) {
+  async refreshMetadata(force = false, lookup?: Partial<ServiceConfig>) {
     if (this.pending) return this.pending;
+    const now = Date.now();
+    const provider = providerFor(lookup);
+    const missing =
+      provider &&
+      isModelId(lookup?.model) &&
+      !this.metadata[provider]?.[lookup.model];
     if (
       !force &&
-      (Date.now() - this.updatedAt < TTL ||
-        Date.now() - this.lastAttempt < 60000)
+      ((!missing && now - this.updatedAt < TTL) ||
+        now - this.lastAttempt < 60000)
     )
       return;
-    this.lastAttempt = Date.now();
-    this.pending = (async () => {
-      try {
-        const fetch = await this.fetchMetadata();
-        const response = await fetch(URL, {
-          signal: AbortSignal.timeout(this.timeoutMs),
-          redirect: "error",
-          headers: { Accept: "application/json" },
-        });
-        if (!response.ok) throw new Error("模型资料刷新失败");
-        const reader = response.body?.getReader();
-        if (!reader) throw new Error("模型目录为空");
-        const chunks = [];
-        let bytes = 0;
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          bytes += value.byteLength;
-          if (bytes > MAX_BYTES) {
-            await reader.cancel();
-            throw new Error("模型目录过大");
-          }
-          chunks.push(Buffer.from(value));
-        }
-        const providers = JSON.parse(Buffer.concat(chunks).toString("utf8")),
-          metadata = normalize(providers);
-        const snapshot = {
-          version: VERSION,
-          updatedAt: Date.now(),
-          providers: compact(providers),
-        };
-        atomic(this.file, snapshot);
-        this.metadata = metadata;
-        this.updatedAt = snapshot.updatedAt;
-        this.error = null;
-      } catch {
+    this.lastAttempt = now;
+    this.pending = this.updateMetadata()
+      .catch(() => {
         this.error = "模型资料未更新，仍使用已有目录。";
-      } finally {
+      })
+      .finally(() => {
         this.pending = null;
         this.version++;
         this.onUpdate();
-      }
-    })();
+      });
     return this.pending;
   }
-  async refresh(c: any) {
-    if (!c) return;
-    const key = inventoryKey(c);
-    if (this.refreshes.has(key)) return this.refreshes.get(key);
-    const task = (async () => {
-      const inventory = this.inventory(c);
-      try {
-        const fetch = await this.fetchProvider(c),
-          deadline = AbortSignal.timeout(this.timeoutMs);
-        // Include body reads in the deadline, even when /models sends headers
-        // promptly and then stalls halfway through the JSON response.
-        const result = await discoverModels({
-          ...c,
-          timeoutMs: this.timeoutMs,
-          fetch: (url: any, options: any) =>
-            fetch(url, {
-              ...options,
-              signal: AbortSignal.any([deadline, options.signal]),
-            }),
-        });
-        if (result?.models) {
-          const models = result.models.filter(modelId).slice(0, 400);
-          atomic(path.join(this.profileDir, "model-lists", key + ".json"), {
-            models,
-          });
-          inventory.models = models;
-        }
-        inventory.error =
-          result === null
-            ? "此服务不提供模型列表，可在 AI 设置中填写模型 ID。"
-            : null;
-      } catch (e: any) {
-        inventory.error = "模型列表未更新：" + e.message;
-      }
-      await (providerFor(c) ? this.refreshMetadata(true) : Promise.resolve());
-    })().finally(() => {
-      this.refreshes.delete(key);
-      this.version++;
-      this.onUpdate();
+  private async updateMetadata() {
+    const fetch = await this.fetchMetadata();
+    const headers: Record<string, string> = { Accept: "application/json" };
+    if (this.tag) headers["If-None-Match"] = this.tag;
+    const response = await fetch(URL, {
+      signal: AbortSignal.timeout(this.timeoutMs),
+      redirect: "error",
+      headers,
     });
+    const unchanged = response.status === 304 && !!this.tag;
+    const modified = Date.parse(response.headers.get("Last-Modified") ?? "");
+    if (!unchanged && modified < this.modified)
+      throw new Error("模型目录版本过旧");
+    const updates = unchanged
+      ? this.updates
+      : overlay(this.updates, await download(response));
+    const snapshot = {
+      version: VERSION,
+      updatedAt: Date.now(),
+      etag:
+        etag(response.headers.get("ETag")) ??
+        (unchanged ? this.tag : undefined),
+      modified: Number.isFinite(modified) ? modified : this.modified,
+      providers: toFeed(updates),
+    };
+    save(this.file, snapshot);
+    this.updates = updates;
+    if (!unchanged) this.metadata = overlay(offline, updates);
+    this.updatedAt = snapshot.updatedAt;
+    this.tag = snapshot.etag;
+    this.modified = snapshot.modified;
+    this.error = null;
+  }
+
+  /** Draft and saved services share a single account-scoped operation. */
+  discover(
+    c: Omit<ServiceConfig, "id"> & { id?: string },
+    network?: ProtocolObject | null,
+  ) {
+    const key = inventoryKey(c);
+    const running = this.refreshes.get(key);
+    if (running) return running;
+    const inventory = this.inventory(c);
+    const task = (async () => {
+      const fetch = await this.fetchProvider({ id: "", ...c });
+      const result = await discoverModels({
+        ...c,
+        fetch,
+        network,
+        timeoutMs: this.timeoutMs,
+      });
+      if (!result) {
+        inventory.error = "此服务不提供模型列表，可在助手设置中填写模型 ID。";
+        return null;
+      }
+      const { models, filtered, elapsedMs } = result;
+      const details: Declarations = Object.create(null);
+      for (const id of models) {
+        const patch = result.details[id];
+        const prior = inventory.details[id];
+        if (patch) details[id] = mergeDeclaration(prior, patch);
+        else if (prior) details[id] = prior;
+      }
+      save(path.join(this.profileDir, "model-lists", key + ".json"), {
+        models,
+        details,
+      });
+      Object.assign(inventory, { models, details, known: true, error: null });
+      return { models, filtered, elapsedMs };
+    })()
+      .catch((error: unknown) => {
+        inventory.error = "模型列表未更新，仍使用已有列表。";
+        throw error;
+      })
+      .finally(() => {
+        this.refreshes.delete(key);
+        this.version++;
+        this.onUpdate();
+      });
     this.refreshes.set(key, task);
     return task;
   }
+  async refresh(c: ServiceConfig | null) {
+    if (!c) return;
+    await Promise.all([
+      this.discover(c).catch(() => null),
+      providerFor(c) ? this.refreshMetadata(true) : null,
+    ]);
+  }
 }
-// Keep only display/capability fields. Transport URLs, headers, pricing and
-// marketing descriptions from the feed never enter the saved snapshot.
-function compact(data: any) {
-  const normalized = normalize(data),
-    providers: Record<string, ProtocolObject> = {};
-  for (const [id, rows] of Object.entries(normalized))
-    providers[id] = {
-      models: Object.fromEntries(
-        Object.entries(rows).map(([key, m]: any) => [
-          key,
-          {
-            id: key,
-            name: m.name,
-            limit: { context: m.contextWindow, output: m.maxOutput },
-            modalities:
-              m.vision === null
-                ? undefined
-                : { input: m.vision ? ["text", "image"] : ["text"] },
-            reasoning: m.reasoning,
-            tool_call: m.toolCall,
-            status: m.status,
-            reasoning_options: [
-              ...(m.efforts.length
-                ? [{ type: "effort", values: m.efforts }]
-                : []),
-              ...(m.budgetThinking ? [{ type: "budget_tokens" }] : []),
-            ],
-          },
-        ]),
-      ),
-    };
-  return providers;
-}
-export { ModelCatalog, normalize, compact, providerFor, URL, VERSION };
+
+export {
+  normalize,
+  compact,
+  providerFor,
+  URL,
+  VERSION,
+  type Metadata,
+} from "./catalog-data.mts";

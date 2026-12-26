@@ -215,13 +215,21 @@ fn replay(id: String, records: &[Found<'_>]) -> Result<Document> {
     let mut undo: Vec<Step> = chain
         .into_iter()
         .zip(undo_titles)
-        .map(|(bytes, title)| Step { bytes, title })
+        .map(|(bytes, title)| Step {
+            bytes,
+            title,
+            scope: None,
+        })
         .collect();
     redo_bytes.reverse();
     let mut redo: Vec<Step> = redo_bytes
         .into_iter()
         .zip(redo_titles)
-        .map(|(bytes, title)| Step { bytes, title })
+        .map(|(bytes, title)| Step {
+            bytes,
+            title,
+            scope: None,
+        })
         .collect();
     for found in rest {
         match parse(found)? {
@@ -235,6 +243,7 @@ fn replay(id: String, records: &[Found<'_>]) -> Result<Document> {
                 push_undo(
                     &mut undo,
                     Step {
+                        scope: None,
                         bytes: previous,
                         title,
                     },
@@ -246,6 +255,7 @@ fn replay(id: String, records: &[Found<'_>]) -> Result<Document> {
                 let step = undo.pop().ok_or_else(corrupt)?;
                 let previous = std::mem::replace(&mut current, step.bytes);
                 redo.push(Step {
+                    scope: None,
                     bytes: previous,
                     title: step.title,
                 });
@@ -255,6 +265,7 @@ fn replay(id: String, records: &[Found<'_>]) -> Result<Document> {
                 let step = redo.pop().ok_or_else(corrupt)?;
                 let previous = std::mem::replace(&mut current, step.bytes);
                 undo.push(Step {
+                    scope: None,
                     bytes: previous,
                     title: step.title,
                 });

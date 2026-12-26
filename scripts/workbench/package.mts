@@ -17,8 +17,14 @@ import {
   releaseStem,
   standalone,
 } from "./package-layout.mts";
+import { installPythonCommand, verifyPythonBundle } from "./bundle-python.mts";
+import { verifyTypeScriptBundle } from "./bundle-typescript.mts";
 import { verifyJavaRelocation } from "./verify-java.mts";
 const root = path.resolve(import.meta.dirname, "../..");
+async function verifySDKs(resources: string) {
+  await verifyPythonBundle(resources);
+  await verifyTypeScriptBundle(resources);
+}
 const windows = process.platform === "win32";
 const mac = process.platform === "darwin";
 const tar = windows
@@ -66,6 +72,7 @@ if (baseline) {
       "Build the current Windows package before its upgrade baseline",
     );
   await access(path.join(cache, "release", `${stem}-setup.exe`));
+  await verifySDKs(product);
 } else {
   await run(process.execPath, [
     "scripts/workbench/prepare-product.mts",
@@ -154,6 +161,14 @@ const runtimeNote = standalone
   : "Node.js and Java are included.";
 const portable = path.join(cache, `Vibe-Logisim-${target}`);
 if (mac) {
+  await verifySDKs(
+    path.join(
+      root,
+      "target/release/bundle/macos",
+      `${productName}.app`,
+      "Contents/Resources/workbench",
+    ),
+  );
   // Keep the actual application bundle intact, including its signature and modes.
   await run("/usr/bin/ditto", [
     "-c",
@@ -177,6 +192,43 @@ if (mac) {
     ),
     path.join(portable, "vibe-logisim" + (windows ? ".exe" : "")),
   );
+  await verifySDKs(path.join(portable, "resources/workbench"));
+  await installPythonCommand(portable, windows);
+  const cli = windows ? ".\\vibelogisim.cmd" : "./vibelogisim";
+  const sdk = windows
+    ? ".\\resources\\workbench\\sdk\\python"
+    : "./resources/workbench/sdk/python";
+  const sep = windows ? "\\" : "/";
+  const guide = [
+    windows
+      ? "Run start.cmd. Microsoft Edge WebView2 is required."
+      : "Run ./start.sh. Linux requires WebKitGTK 4.1 and GTK 3.",
+    runtimeNote,
+    "",
+    "From this folder, inspect a drawing without installing Python.",
+    `  ${cli} --help`,
+    `  ${cli} inspect ${sdk}${sep}examples${sep}inverter.circ`,
+    "",
+    `For task guides and API references, see ${sdk.replace(/python$/, "README.md")}.`,
+    "To run a script, install Python 3.10 or later.",
+    `  ${cli} guide`,
+    `  ${cli} run ${sdk}${sep}examples${sep}inverter.py`,
+    "Run the two clock examples. The first deliberately fails a check.",
+    `  ${cli} run --example rows`,
+    `  ${cli} run --example clock`,
+    `See ${sdk}${sep}sequence.md to compare the readings.`,
+    `See ${sdk}${sep}README.md for more examples.`,
+    "",
+    "For JavaScript and TypeScript, use the included Node.js runtime.",
+    `See ${sdk.replace(/python$/, "typescript")}${sep}README.md for the Node SDK.`,
+    `See ${sdk.replace(/python$/, "typescript")}${sep}simulation.md for the same clock experiment.`,
+    "Only run scripts you trust. Open a circuit with inspect to list its libraries.",
+    "",
+  ];
+  await writeFile(
+    path.join(portable, "README.txt"),
+    guide.join(windows ? "\r\n" : "\n"),
+  );
   if (windows) {
     // Leave room for the destination directory added by Explorer's Extract All.
     const inspect = async (directory: string): Promise<void> => {
@@ -194,10 +246,6 @@ if (mac) {
       path.join(portable, "start.cmd"),
       '@echo off\r\nset "VIBE_WORKBENCH_RESOURCES=%~dp0resources\\workbench"\r\nstart "" "%~dp0vibe-logisim.exe" %*\r\n',
     );
-    await writeFile(
-      path.join(portable, "README.txt"),
-      `Run start.cmd. Microsoft Edge WebView2 is required. ${runtimeNote}\r\n`,
-    );
     await run(tar, [
       "-a",
       "-cf",
@@ -212,10 +260,6 @@ if (mac) {
       '#!/bin/sh\nset -eu\napp_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nexport VIBE_WORKBENCH_RESOURCES="$app_dir/resources/workbench"\nexec "$app_dir/vibe-logisim" "$@"\n',
     );
     await chmod(path.join(portable, "start.sh"), 0o755);
-    await writeFile(
-      path.join(portable, "README.txt"),
-      `Run ./start.sh. Linux requires WebKitGTK 4.1 and GTK 3. ${runtimeNote}\n`,
-    );
     await run(tar, [
       "-czf",
       path.join(cache, `Vibe-Logisim-${target}.tar.gz`),

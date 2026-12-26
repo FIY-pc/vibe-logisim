@@ -1,5 +1,7 @@
 /** Destructive only to a temporary install on an ephemeral Windows CI runner. */
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { mkdtemp, readdir, readFile, access } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -9,8 +11,24 @@ if (process.platform !== "win32" || process.env.CI !== "true")
   throw new Error("Installer smoke must run on an ephemeral Windows CI runner");
 const root = path.resolve(import.meta.dirname, "../..");
 const cache = path.join(root, ".workbench-cache");
-const baseline = path.join(cache, "upgrade-baseline.exe");
+const legacyBaseline = process.argv.includes("--from-release")
+  ? "26.11.4"
+  : undefined;
+const prefix = legacyBaseline ? "windows-migration" : "windows-install";
+const baseline = path.join(
+  cache,
+  legacyBaseline ? "upgrade-release.exe" : "upgrade-baseline.exe",
+);
 await access(baseline);
+if (legacyBaseline) {
+  const hash = createHash("sha256");
+  for await (const bytes of createReadStream(baseline)) hash.update(bytes);
+  assert.equal(
+    hash.digest("hex"),
+    "c535c1d502a37e1f7b25dbd755c6c586b4838bd2a2fd41219c8b9e79f888e8db",
+    "Unexpected v26.11.4 Windows installer",
+  );
+}
 const version = JSON.parse(
   await readFile(
     path.join(root, "apps/workbench/src-tauri/tauri.conf.json"),
@@ -38,7 +56,7 @@ try {
     binary: path.join(installed, "vibe-logisim-app.exe"),
     resources: path.join(installed, "workbench"),
     state: path.join(directory, "isolated-profile"),
-    report: path.join(cache, "checks/windows-install-baseline.json"),
+    report: path.join(cache, `checks/${prefix}-baseline.json`),
   };
   // /D= and _?= consume the rest of the NSIS command line; do not quote them.
   const install = async (file: string) => {
@@ -51,7 +69,7 @@ try {
     await access(options.binary);
   };
   await install(baseline);
-  const before = await checkDesktop(options);
+  const before = await checkDesktop({ ...options, legacyBaseline });
   assert.notEqual(
     before.version,
     version,
@@ -61,13 +79,13 @@ try {
   const after = await checkDesktop({
     ...options,
     previous: before,
-    report: path.join(cache, "checks/windows-install-upgraded.json"),
+    report: path.join(cache, `checks/${prefix}-upgraded.json`),
   });
   assert.equal(after.version, version);
   await checkDesktop({
     ...options,
     previous: after,
-    report: path.join(cache, "checks/windows-install-restarted.json"),
+    report: path.join(cache, `checks/${prefix}-restarted.json`),
   });
   await run(uninstall, ["/S", `_?=${installed}`], {
     windowsVerbatimArguments: true,

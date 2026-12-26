@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { DocumentView as Document } from "../../apps/workbench/src/generated/DocumentView.ts";
+import type { DocumentView as Document } from "../../sdk/typescript/index.ts";
 import { verifyDisplays } from "./display-check.mts";
 import { eventStream } from "./event-stream.mts";
 import {

@@ -46,21 +46,21 @@ const model = await startScriptedModel(({ question, calls, request }) => {
       "Lost the unanswered request on retry",
     );
     const repeat = question === "repeat check";
-    if (repeat || question === "after rewind") {
+    if (repeat || question === "follow up") {
       if (compactNext) {
         compactNext = false;
         return { error: "maximum context length exceeded" };
       }
       if (!calls.length) {
         const visible = JSON.stringify(request.messages);
-        assert.equal(visible.includes("<context-checkpoint>"), repeat);
-        assert(!visible.includes(checkId));
+        assert(visible.includes("<context-checkpoint>"));
+        if (repeat) assert(!visible.includes(checkId));
         return trace({ listChecks: true });
       }
       const previous = calls[0].result.previousChecks;
-      if (question === "after rewind") {
-        assert.deepEqual(previous, []);
-        return { text: "No previous check." };
+      if (question === "follow up") {
+        assert(previous.some((check: any) => check.id === checkId));
+        return { text: "Previous check retained." };
       }
       assert.equal(previous.length, 1);
       assert.equal(previous[0].id, checkId);
@@ -266,14 +266,14 @@ async function ask(
   documentId: string,
   question: string,
   references: string[] = [],
-  editMessageId?: string,
+  followUpMessageId?: string,
 ) {
   const started = await agent("ask", {
     documentId,
     circuit: "main",
     question,
     references,
-    editMessageId,
+    followUpMessageId,
   });
   for (let i = 0; i < 300; i++) {
     const history = await agent("history");
@@ -420,10 +420,8 @@ try {
   compactNext = true;
   await ask(src.id, "repeat check");
   assert(!compactNext);
-  await ask(src.id, "after rewind", [], initial.id);
-  console.log(
-    "PASS: restored trace checks survive a summary and disappear on rewind.",
-  );
+  await ask(src.id, "follow up", [], initial.id);
+  console.log("PASS: restored trace checks survive a summary and follow-up.");
   await ask(src.id, "combinational");
   const done = await command({ op: "read", id: src.id });
   assert(done.dirty);

@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
-import type { DocumentView as Document } from "../../apps/workbench/src/generated/DocumentView.ts";
-import type { FrameEvent } from "../../apps/workbench/src/generated/FrameEvent.ts";
-import type { RunInfo } from "../../apps/workbench/src/generated/RunInfo.ts";
+import type {
+  DocumentView as Document,
+  FrameEvent,
+  RunInfo,
+} from "../../sdk/typescript/index.ts";
 import { eventStream } from "./event-stream.mts";
 import {
   sameRun,
@@ -1082,7 +1084,7 @@ export async function verifyPaneHandover(
   const client = simulationClient(command, stream);
   const left = ["c200_100"];
   const right = ["c200_160"];
-  for (const task of ["panel", "mirror", "navigate"]) {
+  for (const task of ["panel", "mirror", "navigate", "waveform"]) {
     const run: RunInfo = await command({
       op: "simulationStart",
       documentId: id,
@@ -1125,6 +1127,68 @@ export async function verifyPaneHandover(
     assert.deepEqual(before.frame?.mirror?.instancePath, right);
     const trace = before.trace!;
     const sequence = before.frame!.commandSequence;
+    if (task === "waveform") {
+      // Same port id, opposite values. Hide the first recording while
+      // switching focus and handing the other instance to the native engine.
+      const focus = async (instancePath: string[]) =>
+        client.settled(
+          (
+            await command({
+              op: "simulationNavigate",
+              runId: run.runId,
+              instancePath,
+              keepTrace: true,
+            })
+          ).commandSequence,
+        );
+      await show("simulationMirror", left);
+      assert.deepEqual((await focus(right)).trace?.signals, []);
+      assert.equal(client.bits("c60_100"), "1");
+      assert.deepEqual((await client.act({ kind: "tick" })).trace?.samples, []);
+      assert.deepEqual((await client.keep("Second pane")).trace?.samples, []);
+      await show("simulationMirror", [], "aux");
+      assert.equal(client.mirror().run?.engine, "compatibility");
+      assert.deepEqual((await client.act({ kind: "tick" })).trace?.signals, []);
+      const returned = (await focus(left)).trace!;
+      assert.equal(returned.id, trace.id);
+      assert.deepEqual(returned.signals, trace.signals);
+      assert.deepEqual(
+        returned.samples.map((s) => [s.tick, ...s.values]),
+        [
+          [0, "0"],
+          [1, "0"],
+          [2, "0"],
+          [3, "0"],
+        ],
+      );
+      await client.act({ kind: "trace-stop" });
+      const held = client.mirror().trace!;
+      await focus(right);
+      await client.act({ kind: "tick" });
+      assert.deepEqual((await focus(left)).trace?.samples, held.samples);
+      assert.equal(client.mirror().trace?.id, held.id);
+      assert.equal(client.mirror().trace?.recording, false);
+      await focus(right);
+      await client.act({ kind: "reset" });
+      const reset = (await focus(left)).trace!;
+      assert.notEqual(reset.id, trace.id);
+      assert.deepEqual(reset.samples, []);
+      assert.deepEqual(reset.signals, trace.signals);
+      await focus(right);
+      const next = (
+        await client.act({
+          kind: "trace",
+          signals: [{ componentId: "c60_100", port: 0 }],
+        })
+      ).trace!;
+      assert.deepEqual((await focus(left)).trace?.signals, []);
+      assert.equal((await focus(right)).trace?.id, next.id);
+      await client.navigate(left);
+      assert.deepEqual((await focus(right)).trace?.signals, []);
+      await client.stop();
+      await client.ended();
+      continue;
+    }
     if (task === "panel") {
       await client.act({
         kind: "peripheral",
@@ -1191,6 +1255,6 @@ export async function verifyPaneHandover(
   assert.deepEqual(await command({ op: "read", id }), doc);
   await command({ op: "close", id, revision, discard: true });
   console.log(
-    `PASS: ${version} two live instances survive panel and independent sheet handover.`,
+    `PASS: ${version} two live instances preserve waveforms across pane focus and engine changes.`,
   );
 }

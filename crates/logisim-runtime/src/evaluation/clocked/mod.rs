@@ -1,8 +1,14 @@
 //! Opt-in stable-edge execution from an immutable document. This does not
 //! replace the compatibility verifier or model intermediate delay events.
+mod admission;
 mod build;
 mod design;
+mod output;
 mod parts;
+mod sdk;
+pub(crate) use design::physical_wires;
+pub(crate) use output::OutputChange;
+pub(crate) use sdk::receiver;
 
 use crate::Result;
 use logisim_core::{Bit, Component, Id, Point, Value};
@@ -25,7 +31,7 @@ type Wire = ([i32; 4], usize);
 type Dot = ([i32; 2], usize);
 type PanelPort = (String, u8, bool);
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 struct Instance {
     name: String,
     wires: Vec<Wire>,
@@ -111,14 +117,36 @@ impl Clocked {
         register_file_library: Option<&str>,
         pins: &BTreeMap<String, String>,
     ) -> Result<Self> {
+        Self::build(source, root, register_file_library, pins, false)
+    }
+
+    pub(crate) fn build(
+        source: &Revision,
+        root: &str,
+        register_file_library: Option<&str>,
+        pins: &BTreeMap<String, String>,
+        check_timing: bool,
+    ) -> Result<Self> {
         let sheets = design::load(source, root, register_file_library)?;
+        Self::from_sheets(&sheets, root, pins, check_timing)
+    }
+
+    fn from_sheets(
+        sheets: &BTreeMap<String, design::Sheet>,
+        root: &str,
+        pins: &BTreeMap<String, String>,
+        check_timing: bool,
+    ) -> Result<Self> {
         let mut builder = build::Builder::default();
-        builder.instantiate(&sheets, root, &mut vec![], BTreeMap::new())?;
+        builder.instantiate(sheets, root, &mut vec![], BTreeMap::new())?;
         if !builder.index.bank_writes.is_empty() && !builder.clocks.dedicated() {
             return Err("时钟与其他信号共用路径，需要原版传播".into());
         }
         let mut simulator = Simulator::default();
         simulator.synchronize(&builder.circuit);
+        if check_timing && builder.index.bank_writes.is_empty() {
+            admission::check(builder.circuit, &builder.boundaries, &simulator)?;
+        }
         let mut run = Self {
             simulator,
             index: builder.index,
@@ -161,9 +189,20 @@ impl Clocked {
         Ok(())
     }
 
-    pub(crate) fn received(&self, path: &[String], id: &str) -> Option<&[Option<Value>]> {
+    /// The receiver must exist even before it has a valid trigger. Keep this
+    /// separate from a missing device or unsupported receiver layout.
+    pub fn display_image(&self, path: &[String], id: &str) -> Option<Option<&[Option<Value>]>> {
         let index = *self.index.views.get(path)?.receivers.get(id)?;
-        self.index.receivers[index].image.as_deref()
+        Some(self.index.receivers[index].image.as_deref())
+    }
+
+    pub(crate) fn received(&self, path: &[String], id: &str) -> Option<&[Option<Value>]> {
+        self.display_image(path, id).flatten()
+    }
+
+    /// Width of a root pin or button accepted by `set_inputs`.
+    pub fn input_width(&self, id: &str) -> Option<u8> {
+        self.index.inputs.get(id).map(|&(_, width)| width)
     }
 
     /// Change one root pin or button and settle before the next stimulus.
@@ -173,9 +212,43 @@ impl Clocked {
 
     /// Validate all changes first and settle once for the entire stimulus.
     pub fn set_inputs(&mut self, inputs: &[(&str, u32)]) -> Result<()> {
+        self.apply_inputs(inputs, false)
+    }
+
+    /// Instance buttons can participate in the same input batch as root pins.
+    fn stimulus(&self, path: &[String], id: &str) -> Option<(Id, u8)> {
+        if path.is_empty() {
+            return self.index.inputs.get(id).copied();
+        }
+        Some((*self.index.views.get(path)?.buttons.get(id)?, 1))
+    }
+
+    pub fn drive_width(&self, path: &[String], id: &str) -> Option<u8> {
+        self.stimulus(path, id).map(|(_, width)| width)
+    }
+
+    fn apply_inputs(&mut self, inputs: &[(&str, u32)], reset: bool) -> Result<()> {
+        self.apply_stimuli(
+            inputs.iter().map(|&(id, value)| (&[][..], id, value)),
+            reset,
+        )
+    }
+
+    pub fn set_stimuli<'a>(
+        &mut self,
+        inputs: impl Iterator<Item = (&'a [String], &'a str, u32)>,
+    ) -> Result<()> {
+        self.apply_stimuli(inputs, false)
+    }
+
+    fn apply_stimuli<'a>(
+        &mut self,
+        inputs: impl Iterator<Item = (&'a [String], &'a str, u32)>,
+        reset: bool,
+    ) -> Result<()> {
         let mut changes = BTreeMap::new();
-        for &(id, value) in inputs {
-            let &(key, width) = self.index.inputs.get(id).ok_or("找不到输入端口")?;
+        for (path, id, value) in inputs {
+            let (key, width) = self.stimulus(path, id).ok_or("找不到输入端口")?;
             if width < 32 && value >= 1 << width {
                 return Err("输入值超出位宽".into());
             }
@@ -183,10 +256,21 @@ impl Clocked {
                 return Err("重复指定输入端口".into());
             }
         }
+        if reset {
+            self.simulator.reset();
+            for display in &mut self.index.receivers {
+                display.image = None;
+            }
+        }
         for (key, value) in changes {
             self.simulator.set_input(key, value);
         }
         self.settle()
+    }
+
+    /// Whether global oscillator ticks can advance this circuit.
+    pub fn has_clocks(&self) -> bool {
+        self.simulator.has_clocks()
     }
 
     /// Advance exactly one oscillator tick, which can be half a cycle.
@@ -232,29 +316,48 @@ impl Clocked {
             .map_or(0, Vec::len)
     }
 
-    pub(crate) fn reset(&mut self) -> Result<()> {
-        self.simulator.reset();
-        for display in &mut self.index.receivers {
-            display.image = None;
-        }
-        self.settle()
+    /// Restart the compiled snapshot with power-on memory, inputs and clocks.
+    pub fn reset(&mut self) -> Result<()> {
+        self.reset_with_inputs(&[])
     }
 
-    // All selectable definitions have to belong to this simulation. A
-    // standalone view would require a second, independent state.
-    pub(crate) fn supports_workspace(&self, definitions: usize) -> bool {
+    /// Only root pins can be preset before the very first propagation.
+    pub fn is_input_pin(&self, id: &str) -> bool {
+        self.instrument(id) == Some("Input") && self.index.inputs.contains_key(id)
+    }
+
+    /// Reset before setting pins so an initially high input cannot create an edge.
+    pub fn reset_with_inputs(&mut self, inputs: &[(&str, u32)]) -> Result<()> {
+        if inputs.iter().any(|(id, _)| !self.is_input_pin(id)) {
+            return Err("只能为根电路输入引脚设定初值".into());
+        }
+        self.apply_inputs(inputs, true)
+    }
+
+    pub(crate) fn has_bank(&self) -> bool {
+        !self.index.bank_writes.is_empty()
+    }
+
+    pub(crate) fn supports_bank_root(&self) -> bool {
         let views = &self.index.views;
         self.simulator.has_clocks()
             && views.values().any(|view| !view.banks.is_empty())
             && views
                 .values()
-                .map(|view| &view.name)
-                .collect::<std::collections::BTreeSet<_>>()
-                .len()
-                == definitions
-            && views
-                .values()
                 .all(|view| view.matrices.keys().all(|id| view.ports[id].len() != 2))
+    }
+
+    // Switching to a disconnected definition needs independent state in
+    // the workbench. An isolated SDK experiment can only address instances
+    // within its selected root.
+    pub(crate) fn covers_definitions(&self, definitions: usize) -> bool {
+        self.index
+            .views
+            .values()
+            .map(|view| &view.name)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            == definitions
     }
 
     pub(crate) fn poke_clock(&mut self, path: &[String], id: &str) -> Option<Result<()>> {
@@ -311,6 +414,33 @@ impl Clocked {
                 .flat_map(|bit| columns.iter().map(move |column| column.bit(bit)))
                 .collect(),
         )
+    }
+
+    /// Non-persistent column matrices, top row first.
+    pub fn matrix_rows(&self, path: &[String], id: &str) -> Option<Vec<String>> {
+        let width = self.index.views.get(path)?.ports.get(id)?.len();
+        if width == 0 {
+            return None;
+        }
+        Some(
+            self.matrix_cells(path, id)?
+                .chunks(width)
+                .map(|row| {
+                    row.iter()
+                        .map(|bit| match bit {
+                            Bit::Zero => '0',
+                            Bit::One => '1',
+                            Bit::Unknown => 'x',
+                            Bit::Error => 'e',
+                        })
+                        .collect()
+                })
+                .collect(),
+        )
+    }
+
+    pub fn register_count(&self, path: &[String], id: &str) -> Option<usize> {
+        Some(self.index.views.get(path)?.banks.get(id)?.len())
     }
 
     pub fn register(&self, path: &[String], id: &str, index: usize) -> Option<Value> {

@@ -52,6 +52,14 @@ export async function storeReference(
       (input.folderId !== undefined && typeof input.folderId !== "string")
     )
       throw new Error("资料引用无效");
+    if (
+      input.target &&
+      (input.target.documentId !== documentId ||
+        typeof input.target.circuit !== "string" ||
+        !Array.isArray(input.target.selection) ||
+        !input.target.selection.every((id) => typeof id === "string"))
+    )
+      throw new Error("选区与当前文档不符，请重新选择");
     const text = input.text || "";
     if (
       input.region &&
@@ -71,6 +79,7 @@ export async function storeReference(
       kind: "material",
       label: input.label.slice(0, 300),
       path: input.path.slice(0, 4096),
+      target: input.target,
       revision: input.revision?.slice(0, 128),
       folderId: input.folderId?.slice(0, 128),
       pathVersion: input.pathVersion,

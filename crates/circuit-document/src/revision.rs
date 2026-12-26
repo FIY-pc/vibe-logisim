@@ -2,6 +2,8 @@
 //! needs to keep its loaded project current without a file, and the
 //! per-circuit difference between two revisions.
 
+mod impact;
+
 use crate::{Point, Result, Source, Wire, editing::Sheet, splice::Tree};
 use std::{collections::HashMap, path::Path, sync::Arc};
 
@@ -303,21 +305,23 @@ impl Revision {
         text.push_str(">\n");
         Some(text)
     }
-    /// Only artwork and input mappings on existing components in
-    /// this same opening. External dependencies still need their own check.
-    pub fn display_only_change(&self, next: &Revision) -> bool {
+    fn edit_trees<'a>(&'a self, next: &'a Revision) -> Option<(&'a Tree, &'a Tree)> {
         if self.instance != next.instance
             || self.id != next.id
             || self.name != next.name
             || self.directory != next.directory
             || self.revision() == next.revision()
         {
-            return false;
+            return None;
         }
-        let (Some(a), Some(b)) = (self.source.original_tree(), next.source.original_tree()) else {
-            return false;
-        };
-        crate::display::only_drawings(a, b)
+        Some((self.source.original_tree()?, next.source.original_tree()?))
+    }
+
+    /// Only artwork and input mappings on existing components in
+    /// this same opening. External dependencies still need their own check.
+    pub fn display_only_change(&self, next: &Revision) -> bool {
+        self.edit_trees(next)
+            .is_some_and(|(a, b)| crate::display::only_drawings(a, b))
     }
 
     /// What changed between this revision and `next`, per circuit; None when

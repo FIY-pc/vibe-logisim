@@ -14,25 +14,38 @@ const EXPIRED: &str = "请把文件重新拖入文本框。";
 const UNREADABLE: &str = "无法读取文件，请确认文件可用后重试。";
 
 #[derive(Default)]
-pub struct TableDrop(Mutex<Option<(PathBuf, Instant)>>);
+pub struct TableDrop(Mutex<Option<(Vec<PathBuf>, Instant)>>);
 
 impl TableDrop {
     fn record(&self, paths: &[PathBuf]) {
         if let Ok(mut recent) = self.0.lock() {
-            *recent = match paths {
-                [path] => Some((path.clone(), Instant::now())),
-                _ => None,
-            };
+            *recent = Some((paths.to_vec(), Instant::now()));
         }
     }
 
     fn claim(&self, requested: &str) -> Result<PathBuf, String> {
         let mut recent = self.0.lock().map_err(|_| EXPIRED)?;
-        let (path, time) = recent.as_ref().ok_or(EXPIRED)?;
+        let (paths, time) = recent.as_ref().ok_or(EXPIRED)?;
+        let [path] = paths.as_slice() else {
+            return Err(EXPIRED.into());
+        };
         if path.to_str() != Some(requested) || time.elapsed() > Duration::from_secs(20) {
             return Err(EXPIRED.into());
         }
-        Ok(recent.take().ok_or(EXPIRED)?.0)
+        Ok(recent.take().ok_or(EXPIRED)?.0.remove(0))
+    }
+
+    fn chat_file(&self, requested: &str) -> Result<PathBuf, String> {
+        let mut recent = self.0.lock().map_err(|_| EXPIRED)?;
+        let (paths, time) = recent.as_mut().ok_or(EXPIRED)?;
+        if time.elapsed() > Duration::from_secs(20) {
+            return Err(EXPIRED.into());
+        }
+        let i = paths
+            .iter()
+            .position(|p| p.to_str() == Some(requested))
+            .ok_or(EXPIRED)?;
+        Ok(paths.remove(i))
     }
 }
 
@@ -108,6 +121,22 @@ pub async fn read_table_drop(
         .map_err(|_| UNREADABLE.to_string())?
 }
 
+/// A native drop on a message is temporary. Never import it into the project.
+#[tauri::command]
+pub async fn read_chat_material(
+    recent: tauri::State<'_, TableDrop>,
+    path: String,
+) -> Result<Response, String> {
+    let path = recent
+        .chat_file(&path)
+        .map_err(|_| "请把文件重新拖入对话。")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        read(path, 8 * 1024 * 1024, "附件超过 8 MB，请只引用需要的部分。")
+    })
+    .await
+    .map_err(|_| UNREADABLE.to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,6 +160,16 @@ mod tests {
     }
 
     #[test]
+    fn multiple_attachments_must_come_from_the_actual_drop() {
+        let recent = TableDrop::default();
+        recent.record(&["a".into(), "b".into()]);
+        assert!(recent.chat_file("x").is_err());
+        assert!(recent.chat_file("b").is_ok());
+        assert!(recent.chat_file("b").is_err());
+        assert!(recent.chat_file("a").is_ok());
+    }
+
+    #[test]
     fn only_the_last_single_drop_can_be_consumed_once() {
         let recent = TableDrop::default();
         let file = PathBuf::from("表 格.csv");
@@ -146,7 +185,7 @@ mod tests {
             .0
             .lock()
             .unwrap()
-            .replace((file, Instant::now() - Duration::from_secs(30)));
+            .replace((vec![file], Instant::now() - Duration::from_secs(30)));
         assert!(recent.claim("表 格.csv").is_err());
     }
 }

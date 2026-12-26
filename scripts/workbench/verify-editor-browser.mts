@@ -10,8 +10,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { chromium, type Browser } from "playwright";
-import type { DocumentView } from "../../apps/workbench/src/generated/DocumentView.ts";
-import type { DocumentRequest } from "../../apps/workbench/src/generated/DocumentRequest.ts";
+import type {
+  DocumentView,
+  DocumentRequest,
+} from "../../sdk/typescript/index.ts";
 import { buttonCircuit, verifyButton } from "./browser/button.mts";
 import { verifyMouse } from "./browser/mouse.mts";
 import { verifyDisplay } from "./browser/display.mts";

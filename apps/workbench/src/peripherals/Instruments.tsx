@@ -3,7 +3,7 @@ import { trackPointer, type PointerInput } from "./pointer";
 import { Button, TextField } from "../design/ui";
 import { inputBits, inputDisplay } from "../simulation/simulationInputs";
 import type { Component } from "../shared/types";
-import type { Peripheral } from "../generated/Peripheral";
+import type { Peripheral } from "../../../../sdk/typescript/index.ts";
 import { caption } from "./binding";
 import { layers, type Profile } from "./profile";
 

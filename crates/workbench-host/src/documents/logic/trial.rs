@@ -86,15 +86,7 @@ impl Trial {
     }
 }
 
-/// Give zoomed views real detail. Reserve headroom for ceil(width * scale)
-/// and ceil(height * scale) in the native 8-megapixel, 4096-per-side cap.
-pub(crate) fn detailed(mut view: Viewport) -> Viewport {
-    let (w, h) = (f64::from(view.width), f64::from(view.height));
-    view.scale = 2.0f64
-        .min(4000.0 / w.max(h))
-        .min((7_800_000.0 / (w * h)).sqrt());
-    view
-}
+pub(crate) use vibe_circuit_services::picture::detailed;
 
 /// Resolve hit targets in exactly the same order as the verified rows.
 /// Limit each target to its native body. A label can overlap another pin.
