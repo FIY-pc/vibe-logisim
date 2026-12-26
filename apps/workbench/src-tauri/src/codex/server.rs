@@ -113,9 +113,20 @@ fn thread_title(thread: &Value, id: Uuid) -> Result<String, &'static str> {
 #[derive(Debug, PartialEq)]
 pub(super) enum Failure {
     Unsupported,
+    UnsupportedDeferImages,
     MissingSubmission,
     Rejected,
+    ReplyTooLarge,
     Interrupted,
+}
+
+// Only discard the *requested read result*. A server request can use the
+// very same ID. Fail closed on unknown envelopes, notifications and writes.
+fn is_read_result(method: &str, id: u64, bytes: &[u8]) -> bool {
+    matches!(
+        method,
+        "thread/turns/list" | "thread/queue/list" | "thread/images/read"
+    ) && bytes.starts_with(format!(r#"{{"id":{id},"result":{{"#).as_bytes())
 }
 
 fn result(mut frame: Value, method: &str) -> Result<Value, Failure> {
@@ -129,6 +140,12 @@ fn result(mut frame: Value, method: &str) -> Result<Value, Failure> {
         let diagnostic = error["message"].as_str().unwrap_or_default();
         if code == Some(-32600) && diagnostic.starts_with("queued submission not found: ") {
             return Err(Failure::MissingSubmission);
+        }
+        if method == "thread/turns/list"
+            && matches!(code, Some(-32600 | -32602))
+            && diagnostic.contains("deferImages")
+        {
+            return Err(Failure::UnsupportedDeferImages);
         }
         let missing = code == Some(-32601)
             || (code == Some(-32600)
@@ -182,6 +199,7 @@ impl WriterEvents {
 pub(super) struct Client {
     pub(super) program: PathBuf,
     pub(super) scoped_lists: bool,
+    pub(super) narrow_queue: Option<Uuid>,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
     frame: Vec<u8>,
@@ -209,6 +227,7 @@ impl Client {
             _dir: dir,
             sequence: 0,
             scoped_lists: false,
+            narrow_queue: None,
             events: None,
         };
         let initialized = server.request("initialize", json!({
@@ -227,6 +246,9 @@ impl Client {
     }
 
     pub(super) async fn send(&mut self, value: &Value) -> Result<(), Failure> {
+        if self.frame.len() as u64 > MAX_FRAME {
+            return Err(Failure::Interrupted);
+        }
         let mut bytes = serde_json::to_vec(value).map_err(|_| Failure::Interrupted)?;
         bytes.push(b'\n');
         self.input
@@ -255,11 +277,16 @@ impl Client {
     // read_until keeps partial bytes when a control message wins select!.
     // Preserve those bytes and the same total frame limit on the next read.
     async fn read_frame(&mut self) -> Result<(Value, u64), Failure> {
-        (&mut self.output)
-            .take(MAX_FRAME + 1 - self.frame.len() as u64)
-            .read_until(b'\n', &mut self.frame)
-            .await
-            .map_err(|_| Failure::Interrupted)?;
+        if self.frame.len() as u64 > MAX_FRAME {
+            return Err(Failure::Interrupted);
+        }
+        if self.frame.last() != Some(&b'\n') {
+            (&mut self.output)
+                .take(MAX_FRAME + 1 - self.frame.len() as u64)
+                .read_until(b'\n', &mut self.frame)
+                .await
+                .map_err(|_| Failure::Interrupted)?;
+        }
         if self.frame.last() != Some(&b'\n') || self.frame.len() as u64 > MAX_FRAME {
             return Err(Failure::Interrupted);
         }
@@ -267,6 +294,31 @@ impl Client {
         let size = self.frame.len() as u64;
         self.frame.clear();
         Ok((frame, size))
+    }
+
+    // Do not allocate the rest of a large page. The caller's deadline
+    // includes draining the line. EOF is not a frame boundary.
+    async fn finish_line(&mut self) -> Result<(), Failure> {
+        if self.frame.last() != Some(&b'\n') {
+            loop {
+                let bytes = self
+                    .output
+                    .fill_buf()
+                    .await
+                    .map_err(|_| Failure::Interrupted)?;
+                if bytes.is_empty() {
+                    return Err(Failure::Interrupted);
+                }
+                let end = bytes.iter().position(|byte| *byte == b'\n');
+                let count = end.map_or(bytes.len(), |i| i + 1);
+                self.output.consume(count);
+                if end.is_some() {
+                    break;
+                }
+            }
+        }
+        self.frame.clear();
+        Ok(())
     }
 
     pub(super) async fn close(mut self) {
@@ -288,9 +340,31 @@ impl Client {
     }
 
     pub(super) async fn request(&mut self, method: &str, params: Value) -> Result<Value, Failure> {
+        let single_preview = params["limit"] == 1
+            && (method == "thread/queue/list"
+                || (method == "thread/turns/list" && params["itemsView"] == "summary"));
+        let mut omissions = 0;
         let request = self.begin(method, params).await?;
         loop {
-            let (frame, size) = self.read_frame().await?;
+            let (frame, size) = match self.read_frame().await {
+                Err(Failure::Interrupted)
+                    if self.frame.len() as u64 > MAX_FRAME
+                        && is_read_result(method, request, &self.frame) =>
+                {
+                    // Preserve text when even a single entry exceeds the
+                    // budget. Never project an event or a write receipt.
+                    if single_preview
+                        && omissions < 16
+                        && super::pictures::omit_image_data(&mut self.frame)
+                    {
+                        omissions += 1;
+                        continue;
+                    }
+                    self.finish_line().await?;
+                    return Err(Failure::ReplyTooLarge);
+                }
+                result => result?,
+            };
             // Server requests have their own ID sequence. Never grant an
             // approval or send an answer to a tool request from a reader.
             if frame.get("method").is_some() {
@@ -322,18 +396,32 @@ impl Client {
             .await
             .map_err(|_| READ_FAILED)?;
         let title = thread_title(&meta["thread"], id)?;
-        // No turn status is authoritative outside the original runtime.
-        let page = self
-            .request(
-                "thread/turns/list",
-                json!({
-                    "threadId": id, "limit": 12, "cursor": cursor,
-                    "sortDirection": "desc", "itemsView": "summary"
-                }),
-            )
-            .await
-            .map_err(|_| VERSION)?;
-        let mut result = transcript(title, page)?;
+        // A summary can still contain every original image. Ask for references
+        // first. Older servers or non-paginated histories may inline them.
+        let mut params = json!({
+            "threadId": id, "limit": 12, "cursor": cursor,
+            "sortDirection": "desc", "itemsView": "summary", "deferImages":true
+        });
+        let mut result = loop {
+            match self.request("thread/turns/list", params.clone()).await {
+                Ok(page) if params["itemsView"] == "notLoaded" => {
+                    break super::omitted_turn(title, page)?;
+                }
+                Ok(page) => break transcript(title, page)?,
+                Err(Failure::UnsupportedDeferImages) if params.get("deferImages").is_some() => {
+                    params.as_object_mut().unwrap().remove("deferImages");
+                }
+                Err(Failure::ReplyTooLarge) if params["limit"] != 1 => params["limit"] = json!(1),
+                Err(Failure::ReplyTooLarge) if params["itemsView"] == "summary" => {
+                    params = json!({
+                        "threadId":id, "limit":1, "cursor":cursor,
+                        "sortDirection":"desc", "itemsView":"notLoaded"
+                    });
+                }
+                Err(Failure::Unsupported) => return Err(VERSION),
+                Err(_) => return Err(READ_FAILED),
+            }
+        };
         result.settings = super::choice::Choice::read(&meta["thread"]);
         Ok(result)
     }
@@ -368,25 +456,15 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn an_approval_can_precede_the_receipt_and_reuse_its_rpc_id() {
+    fn scripted_client(script: &str) -> Client {
         let mut child = Command::new("/bin/sh")
-            .args([
-                "-c",
-                r#"read -r request
-cat <<'END'
-{"method":"turn/started","params":{"threadId":"one"}}
-{"method":"item/commandExecution/requestApproval","id":1,"params":{"threadId":"one"}}
-{"id":1,"result":{"queuedSubmission":{"id":"queued"}}}
-{"method":"turn/completed","params":{"threadId":"one"}}
-END"#,
-            ])
+            .args(["-c", script])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
             .unwrap();
-        let mut client = Client {
+        Client {
             program: "/bin/sh".into(),
             input: child.stdin.take().unwrap(),
             output: BufReader::new(child.stdout.take().unwrap()),
@@ -395,8 +473,23 @@ END"#,
             _dir: Scratch::create().unwrap(),
             sequence: 0,
             scoped_lists: false,
+            narrow_queue: None,
             events: None,
-        };
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_approval_can_precede_the_receipt_and_reuse_its_rpc_id() {
+        let mut client = scripted_client(
+            r#"read -r request
+cat <<'END'
+{"method":"turn/started","params":{"threadId":"one"}}
+{"method":"item/commandExecution/requestApproval","id":1,"params":{"threadId":"one"}}
+{"id":1,"result":{"queuedSubmission":{"id":"queued"}}}
+{"method":"turn/completed","params":{"threadId":"one"}}
+END"#,
+        );
         client.defer_writer_events();
         let result = client.request("thread/queue/add", json!({})).await.unwrap();
         assert_eq!(result["queuedSubmission"]["id"], "queued");
@@ -405,6 +498,162 @@ END"#,
         assert_eq!(approval["method"], "item/commandExecution/requestApproval");
         assert_eq!(approval["id"], 1);
         assert_eq!(client.receive().await.unwrap()["method"], "turn/completed");
+        client.close().await;
+    }
+
+    #[test]
+    fn only_a_matching_read_response_may_be_discarded() {
+        let reply = br#"{"id":5,"result":{"data":["#;
+        assert!(is_read_result("thread/queue/list", 5, reply));
+        assert!(!is_read_result("thread/turns/list", 6, reply));
+        for method in [
+            "thread/queue/add",
+            "thread/queue/delete",
+            "thread/queue/update",
+            "thread/resume",
+        ] {
+            assert!(!is_read_result(method, 5, reply));
+        }
+        assert!(!is_read_result(
+            "thread/queue/list",
+            5,
+            br#"{"id":5,"method":"item/commandExecution/requestApproval"}"#
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn oversized_queue_page_restarts_at_same_cursor_and_drains_before_next_read() {
+        let mut client = scripted_client(
+            r#"
+read -r request
+case "$request" in *'"limit":24'*) ;; *) exit 1;; esac
+echo '{"id":1,"result":{"data":[{"id":"a","input":[]}],"nextCursor":"page2"}}'
+read -r request
+case "$request" in *'"cursor":"page2"'*) ;; *) exit 2;; esac
+printf '{"id":2,"result":{"data":["%8388608s"]}}\n' ''
+read -r request
+case "$request" in *'"limit":1,'*) ;; *) exit 3;; esac
+case "$request" in *'"cursor":"page2"'*) ;; *) exit 4;; esac
+echo '{"id":3,"result":{"data":[{"id":"b","input":[]}],"nextCursor":"page3"}}'
+read -r request
+case "$request" in *'"cursor":"page3"'*) ;; *) exit 5;; esac
+echo '{"id":4,"result":{"data":[{"id":"c","input":[]}],"nextCursor":null}}'
+read -r request
+case "$request" in *'"limit":1,'*) ;; *) exit 6;; esac
+echo '{"id":5,"result":{"data":[],"nextCursor":null}}'
+"#,
+        );
+        let thread = Uuid::new_v4();
+        let entries = client.queue_list(thread).await.unwrap().unwrap();
+        assert_eq!(
+            entries.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["a", "b", "c"]
+        );
+        assert!(client.queue_list(thread).await.unwrap().unwrap().is_empty());
+        assert!(client.narrow_queue.is_none());
+        client.close().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn one_large_message_can_still_be_withdrawn_by_its_original_id() {
+        let mut client = scripted_client(
+            r#"
+read -r request
+printf '{"id":1,"result":{"data":[{"id":"only","input":[{"type":"image","url":"data:image/png;base64,'
+printf '%8913334s' '' | tr ' ' A
+printf '"},{"type":"text","text":"original"}],"clientUserMessageId":"client"}],"nextCursor":null}}\n'
+read -r request
+case "$request" in *'"method":"thread/queue/delete"'*'"queuedSubmissionId":"only"'*) ;; *) exit 1;; esac
+echo '{"id":2,"result":{"deleted":true}}'
+"#,
+        );
+        let thread = Uuid::new_v4();
+        let item = client.queue_head(thread).await.unwrap().unwrap();
+        assert_eq!(item.client_id.as_deref(), Some("client"));
+        let entry = serde_json::to_value(&item).unwrap();
+        assert_eq!(entry["text"], "〔图片〕\noriginal");
+        assert_eq!(entry["editable"], false);
+        client.queue_delete(thread, &item.id).await.unwrap();
+        client.close().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn truncated_page_is_not_retryable_or_a_write_boundary() {
+        let mut client = scripted_client(
+            r#"
+read -r request
+printf '{"id":1,"result":{"data":["%8388608s' ''
+"#,
+        );
+        assert_eq!(
+            client.request("thread/queue/list", json!({})).await,
+            Err(Failure::Interrupted)
+        );
+        assert_eq!(client.sequence, 1);
+        assert_eq!(client.send(&json!({})).await, Err(Failure::Interrupted));
+        client.close().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn oversized_inline_turn_keeps_both_sides_of_the_conversation() {
+        let mut client = scripted_client(
+            r#"
+read -r request
+echo '{"id":1,"result":{"thread":{"id":"a1111111-1111-4111-8111-111111111111","name":"original"}}}'
+read -r request
+echo '{"id":2,"error":{"code":-32602,"message":"unknown field deferImages"}}'
+read -r request
+case "$request" in *'"deferImages"'*) exit 1;; esac
+printf '{"id":3,"result":{"data":["%8388608s"]}}\n' ''
+read -r request
+case "$request" in *'"limit":1,'*) ;; *) exit 2;; esac
+printf '{"id":4,"result":{"data":[{"id":"turn","items":[{"id":"one","type":"userMessage","content":[{"type":"image","url":"data:image/png;base64,'
+printf '%8913334s' '' | tr ' ' A
+printf '"},{"type":"text","text":"question"}]},{"id":"two","type":"agentMessage","text":"answer"}]}],"nextCursor":"prev"}}\n'
+"#,
+        );
+        let id = Uuid::parse_str("a1111111-1111-4111-8111-111111111111").unwrap();
+        let view = client.read(id, None).await.unwrap();
+        assert_eq!(view.next_cursor.as_deref(), Some("prev"));
+        assert_eq!(view.messages.len(), 2);
+        assert_eq!(view.messages[0].text, "question");
+        assert_eq!(
+            serde_json::to_value(&view.messages[0].images).unwrap(),
+            json!([null])
+        );
+        assert_eq!(view.messages[1].text, "answer");
+        client.close().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unreadable_turn_keeps_its_place_and_older_cursor() {
+        let mut client = scripted_client(
+            r#"
+read -r request
+echo '{"id":1,"result":{"thread":{"id":"a1111111-1111-4111-8111-111111111111","name":"original"}}}'
+read -r request
+case "$request" in *'"deferImages":true'*) ;; *) exit 1;; esac
+printf '{"id":2,"result":{"data":["%8388608s"]}}\n' ''
+read -r request
+case "$request" in *'"limit":1,'*) ;; *) exit 2;; esac
+printf '{"id":3,"result":{"data":["%8388608s"]}}\n' ''
+read -r request
+case "$request" in *'"itemsView":"notLoaded"'*) ;; *) exit 3;; esac
+echo '{"id":4,"result":{"data":[{"id":"large","items":[]}],"nextCursor":"older"}}'
+"#,
+        );
+        let id = Uuid::parse_str("a1111111-1111-4111-8111-111111111111").unwrap();
+        let view = client.read(id, None).await.unwrap();
+        assert_eq!(view.title, "original");
+        assert_eq!(view.next_cursor.as_deref(), Some("older"));
+        assert_eq!(view.messages.len(), 1);
+        assert_eq!(view.messages[0].role, "notice");
+        assert_eq!(view.messages[0].id, "omitted:large");
         client.close().await;
     }
 

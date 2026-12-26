@@ -300,9 +300,16 @@ impl WriterPool {
             });
             // Sending behind a paused queue must not start the new item ahead
             // of the existing head. Only a deliberate continue targets it.
-            if !queue
-                .first()
-                .is_some_and(|head| receipts.contains_key(&head.id))
+            let Some(head) = queue.first().filter(|head| receipts.contains_key(&head.id)) else {
+                return Result::Ok(None);
+            };
+            // Queue cursors can be offsets. A withdrawal while paging could
+            // otherwise turn a deliberate continue into a different send.
+            if queue.len() > 1
+                && !client
+                    .queue_head(id)
+                    .await?
+                    .is_some_and(|now| now.id == head.id && now.client_id == head.client_id)
             {
                 return Result::Ok(None);
             }

@@ -12,6 +12,7 @@ pub(super) const UPDATE_UNCERTAIN: &str = "无法确认修改结果。请重新�
 pub(super) const DELETE_UNCERTAIN: &str = "无法确认是否已撤回。请重新查看待发消息和对话记录。";
 const UNAVAILABLE: &str = "此版本的 Codex CLI 不支持管理待发消息。";
 const LIST_FAILED: &str = "无法读取待发消息。请稍后重试。";
+const TOO_LARGE: &str = "待发消息过大，无法完整显示队列。打开原对话可能会开始执行。";
 const STALE: &str = "这条消息已不在待发列表中。请查看对话记录。";
 const CHANGED: &str = "这条消息已经改过。请核对最新内容后再修改。";
 const READ_ONLY: &str = "只能修改单段纯文字消息。";
@@ -47,23 +48,26 @@ fn input(text: &str) -> Value {
 // Bound the request and echoed receipt below the transport frame size.
 // Only inline image data may cross this boundary.
 pub(super) fn check_images(images: &[String]) -> Result<(), &'static str> {
-    use base64::{Engine, engine::general_purpose::STANDARD};
     if images.len() > 8 || images.iter().map(String::len).sum::<usize>() > 6 * 1024 * 1024 {
         return Err("图片过大或过多，请缩小或分开发送。");
     }
     for url in images {
-        let (prefix, data) = url.split_once(',').ok_or("图片无法读取")?;
-        let bytes = STANDARD.decode(data).map_err(|_| "图片无法读取")?;
-        if !match prefix {
-            "data:image/png;base64" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
-            "data:image/jpeg;base64" => bytes.starts_with(b"\xff\xd8\xff"),
-            "data:image/webp;base64" => {
-                bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP")
-            }
-            _ => false,
-        } {
-            return Err("请使用 PNG、JPEG 或 WebP 图片。");
-        }
+        check_image(url)?;
+    }
+    Ok(())
+}
+
+pub(super) fn check_image(url: &str) -> Result<(), &'static str> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let (prefix, data) = url.split_once(',').ok_or("图片无法读取")?;
+    let bytes = STANDARD.decode(data).map_err(|_| "图片无法读取")?;
+    if !match prefix {
+        "data:image/png;base64" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "data:image/jpeg;base64" => bytes.starts_with(b"\xff\xd8\xff"),
+        "data:image/webp;base64" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
+        _ => false,
+    } {
+        return Err("请使用 PNG、JPEG 或 WebP 图片。");
     }
     Ok(())
 }
@@ -150,28 +154,65 @@ fn deleted(response: &Value) -> Result<(), &'static str> {
 }
 
 impl Client {
+    // An empty first page only establishes an idle queue if it is also
+    // the last page. No need to read the remaining attachments here.
+    pub(super) async fn queue_head(
+        &mut self,
+        thread: Uuid,
+    ) -> Result<Option<QueuedMessage>, &'static str> {
+        let page = self
+            .request("thread/queue/list", json!({"threadId":thread,"limit":1}))
+            .await
+            .map_err(|err| match err {
+                Failure::ReplyTooLarge => TOO_LARGE,
+                Failure::Unsupported => UNAVAILABLE,
+                _ => LIST_FAILED,
+            })?;
+        let mut queue = Queue::default();
+        let next = queue.append(page)?;
+        if queue.entries.len() > 1 || (queue.entries.is_empty() && next.is_some()) {
+            return Err(LIST_FAILED);
+        }
+        Ok(queue.entries.pop())
+    }
+
     pub(super) async fn queue_list(
         &mut self,
         thread: Uuid,
     ) -> Result<Option<Vec<QueuedMessage>>, &'static str> {
         let mut queue = Queue::default();
         let mut cursor = None;
+        let mut limit = if self.narrow_queue == Some(thread) {
+            1
+        } else {
+            24
+        };
         loop {
             let page = match self
                 .request(
                     "thread/queue/list",
                     json!({
-                        "threadId":thread, "limit":24, "cursor":cursor
+                        "threadId":thread, "limit":limit, "cursor":cursor
                     }),
                 )
                 .await
             {
                 Ok(page) => page,
-                Err(Failure::Unsupported) => return Ok(None),
+                Err(Failure::Unsupported) if cursor.is_none() => return Ok(None),
+                Err(Failure::ReplyTooLarge) if limit > 1 => {
+                    // Retry only this read, on exactly the same cursor.
+                    limit = 1;
+                    self.narrow_queue = Some(thread);
+                    continue;
+                }
+                Err(Failure::ReplyTooLarge) => return Err(TOO_LARGE),
                 Err(_) => return Err(LIST_FAILED),
             };
             cursor = queue.append(page)?;
             if cursor.is_none() {
+                if limit == 1 && queue.entries.is_empty() {
+                    self.narrow_queue = None;
+                }
                 return Ok(Some(queue.entries));
             }
         }
@@ -278,7 +319,25 @@ impl Client {
 
 #[cfg(test)]
 mod tests {
+    use super::super::pictures::omit_image_data;
     use super::*;
+
+    #[test]
+    fn oversized_preview_never_rewrites_quoted_text_or_attachment_identity() {
+        let blob = "A".repeat(128 * 1024);
+        let text = format!(r#"示例 {{"url":"data:image/png;base64,{blob}"}}"#);
+        let mut frame = serde_json::to_vec(&json!({
+            "input":[{"type":"text","text":text},{"type":"image","url":format!("data:image/png;base64,{blob}")}],
+            "id":"original","clientUserMessageId":"first"
+        })).unwrap();
+        assert!(omit_image_data(&mut frame));
+        assert!(!omit_image_data(&mut frame));
+        let preview = message(&serde_json::from_slice(&frame).unwrap()).unwrap();
+        assert_eq!(preview.text, format!("{text}\n〔图片〕"));
+        assert_eq!(preview.id, "original");
+        assert_eq!(preview.client_id.as_deref(), Some("first"));
+        assert!(!preview.editable);
+    }
 
     #[test]
     fn pictures_are_inline_and_cannot_be_overwritten_as_text() {

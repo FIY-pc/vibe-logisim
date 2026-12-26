@@ -89,7 +89,7 @@ pub(super) async fn apply(
 }
 
 async fn ensure_idle(client: &mut Client, id: Uuid) -> Result<(), &'static str> {
-    if client.queue_list(id).await?.is_some_and(|q| q.is_empty()) && !client.started(id) {
+    if client.queue_head(id).await?.is_none() && !client.started(id) {
         Ok(())
     } else {
         Err(BUSY)

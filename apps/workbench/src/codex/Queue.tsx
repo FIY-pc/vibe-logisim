@@ -9,7 +9,7 @@ import { fullText } from "../shared/Tooltips";
 
 // Each transcript refresh also refreshes the independently identified queue.
 // A queue item disappearing says nothing about whether a turn succeeded.
-export function useQueue(thread: Projection, revision: object | null) {
+export function useQueue(thread: Projection, revision: object | string | null) {
   const { scope, link, submitting, pendingChange } = thread;
   const [head, setHead] = useState<{ id: string; repeated: boolean } | null>(
     null,
@@ -39,7 +39,10 @@ export function useQueue(thread: Projection, revision: object | null) {
         );
       },
       (e) => {
-        if (current) setReadError(String(e));
+        if (current) {
+          setHead(null);
+          setReadError(String(e));
+        }
       },
     );
     return () => {
@@ -49,6 +52,8 @@ export function useQueue(thread: Projection, revision: object | null) {
   return {
     readError,
     unsupported,
+    confirmed:
+      !!head && head.id === thread.queue?.[0]?.id && !readError && !unsupported,
     refresh: () => setRetry((v) => v + 1),
     waiting:
       !!revision &&
