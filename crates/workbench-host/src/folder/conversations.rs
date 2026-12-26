@@ -157,17 +157,26 @@ mod tests {
         let original = host.prepare_conversation_workspace(&scope).await.unwrap();
         assert_eq!(original, lookup);
         assert!(original.1.is_none());
-        let path = root.join("first.circ");
+        // Save resolves the parent, which can be a symlink even for tempdir().
+        // Exercise this on Unix independently of the runner's temp directory.
+        #[cfg(unix)]
+        let parent = {
+            let alias = root.join("alias");
+            std::os::unix::fs::symlink(root, &alias).unwrap();
+            alias
+        };
+        #[cfg(not(unix))]
+        let parent = root.to_path_buf();
+        let path = parent.join("first.circ");
+        let binding = state
+            .join("conversation-workspaces")
+            .join(file_key(&root.canonicalize().unwrap().join("first.circ")));
         let mut stale = new.clone();
         stale["revision"] = "old".into();
         assert!(host.dispatch(save(&stale, &path)).await.is_err());
-        assert!(
-            !state
-                .join("conversation-workspaces")
-                .join(file_key(&path))
-                .exists()
-        );
+        assert!(!binding.exists());
         let saved = host.dispatch(save(&new, &path)).await.unwrap();
+        assert_eq!(fs::read_to_string(&binding).unwrap(), original.0);
         assert_eq!(host.conversation_workspace(&scope).await.unwrap(), original);
         host.dispatch(save(&saved, &root.join("copy.circ")))
             .await
@@ -201,11 +210,7 @@ mod tests {
             host.conversation_workspace(&reopened).await.unwrap(),
             original
         );
-        fs::write(
-            state.join("conversation-workspaces").join(file_key(&path)),
-            "../other",
-        )
-        .unwrap();
+        fs::write(binding, "../other").unwrap();
         assert!(host.conversation_workspace(&reopened).await.is_err());
     }
 }
