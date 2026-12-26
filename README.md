@@ -71,7 +71,7 @@ Codex 可以查看选区、编辑未保存的电路和运行实验。改动进�
 
 ## 参与开发
 
-Rust、Tauri 2、React 19、TypeScript。装好 Node.js 24、rustup、JDK 17+ 和 [Tauri 平台依赖](https://v2.tauri.app/start/prerequisites/)，然后：
+Rust、Tauri 2、React 19、TypeScript。装好 Node.js 24（24.15.0 及以上）、rustup、JDK 17+ 和 [Tauri 平台依赖](https://v2.tauri.app/start/prerequisites/)，然后：
 
 ```sh
 npm ci

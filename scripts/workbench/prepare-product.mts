@@ -150,7 +150,7 @@ async function copyFrontendNotices(destination: string) {
     await copyPackageNotices(key, packageRoot, notices);
     for (const file of await readdir(packageRoot)) {
       if (
-        (/^(licen[sc]e|copying|notice|third[-_]party[-_]licen[sc]es)/i.test(
+        (/^(licen[sc]e|copying|notice|third[-_]party[-_](?:licen[sc]es|notices))/i.test(
           file,
         ) ||
           // This package keeps its license in the README.

@@ -150,13 +150,17 @@ for (const directory of packages) {
   );
   for (const file of await readdir(directory, { withFileTypes: true })) {
     const source = path.join(directory, file.name);
-    if (file.isDirectory() && /^licen[sc]es$/i.test(file.name)) {
-      // Some dependencies ship third-party notices in a separate directory.
+    if (
+      file.isDirectory() &&
+      /^(licen[sc]es|third[-_]party[-_]notices)$/i.test(file.name)
+    ) {
+      // Keep the short directory name for Windows portable installs, including
+      // Pi releases that renamed LICENSES to THIRD_PARTY_NOTICES.
       for (const entry of await readdir(source, { withFileTypes: true }))
         if (entry.isFile())
           await cp(
             path.join(source, entry.name),
-            path.join(destination, file.name, entry.name),
+            path.join(destination, "LICENSES", entry.name),
           );
     } else if (
       file.isFile() &&

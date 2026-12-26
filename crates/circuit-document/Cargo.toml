@@ -9,12 +9,13 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
+hex.workspace = true
 uuid.workspace = true
 xmltree.workspace = true
 quick-xml.workspace = true
 tempfile.workspace = true
 crc32fast = "1.5"
-similar = { version = "2.7", default-features = false }
+similar = { version = "3.3", default-features = false, features = ["std"] }
 
 ts-rs.workspace = true
 schemars = { version = "1.2.2", features = ["derive"] }
@@ -26,4 +27,4 @@ rustix = { version = "1.1.5", features = ["fs"] }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_Security", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem", "Win32_Security", "Win32_System_Threading"] }

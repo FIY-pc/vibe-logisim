@@ -1,6 +1,6 @@
 import { defineConfig, normalizePath } from "vite";
 import { fileURLToPath } from "node:url";
-import { brandName, favicon } from "./brand";
+import { brandName, favicon } from "./brand.ts";
 import react from "@vitejs/plugin-react";
 import { createRequire } from "node:module";
 import { readFile } from "node:fs/promises";

@@ -20,7 +20,7 @@ export async function verifyFiles(page: Page, folder: string) {
   await writeFile(file("guide.txt"), "original text");
   const deck = await Presentation.create();
   try {
-    deck.addSlide("Blank").addText("Carry = A AND B", {
+    deck.addSlide("Blank").addText("Sum = A XOR B", {
       x: 40,
       y: 40,
       width: 600,
@@ -207,9 +207,31 @@ async function verifyReadingLayout(
   await page
     .getByRole("button", { name: "框选引用", disabled: false })
     .waitFor();
+  const pdf = page
+    .frameLocator("iframe.pdf-reader")
+    .locator('.page[data-page-number="1"]');
+  await pdf
+    .locator(".textLayer")
+    .filter({ hasText: "Carry = A AND B" })
+    .waitFor();
+  // PDF.js positions transparent text over the painted page. Check both layers.
+  const paper = pdf.locator("canvas").first();
+  await paper.waitFor();
+  assert(
+    await paper.evaluate((node: HTMLCanvasElement) => {
+      const pixels = node
+        .getContext("2d")!
+        .getImageData(0, 0, node.width, node.height);
+      for (let i = 0; i < pixels.data.length; i += 4) {
+        if (pixels.data[i] < 128 && pixels.data[i + 3] > 0) return true;
+      }
+      return false;
+    }),
+    "The PDF heading should be painted on the page",
+  );
   assert(await toolbar.isHidden());
   await entry("slides.pptx").click();
-  await slide.waitFor();
+  await slide.getByText("Sum = A XOR B", { exact: true }).waitFor();
   assert(await toolbar.isHidden(), "Reading alone hides circuit tools");
   assert(await canvas.isHidden());
   await documents.getByRole("tab", { name: "Part", exact: true }).click();

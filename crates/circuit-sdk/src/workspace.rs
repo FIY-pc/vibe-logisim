@@ -78,7 +78,7 @@ async fn discover(key: Uuid, mut query: Value) -> io::Result<Option<Value>> {
 
 fn window_id(key: Uuid) -> String {
     use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(key.as_bytes()))[..24].to_owned()
+    hex::encode(&Sha256::digest(key.as_bytes())[..12])
 }
 
 async fn windows(query: Value) -> io::Result<Vec<Value>> {

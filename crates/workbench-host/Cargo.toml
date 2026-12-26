@@ -19,14 +19,14 @@ xmltree.workspace = true
 uuid.workspace = true
 axum = "0.8"
 futures-util = "0.3"
-zip = { version = "=9.0.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "=9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 ts-rs.workspace = true
 tempfile.workspace = true
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "system-proxy", "socks"] }
 
 [target.'cfg(not(windows))'.dependencies]
-trash = "=5.2.9"
+trash = "=5.4.2"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_System_Com", "Win32_UI_Shell", "Win32_Storage_FileSystem"] }
+windows = { version = "0.101", features = ["Win32_System_Com", "Win32_UI_Shell", "Win32_Storage_FileSystem"] }
