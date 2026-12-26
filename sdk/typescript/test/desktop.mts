@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { Client, Desktop, Project, SDKError } from "../node.ts";
+import { testEnv } from "./environment.ts";
 
 // Run a scripted peer over actual child pipes. Do not consult an installed
 // application, an invitation, a workspace registry or a user's environment.
@@ -86,12 +87,8 @@ const unix = { skip: process.platform === "win32" };
 async function fixture(t: TestContext) {
   const folder = await mkdtemp(join(tmpdir(), "sdk-adapter-"));
   const app = join(folder, "adapter.mjs");
-  const before = process.env;
-  process.env = { ...before, VIBE_SDK_APP: app };
-  t.after(async () => {
-    process.env = before;
-    await rm(folder, { recursive: true, force: true });
-  });
+  testEnv(t, { VIBE_SDK_APP: app, TEST_SCENARIO: undefined });
+  t.after(() => rm(folder, { recursive: true, force: true }));
   await writeFile(app, peer, { mode: 0o700 });
   return {
     app,
@@ -247,14 +244,19 @@ test(
     const { app } = await fixture(t);
     const ticket = randomUUID();
     process.env.TEST_SCENARIO = "pending";
+    // A regression that accepts the invitation must not keep the peer alive.
+    const attempt = (id: string) =>
+      Desktop.connect(app, id, { approvalTimeoutMs: 0 }).then((desk) =>
+        desk.close(),
+      );
     await assert.rejects(
-      Desktop.connect(app, ticket, { approvalTimeoutMs: 0 }),
+      attempt(ticket),
       (e) =>
         e instanceof SDKError &&
         e.code === "APPROVAL_TIMEOUT" &&
         !String(e).includes(ticket),
     );
-    await assert.rejects(Desktop.connect(app, "invalid"), {
+    await assert.rejects(attempt("invalid"), {
       code: "INVALID_ARGUMENT",
     });
     process.env.TEST_SCENARIO = "stale";

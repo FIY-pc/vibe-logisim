@@ -6,6 +6,7 @@ import { readFile, mkdtemp, writeFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import * as sdk from "../node.ts";
+import { testEnv } from "./environment.ts";
 import { operations, version, type Operation } from "../generated/service.ts";
 import { Pipe } from "../node/pipe.ts";
 
@@ -144,10 +145,7 @@ test(
     const dir = await mkdtemp(join(tmpdir(), "peer-"));
     t.after(() => rm(dir, { recursive: true, force: true }));
     const peer = join(dir, "peer.mjs");
-    const old = process.env;
-    t.after(() => {
-      process.env = old;
-    });
+    testEnv(t, { VIBE_SDK_APP: peer, MODE: undefined, CALLS: undefined });
     await writeFile(
       peer,
       `#!/usr/bin/env node
@@ -165,7 +163,8 @@ for await(const line of createInterface({input:process.stdin})){
     for (const mode of ["skew", "json", "missing", "eof"]) {
       const expected = mode === "eof" ? "BACKEND" : "PROTOCOL";
       const calls = join(dir, mode);
-      process.env = { ...old, VIBE_SDK_APP: peer, MODE: mode, CALLS: calls };
+      process.env.MODE = mode;
+      process.env.CALLS = calls;
       const pipe = new Pipe(false);
       try {
         await assert.rejects(pipe.request("tick", { run: "1" }), {

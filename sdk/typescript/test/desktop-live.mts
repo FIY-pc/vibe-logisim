@@ -11,6 +11,7 @@ import { join, resolve, dirname } from "node:path";
 import { mkdir, mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { Client, Project, Sequence, type WindowInfo } from "../node.ts";
+import { testEnv } from "./environment.ts";
 
 const execute = promisify(execFile);
 const executable = process.env.VIBE_TEST_DESKTOP;
@@ -27,10 +28,8 @@ test(
     const state = join(folder, "state");
     const path = join(folder, "example.circ");
 
-    const previous = process.env;
     const app = resolve(executable!);
-    process.env = {
-      ...previous,
+    testEnv(t, {
       VIBE_SDK_APP: app,
       VIBE_WORKBENCH_RESOURCES: join(dirname(app), "resources/workbench"),
       VIBE_WORKBENCH_STATE: state,
@@ -43,16 +42,13 @@ test(
       GDK_BACKEND: "x11",
       NO_AT_BRIDGE: "1",
       JAVA_TOOL_OPTIONS: "-Xmx512m",
-    };
-    for (const key of [
-      "VIBE_WORKSPACE_CONNECTION",
-      "VIBE_SDK_BIN",
-      "VIBE_WORKBENCH_INSTALL_CHECK",
-      "WAYLAND_DISPLAY",
-      "DISPLAY",
-      "XAUTHORITY",
-    ])
-      delete process.env[key];
+      VIBE_WORKSPACE_CONNECTION: undefined,
+      VIBE_SDK_BIN: undefined,
+      VIBE_WORKBENCH_INSTALL_CHECK: undefined,
+      WAYLAND_DISPLAY: undefined,
+      DISPLAY: undefined,
+      XAUTHORITY: undefined,
+    });
     const xvfb = spawn(
       "Xvfb",
       ["-displayfd", "1", "-screen", "0", "1580x1020x24", "-nolisten", "tcp"],
@@ -65,7 +61,6 @@ test(
       try {
         await release();
       } finally {
-        process.env = previous;
         xvfb.kill();
         await stopped;
         await rm(folder, { recursive: true, force: true });
