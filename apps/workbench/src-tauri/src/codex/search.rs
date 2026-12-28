@@ -273,7 +273,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn project_lookup_only_sends_accepted_links_and_rejects_unrelated_replies() {
-        use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
         fs::create_dir_all(&root).unwrap();
         let cli = root.join("cli");
@@ -294,7 +293,9 @@ mod tests {
         );
         // Each request must explicitly include the same two IDs. A server
         // returning any other ID must never populate the project list.
-        fs::write(&cli, r#"#!/bin/sh
+        super::super::tests::write_cli(
+            &cli,
+            r#"#!/bin/sh
 set -eu
 read -r req
 echo '{"id":1,"result":{"userAgent":"test/0.179.0"}}'
@@ -311,8 +312,8 @@ for page in 3 4; do
     cat "$0.last"
   fi
 done
-"#).unwrap();
-        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+"#,
+        );
         for id in [b, excluded, a] {
             let response = json!({"id":4,"result":{"data":[{"id":id,"name":null,"preview":"private","updatedAt":99}]}});
             fs::write(cli.with_extension("last"), format!("{response}\n")).unwrap();

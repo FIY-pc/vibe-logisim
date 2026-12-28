@@ -665,6 +665,22 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// Keep the writable descriptor out of the test runner. A concurrent
+    /// fork can otherwise inherit it and make exec fail with ETXTBSY even
+    /// after fs::write has returned. Pass the fixture as data to the writer.
+    #[cfg(unix)]
+    pub(super) fn write_cli(path: &std::path::Path, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let status = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"umask 077; printf '%s' "$1" > "$0""#])
+            .arg(path)
+            .arg(script)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
     #[test]
     fn only_a_single_desktop_thread_link_can_be_opened_or_queued() {
         let id = Uuid::new_v4();

@@ -60,6 +60,43 @@ function picture(frames: FrameEvent[]) {
   return { wires, dots, components };
 }
 
+/** Rust centers pin digits on a fixed grid. AWT centers the same glyphs
+ * using the host's Dialog font. Only their origin can round differently.
+ * Replays within one engine still compare the unmodified frames exactly. */
+function assertSamePictures(
+  actual: ReturnType<typeof picture>[],
+  native: ReturnType<typeof picture>[],
+) {
+  const expected = structuredClone(native);
+  for (const [index, frame] of expected.entries()) {
+    for (const [id, ops] of frame.components) {
+      const drawn = actual[index]?.components.get(id);
+      for (const [i, op] of ops.entries()) {
+        const other = drawn?.[i];
+        if (
+          !Array.isArray(op) ||
+          op[0] !== "T" ||
+          !/^[01xE]$/.test(op[1]) ||
+          !Array.isArray(other)
+        )
+          continue;
+        assert.deepEqual(ops[i - 1], ["F", "Dialog", 0, 12]);
+        const text = [...op];
+        for (const axis of [2, 3]) {
+          if (
+            Number.isInteger(op[axis]) &&
+            Number.isInteger(other[axis]) &&
+            Math.abs(op[axis] - other[axis]) === 1
+          )
+            text[axis] = other[axis];
+        }
+        ops[i] = text;
+      }
+    }
+  }
+  assert.deepEqual(actual, expected);
+}
+
 /** The run's picture as the window gets it: the first frame carries the
  * whole view, later ones only what changed, a new subscription starts with
  * the whole state again, and a circuit may lie anywhere. */
@@ -338,7 +375,7 @@ export async function verifyInteractiveInputs(
     await client.ended();
     return states;
   };
-  assert.deepEqual(await play("auto"), await play("compatibility"));
+  assertSamePictures(await play("auto"), await play("compatibility"));
   assert.deepEqual(await command({ op: "read", id }), doc);
   // Editing preserves explicit stimuli in a new run. Reset on that
   // run must restore the original defaults on both independent wires.
@@ -499,7 +536,7 @@ export async function verifyIndependentRegions(
       await client.ended();
       return frames;
     };
-    assert.deepEqual(await play("auto"), await play("compatibility"));
+    assertSamePictures(await play("auto"), await play("compatibility"));
     assert.deepEqual(await command({ op: "read", id }), doc);
     await command({ op: "close", id, revision, discard: true });
   }
@@ -603,7 +640,7 @@ export async function verifyInteractiveBus(
     await client.ended();
     return frames;
   };
-  assert.deepEqual(await play("auto"), await play("compatibility"));
+  assertSamePictures(await play("auto"), await play("compatibility"));
   assert.deepEqual(await command({ op: "read", id }), doc);
   await command({ op: "close", id, revision, discard: true });
 }
@@ -730,7 +767,7 @@ export async function verifyInteractiveClocks(
     await client.ended();
     return frames;
   }
-  assert.deepEqual(await play("auto"), await play("compatibility"));
+  assertSamePictures(await play("auto"), await play("compatibility"));
 
   // Pictures can skip edges. Samples must remain contiguous even when
   // the bridge rejects a new selection in the middle of playback.
@@ -975,7 +1012,7 @@ export async function verifyInteractiveInstances(
     return frames;
   };
   for (const reset of [false, true])
-    assert.deepEqual(
+    assertSamePictures(
       await play("auto", reset),
       await play("compatibility", reset),
     );
