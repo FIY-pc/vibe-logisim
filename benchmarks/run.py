@@ -80,17 +80,30 @@ def environment(folder):
     return env
 
 
+def stop_trial(process):
+    if os.name == "posix":
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    elif process.poll() is None:
+        # The launcher may still own a live desktop host and its Java process.
+        try:
+            killer = os.path.join(os.environ["SystemRoot"], "System32", "taskkill.exe")
+            subprocess.run([killer, "/PID", str(process.pid), "/T", "/F"], timeout=10,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        except (KeyError, OSError, subprocess.SubprocessError):
+            process.kill()
+    process.wait()
+
+
 def invoke(command, folder, env, timeout):
     with subprocess.Popen(command, cwd=folder, env=env, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, start_new_session=os.name == "posix") as process:
         try:
             out, err = process.communicate(timeout=timeout)
         except BaseException:
-            if os.name == "posix":
-                os.killpg(process.pid, signal.SIGKILL)
-            else:
-                process.kill()
-            process.wait()
+            stop_trial(process)
             raise
         if process.returncode:
             raise RuntimeError(err.decode("utf-8", "replace")[-8000:] or f"Exit {process.returncode}")
@@ -137,7 +150,7 @@ def run(install, name, path, scale, engine, timeout, *, check=False):
 
 
 def source_digests():
-    return {str(file.relative_to(HERE)): digest(file)
+    return {file.relative_to(HERE).as_posix(): digest(file)
             for folder in (HERE, HERE / "workloads") for file in sorted(folder.glob("*.py"))}
 
 

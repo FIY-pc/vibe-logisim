@@ -20,11 +20,15 @@ test("UI and documentation retain Linux and macOS ARM desktop checks", () => {
   );
 });
 
-test("exercise the published Windows installer on full builds with release notes", () => {
+test("exercise the published Windows installer on release and packaging workflow changes", () => {
   const notes = "docs/releases/v26.12.1.md";
   assert.equal(desktopScope([notes]).migration, false);
   assert.equal(desktopScope(["Cargo.lock"]).migration, false);
   assert.equal(desktopScope([notes, "Cargo.lock"]).migration, true);
+  assert.equal(
+    desktopScope([".github/workflows/native-workbench.yml"]).migration,
+    true,
+  );
   assert.equal(desktopScope().migration, true);
 });
 

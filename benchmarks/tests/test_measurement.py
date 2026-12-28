@@ -3,11 +3,13 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import Mock, patch
 
 from desktop_linux import DARK, DONE, IDLE, LIT, decode, locate
 from headless import measure
 from measurement import CHUNK, HZ, PERIOD_NS, WINDOW, checkpoints, elapsed, power_source, schedule
 from report import summarize, verify_check, verify_trial
+from run import stop_trial
 from workloads import cpu
 
 
@@ -20,6 +22,22 @@ def sample(pair, engine, duration):
 
 
 class Measurements(unittest.TestCase):
+    def test_windows_timeout_only_stops_the_spawned_trial_tree(self):
+        child = Mock(pid=724)
+        child.poll.return_value = None
+        with (patch("run.os.name", "nt"), patch.dict("run.os.environ", SystemRoot="system"),
+              patch("run.subprocess.run") as kill):
+            stop_trial(child)
+            self.assertEqual(kill.call_args.args[0][1:], ["/PID", "724", "/T", "/F"])
+            child.kill.assert_not_called()
+            kill.side_effect = OSError
+            stop_trial(child)
+            child.kill.assert_called_once()
+            child.poll.return_value = 1
+            stop_trial(child)
+            self.assertEqual(kill.call_count, 2)
+            self.assertEqual(child.wait.call_count, 3)
+
     def setUp(self):
         self.rows = []
         for pair, engine in schedule(6):

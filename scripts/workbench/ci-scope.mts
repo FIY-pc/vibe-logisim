@@ -16,7 +16,11 @@ export function desktopScope(files?: string[]) {
     migration:
       full &&
       (files === undefined ||
-        files.some((name) => name.startsWith("docs/releases/"))),
+        files.some(
+          (name) =>
+            name.startsWith("docs/releases/") ||
+            name === ".github/workflows/native-workbench.yml",
+        )),
     matrix: {
       include: [
         { os: "ubuntu-24.04", target: "linux-x64" },

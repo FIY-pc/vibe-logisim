@@ -51,6 +51,12 @@ python3 benchmarks/stability.py benchmarks/results/local
 
 一拍是时钟的半个周期。桌面耗时包含按键、时钟限速、仿真、绘制和取样。即使算得再快，默认桌面程序受目标频率限制也要约 12 秒。无界面数据反映批量推进的速度，不能用来推算画面帧率。
 
+### 在 Windows 上复测主线便携包
+
+在 Actions 中手动运行 [Windows package benchmarks](../.github/workflows/windows-benchmarks.yml)，填入当前 `main` 提交成功的 Workbench 推送构建编号（地址中 `/actions/runs/` 后的数字）。选择含 Windows 包且尚未过期的构建。工作流检查提交和文件摘要，解压便携 ZIP，使用包内的程序、SDK 和 Java 做 CPU 与 Cache 的 6 对对照，前后各做一次同引擎短测。
+
+下载 `measurements-win32-x64`，解压后在相同版本的仓库里把 `measurements/paired` 目录交给 `report.py` 和 `stability.py` 复核。`measurements/before` 和 `measurements/after` 供 `stability.py` 读取。托管 Windows 运行器的数据只代表这次机器上的无界面性能。
+
 ### Linux 桌面
 
 需要 Xvfb、xvfb-run、xauth、xdotool、dbus-run-session、AT-SPI 服务和带 GDK 3、AT-SPI 2 绑定的 PyGObject。请使用能导入这些绑定的系统 Python。脚本按中文界面定位控件，在独立 X11 显示、独立会话总线和临时用户目录下运行桌面程序，使用软件渲染。暂未提供 Windows 或 macOS 窗口驱动。
