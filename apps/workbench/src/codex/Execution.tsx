@@ -31,6 +31,9 @@ export function useExecution(
 ) {
   const controls = useRef<Controls | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
+  // The panel is keyed by workspace and thread. Its current text stream
+  // survives a collapse, while polling, controls and deferred opens stop.
+  const [stream, setStream] = useState<string>();
   const [waiting, setWaiting] = useState(false);
   const [opening, setOpening] = useState(false);
   const [action, setAction] = useState("");
@@ -87,8 +90,10 @@ export function useExecution(
           next.stream !== previous?.stream ||
           next.approval?.id !== previous?.approval?.id ||
           next.error !== previous?.error
-        )
+        ) {
           setStatus(next);
+          setStream(next.running ? (next.stream ?? undefined) : undefined);
+        }
         // The stream refreshes history on message boundaries. Keep polling
         // controls independently, but avoid re-reading an entire conversation
         // on every status tick while text is arriving.
@@ -255,7 +260,7 @@ export function useExecution(
       status?.running && !action && !readError
         ? () => controls.current?.stop()
         : undefined,
-    stream: status?.running ? status.stream : undefined,
+    stream,
     idleHere: status?.running === false && !readError,
     canResume: !!status?.canResume && !status.running && !readError && !issue,
     feedback,

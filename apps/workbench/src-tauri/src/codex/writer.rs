@@ -1,6 +1,6 @@
 //! The queue is the only submission path. An executor may wake a conversation
 //! created by this workbench, but never submits a prompt or forks a thread.
-use super::{ClientPool, TIMEOUT, discovery::Availability, server::Client};
+use super::{ClientPool, MessageIds, TIMEOUT, discovery::Availability, server::Client};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -39,7 +39,11 @@ fn initial_settings(id: Uuid, created: &Value) -> Option<Value> {
     Some(json!({"threadId":id, "model":model, "effort":effort}))
 }
 
-pub(super) async fn verify_workspace(client: &mut Client, id: Uuid, cwd: &Path) -> Result<()> {
+pub(super) async fn verify_workspace(
+    client: &mut Client,
+    id: Uuid,
+    cwd: &Path,
+) -> Result<MessageIds> {
     let meta = client
         .request("thread/read", json!({"threadId":id,"includeTurns":false}))
         .await
@@ -47,7 +51,7 @@ pub(super) async fn verify_workspace(client: &mut Client, id: Uuid, cwd: &Path) 
     if !same_workspace(&meta["thread"], id, cwd) {
         return Err("对话的工作目录已改变，请在 Codex 中继续。");
     }
-    Ok(())
+    Ok(MessageIds::for_thread(&meta["thread"]))
 }
 
 pub(super) async fn create(
@@ -218,7 +222,7 @@ impl WriterPool {
         thread: Uuid,
         cwd: PathBuf,
         receipt: Option<(String, Option<String>)>,
-        mut prepared: Option<Client>,
+        mut prepared: Option<(Client, MessageIds)>,
     ) {
         let mut jobs = self.0.lock().unwrap();
         if let Some(job) = jobs.get_mut(&thread).filter(|job| job.status.running) {
@@ -283,15 +287,15 @@ impl WriterPool {
         cwd: &Path,
         mut receipts: Receipts,
         rx: &mut mpsc::Receiver<Control>,
-        owner: Option<Client>,
+        owner: Option<(Client, MessageIds)>,
     ) -> Result<()> {
         let mut following = HashSet::new();
         let prepared = timeout(TIMEOUT, async {
-            if let Some(client) = owner {
-                return Ok(Some((client, None)));
+            if let Some((client, ids)) = owner {
+                return Ok(Some((client, None, ids)));
             }
             let mut client = Client::open(program).await?;
-            verify_workspace(&mut client, id, cwd).await?;
+            let ids = verify_workspace(&mut client, id, cwd).await?;
             let queue = client.queue_list(id).await?.ok_or(UNSUPPORTED)?;
             receipts.retain(|key, client_id| {
                 queue
@@ -321,13 +325,14 @@ impl WriterPool {
                 .begin("thread/resume", json!({"threadId":id,"excludeTurns":true}))
                 .await
                 .map_err(|_| CONNECT)?;
-            Ok(Some((client, Some(resume))))
+            Ok(Some((client, Some(resume), ids)))
         })
         .await
         .map_err(|_| CONNECT)??;
-        let Some((mut client, resume)) = prepared else {
+        let Some((mut client, resume, ids)) = prepared else {
             return Ok(());
         };
+        self.update(id, |job| job.reply.ids = ids);
         let mut owner = Owner {
             id,
             cwd,

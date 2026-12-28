@@ -54,9 +54,40 @@ fn thread_id(link: &str) -> Result<Uuid, &'static str> {
     Ok(id)
 }
 
+// Legacy histories renumber items on read. Only in that format, give each
+// visible assistant paragraph a stable position within its original turn.
+// Never use text as an identity: two steps can say exactly the same thing.
+#[derive(Clone, Copy, Default)]
+enum MessageIds {
+    #[default]
+    Native,
+    Legacy,
+}
+
+impl MessageIds {
+    fn for_thread(thread: &Value) -> Self {
+        if thread["historyMode"] == "legacy" {
+            Self::Legacy
+        } else {
+            Self::Native
+        }
+    }
+
+    fn assistant(self, turn: &str, id: &str, position: usize) -> String {
+        match self {
+            Self::Legacy => format!("assistant:{turn}:{position}"),
+            Self::Native => id.to_owned(),
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct Message {
     id: String,
+    #[serde(rename = "turnId", skip_serializing_if = "Option::is_none")]
+    turn_id: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    commentary: bool,
     role: &'static str,
     text: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -84,6 +115,8 @@ fn omitted_turn(title: String, page: Value) -> Result<Transcript, &'static str> 
         title,
         messages: vec![Message {
             id: format!("omitted:{id}"),
+            turn_id: Some(id.to_owned()),
+            commentary: false,
             role: "notice",
             text: "这轮内容过大，请在 Codex 中查看。".into(),
             images: vec![],
@@ -110,10 +143,12 @@ fn user_text(content: &Value) -> Option<String> {
     Some(text)
 }
 
-fn transcript(title: String, page: Value) -> Result<Transcript, &'static str> {
+fn transcript(title: String, page: Value, ids: MessageIds) -> Result<Transcript, &'static str> {
     let mut messages = Vec::new();
     // Turns arrive newest first. Items within a turn already run forwards.
     for turn in page["data"].as_array().ok_or(VERSION)?.iter().rev() {
+        let mut position = 0;
+        let turn_id = turn["id"].as_str();
         for item in turn["items"].as_array().ok_or(VERSION)? {
             let (role, text) = match item["type"].as_str() {
                 Some("userMessage") => ("user", user_text(&item["content"])),
@@ -121,8 +156,20 @@ fn transcript(title: String, page: Value) -> Result<Transcript, &'static str> {
                 _ => continue,
             };
             if let Some(text) = text.filter(|s| !s.trim().is_empty()) {
+                let raw = item["id"].as_str().ok_or(VERSION)?;
+                let id = if role == "assistant"
+                    && let Some(turn) = turn_id
+                {
+                    let id = ids.assistant(turn, raw, position);
+                    position += 1;
+                    id
+                } else {
+                    raw.to_owned()
+                };
                 messages.push(Message {
-                    id: item["id"].as_str().ok_or(VERSION)?.to_owned(),
+                    id,
+                    turn_id: turn_id.map(str::to_owned),
+                    commentary: role == "assistant" && item["phase"] == "commentary",
                     role,
                     text,
                     images: if role == "user" {
@@ -718,7 +765,8 @@ mod tests {
             "nextCursor": "older"
         });
         assert_eq!(
-            serde_json::to_value(transcript("topic".into(), page).unwrap()).unwrap(),
+            serde_json::to_value(transcript("topic".into(), page, MessageIds::Native).unwrap())
+                .unwrap(),
             json!({
                 "title": "topic", "nextCursor":"older",
                 "messages":[
@@ -729,6 +777,6 @@ mod tests {
                 ]
             })
         );
-        assert!(transcript(String::new(), json!({"data":[{}]})).is_err());
+        assert!(transcript(String::new(), json!({"data":[{}]}), MessageIds::Native).is_err());
     }
 }

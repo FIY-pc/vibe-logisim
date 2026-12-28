@@ -70,6 +70,7 @@ export async function verifyProjection(
   view: HTMLElement,
   settle: () => Promise<void>,
   scope: string,
+  showChat: (visible: boolean) => Promise<void>,
 ) {
   await verifyApprovals();
   const globals = globalThis as any;
@@ -120,6 +121,13 @@ export async function verifyProjection(
   let canResume = false;
   let channel: { onmessage: (event: unknown) => void } | undefined;
   let persisted = false;
+  let stages: {
+    id: string;
+    turnId: string;
+    role: string;
+    text: string;
+    commentary?: boolean;
+  }[] = [];
   let availability = "ready";
   let setupIssue: string | null = null;
   let pending: { id: string; text: string; editable: boolean }[] = [];
@@ -331,6 +339,7 @@ export async function verifyProjection(
               "<button>不要执行</button>\n\n- [ ] 任务",
             ].join("\n"),
           },
+          ...stages,
         ],
       };
     }
@@ -426,6 +435,122 @@ export async function verifyProjection(
       });
       await settle();
     };
+    // One turn, three distinct messages. Hold the history read past the
+    // writer's lifetime and watch the same articles survive the hand-off.
+    const turnId = "first";
+    const first = {
+      id: "stage-a",
+      turnId,
+      role: "assistant",
+      commentary: true,
+      text: "先看输入。",
+    };
+    const second = { ...first, id: "stage-b", text: "再看输出。" };
+    const last = {
+      ...first,
+      id: "stage-c",
+      text: "已经亮灯！",
+      commentary: false,
+    };
+    const articles = () =>
+      Array.from(
+        view.querySelectorAll<HTMLElement>('article[data-message^="stage-"]'),
+      );
+    const texts = () => articles().map((node) => node.textContent);
+    let unblock!: () => void;
+    holding = new Promise<void>((resolve) => {
+      unblock = resolve;
+    });
+    await send({ type: "start", ...first }, { type: "complete", ...first });
+    const a = articles()[0];
+    assert.equal(a.dataset.commentary, "true");
+    await send({ type: "start", ...second, text: "" });
+    assert.deepEqual(texts(), [first.text]);
+    await send({ type: "append", id: second.id, delta: "再看" });
+    assert.deepEqual(texts(), [first.text, "再看"]);
+    await send(
+      { type: "complete", ...second },
+      { type: "start", ...last },
+      { type: "complete", ...last },
+      { type: "clear" },
+    );
+    assert.deepEqual(texts(), [first.text, second.text, last.text]);
+    const nodes = articles();
+    assert.equal(nodes[0], a);
+    const previous = channel;
+    running = false;
+    await statusChanged();
+    await send({ type: "start", id: "stage-stale", text: "过时事件", turnId });
+    assert.deepEqual(texts(), [first.text, second.text, last.text]);
+    const next = {
+      id: "stage-question",
+      turnId: "next",
+      role: "user",
+      text: "再检查一次",
+    };
+    stages = [first, next];
+    holding = undefined;
+    await act(async () => unblock());
+    await settle();
+    assert.deepEqual(texts(), [first.text, second.text, last.text, next.text]);
+    stages = [first, last, next];
+    await statusChanged();
+    assert.deepEqual(texts(), [first.text, second.text, last.text, next.text]);
+    stages = [first, second, { ...last, text: "已经亮灯。" }];
+    await statusChanged();
+    assert.deepEqual(texts(), [first.text, second.text, "已经亮灯。"]);
+    articles().forEach((node, i) => assert.equal(node, nodes[i]));
+    stages = [];
+    running = true;
+    await statusChanged();
+    assert.notEqual(previous, channel);
+    assert.deepEqual(
+      texts(),
+      [],
+      "Do not resurrect previews after a history edit",
+    );
+
+    // Reattach with A already in history and B still buffered locally.
+    // Replaying A, B individually would temporarily put B before A.
+    await send({ type: "complete", ...first }, { type: "complete", ...second });
+    stages = [first];
+    await statusChanged();
+    const held = articles();
+    await send({ type: "replay", completed: [first, second], current: last });
+    assert.deepEqual(texts(), [first.text, second.text, last.text]);
+    held.forEach((node, i) => assert.equal(node, articles()[i]));
+    const active = articles()[2];
+    await showChat(false);
+    const callsBefore = calls.length;
+    await send({ type: "append", id: last.id, delta: "再核对" });
+    assert.equal(calls.length, callsBefore, "Hiding the panel suspends reads");
+    await showChat(true);
+    assert.deepEqual(texts(), [first.text, second.text, last.text + "再核对"]);
+    assert.equal(articles()[2], active);
+    await send({ type: "clear" });
+    assert.deepEqual(texts(), [first.text, second.text]);
+    stages = [first, second];
+    await statusChanged();
+    stages = [];
+    await statusChanged();
+    assert.deepEqual(texts(), []);
+
+    // Identical wording is not an identity. Only an unfinished item
+    // disappears on stop, even with a scheduled animation frame.
+    await send(
+      { type: "complete", ...first },
+      { type: "complete", ...first },
+      { type: "complete", ...second, text: first.text },
+      { type: "start", ...last, text: "" },
+      { type: "append", id: last.id, delta: "中断" },
+      { type: "clear" },
+    );
+    assert.deepEqual(texts(), [first.text, first.text]);
+    stages = [first, { ...second, text: first.text }];
+    await statusChanged();
+    stages = [];
+    await statusChanged();
+    assert.deepEqual(texts(), []);
     assert.equal(primaryLabel(), "停止回答");
     assert(!primary().disabled);
     await enter();

@@ -766,7 +766,9 @@ export async function verifyConversationTurns() {
     globals.__desktop = desktop;
     globals.__nativeInvoke = invoke;
     globals.__command = normalCommand;
-    await verifyProjection(view, settle, folder.id);
+    await verifyProjection(view, settle, folder.id, (visible) =>
+      showChat(root, visible),
+    );
     // ---- a running turn shows every step as it happens -------------------
     assert.equal($$(".turn").length, 0);
     await type("把输出引脚改名为 sum");
