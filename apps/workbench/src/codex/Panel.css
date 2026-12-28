@@ -122,6 +122,21 @@
   .codex-panel .message.assistant {
     margin-bottom: var(--space-2);
   }
+  /* Keep progress paragraphs together without reserving a separate copy
+     row under each step. The final answer keeps its usual actions below. */
+  .codex-panel .message[data-commentary] {
+    position: relative;
+    color: var(--muted);
+    padding-inline-end: var(--space-6);
+  }
+  .codex-panel .message[data-commentary] > p:has(+ .message-actions) {
+    margin-bottom: 0;
+  }
+  .codex-panel .message[data-commentary] > .message-actions {
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-end: 0;
+  }
   .codex-panel .message-actions {
     align-items: center;
     color: var(--danger);

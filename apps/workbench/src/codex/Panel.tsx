@@ -14,7 +14,7 @@ import { useConversation } from "../app/hooks";
 import type { Projection, QueuedMessage } from "../conversation/store";
 import { ReviewClose } from "../shell/ReviewClose";
 import { pasteThread } from "./link";
-import { useReply, useTranscript, type CodexMessage } from "./transcript";
+import { useMessages, useTranscript, type CodexMessage } from "./transcript";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { CopyButton, FollowLatest } from "../conversation/ConversationContent";
@@ -102,6 +102,7 @@ const Message = memo(function Message({
   role,
   text,
   images,
+  commentary,
 }: CodexMessage & { link: string }) {
   const [copyError, setCopyError] = useState(false);
   if (role === "notice")
@@ -113,6 +114,7 @@ const Message = memo(function Message({
   return (
     <article
       data-message={id}
+      data-commentary={commentary || undefined}
       className={"message " + role}
       aria-label={role === "user" ? "我" : "Codex"}
     >
@@ -182,12 +184,7 @@ export function CodexPanel({
   );
   const execution = useExecution(blank ? "" : link, visible, refresh, scope);
 
-  const reply = useReply(
-    link,
-    visible && readable ? (execution.stream ?? undefined) : undefined,
-    page,
-    refresh,
-  );
+  const messages = useMessages(link, execution.stream, page, refresh);
   // A failed history read must not hide an independently withdrawable item.
   const queue = useQueue(
     thread,
@@ -585,16 +582,15 @@ export function CodexPanel({
               {loadingOlder ? "读取中…" : "查看更早的消息"}
             </Button>
           )}
-          {readable && !page && !reply && !error && (
+          {readable && !page && !messages.length && !error && (
             <div className="codex-progress" role="status">
               正在读取对话…
             </div>
           )}
 
-          {page?.messages.map((message) => (
+          {messages.map((message) => (
             <Message key={message.id} link={link} {...message} />
           ))}
-          {reply && <Message key={reply.id} link={link} {...reply} />}
         </div>
       </div>
       {away && <FollowLatest onClick={latest} />}

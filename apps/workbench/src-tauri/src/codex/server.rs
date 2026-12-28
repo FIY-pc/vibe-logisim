@@ -129,7 +129,7 @@ fn result_prefix(id: u64, bytes: &[u8]) -> bool {
 fn is_read_result(method: &str, id: u64, bytes: &[u8]) -> bool {
     matches!(
         method,
-        "thread/turns/list" | "thread/queue/list" | "thread/images/read"
+        "thread/turns/list" | "thread/items/list" | "thread/queue/list" | "thread/images/read"
     ) && result_prefix(id, bytes)
 }
 
@@ -401,7 +401,7 @@ impl Client {
         // their IDs even if turn/started makes a pending head check obsolete.
         if params["limit"] == 1
             && (method == "thread/queue/list"
-                || (method == "thread/turns/list" && params["itemsView"] == "summary"))
+                || (method == "thread/turns/list" && params["itemsView"] != "notLoaded"))
         {
             if self.previews.len() >= 1024 {
                 return Err(Failure::Interrupted);
@@ -445,6 +445,55 @@ impl Client {
         }
     }
 
+    // A paginated turn summary contains the final answer only. Fetch its
+    // items in order, asking Codex to keep image bytes and tool outputs on
+    // disk. Deferring outputs requires scoping the request to a single turn.
+    async fn load_items(&mut self, id: Uuid, page: &mut Value) -> Result<(), Failure> {
+        let mut remaining = MAX_FRAME;
+        for turn in page["data"].as_array_mut().ok_or(Failure::Interrupted)? {
+            let turn_id = turn["id"].as_str().ok_or(Failure::Interrupted)?;
+            let mut params = json!({
+                "threadId":id, "turnId":turn_id, "sortDirection":"asc", "limit":100,
+                "deferImages":true, "deferOutput":{"commandExecution":true, "mcpToolCall":true}
+            });
+            let mut items = Vec::new();
+            loop {
+                let mut result = match self.request("thread/items/list", params.clone()).await {
+                    Err(Failure::ReplyTooLarge) if params["limit"] != 1 => {
+                        params["limit"] = json!(1);
+                        continue;
+                    }
+                    result => result?,
+                };
+                let rows = result["data"].as_array_mut().ok_or(Failure::Interrupted)?;
+                for entry in rows {
+                    if entry["turnId"] != turn_id {
+                        return Err(Failure::Interrupted);
+                    }
+                    if matches!(
+                        entry["item"]["type"].as_str(),
+                        Some("userMessage" | "agentMessage")
+                    ) {
+                        let item = entry["item"].take();
+                        remaining = remaining
+                            .checked_sub(item.to_string().len() as u64)
+                            .ok_or(Failure::ReplyTooLarge)?;
+                        items.push(item);
+                    }
+                }
+                let Some(cursor) = result["nextCursor"].as_str() else {
+                    break;
+                };
+                if params["cursor"] == cursor {
+                    return Err(Failure::Interrupted);
+                }
+                params["cursor"] = json!(cursor);
+            }
+            turn["items"] = Value::Array(items);
+        }
+        Ok(())
+    }
+
     pub(super) async fn read(
         &mut self,
         id: Uuid,
@@ -458,23 +507,45 @@ impl Client {
             .await
             .map_err(|_| READ_FAILED)?;
         let title = thread_title(&meta["thread"], id)?;
-        // A summary can still contain every original image. Ask for references
-        // first. Older servers or non-paginated histories may inline them.
+        // Retain turn pagination. Legacy histories have no per-turn item
+        // reader and need the full view, which can inline large attachments.
+        let ids = super::MessageIds::for_thread(&meta["thread"]);
+        let mut separate = meta["thread"]["historyMode"] == "paginated";
         let mut params = json!({
             "threadId": id, "limit": 12, "cursor": cursor,
-            "sortDirection": "desc", "itemsView": "summary", "deferImages":true
+            "sortDirection": "desc", "itemsView": if separate { "notLoaded" } else { "full" },
+            "deferImages":true
         });
         let mut result = loop {
             match self.request("thread/turns/list", params.clone()).await {
+                Ok(mut page) if separate => match self.load_items(id, &mut page).await {
+                    Ok(()) => break transcript(title, page, ids)?,
+                    Err(Failure::ReplyTooLarge) if params["limit"] != 1 => {
+                        params["limit"] = json!(1);
+                    }
+                    Err(Failure::Unsupported | Failure::Rejected | Failure::ReplyTooLarge) => {
+                        separate = false;
+                        params["itemsView"] = json!("full");
+                    }
+                    Err(_) => return Err(READ_FAILED),
+                },
                 Ok(page) if params["itemsView"] == "notLoaded" => {
                     break super::omitted_turn(title, page)?;
                 }
-                Ok(page) => break transcript(title, page)?,
+                Ok(page) => break transcript(title, page, ids)?,
                 Err(Failure::UnsupportedDeferImages) if params.get("deferImages").is_some() => {
                     params.as_object_mut().unwrap().remove("deferImages");
                 }
                 Err(Failure::ReplyTooLarge) if params["limit"] != 1 => params["limit"] = json!(1),
-                Err(Failure::ReplyTooLarge) if params["itemsView"] == "summary" => {
+                Err(Failure::ReplyTooLarge)
+                    if params["itemsView"] == "full"
+                        && matches!(ids, super::MessageIds::Native) =>
+                {
+                    // Summaries preserve native IDs. A legacy summary would
+                    // renumber the last answer as the first visible step.
+                    params["itemsView"] = json!("summary");
+                }
+                Err(Failure::ReplyTooLarge) if params["itemsView"] != "notLoaded" => {
                     params = json!({
                         "threadId":id, "limit":1, "cursor":cursor,
                         "sortDirection":"desc", "itemsView":"notLoaded"
@@ -755,6 +826,112 @@ printf '{"id":1,"result":{"data":["%8388608s' ''
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn paginated_history_keeps_each_public_step_and_defers_attachments() {
+        let mut client = scripted_client(
+            r#"
+read -r request
+echo '{"id":1,"result":{"thread":{"id":"a1111111-1111-4111-8111-111111111111","historyMode":"paginated"}}}'
+read -r request
+case "$request" in *'"itemsView":"notLoaded"'*) ;; *) exit 1;; esac
+echo '{"id":2,"result":{"data":[{"id":"t","items":[]}],"nextCursor":"older"}}'
+read -r request
+case "$request" in *'"thread/items/list"'*'"deferImages":true'*'"deferOutput"'*'"turnId":"t"'*) ;; *) exit 2;; esac
+echo '{"id":3,"result":{"data":[{"turnId":"t","item":{"type":"userMessage","id":"u","content":[{"type":"image","imageRef":{"turnId":"t","itemId":"u","index":0}}]}},{"turnId":"t","item":{"type":"agentMessage","phase":"commentary","id":"a","text":"step"}},{"turnId":"t","item":{"type":"reasoning","text":"hidden"}}],"nextCursor":"more"}}'
+read -r request
+case "$request" in *'"cursor":"more"'*) ;; *) exit 3;; esac
+echo '{"id":4,"result":{"data":[{"turnId":"t","item":{"type":"commandExecution","aggregatedOutput":"hidden"}},{"turnId":"t","item":{"type":"agentMessage","phase":"commentary","id":"b","text":"step"}},{"turnId":"t","item":{"type":"agentMessage","phase":"final_answer","id":"c","text":"done"}}]}}'
+"#,
+        );
+        let id = Uuid::parse_str("a1111111-1111-4111-8111-111111111111").unwrap();
+        let view = client.read(id, None).await.unwrap();
+        assert_eq!(view.next_cursor.as_deref(), Some("older"));
+        let result = serde_json::to_value(&view.messages).unwrap();
+        assert_eq!(result[0]["images"][0]["itemId"], "u");
+        assert_eq!(
+            result.as_array().unwrap()[1..],
+            [
+                json!({"id":"a","turnId":"t","role":"assistant","commentary":true,"text":"step"}),
+                json!({"id":"b","turnId":"t","role":"assistant","commentary":true,"text":"step"}),
+                json!({"id":"c","turnId":"t","role":"assistant","text":"done"}),
+            ]
+        );
+        client.close().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn without_an_item_reader_retry_the_same_turn_page_in_full() {
+        let mut client = scripted_client(
+            r#"
+read -r request
+echo '{"id":1,"result":{"thread":{"id":"a1111111-1111-4111-8111-111111111111","historyMode":"paginated"}}}'
+read -r request
+echo '{"id":2,"result":{"data":[{"id":"t","items":[]}]}}'
+read -r request
+case "$request" in *'"thread/items/list"'*) ;; *) exit 1;; esac
+echo '{"id":3,"error":{"code":-32601,"message":"method not found"}}'
+read -r request
+case "$request" in *'"cursor":"prev"'*'"itemsView":"full"'*) ;; *) exit 2;; esac
+echo '{"id":4,"result":{"data":[{"id":"t","items":[{"type":"agentMessage","id":"a","phase":"commentary","text":"working"},{"type":"agentMessage","id":"b","text":"done"}]}]}}'
+"#,
+        );
+        let id = Uuid::parse_str("a1111111-1111-4111-8111-111111111111").unwrap();
+        let view = client.read(id, Some("prev".into())).await.unwrap();
+        assert_eq!(view.messages.len(), 2);
+        assert_eq!(view.messages[0].id, "a");
+        assert!(view.messages[0].commentary);
+        assert_eq!(view.messages[1].id, "b");
+        client.close().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_mismatched_item_page_cannot_attach_text_to_another_turn() {
+        let mut client = scripted_client(
+            r#"
+read -r request
+echo '{"id":1,"result":{"data":[{"turnId":"other","item":{"type":"agentMessage","id":"a","text":"wrong turn"}}]}}'
+"#,
+        );
+        let mut page = json!({"data":[{"id":"t","items":[]}]});
+        assert_eq!(
+            client.load_items(Uuid::new_v4(), &mut page).await,
+            Err(Failure::Interrupted)
+        );
+        assert_eq!(page["data"][0]["items"], json!([]));
+        client.close().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn legacy_history_matches_live_steps_despite_renumbered_items() {
+        let mut client = scripted_client(
+            r#"
+read -r request
+echo '{"id":1,"result":{"thread":{"id":"a1111111-1111-4111-8111-111111111111","historyMode":"legacy"}}}'
+read -r request
+case "$request" in *'"itemsView":"full"'*) ;; *) exit 1;; esac
+echo '{"id":2,"result":{"data":[{"id":"later","items":[{"type":"agentMessage","id":"item-6","text":"step"}]},{"id":"first","items":[{"type":"agentMessage","id":"item-2","text":"step"},{"type":"agentMessage","id":"item-3","text":" "},{"type":"agentMessage","id":"item-4","text":"done"}]}]}}'
+"#,
+        );
+        let id = Uuid::parse_str("a1111111-1111-4111-8111-111111111111").unwrap();
+        let view = client.read(id, None).await.unwrap();
+        assert_eq!(
+            view.messages
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "assistant:first:0",
+                "assistant:first:1",
+                "assistant:later:0"
+            ]
+        );
+        client.close().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn oversized_inline_turn_keeps_both_sides_of_the_conversation() {
         let mut client = scripted_client(
             r#"
@@ -787,13 +964,13 @@ printf '"},{"type":"text","text":"question"}]},{"id":"two","type":"agentMessage"
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn unreadable_turn_keeps_its_place_and_older_cursor() {
+    async fn oversized_legacy_turn_never_mistakes_the_final_summary_for_the_first_message() {
         let mut client = scripted_client(
             r#"
 read -r request
-echo '{"id":1,"result":{"thread":{"id":"a1111111-1111-4111-8111-111111111111","name":"original"}}}'
+echo '{"id":1,"result":{"thread":{"id":"a1111111-1111-4111-8111-111111111111","name":"original","historyMode":"legacy"}}}'
 read -r request
-case "$request" in *'"deferImages":true'*) ;; *) exit 1;; esac
+case "$request" in *'"itemsView":"full"'*) ;; *) exit 1;; esac
 printf '{"id":2,"result":{"data":["%8388608s"]}}\n' ''
 read -r request
 case "$request" in *'"limit":1,'*) ;; *) exit 2;; esac

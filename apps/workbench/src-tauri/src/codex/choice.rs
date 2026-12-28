@@ -155,7 +155,7 @@ impl Change {
                 id,
                 cwd.to_owned(),
                 receipt,
-                Some(client),
+                Some((client, super::MessageIds::for_thread(&resumed["thread"]))),
             );
         } else {
             client.close().await;
