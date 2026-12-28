@@ -3,10 +3,31 @@
 use super::{Device, Terminal};
 use crate::Result;
 use logisim_core::{
-    Arithmetic, Component, Extension, Facing, Gate, GateSize, Kind, MatrixInput, Plexer, Point,
-    Shift, SplitAppearance, Trigger,
+    Arithmetic, BitSearch, Component, ControlPosition, CounterOverflow, Extension, Facing,
+    FlipFlop, Gate, GateSize, Kind, MatrixInput, Parity, Plexer, Point, Shift, SplitAppearance,
+    Trigger,
 };
-use vibe_circuit_document::Component as Placed;
+use vibe_circuit_document::{Component as Placed, Revision};
+
+/// The ITA importers migrate a 2.7.1 file on load. Several of those
+/// conversions take precedence over an explicit newer attribute.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reader {
+    Classic,
+    Legacy,
+    Current,
+}
+
+impl Reader {
+    pub(super) fn of(source: &Revision) -> Result<Self> {
+        match source.source_version().as_deref() {
+            Some("2.7.1") => Ok(Self::Classic),
+            Some(v) if v.starts_with("2.15.") => Ok(Self::Legacy),
+            Some(v) if v.starts_with("2.16.") => Ok(Self::Current),
+            _ => Err("此文件的 Logisim 版本需要原版兼容运行时确认".into()),
+        }
+    }
+}
 
 fn facing(value: &str) -> Result<Facing> {
     Facing::ALL
@@ -20,18 +41,33 @@ fn rom(text: &str, address: u8, data: u8) -> Result<logisim_core::MemoryContents
     super::super::model::memory_image(&words, data)
 }
 
-pub(super) fn read(p: &Placed, library: &str, bank: Option<&str>) -> Result<Device> {
+pub(super) fn read(
+    p: &Placed,
+    library: &str,
+    bank: Option<&str>,
+    reader: Reader,
+) -> Result<Device> {
+    let classic = reader == Reader::Classic;
     let attr = |name: &str| p.attributes.get(name).map(String::as_str);
-    let width = |name: &str| {
+    let width = |name: &str, default: u8| {
         attr(name)
-            .and_then(|s| s.parse::<u8>().ok())
+            .map_or(Some(default), |s| s.parse::<u8>().ok())
             .filter(|v| (1..=32).contains(v))
             .ok_or_else(|| format!("无效位宽 {name}"))
     };
     let level = || match attr("Select") {
-        Some("low") => Ok(false),
+        None | Some("low") => Ok(false),
         Some("high") => Ok(true),
         _ => Err("未知片选极性"),
+    };
+    let inversions = |count: u8| {
+        (0..count).fold(0u32, |mask, i| {
+            if attr(&format!("negate{i}")) == Some("true") {
+                mask | (1 << i)
+            } else {
+                mask
+            }
+        })
     };
     let kind = match (library, p.name.as_str()) {
         ("#Wiring", "Pin") => Kind::Pin,
@@ -45,6 +81,10 @@ pub(super) fn read(p: &Placed, library: &str, bank: Option<&str>) -> Result<Devi
         ("#Wiring", "Bit Extender") => Kind::BitExtender,
         ("#Memory", "Register") => Kind::Register,
         ("#Memory", "Counter") => Kind::Counter,
+        ("#Memory", "D Flip-Flop") => Kind::FlipFlop(FlipFlop::D),
+        ("#Memory", "T Flip-Flop") => Kind::FlipFlop(FlipFlop::T),
+        ("#Memory", "J-K Flip-Flop") => Kind::FlipFlop(FlipFlop::Jk),
+        ("#Memory", "S-R Flip-Flop") => Kind::FlipFlop(FlipFlop::Sr),
         ("#Memory", "ROM") => Kind::Rom,
         ("#Memory", "RAM") => Kind::Ram,
         ("#Arithmetic", name) => Kind::Arithmetic(match name {
@@ -54,8 +94,15 @@ pub(super) fn read(p: &Placed, library: &str, bank: Option<&str>) -> Result<Devi
             "Subtractor" => Arithmetic::Subtractor,
             "Multiplier" => Arithmetic::Multiplier,
             "Divider" => Arithmetic::Divider,
+            "Negator" => Arithmetic::Negator,
+            "BitAdder" => Arithmetic::BitAdder,
+            "BitFinder" => Arithmetic::BitFinder,
             _ => return Err("不支持的算术元件".into()),
         }),
+        ("#Gates", "Controlled Buffer") => Kind::ControlledBuffer,
+        ("#Gates", "Controlled Inverter") => Kind::ControlledInverter,
+        ("#Gates", "Odd Parity") => Kind::Parity(Parity::Odd),
+        ("#Gates", "Even Parity") => Kind::Parity(Parity::Even),
         ("#Gates", name) => Kind::Gate(
             Gate::ALL
                 .into_iter()
@@ -64,33 +111,48 @@ pub(super) fn read(p: &Placed, library: &str, bank: Option<&str>) -> Result<Devi
         ),
         ("#Plexers", "Multiplexer") => Kind::Plexer(Plexer::Multiplexer),
         ("#Plexers", "Demultiplexer") => Kind::Plexer(Plexer::Demultiplexer),
+        ("#Plexers", "Decoder") => Kind::Plexer(Plexer::Decoder),
+        ("#Plexers", "BitSelector") => Kind::Plexer(Plexer::BitSelector),
+        ("#Plexers", "Priority Encoder") => Kind::Plexer(Plexer::PriorityEncoder),
         ("#I/O", "DotMatrix") => Kind::DotMatrix,
         ("#I/O", "Button") => Kind::Button,
         ("#I/O", "LED") => Kind::Led,
         ("#I/O", "Hex Digit Display") => Kind::HexDisplay,
+        ("#I/O", "7-Segment Display") => Kind::SevenSegment,
         ("#Base", "Text") => Kind::Text,
         (desc, "RegisterFile")
             if Some(desc) == bank
                 && desc.starts_with("jar#")
                 && attr("trigger") == Some("rising") =>
         {
-            return Ok(Device::Bank);
+            return Ok(Device::Bank(Point::new(p.location.x, p.location.y)));
         }
-        _ => return Err(format!("不支持的元件 {}", p.name)),
+        (desc, "RegisterFile") if Some(desc) == bank => {
+            return Err("新版仅支持上升沿写入的寄存器堆".into());
+        }
+        (desc, _) if desc.starts_with("jar#") || desc.starts_with("file#") => {
+            return Err("该扩展库的这个元件需要原版仿真".into());
+        }
+        ("#I/O", "Keyboard") => return Err("接收键盘文本输入需要原版仿真".into()),
+        _ => return Err("高速引擎暂不支持此元件".into()),
     };
-    let mut c = Component::new(kind, Point::ZERO);
-    c.label = attr("label").unwrap_or("").into();
+    let mut c = Component::new(kind, Point::new(p.location.x, p.location.y));
+    c.label = attr("label")
+        .unwrap_or(if kind == Kind::Tunnel { "tunnel" } else { "" })
+        .into();
     c.facing = facing(attr("facing").unwrap_or("east"))?;
-    c.bits = if attr("width").is_some() {
-        width("width")?
-    } else if matches!(kind, Kind::Register | Kind::Counter | Kind::Arithmetic(_)) {
-        // In 2.15 these components default to an 8-bit word, even when
-        // placed without the palette tool's width attribute.
-        8
-    } else {
-        1
-    };
+    c.bits = width(
+        "width",
+        match kind {
+            Kind::Register
+            | Kind::Counter
+            | Kind::Arithmetic(_)
+            | Kind::Plexer(Plexer::BitSelector) => 8,
+            _ => 1,
+        },
+    )?;
     match kind {
+        Kind::SevenSegment => c.facing = Facing::East,
         Kind::Pin => {
             if attr("pull").unwrap_or("none") != "none" {
                 return Err("不支持带拉电阻的引脚".into());
@@ -99,12 +161,14 @@ pub(super) fn read(p: &Placed, library: &str, bank: Option<&str>) -> Result<Devi
             c.pin.three_state = attr("tristate") != Some("false");
         }
         Kind::DotMatrix => {
-            if attr("inputtype") != Some("column") || attr("persist") != Some("0") {
+            if attr("inputtype").unwrap_or("column") != "column"
+                || attr("persist").unwrap_or("0") != "0"
+            {
                 return Err("仅支持无余辉的按列输入点阵".into());
             }
             c.io.matrix_input = MatrixInput::Columns;
-            c.io.matrix_columns = width("matrixcols")?;
-            c.io.matrix_rows = width("matrixrows")?;
+            c.io.matrix_columns = width("matrixcols", 5)?;
+            c.io.matrix_rows = width("matrixrows", 7)?;
         }
         Kind::Constant => {
             let value = attr("value").unwrap_or("0x1");
@@ -126,25 +190,38 @@ pub(super) fn read(p: &Placed, library: &str, bank: Option<&str>) -> Result<Devi
             }
         }
         Kind::BitExtender => {
-            c.bits = width("out_width")?;
-            c.input_bits = width("in_width")?;
+            c.bits = width("out_width", 16)?;
+            c.input_bits = width("in_width", 8)?;
             c.extension = match attr("type") {
-                Some("zero") => Extension::Zero,
+                None | Some("zero") => Extension::Zero,
+                Some("one") => Extension::One,
+                Some("input") => Extension::Input,
                 Some("sign") => Extension::Sign,
                 _ => return Err("不支持的位扩展".into()),
             };
         }
         Kind::Splitter => {
-            c.bits = width("incoming")?;
-            c.splitter.fanout = width("fanout")?;
+            let default = if classic { 2 } else { 4 };
+            c.bits = width("incoming", default)?;
+            c.splitter.fanout = width("fanout", default)?;
             c.splitter.appearance = match attr("appear") {
                 Some("center") => SplitAppearance::Center,
                 Some("right") => SplitAppearance::Right,
-                Some("left") => SplitAppearance::Left,
+                None | Some("left") => SplitAppearance::Left,
                 _ => return Err("无法确定分线器外观".into()),
             };
+            // The factory distributes the bits first. When reading XML it
+            // then supplies bit i -> branch i for each omitted assignment
+            // that fits. Higher bits keep their factory distribution.
+            let descending = match attr("order") {
+                None | Some("ascending") => false,
+                Some("descending") => reader == Reader::Current,
+                _ => return Err("无法确定分线器位顺序".into()),
+            };
+            c.splitter.distribute(c.bits, descending);
             for i in 0..c.bits {
-                c.splitter.mapping[i as usize] = match attr(&format!("bit{i}")) {
+                let branch = &mut c.splitter.mapping[i as usize];
+                *branch = match attr(&format!("bit{i}")) {
                     Some("none") => None,
                     Some(v) => Some(
                         v.parse()
@@ -152,88 +229,218 @@ pub(super) fn read(p: &Placed, library: &str, bank: Option<&str>) -> Result<Devi
                             .filter(|&n| n < c.splitter.fanout)
                             .ok_or("分线器支路越界")?,
                     ),
-                    None => return Err("缺少分线器位映射".into()),
+                    None if i < c.splitter.fanout => Some(i),
+                    // 2.7.1 has no order attribute, while its ITA importer
+                    // can apply the newer descending order.
+                    None if classic && attr("order") == Some("descending") => {
+                        return Err("此版本的分线器省略了降序位映射".into());
+                    }
+                    None => continue,
                 };
             }
+        }
+        Kind::ControlledBuffer | Kind::ControlledInverter => {
+            c.bus.control_left = match attr("control") {
+                Some("left") => true,
+                None | Some("right") => false,
+                _ => return Err("控制端位置未知".into()),
+            };
+            c.bus.negate_control = attr("negatecontrol") == Some("true");
+            if kind == Kind::ControlledInverter {
+                c.bus.size = match attr("size") {
+                    None | Some("20") => GateSize::Narrow,
+                    Some("30") => GateSize::Wide,
+                    _ => return Err("不支持此受控反相器尺寸".into()),
+                };
+            }
+        }
+        Kind::Parity(_) => {
+            if attr("out").unwrap_or("01") != "01" {
+                return Err("不支持三态奇偶校验门".into());
+            }
+            c.parity.inputs = width("inputs", 2)?;
+            if c.parity.inputs < 2 {
+                return Err("奇偶校验门至少需要两个输入".into());
+            }
+            c.parity.size = match attr("size") {
+                None | Some("30") => GateSize::Narrow,
+                Some("50") => GateSize::Medium,
+                Some("70") => GateSize::Wide,
+                _ => return Err("不支持此奇偶校验门尺寸".into()),
+            };
+            c.parity.negated = inversions(c.parity.inputs);
         }
         Kind::Gate(g) => {
             if attr("out").unwrap_or("01") != "01" {
                 return Err("不支持三态门".into());
             }
             c.gate_options.size = match (g.unary(), attr("size")) {
-                (true, Some("20")) | (false, Some("30")) => GateSize::Narrow,
+                (true, None) if classic && g == Gate::Not => GateSize::Wide,
+                (false, None) if classic => GateSize::Medium,
+                (_, None) | (true, Some("20")) | (false, Some("30")) => GateSize::Narrow,
                 (false, Some("50")) => GateSize::Medium,
+                (true, Some("30")) | (false, Some("70")) => GateSize::Wide,
                 _ => return Err("未支持的门尺寸".into()),
             };
             if !g.unary() {
-                let count = width("inputs")?;
-                let mut mask = 0u32;
-                for i in 0..count {
-                    if attr(&format!("negate{i}")) == Some("true") {
-                        mask |= 1 << i;
+                let count = width("inputs", if classic { 5 } else { 2 })?;
+                let mask = inversions(count);
+                if count > Gate::MAX_INPUTS && matches!(g, Gate::Or | Gate::And) {
+                    // Large gates use one grid step per input. Negation
+                    // follows world order, even when the symbol is rotated.
+                    let mut offsets = vec![Point::ZERO];
+                    for i in 0..count {
+                        let slot = i32::from(i) - i32::from(count / 2);
+                        let step = slot + i32::from(count.is_multiple_of(2) && slot >= 0);
+                        let at = 10 * step;
+                        let depth = c.gate_depth() + 10 * i32::from(mask & (1 << i) != 0);
+                        offsets.push(match c.facing {
+                            Facing::East => Point::new(-depth, at),
+                            Facing::West => Point::new(depth, at),
+                            Facing::North => Point::new(at, depth),
+                            Facing::South => Point::new(at, -depth),
+                        });
                     }
-                }
-                if count > Gate::MAX_INPUTS
-                    && g == Gate::Or
-                    && mask == 0
-                    && c.facing == Facing::East
-                    && c.gate_options.size == GateSize::Narrow
-                {
-                    return Ok(Device::WideOr(c.bits, count));
+                    return Ok(Device::WideGate {
+                        gate: g,
+                        bits: c.bits,
+                        negated: mask,
+                        offsets,
+                    });
                 }
                 if !(2..=Gate::MAX_INPUTS).contains(&count) {
                     return Err("逻辑门输入数超出范围".into());
                 }
                 c.gate_options.inputs = count;
                 c.gate_options.negated = mask as u8;
-                c.gate_options.xor_odd = attr("xor").unwrap_or("odd") == "odd";
+                c.gate_options.xor_odd = match attr("xor") {
+                    None => reader == Reader::Legacy,
+                    Some("odd") => true,
+                    Some("1") => false,
+                    _ => return Err("未知的异或模式".into()),
+                };
             }
         }
         Kind::Plexer(plexer) => {
-            if plexer == Plexer::Demultiplexer && attr("tristate") != Some("false") {
-                return Err("不支持三态解复用器".into());
+            if matches!(plexer, Plexer::Demultiplexer | Plexer::Decoder) {
+                c.plexing.three_state = match attr("tristate") {
+                    None | Some("false") => false,
+                    Some("true") => true,
+                    _ => return Err("选择器的三态输出设置未知".into()),
+                };
             }
-            if attr("enable") != Some("false") {
-                return Err("仅支持无使能的选择器".into());
+            c.plexing.enable = match plexer {
+                Plexer::BitSelector => false,
+                Plexer::PriorityEncoder => true,
+                _ => match attr("enable") {
+                    Some("false") => false,
+                    None | Some("true") => true,
+                    _ => return Err("选择器使能端设置未知".into()),
+                },
+            };
+            c.plexing.disabled_zero = match attr("disabled") {
+                None | Some("Z") => false,
+                Some("0") => true,
+                _ => return Err("选择器禁用时的输出设置未知".into()),
+            };
+            if plexer == Plexer::PriorityEncoder && reader != Reader::Legacy {
+                c.plexing.no_input_zero = match attr("noInputState") {
+                    None | Some("Z") => false,
+                    Some("0") => true,
+                    _ => return Err("优先编码器无输入时的输出设置未知".into()),
+                };
             }
-            c.plexing.select_bits = width("select")?;
+            if plexer == Plexer::BitSelector {
+                c.plexing.group_bits = width("group", 1)?;
+            }
+            c.plexing.select_bits = width(
+                "select",
+                if plexer == Plexer::PriorityEncoder {
+                    3
+                } else {
+                    1
+                },
+            )?;
             if c.plexing.select_bits > 5 {
                 return Err("选择位宽超出范围".into());
             }
             c.plexing.top_right = match attr("selloc") {
-                Some("bl") => false,
+                None | Some("bl") => false,
                 Some("tr") => true,
                 _ => return Err("选择端位置未知".into()),
             };
         }
+        Kind::Arithmetic(Arithmetic::BitAdder) => c.arithmetic.bit_inputs = width("inputs", 1)?,
+        Kind::Arithmetic(Arithmetic::BitFinder) => {
+            c.arithmetic.search = match attr("type") {
+                None | Some("low1") => BitSearch::LowestOne,
+                Some("high1") => BitSearch::HighestOne,
+                Some("low0") => BitSearch::LowestZero,
+                Some("high0") => BitSearch::HighestZero,
+                _ => return Err("查找目标位设置未知".into()),
+            };
+        }
         Kind::Arithmetic(Arithmetic::Comparator) => {
             c.arithmetic.signed = match attr("mode") {
-                Some("twosComplement") => true,
+                None | Some("twosComplement") => true,
                 Some("unsigned") => false,
                 _ => return Err("比较器模式未知".into()),
             };
         }
         Kind::Arithmetic(Arithmetic::Shifter) => {
             c.arithmetic.shift = match attr("shift") {
-                Some("ll") => Shift::LogicalLeft,
+                None | Some("ll") => Shift::LogicalLeft,
                 Some("lr") => Shift::LogicalRight,
                 Some("ar") => Shift::ArithmeticRight,
+                Some("rl") => Shift::RotateLeft,
+                Some("rr") => Shift::RotateRight,
                 _ => return Err("移位器模式未知".into()),
             };
         }
-        Kind::Register | Kind::Counter => {
+        Kind::Register | Kind::Counter | Kind::FlipFlop(_) => {
             c.sequential.trigger = match attr("trigger") {
-                Some("rising") => Trigger::Rising,
+                None | Some("rising") => Trigger::Rising,
                 Some("falling") => Trigger::Falling,
+                Some("high") => return Err("高电平触发需要原版仿真".into()),
+                Some("low") => return Err("低电平触发需要原版仿真".into()),
                 _ => return Err("不支持该触发方式".into()),
             };
-            if kind == Kind::Counter {
-                if attr("behavior") != Some("old") || attr("ongoal") != Some("wrap") {
-                    return Err("计数器模式未知".into());
+            if let Kind::FlipFlop(_) = kind {
+                if attr("enable") == Some("true") {
+                    return Err("带使能端的触发器需要原版仿真".into());
                 }
-                c.sequential.counter_old = true;
+                c.sequential.new_layout = !classic && attr("NewFFLayout") != Some("false");
+                c.sequential.negate_controls =
+                    !classic && attr("NegatePresetClear") == Some("true");
+                c.sequential.controls = match (classic, attr("Pre/Clr Positions")) {
+                    (true, _) | (_, Some("LEGACY")) => ControlPosition::Legacy,
+                    (_, None | Some("ABOVE_BELOW")) => ControlPosition::AboveBelow,
+                    (_, Some("BELOW_ABOVE")) => ControlPosition::BelowAbove,
+                    _ => return Err("触发器的预置和清零端口位置未知".into()),
+                };
+                // The compact symbol in the core always uses the two
+                // bottom pins. ITA can place them above and below it.
+                if !c.sequential.new_layout && c.sequential.controls != ControlPosition::Legacy {
+                    return Err("高速引擎暂不支持旧式触发器的上下预置和清零端口".into());
+                }
+            } else if kind == Kind::Counter {
+                c.sequential.counter_old = classic
+                    || match attr("behavior") {
+                        Some("old") => true,
+                        None | Some("new") => false,
+                        _ => return Err("计数器模式未知".into()),
+                    };
+                c.sequential.counter_overflow = match attr("ongoal") {
+                    None | Some("wrap") => CounterOverflow::Wrap,
+                    Some("stay") => CounterOverflow::Stay,
+                    Some("continue") => CounterOverflow::Continue,
+                    Some("load") => CounterOverflow::Load,
+                    _ => return Err("计数器溢出行为未知".into()),
+                };
+                // Even with a different width the native reader supplies 0xff.
                 c.sequential.counter_max = attr("max")
-                    .and_then(|s| s.strip_prefix("0x"))
+                    .unwrap_or("0xff")
+                    .strip_prefix("0x")
                     .and_then(|s| u32::from_str_radix(s, 16).ok())
                     .ok_or("计数上限未知")?;
             } else {
@@ -241,28 +448,19 @@ pub(super) fn read(p: &Placed, library: &str, bank: Option<&str>) -> Result<Devi
             }
         }
         Kind::Rom | Kind::Ram => {
-            c.bits = width("dataWidth")?;
-            c.memory.address_bits = width("addrWidth")?;
+            c.bits = width("dataWidth", 8)?;
+            c.memory.address_bits = width("addrWidth", 8)?;
             if !(2..=16).contains(&c.memory.address_bits) {
                 return Err("存储器容量超限".into());
             }
-            // The supported 2.15 reader initializes RomAttributes to
-            // SEL_LOW when Select is absent. An explicit unknown value
-            // (or missing RAM configuration) is still unsupported.
-            c.memory.select_high = if kind == Kind::Rom && attr("Select").is_none() {
-                false
-            } else {
-                level()?
-            };
+            c.memory.select_high = classic || level()?;
             if kind == Kind::Rom {
-                c.memory.contents = rom(
-                    attr("contents").ok_or("未提供 ROM 镜像")?,
-                    c.memory.address_bits,
-                    c.bits,
-                )?;
+                if let Some(contents) = attr("contents") {
+                    c.memory.contents = rom(contents, c.memory.address_bits, c.bits)?;
+                }
             } else {
                 if attr("bus") != Some("separate") {
-                    return Err("仅支持读写数据分离的 RAM".into());
+                    return Err("高速引擎只支持读写数据分离的 RAM".into());
                 }
                 c.memory.interface = logisim_core::MemoryInterface::Separate;
                 c.memory.simple = false;
@@ -280,27 +478,21 @@ impl Device {
         match self {
             Self::Part(c) => {
                 let mut ports: Vec<_> = c
-                    .ports()
+                    .local_ports()
                     .into_iter()
                     .enumerate()
-                    .map(|(i, p)| (p, c.port_width(i)))
+                    .map(|(i, p)| (c.facing.transform(p), c.port_width(i)))
                     .collect();
                 if c.kind == Kind::Ram {
                     ports.push((Point::new(-50, 40), Some(1)));
                 }
                 ports
             }
-            Self::WideOr(bits, count) => {
-                let n = i32::from(*count);
-                std::iter::once((Point::ZERO, Some(*bits)))
-                    .chain((0..n).map(|i| {
-                        let slot = i - n / 2;
-                        let y = slot + i32::from(n % 2 == 0 && slot >= 0);
-                        (Point::new(-30, 10 * y), Some(*bits))
-                    }))
-                    .collect()
-            }
-            Self::Bank => [
+            Self::WideGate { bits, offsets, .. } => offsets
+                .iter()
+                .map(|&offset| (offset, Some(*bits)))
+                .collect(),
+            Self::Bank(_) => [
                 (-160, -10, 32),
                 (0, -50, 32),
                 (0, 50, 32),

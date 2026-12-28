@@ -2,6 +2,8 @@
 //! peripheral and the waveform. Once started it must never be reconstructed
 //! from a pin vector: that would lose registers, RAM and input history.
 mod panel;
+mod roots;
+use roots::{LAUNCH, Machine};
 mod trace;
 mod view;
 
@@ -14,7 +16,7 @@ use super::{
 };
 use crate::{
     LibrarySnapshot, Native,
-    evaluation::clocked::{Clocked, OutputChange},
+    evaluation::clocked::{Clocked, Issue, OutputChange},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -23,6 +25,8 @@ use std::{
 };
 use tokio::sync::Mutex;
 use vibe_circuit_document::{Circuit, Revision};
+
+pub(super) const SLICE: std::time::Duration = std::time::Duration::from_millis(8);
 
 // The adapter implements the layout and write edge of this specific
 // library. Neither a filename nor a matching class name proves its identity.
@@ -47,20 +51,41 @@ pub(super) fn bank(source: &Revision, snapshot: &LibrarySnapshot) -> Option<Stri
         })
 }
 
+impl Native {
+    /// Use a built-in circuit reader only with the standard component
+    /// semantics. A user-supplied runtime can redefine even a familiar tool.
+    pub fn verify_builtin_simulation(&mut self, revision: &Revision) -> crate::Result<()> {
+        if !self.builtin(revision) {
+            self.pinned_runtime(revision)?;
+        }
+        Ok(())
+    }
+}
+
 impl Clocked {
     /// Compile against the same verified register-file adapter as the workbench.
     /// External code is never loaded. An unrecognized reachable part fails compilation.
     pub fn compile_checked(source: &Revision, root: &str) -> crate::Result<Self> {
         let libraries = LibrarySnapshot::read(source)?;
         let desc = bank(source, &libraries);
-        let sim = Self::build(source, root, desc.as_deref(), &BTreeMap::new(), true)?;
+        Self::for_simulation(source, root, desc.as_deref(), &BTreeMap::new()).map_err(|e| e.message)
+    }
+
+    fn for_simulation(
+        source: &Revision,
+        root: &str,
+        bank: Option<&str>,
+        pins: &BTreeMap<String, String>,
+    ) -> Result<Self, SimError> {
+        let sim = Self::for_run(source, root, bank, pins)
+            .map_err(|issue| unsupported(source, root, issue))?;
         if sim.has_bank() {
             let launch = source
                 .circuit_view(root)
-                .map_err(|e| e.to_string())?
-                .ok_or("找不到仿真电路")?;
+                .map_err(|e| unsupported(source, root, e.to_string().into()))?
+                .ok_or_else(|| unsupported(source, root, "找不到仿真电路".into()))?;
             if !sim.admits_bank(&launch) {
-                return Err("寄存器堆电路需要原版仿真".into());
+                return Err(unsupported(source, root, "寄存器堆电路需要原版仿真".into()));
             }
         }
         Ok(sim)
@@ -75,29 +100,56 @@ impl Clocked {
     }
 }
 
+fn unsupported(source: &Revision, root: &str, issue: Issue) -> SimError {
+    let mut error = SimError::new(Code::InputNotOperable).with_message(issue.message);
+    error.fallback_target = issue.part.map(|part| {
+        Box::new(super::FallbackTarget {
+            document_id: source.document().into(),
+            revision: source.revision().into(),
+            root_circuit: root.into(),
+            circuit: part.circuit,
+            component_id: part.id,
+            reason: part.reason,
+        })
+    });
+    error
+}
+
+pub(super) fn explain(circuit: &str, reason: &str) -> String {
+    if reason.starts_with('「') {
+        reason.to_owned()
+    } else {
+        format!("「{circuit}」{reason}")
+    }
+}
+
 fn failure(detail: String) -> SimError {
     SimError::new(Code::ClockFailure)
         .with_message(
-            "内置引擎无法继续计算，仿真已停止。可在「仿真 → 仿真引擎」选择原版并重新启动。",
+            "高速引擎无法继续计算，仿真已停止。可在「仿真 → 仿真引擎」选择原版后重启仿真。没有该选项时，可用完整版打开。",
         )
         .with_detail(detail)
 }
 
 fn compatibility() -> SimError {
     SimError::new(Code::InputNotOperable).with_message(
-        "这项操作需要原版 Logisim。当前仿真已保留。可在「仿真 → 仿真引擎」选择原版，再重新启动仿真。",
+        "这项操作需要原版，当前仿真已保留。请在「仿真 → 仿真引擎」选择原版后重启仿真。没有该选项时，可用完整版打开。",
     )
 }
 
 pub(super) struct Session {
-    sim: Clocked,
+    source: Revision,
+    bank: Option<String>,
+    machines: Vec<Machine>,
+    active: Vec<usize>,
+    focus: usize,
+    trace_root: usize,
     clock: ClockState,
     timer: Option<Playback>,
     remaining: usize,
     limit_reached: bool,
     path: Vec<String>,
-    mirror: Option<Vec<String>>,
-    windows: view::Windows,
+    mirror: Option<(usize, Vec<String>)>,
     primary: view::View,
     secondary: view::View,
     full: bool,
@@ -115,39 +167,61 @@ impl Session {
         revision: &Revision,
         dependencies: &LibrarySnapshot,
         root: &str,
-        sheets: &[Circuit],
         frequency: f64,
-        pins: Option<&BTreeMap<String, String>>,
-    ) -> Option<Self> {
-        let desc = bank(revision, dependencies)?;
-        {
-            let mut runtime = native.lock().await;
-            if !runtime.facts().prefer_builtin() {
-                return None;
-            }
-            runtime.pinned_runtime(revision).ok()?;
-        }
-        let revision = revision.clone();
+        restore: Option<super::RefreshInputs<'_>>,
+    ) -> Result<Self, SimError> {
+        native
+            .lock()
+            .await
+            .verify_builtin_simulation(revision)
+            .map_err(|reason| SimError::new(Code::InputNotOperable).with_message(reason))?;
+        let desc = bank(revision, dependencies);
+        let source = revision.clone();
         let name = root.to_owned();
-        let pins = pins.cloned().unwrap_or_default();
-        let sim = tokio::task::spawn_blocking(move || {
-            Clocked::with_inputs(&revision, &name, Some(&desc), &pins)
+        let pins = restore.map(|r| r.primary.clone()).unwrap_or_default();
+        let independent = restore.map(|r| r.independent.to_vec()).unwrap_or_default();
+        tokio::task::spawn_blocking(move || {
+            let sim = Clocked::for_simulation(&source, &name, desc.as_deref(), &pins)?;
+            let mut session = Self::new(sim, frequency, source, desc);
+            // Every visible independent root must be ready before playback.
+            // Failing one of them selects compatibility for the whole refresh.
+            for pane in independent {
+                let other = Clocked::for_simulation(
+                    &session.source,
+                    &pane.circuit,
+                    session.bank.as_deref(),
+                    &pane.pins,
+                )
+                .map_err(|error| {
+                    let reason = explain(&pane.circuit, &error.message);
+                    error.with_message(reason)
+                })?;
+                let index = session.machines.len();
+                session.machines.push(Machine::new(other));
+                if pane.mirror {
+                    session.mirror = Some((index, Vec::new()));
+                } else {
+                    session.focus = index;
+                    session.trace_root = index;
+                }
+            }
+            session.refresh_active();
+            Ok(session)
         })
         .await
-        .ok()?
-        .ok()?;
-        let launch = sheets.iter().find(|s| s.name == root)?;
-        if !sim.covers_definitions(sheets.len()) || !sim.admits_bank(launch) {
-            return None;
-        }
-        Some(Self::new(sim, frequency))
+        .map_err(|_| SimError::new(Code::InputNotOperable).with_message("未能创建高速仿真"))?
     }
 
-    fn new(sim: Clocked, frequency: f64) -> Self {
+    fn new(sim: Clocked, frequency: f64, source: Revision, bank: Option<String>) -> Self {
         let mut trace = trace::Trace::default();
         trace.reset();
         Self {
-            sim,
+            source,
+            bank,
+            machines: vec![Machine::new(sim)],
+            active: vec![LAUNCH],
+            focus: LAUNCH,
+            trace_root: LAUNCH,
             clock: ClockState {
                 ticks: 0,
                 running: false,
@@ -163,7 +237,6 @@ impl Session {
             limit_reached: false,
             path: vec![],
             mirror: None,
-            windows: view::Windows::default(),
             primary: view::View::default(),
             secondary: view::View::default(),
             full: true,
@@ -176,8 +249,16 @@ impl Session {
         }
     }
 
-    fn sheet<'a>(&self, sheets: &'a [Circuit], path: &[String]) -> Result<&'a Circuit, SimError> {
-        let name = self.sim.sheet_name(path).ok_or(Code::NotSubcircuit)?;
+    fn sheet<'a>(
+        &self,
+        sheets: &'a [Circuit],
+        root: usize,
+        path: &[String],
+    ) -> Result<&'a Circuit, SimError> {
+        let name = self.machines[root]
+            .sim
+            .sheet_name(path)
+            .ok_or(Code::NotSubcircuit)?;
         sheets
             .iter()
             .find(|sheet| sheet.name == name)
@@ -187,16 +268,21 @@ impl Session {
     /// Hold the clock at a settled boundary. Only restart a waveform when
     /// one of its observed values now has a different meaning.
     pub(super) fn revise_outputs(&mut self, change: OutputChange) -> bool {
-        if self.remaining != 0 || self.panel.affected(&change) {
+        // An edit of a shared definition may affect multiple stateful expansions.
+        if self.machines.len() != 1 || self.remaining != 0 || self.panel.affected(&change) {
             return false;
         }
         let retrace = self.trace.affected(&change);
-        if !self.sim.revise_outputs(change) {
+        if !self.machines[LAUNCH].sim.revise_outputs(change) {
             return false;
         }
         if retrace {
             self.trace.reset();
-            self.trace.sample(&self.sim, self.clock.ticks, "start");
+            self.trace.sample(
+                &self.machines[self.trace_root].sim,
+                self.clock.ticks,
+                "start",
+            );
         }
         self.full = true;
         true
@@ -204,21 +290,25 @@ impl Session {
 
     pub fn frame(&mut self, sheets: &[Circuit]) -> RawFrame {
         let started = Instant::now();
-        let sheet = self.sheet(sheets, &self.path).expect("validated view");
+        let sheet = self
+            .sheet(sheets, self.focus, &self.path)
+            .expect("validated view");
         let full = std::mem::take(&mut self.full);
+        let machine = &mut self.machines[self.focus];
         let (components, paint) =
             self.primary
-                .snapshot(&self.sim, &self.path, sheet, full, &mut self.windows);
-        let mirror = if let Some(path) = &self.mirror {
-            let sheet = self.sheet(sheets, path).expect("validated mirror");
+                .snapshot(&machine.sim, &self.path, sheet, full, &mut machine.windows);
+        let mirror = if let Some((root, path)) = &self.mirror {
+            let sheet = self.sheet(sheets, *root, path).expect("validated mirror");
             let full = std::mem::take(&mut self.mirror_full) || full;
+            let machine = &mut self.machines[*root];
             let (components, paint) =
                 self.secondary
-                    .snapshot(&self.sim, path, sheet, full, &mut self.windows);
+                    .snapshot(&machine.sim, path, sheet, full, &mut machine.windows);
             Some(RawMirror {
                 full,
                 circuit: sheet.name.clone(),
-                root_circuit: None,
+                root_circuit: self.alternate(*root),
                 instance_path: path.clone(),
                 components,
                 paint,
@@ -226,12 +316,14 @@ impl Session {
         } else {
             None
         };
-        let mut peripheral = self.panel.snapshot(&self.sim, self.clock.ticks);
+        let mut peripheral = self
+            .panel
+            .snapshot(&self.machines[LAUNCH].sim, self.clock.ticks);
         peripheral.limit_reached = self.limit_reached;
         let memory = self.page.as_ref().map(|page| {
             let mut page = page.clone();
             for (i, word) in page.words.iter_mut().enumerate() {
-                *word = self
+                *word = self.machines[self.focus]
                     .sim
                     .memory(&self.path, &page.component_id, page.offset + i as u32)
                     .expect("validated RAM page");
@@ -243,13 +335,13 @@ impl Session {
             mirror,
             full,
             circuit: sheet.name.clone(),
-            root_circuit: None,
+            root_circuit: self.alternate(self.focus),
             instance_path: self.path.clone(),
             command_sequence: self.sequence,
             clock: self.clock.clone(),
             components,
             memory,
-            trace_hidden: self.trace.hidden(&self.path),
+            trace_hidden: self.trace.hidden(self.focus != self.trace_root, &self.path),
             trace: self.trace.take(),
             paint,
             timing: Timing {
@@ -276,9 +368,18 @@ impl Session {
     }
 
     fn capture(&mut self, cause: &str) {
-        self.windows.follow(&self.sim);
-        self.trace.sample(&self.sim, self.clock.ticks, cause);
-        if self.panel.capture(&self.sim, self.clock.ticks) {
+        for &root in &self.active {
+            let machine = &mut self.machines[root];
+            machine.windows.follow(&machine.sim);
+        }
+        if self.active.contains(&self.trace_root) || cause == "reset" {
+            self.trace
+                .sample(&self.machines[self.trace_root].sim, self.clock.ticks, cause);
+        }
+        if self
+            .panel
+            .capture(&self.machines[LAUNCH].sim, self.clock.ticks)
+        {
             if self.remaining != 0 {
                 self.running(false);
             }
@@ -288,7 +389,12 @@ impl Session {
 
     fn ticks(&mut self, count: usize) -> Result<(), SimError> {
         for _ in 0..count {
-            self.sim.tick().map_err(failure)?;
+            for &root in &self.active {
+                let sim = &mut self.machines[root].sim;
+                if sim.has_clocks() {
+                    sim.tick().map_err(failure)?;
+                }
+            }
             self.clock.ticks += 1;
             let stepping = self.remaining > 0;
             self.capture("tick");
@@ -320,12 +426,26 @@ impl Session {
         let Some(timer) = &mut self.timer else {
             return Ok(false);
         };
-        let count = timer.take(Instant::now());
-        if count == 0 {
+        let start = Instant::now();
+        let due = timer.take(start);
+        if due == 0 {
             return Ok(false);
         }
-        self.ticks(count)?;
+        // A tick of a large design can cost hundreds of microseconds.
+        // Yield before an entire high-frequency batch blocks input and
+        // repaint. A queued command waits for at most one more edge.
+        let mut count = 0;
+        let chunk = if command_waiting { 1 } else { 4 };
+        loop {
+            let step = (due - count).min(chunk);
+            self.ticks(step)?;
+            count += step;
+            if command_waiting || count == due || start.elapsed() >= SLICE {
+                break;
+            }
+        }
         if let Some(timer) = &mut self.timer {
+            timer.defer(due - count);
             timer.completed(Instant::now(), count, &mut self.clock.actual_frequency);
         }
         Ok(true)
@@ -334,25 +454,19 @@ impl Session {
     pub fn apply(&mut self, action: &Action, sheets: &[Circuit]) -> Result<(), SimError> {
         match action {
             Action::Navigate { path, keep_trace } => {
-                self.sheet(sheets, path)?;
-                for id in std::mem::take(&mut self.held) {
-                    self.sim.button(&self.path, &id, false).map_err(failure)?;
-                }
-                self.panel.capture(&self.sim, self.clock.ticks);
-                self.path.clone_from(path);
-                if !keep_trace {
-                    self.trace.start(&self.sim, path, &[])?;
-                }
-                self.page = None;
-                self.full = true;
+                self.focus_on(sheets, LAUNCH, path, *keep_trace)?
             }
-            Action::Mirror(path) => {
-                if let Some(p) = path {
-                    self.sheet(sheets, p)?;
+            Action::Mirror(path) => self.show_mirror(sheets, LAUNCH, path.as_deref())?,
+            Action::Independent { root, path, view } => {
+                let index = self.find_root(root).ok_or(Code::UnknownCircuit)?;
+                match view {
+                    super::protocol::View::Mirror => self.show_mirror(sheets, index, Some(path))?,
+                    super::protocol::View::Focus => self.focus_on(sheets, index, path, true)?,
+                    super::protocol::View::Navigate => self.focus_on(sheets, index, path, false)?,
+                    super::protocol::View::Trace => return Err(compatibility()),
                 }
-                self.mirror.clone_from(path);
-                self.mirror_full = true;
             }
+            #[cfg(test)]
             Action::Compatibility => return Err(compatibility()),
             Action::Vector(values) => {
                 if !self.path.is_empty() {
@@ -362,7 +476,8 @@ impl Session {
                     .iter()
                     .map(|(id, v)| (id.as_str(), u32::from(*v)))
                     .collect::<Vec<_>>();
-                self.sim
+                self.machines[self.focus]
+                    .sim
                     .set_inputs(&pins)
                     .map_err(|_| Code::InputNotOperable)?;
                 self.capture("inputs");
@@ -388,9 +503,12 @@ impl Session {
                 if self.remaining != 0 {
                     self.running(false);
                 }
-                self.sim.reset().map_err(failure)?;
+                for machine in &mut self.machines {
+                    machine.sim.reset().map_err(failure)?;
+                    machine.windows = view::Windows::default();
+                }
+                self.refresh_active();
                 self.held.clear();
-                self.windows = view::Windows::default();
                 self.clock.ticks = 0;
                 self.clock.actual_frequency = 0.;
                 self.limit_reached = false;
@@ -425,8 +543,8 @@ impl Session {
                 pins,
             } => {
                 self.panel.bind(
-                    &self.sim,
-                    self.sheet(sheets, &[])?,
+                    &self.machines[LAUNCH].sim,
+                    self.sheet(sheets, LAUNCH, &[])?,
                     *generation,
                     display,
                     commit,
@@ -447,8 +565,13 @@ impl Session {
                 self.remaining = 1024;
             }
             Drive { generation, values } => {
-                let pins = self.panel.drive(&self.sim, *generation, values)?;
-                self.sim.set_inputs(&pins).map_err(failure)?;
+                let pins = self
+                    .panel
+                    .drive(&self.machines[LAUNCH].sim, *generation, values)?;
+                self.machines[LAUNCH]
+                    .sim
+                    .set_drives(pins)
+                    .map_err(failure)?;
                 self.capture("input");
             }
             PinPulse {
@@ -456,9 +579,12 @@ impl Session {
                 component_id,
             } => {
                 self.panel
-                    .validate_pulse(&self.sim, *generation, component_id)?;
+                    .validate_pulse(&self.machines[LAUNCH].sim, *generation, component_id)?;
                 for v in [1, 0] {
-                    self.sim.set(component_id, v).map_err(failure)?;
+                    self.machines[LAUNCH]
+                        .sim
+                        .set(component_id, v)
+                        .map_err(failure)?;
                     self.capture("pulse");
                 }
             }
@@ -466,13 +592,18 @@ impl Session {
                 if !self.path.is_empty() {
                     return Err(Code::ParentInput.into());
                 }
-                let value = input_value(&self.sim, component_id, bits)?;
-                self.sim.set(component_id, value).map_err(failure)?;
+                let sim = &mut self.machines[self.focus].sim;
+                if !sim.is_input_pin(component_id) {
+                    return Err(Code::InputNotOperable.into());
+                }
+                sim.set_bits(component_id, bits)
+                    .ok_or(Code::InputFormat)?
+                    .map_err(failure)?;
                 self.capture("input");
             }
             Poke { component_id, x, y } => {
                 let part = self
-                    .sheet(sheets, &self.path)?
+                    .sheet(sheets, self.focus, &self.path)?
                     .components
                     .iter()
                     .find(|p| p.id == *component_id)
@@ -481,7 +612,8 @@ impl Session {
                     if !view::clock_hit(part, *x, *y) {
                         return Err(Code::InputOutside.into());
                     }
-                    self.sim
+                    self.machines[self.focus]
+                        .sim
                         .poke_clock(&self.path, component_id)
                         .ok_or(Code::InputNotOperable)?
                         .map_err(failure)?;
@@ -489,18 +621,18 @@ impl Session {
                     if !self.path.is_empty() {
                         return Err(Code::ParentInput.into());
                     }
-                    if self.sim.instrument(component_id) != Some("Input") {
+                    if self.machines[self.focus].sim.instrument(component_id) != Some("Input") {
                         return Err(Code::InputNotOperable.into());
                     }
-                    let width = self
+                    let width = self.machines[self.focus]
                         .sim
                         .port(&[], component_id, 0)
                         .ok_or(Code::InputNotOperable)?
                         .width();
                     let bit = view::poke_bit(part, width, *x, *y).ok_or(Code::InputOutside)?;
-                    let old = self.sim.input(component_id).ok_or(Code::InputNotOperable)?;
-                    self.sim
-                        .set(component_id, old ^ (1 << bit))
+                    self.machines[self.focus]
+                        .sim
+                        .toggle_bit(component_id, bit)
                         .map_err(failure)?;
                 }
                 self.capture("poke");
@@ -519,8 +651,14 @@ impl Session {
                 self.button(component_id, false, "pulse")?;
             }
             Trace { signals } => {
-                self.trace.start(&self.sim, &self.path, signals)?;
-                self.trace.sample(&self.sim, self.clock.ticks, "start");
+                self.trace
+                    .start(&self.machines[self.focus].sim, &self.path, signals)?;
+                self.trace_root = self.focus;
+                self.trace.sample(
+                    &self.machines[self.trace_root].sim,
+                    self.clock.ticks,
+                    "start",
+                );
             }
             TraceStop => self.trace.stop(),
             Memory {
@@ -534,7 +672,7 @@ impl Session {
                 count,
                 ..
             } => {
-                let (address_bits, data_bits) = self
+                let (address_bits, data_bits) = self.machines[self.focus]
                     .sim
                     .ram_size(&self.path, component_id)
                     .ok_or(Code::NotRam)?;
@@ -549,7 +687,7 @@ impl Session {
                     ..
                 } = cmd
                 {
-                    let old = self
+                    let old = self.machines[self.focus]
                         .sim
                         .memory(&self.path, component_id, *address)
                         .ok_or(Code::MemoryAddress)?;
@@ -559,7 +697,8 @@ impl Session {
                     if old != *expected {
                         return Err(Code::MemoryWordChanged.into());
                     }
-                    self.sim
+                    self.machines[self.focus]
+                        .sim
                         .write_ram(&self.path, component_id, *address, *value)
                         .map_err(failure)?;
                     self.capture("memory-write");
@@ -579,7 +718,8 @@ impl Session {
     }
 
     fn button(&mut self, id: &str, down: bool, cause: &str) -> Result<(), SimError> {
-        self.sim
+        self.machines[self.focus]
+            .sim
             .button(&self.path, id, down)
             .map_err(|_| Code::InputNotOperable)?;
         if down {
@@ -590,17 +730,6 @@ impl Session {
         self.capture(cause);
         Ok(())
     }
-}
-
-fn input_value(sim: &Clocked, id: &str, bits: &str) -> Result<u32, SimError> {
-    if sim.instrument(id) != Some("Input") {
-        return Err(Code::InputNotOperable.into());
-    }
-    let width = sim.port(&[], id, 0).ok_or(Code::InputNotOperable)?.width();
-    if bits.len() != usize::from(width) || !bits.bytes().all(|b| matches!(b, b'0' | b'1')) {
-        return Err(Code::InputFormat.into());
-    }
-    u32::from_str_radix(bits, 2).map_err(|_| Code::InputFormat.into())
 }
 
 #[cfg(test)]

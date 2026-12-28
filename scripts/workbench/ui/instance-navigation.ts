@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { act, createElement } from "react";
 import { createRoot } from "./themed-root";
 import { WorkbenchProvider } from "../../../apps/workbench/src/app/provider";
+import { useEditor } from "../../../apps/workbench/src/app/hooks";
+import { PaneSimulation } from "../../../apps/workbench/src/simulation/PaneSimulation";
+import { resolveFallback } from "../../../apps/workbench/src/simulation/fallback";
+import { SimulationAlerts } from "../../../apps/workbench/src/simulation/SimulationAlerts";
 import { SimulationDock } from "../../../apps/workbench/src/simulation/SimulationDock";
 import { createWorkbench } from "../../../apps/workbench/src/app/createWorkbench";
 import {
@@ -29,6 +33,7 @@ import type {
 } from "../../../apps/workbench/src/shared/types";
 import {
   live,
+  mirrored,
   simulationStatus,
 } from "../../../apps/workbench/src/simulation/store";
 
@@ -151,6 +156,9 @@ export async function verifyInstanceNavigation(doc: Document) {
     path: string[],
     seq: number,
     running = false,
+    ticks = 1,
+    rootCircuit?: string,
+    mirror?: MirrorFrame,
   ) =>
     sim.onEvent({
       kind: "frame",
@@ -167,10 +175,12 @@ export async function verifyInstanceNavigation(doc: Document) {
       },
       full: true,
       circuit,
+      rootCircuit,
+      mirror,
       instancePath: path,
       commandSequence: seq,
       clock: {
-        ticks: 1,
+        ticks,
         running,
         automatic: true,
         pending: false,
@@ -499,7 +509,194 @@ export async function verifyInstanceNavigation(doc: Document) {
     assert(await sim.run(shown(), "tick"));
     assert.deepEqual(inputs.slice(originalCount), ["pause", "pause", "tick"]);
     assert.deepEqual(mirrors.splice(0), [null]);
+
+    // A definitive refusal is scoped to this independent circuit and run.
+    // The original picture and clock survive, even with both panes open.
+    const reason =
+      "「aux」暂时无法一起运行。电路「panel」中的元件「screen」尚未支持。";
+    const refused: string[] = [];
+    const commands: string[] = [];
+    const mirrorGate = block();
+    (globalThis as any).__command = async (request: any) => {
+      if (request.rootCircuit === "aux") {
+        refused.push(request.op);
+        if (request.op === "simulationMirror") await mirrorGate.waiting;
+        throw { code: "INPUT_NOT_OPERABLE", message: reason, retryable: false };
+      }
+      if (request.op === "simulationCommand")
+        commands.push(request.command.kind);
+      return { commandSequence: ++sequence };
+    };
+    const running = { ...owner(b, 21), engine: "rust" as const };
+    sim.onEvent({ kind: "run", run: running });
+    frame("root", [], 0, true, 42);
+    notices.getState().setNotice("");
+    await flush();
+    nav.browseCircuit(shown(), "aux", true);
+    await flush();
+    assert.equal(shown().root, "aux");
+    assert.equal(live(simulation.getState(), shown()), null);
+    assert.equal(mirrored(simulation.getState(), shown()), null);
+    assert.equal(simulation.getState().frame?.clock.ticks, 42);
+    assert.equal(notices.getState().notice, "");
+    assert(await sim.run(shown(), "toggle-clock"));
+    frame("root", [], sequence, false, 46);
+    await flush();
+    assert.equal(await sim.run(shown(), "tick"), false);
+    assert(simulationStatus(simulation.getState(), shown()).unavailable);
+    const banner = document.createElement("div");
+    const alerts = createRoot(banner);
+    function Drawing() {
+      const { left, right } = useEditor((s) => s.pages);
+      return createElement(
+        "div",
+        null,
+        createElement(SimulationAlerts),
+        createElement(
+          "div",
+          { className: "left" },
+          createElement(PaneSimulation, { page: left.shown, side: "left" }),
+        ),
+        right &&
+          createElement(
+            "div",
+            { className: "right" },
+            createElement(PaneSimulation, { page: right.shown, side: "right" }),
+          ),
+      );
+    }
+    const restriction = (side: string) => {
+      assert.equal(banner.querySelectorAll(".pane-sim-off").length, 1);
+      assert.equal(banner.querySelector('[role="alert"]'), null);
+      assert.equal(banner.querySelector(".back-to-live"), null);
+      const button = banner.querySelector<HTMLButtonElement>(
+        "." + side + " .pane-sim-off",
+      );
+      assert(button);
+      return button;
+    };
+    try {
+      await act(async () => {
+        alerts.render(
+          createElement(WorkbenchProvider, {
+            value: workbench,
+            children: createElement(Drawing),
+          }),
+        );
+      });
+      const trigger = restriction("right");
+      await act(async () => trigger.click());
+      assert.equal(
+        document.querySelector(".engine-reason p")?.textContent,
+        reason,
+      );
+      assert.equal(document.querySelector(".engine-location"), null);
+      await act(async () => trigger.click());
+      await act(async () => {
+        await sim.poke(shown(), pin, { x: 10, y: 10 });
+        await flush();
+      });
+      assert.equal(
+        document.querySelector(".engine-reason p")?.textContent,
+        reason,
+      );
+      assert.deepEqual(commands, ["pause"]);
+      await act(async () => {
+        trigger.click();
+        nav.returnToSimulation(shown());
+        await flush();
+      });
+      assert.equal(live(simulation.getState(), shown())?.run, running);
+      assert.equal(child().circuitName, "aux");
+      restriction("right");
+      await act(async () => {
+        assert(await sim.run(shown(), "toggle-clock"));
+        frame("root", [], sequence, true, 47);
+        await flush();
+      });
+      assert.deepEqual(commands, ["pause", "toggle-clock"]);
+      assert.deepEqual(refused, ["simulationNavigate"]);
+      assert.equal(simulation.getState().frame?.clock.ticks, 47);
+      restriction("right");
+      await act(async () => {
+        const { left, right } = pages();
+        nav.showPages(shown(), { left: right!, right: left, focus: "right" });
+        await flush();
+      });
+      restriction("left");
+      assert.deepEqual(refused, ["simulationNavigate"]);
+      await act(async () => {
+        nav.showPages(shown(), shownBefore);
+        await flush();
+      });
+      assert.equal(banner.textContent, "");
+    } finally {
+      await act(async () => alerts.unmount());
+    }
+
+    // On a new run the host decides again. When the second pane opens in
+    // the background, cancel every tick requested before its refusal.
+    const restart = { ...owner(b, 22), engine: "rust" as const };
+    sim.onEvent({ kind: "run", run: restart });
+    frame("root", [], 0);
+    await flush();
+    nav.showPages(shown(), {
+      ...placePage(shownBefore, standalone("aux"), { split: "right" }),
+      focus: "left",
+    });
+    const waiting = [sim.run(shown(), "tick"), sim.run(shown(), "tick")];
+    await flush();
+    mirrorGate.done();
+    assert.deepEqual(await Promise.all(waiting), [false, false]);
+    assert.equal(
+      simulation.getState().unavailableRoots.get("aux")?.reason,
+      reason,
+    );
+    assert(await sim.run(shown(), "tick"));
+    assert.deepEqual(commands, ["pause", "toggle-clock", "tick"]);
+    const target = {
+      documentId: b.id,
+      revision: b.revision,
+      rootCircuit: "root",
+      circuit: "cell",
+      componentId: pin.id,
+      reason,
+    };
+    const ambiguous = resolveFallback(b, target);
+    assert(ambiguous && !ambiguous.path);
+    assert.equal(
+      resolveFallback(b, { ...target, revision: "retired" }),
+      undefined,
+    );
+    assert.equal(
+      resolveFallback(b, { ...target, componentId: "absent" }),
+      undefined,
+    );
+    assert.deepEqual(
+      resolveFallback(b, { ...target, rootCircuit: "cell", circuit: "leaf" })
+        ?.path?.ancestors,
+      [{ circuit: "cell", id: "inner" }],
+    );
+    sim.askRestart(child());
+    const approved = notices.getState().decision!;
+    assert.match(approved.message, /仅本次/);
+    assert.match(approved.message, /T0/);
+    notices.getState().setDecision(null);
+    const requested = pages();
+    nav.showPages(shown(), shownBefore);
+    await assert.rejects(approved.actions[0].run(), /已变化/);
+    nav.showPages(shown(), requested);
+    assert.equal(simulation.getState().run, restart);
+    assert.equal(simulation.getState().engineChoice, "auto");
+    assert.deepEqual(refused, ["simulationNavigate", "simulationMirror"]);
     (globalThis as any).__command = dispatch;
+    sim.onEvent({ kind: "run", run: { ...restart, engine: "compatibility" } });
+    await flush();
+    assert.equal(simulation.getState().unavailableRoots.size, 0);
+    assert.deepEqual(mirrors.splice(0), [[]]);
+    nav.showPages(shown(), shownBefore);
+    await flush();
+    assert.deepEqual(mirrors.splice(0), [null]);
     nav.browseCircuit(shown(), "cell", true);
     await flush();
     assert.equal(shown().root, "root");
@@ -677,6 +874,66 @@ export async function verifyInstanceNavigation(doc: Document) {
     );
     assert.equal(shown().doc?.revision, b.revision);
 
+    // The host can retarget the same run before a refusal reaches the
+    // window. Retry the visible sheet once against the new capabilities.
+    let started = 22;
+    for (const focus of ["right", "left"] as const) {
+      for (const change of ["revision", "engine"]) {
+        const delayed = block();
+        const attempts: string[] = [];
+        (globalThis as any).__command = async (request: any) => {
+          if (request.rootCircuit === "aux") {
+            attempts.push(request.op);
+            if (attempts.length === 1) {
+              await delayed.waiting;
+              throw {
+                code: "INPUT_NOT_OPERABLE",
+                message: reason,
+                retryable: false,
+              };
+            }
+          }
+          return { commandSequence: ++sequence };
+        };
+        nav.showPages(shown(), shownBefore);
+        documents.getState().mergeDocument(b);
+        const run = { ...owner(b, ++started), engine: "rust" as const };
+        sim.onEvent({ kind: "run", run });
+        frame("root", [], 0);
+        await flush();
+        nav.showPages(shown(), {
+          ...placePage(shownBefore, standalone("aux"), { split: "right" }),
+          focus,
+        });
+        await flush();
+        const op =
+          focus === "right" ? "simulationNavigate" : "simulationMirror";
+        assert.deepEqual(attempts, [op]);
+        if (change === "revision") {
+          const next = { ...b, revision: "fixed" };
+          documents.getState().mergeDocument(next);
+          sim.onEvent({
+            kind: "run",
+            run: { ...run, revision: next.revision },
+          });
+        } else {
+          sim.onEvent({
+            kind: "run",
+            run: { ...run, engine: "compatibility" },
+          });
+        }
+        await flush();
+        delayed.done();
+        await flush();
+        assert.equal(simulation.getState().unavailableRoots.size, 0);
+        assert.deepEqual(attempts, [op, op]);
+        if (focus === "right") frame("aux", [], sequence, false, 1, "aux");
+        await flush();
+        assert(live(simulation.getState(), shown()));
+        assert.deepEqual(attempts, [op, op]);
+      }
+    }
+
     const initial: MirrorFrame = {
       full: true,
       circuit: "cell",
@@ -717,6 +974,116 @@ export async function verifyInstanceNavigation(doc: Document) {
       mirrorFrame(updated, { ...delta, full: true })?.components.a,
       undefined,
     );
+
+    // An explicit restart applies only to the visible pages. Wait for both
+    // exact T0 pictures, including a delayed mirror, before resuming play.
+    for (const scenario of [
+      "running",
+      "paused",
+      "reader",
+      "stale",
+      "missing",
+      "failed",
+      "late",
+    ]) {
+      nav.showPages(shown(), shownBefore);
+      const playing = scenario !== "paused";
+      const originalRun = { ...owner(b, ++started), engine: "rust" as const };
+      const replacement = {
+        ...owner(b, ++started),
+        engine: "compatibility" as const,
+        rootCircuit: scenario === "reader" ? "aux" : "root",
+      };
+      const commands: string[] = [];
+      const launches: string[] = [];
+      (globalThis as any).__command = async (request: any) => {
+        if (request.op === "simulationStart") {
+          launches.push(request.circuit);
+          assert.equal(request.replaceRunId, originalRun.runId);
+          assert.equal(request.engine, "compatibility");
+          assert.equal(request.frequency, 2);
+          if (scenario === "failed") throw new Error("startup failed");
+          sim.onEvent({ kind: "run", run: replacement });
+          frame(request.circuit, [], 0, false, 0);
+          return replacement;
+        }
+        if (request.op === "simulationCommand") {
+          commands.push(request.command.kind);
+          assert.equal(request.runId, replacement.runId);
+        }
+        if (
+          request.op === "simulationMirror" &&
+          request.rootCircuit === "aux"
+        ) {
+          if (request.runId === originalRun.runId)
+            throw {
+              code: "INPUT_NOT_OPERABLE",
+              message: reason,
+              retryable: false,
+            };
+          if (scenario === "missing") throw new Error("no mirror");
+        }
+        return { commandSequence: ++sequence };
+      };
+      sim.onEvent({ kind: "run", run: originalRun });
+      frame("root", [], 0, playing, 42);
+      nav.showPages(shown(), requested);
+      await flush();
+      assert(simulation.getState().unavailableRoots.has("aux"));
+      if (scenario === "reader") {
+        nav.showPages(shown(), { ...requested, focus: "right" });
+        stores.files.setState({ readerMode: "pane" });
+        await flush();
+      }
+      sim.askRestart(child());
+      const decision = notices.getState().decision!;
+      notices.getState().setDecision(null);
+      const completion = decision.actions[0].run();
+      if (scenario === "failed") {
+        await assert.rejects(completion, /startup failed/);
+        assert.equal(simulation.getState().run, originalRun);
+        assert.equal(simulation.getState().frame?.clock.ticks, 42);
+      } else if (scenario === "missing") {
+        await assert.rejects(completion, /未收到全部电路/);
+      } else if (scenario === "reader") {
+        assert.doesNotMatch(decision.message, /两张图/);
+        await completion;
+        assert(!simulation.getState().mirror);
+        stores.files.setState({ readerMode: "single" });
+      } else {
+        await flush();
+        assert.deepEqual(commands, []);
+        assert.equal(simulation.getState().frame?.clock.ticks, 0);
+        if (scenario === "stale") {
+          nav.showPages(shown(), shownBefore);
+          await assert.rejects(completion, /已变化/);
+        } else {
+          frame(
+            "root",
+            [],
+            ++sequence,
+            false,
+            scenario === "late" ? 1 : 0,
+            undefined,
+            {
+              ...initial,
+              rootCircuit: "aux",
+              circuit: "aux",
+              instancePath: [],
+            },
+          );
+          if (scenario === "late")
+            await assert.rejects(completion, /未收到全部电路/);
+          else await completion;
+        }
+      }
+      assert.deepEqual(launches, [replacement.rootCircuit]);
+      assert.deepEqual(
+        commands,
+        ["running", "reader"].includes(scenario) ? ["play"] : [],
+      );
+      assert.equal(simulation.getState().engineChoice, "auto");
+    }
   } finally {
     gate.done();
     end();

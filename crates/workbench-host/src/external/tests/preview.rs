@@ -302,6 +302,7 @@ async fn candidate_does_not_share_live_inputs_or_survive_library_replacement() {
     host.external_allow_proposals(id, true).unwrap();
     let original = view(&host, 1).await;
     host.dispatch(crate::SimulationRequest::SimulationInputs {
+        engine: None,
         document_id: original.id.clone(),
         revision: original.revision.clone(),
         circuit: "main".into(),

@@ -6,12 +6,12 @@ mod design;
 mod output;
 mod parts;
 mod sdk;
-pub(crate) use design::physical_wires;
+pub(crate) use design::{Issue, physical_wires};
 pub(crate) use output::OutputChange;
 pub(crate) use sdk::receiver;
 
 use crate::Result;
-use logisim_core::{Bit, Component, Id, Point, Value};
+use logisim_core::{Bit, Component, Gate, Id, Point, Value};
 use logisim_sim::Simulator;
 use std::collections::BTreeMap;
 use vibe_circuit_document::Revision;
@@ -23,8 +23,13 @@ enum Device {
         name: String,
         pins: Vec<(String, Point, u8)>,
     },
-    Bank,
-    WideOr(u8, u8),
+    Bank(Point),
+    WideGate {
+        gate: Gate,
+        bits: u8,
+        negated: u32,
+        offsets: Vec<Point>,
+    },
 }
 
 type Wire = ([i32; 4], usize);
@@ -40,17 +45,28 @@ struct Instance {
     clocks: BTreeMap<String, Id>,
     ports: BTreeMap<String, Vec<usize>>,
     matrices: BTreeMap<String, u8>,
+    flip_flops: BTreeMap<String, Vec<Point>>,
     receivers: BTreeMap<String, usize>,
     banks: BTreeMap<String, Vec<Id>>,
     rams: BTreeMap<String, (Id, u8, u8)>,
     roms: BTreeMap<String, (logisim_core::MemoryContents, u8)>,
 }
+/// A validated external input. A panel change can drive several pins in
+/// one settle, so validate the entire group before touching any pin.
+#[derive(Debug)]
+pub(crate) struct PinDrive {
+    key: Id,
+    known: u32,
+    unknown: u32,
+}
+
 #[derive(Default)]
 struct Index {
     displays: BTreeMap<String, Vec<PanelPort>>,
     instruments: BTreeMap<String, &'static str>,
     views: BTreeMap<Vec<String>, Instance>,
     inputs: BTreeMap<String, (Id, u8)>,
+    three_state: std::collections::BTreeSet<String>,
     probes: BTreeMap<usize, Id>,
     bank_writes: Vec<[usize; 3]>,
     receivers: Vec<Receiver>,
@@ -127,8 +143,8 @@ impl Clocked {
         pins: &BTreeMap<String, String>,
         check_timing: bool,
     ) -> Result<Self> {
-        let sheets = design::load(source, root, register_file_library)?;
-        Self::from_sheets(&sheets, root, pins, check_timing)
+        let sheets = design::load(source, root, register_file_library).map_err(|e| e.message)?;
+        Self::from_sheets(&sheets, root, pins, check_timing).map_err(|e| e.message)
     }
 
     fn from_sheets(
@@ -136,31 +152,29 @@ impl Clocked {
         root: &str,
         pins: &BTreeMap<String, String>,
         check_timing: bool,
-    ) -> Result<Self> {
+    ) -> std::result::Result<Self, Issue> {
         let mut builder = build::Builder::default();
         builder.instantiate(sheets, root, &mut vec![], BTreeMap::new())?;
-        if !builder.index.bank_writes.is_empty() && !builder.clocks.dedicated() {
-            return Err("时钟与其他信号共用路径，需要原版传播".into());
+        if !builder.index.bank_writes.is_empty() {
+            builder.clocks.check_dedicated()?;
         }
         let mut simulator = Simulator::default();
         simulator.synchronize(&builder.circuit);
         if check_timing && builder.index.bank_writes.is_empty() {
-            admission::check(builder.circuit, &builder.boundaries, &simulator)?;
+            admission::check(
+                builder.circuit,
+                &builder.boundaries,
+                &simulator,
+                &builder.locations,
+            )?;
         }
         let mut run = Self {
             simulator,
             index: builder.index,
         };
         for (id, bits) in pins {
-            let &(key, width) = run.index.inputs.get(id).ok_or("找不到待恢复的输入")?;
-            if run.instrument(id) != Some("Input")
-                || bits.len() != usize::from(width)
-                || !bits.bytes().all(|b| matches!(b, b'0' | b'1'))
-            {
-                return Err("输入值与引脚不匹配".into());
-            }
-            run.simulator
-                .set_input(key, u32::from_str_radix(bits, 2).map_err(|_| "无效输入")?);
+            let drive = run.pin_drive(id, bits).ok_or("输入值与引脚不匹配")?;
+            run.drive(drive);
         }
         run.settle()?;
         Ok(run)
@@ -287,8 +301,78 @@ impl Clocked {
         self.bus_value(*bus)
     }
 
+    pub(crate) fn input_value(&self, id: &str) -> Option<Value> {
+        self.simulator.input(self.index.inputs.get(id)?.0)
+    }
+
     pub(crate) fn input(&self, id: &str) -> Option<u32> {
-        self.simulator.input(self.index.inputs.get(id)?.0)?.number()
+        self.input_value(id)?.number()
+    }
+
+    // Set every bit before the next settle. Unknown bits on three-state pins
+    // must remain unknown through a poke on a different bit and through refresh.
+    pub(crate) fn pin_drive(&self, id: &str, bits: &str) -> Option<PinDrive> {
+        let &(key, width) = self.index.inputs.get(id)?;
+        if self.instrument(id) != Some("Input") || bits.len() != usize::from(width) {
+            return None;
+        }
+        let mut known = 0;
+        let mut unknown = 0;
+        for (i, b) in bits.bytes().rev().enumerate() {
+            match b {
+                b'0' => (),
+                b'1' => known |= 1u32 << i,
+                b'x' => unknown |= 1u32 << i,
+                _ => return None,
+            }
+        }
+        if unknown != 0 && !self.index.three_state.contains(id) {
+            return None;
+        }
+        Some(PinDrive {
+            key,
+            known,
+            unknown,
+        })
+    }
+
+    fn drive(
+        &mut self,
+        PinDrive {
+            key,
+            known,
+            mut unknown,
+        }: PinDrive,
+    ) {
+        // The simulator's public pin operations are a word drive and a bit
+        // toggle (1 → X on a three-state pin). No propagation between them.
+        self.simulator.set_input(key, known | unknown);
+        while unknown != 0 {
+            self.simulator
+                .toggle_input(key, unknown.trailing_zeros() as u8);
+            unknown &= unknown - 1;
+        }
+    }
+
+    pub(crate) fn set_drives(&mut self, drives: Vec<PinDrive>) -> Result<()> {
+        for drive in drives {
+            self.drive(drive);
+        }
+        self.settle()
+    }
+
+    pub(crate) fn set_bits(&mut self, id: &str, bits: &str) -> Option<Result<()>> {
+        self.drive(self.pin_drive(id, bits)?);
+        Some(self.settle())
+    }
+
+    pub(crate) fn toggle_bit(&mut self, id: &str, bit: u8) -> Result<()> {
+        let &(key, width) = self.index.inputs.get(id).ok_or("找不到输入端口")?;
+        if bit >= width {
+            return Err("超出引脚位宽".into());
+        }
+        self.simulator.toggle_input(key, bit);
+        self.settle()
     }
 
     pub(crate) fn sheet_name(&self, path: &[String]) -> Option<&str> {
@@ -306,6 +390,12 @@ impl Clocked {
 
     pub(crate) fn instrument(&self, id: &str) -> Option<&'static str> {
         self.index.instruments.get(id).copied()
+    }
+
+    /// Positions follow the same terminal order as port(). The reader has
+    /// resolved layout, paired inputs and preset/clear defaults for this file.
+    pub(crate) fn flip_flop_ports(&self, path: &[String], id: &str) -> Option<&[Point]> {
+        Some(self.index.views.get(path)?.flip_flops.get(id)?.as_slice())
     }
 
     pub(crate) fn port_count(&self, path: &[String], id: &str) -> usize {
@@ -345,19 +435,6 @@ impl Clocked {
             && views
                 .values()
                 .all(|view| view.matrices.keys().all(|id| view.ports[id].len() != 2))
-    }
-
-    // Switching to a disconnected definition needs independent state in
-    // the workbench. An isolated SDK experiment can only address instances
-    // within its selected root.
-    pub(crate) fn covers_definitions(&self, definitions: usize) -> bool {
-        self.index
-            .views
-            .values()
-            .map(|view| &view.name)
-            .collect::<std::collections::BTreeSet<_>>()
-            .len()
-            == definitions
     }
 
     pub(crate) fn poke_clock(&mut self, path: &[String], id: &str) -> Option<Result<()>> {

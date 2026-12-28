@@ -4,7 +4,11 @@ import { createRoot } from "./themed-root";
 import { InterfaceEditor } from "../../../apps/workbench/src/editor/InterfaceEditor";
 import { TraceCheck } from "../../../apps/workbench/src/simulation/TraceCheck";
 import { VectorCheck } from "../../../apps/workbench/src/simulation/VectorCheck";
-import { SimulationMenu } from "../../../apps/workbench/src/simulation/SimulationControls";
+import {
+  SimulationMenu,
+  SimulationTransport,
+} from "../../../apps/workbench/src/simulation/SimulationControls";
+import type { SimulationStatus } from "../../../apps/workbench/src/simulation/store";
 import {
   SpeedControl,
   SpeedPanel,
@@ -109,6 +113,18 @@ export async function verifyDialogControls() {
     assert.equal(calls.at(-1).draft.ports[0].label, "DATA");
     assert.equal(button("应用").type, "button");
 
+    const active: SimulationStatus = {
+      current: true,
+      live: true,
+      exists: true,
+      running: true,
+      automatic: true,
+      circuit: "main",
+      ticks: 42,
+      stale: false,
+      frequency: 2,
+      engine: "rust",
+    };
     let speedOpened = false;
     let engine = "compatibility";
     let preparing = false;
@@ -117,7 +133,7 @@ export async function verifyDialogControls() {
         <SimulationMenu
           contextKey="doc:main"
           circuitName="main"
-          status={{} as any}
+          status={active}
           disabled={false}
           shortcuts={{}}
           run={() => {}}
@@ -151,13 +167,55 @@ export async function verifyDialogControls() {
     const auto = document.querySelector<HTMLButtonElement>(
       '.simulation-settings [role="radio"]',
     )!;
-    assert.match(auto.textContent ?? "", /自动/);
+    const settings = document.querySelector(".simulation-settings")!;
+    assert.match(settings.textContent!, /本次仿真使用高速引擎/);
+    assert.match(settings.textContent!, /自动改用原版/);
+    assert.match(auto.textContent ?? "", /高速/);
     assert.equal(auto.getAttribute("aria-checked"), "false");
     await act(async () => auto.click());
     assert.equal(engine, "compatibility");
     await act(async () => button("应用").click());
     assert.equal(engine, "auto");
     assert(!document.querySelector(".simulation-settings"));
+
+    const transport = (status: SimulationStatus) =>
+      act(async () =>
+        root.render(
+          <SimulationTransport
+            status={status}
+            disabled={false}
+            shortcuts={{}}
+            run={() => {}}
+            speed={null}
+          />,
+        ),
+      );
+    await transport(active);
+    const engineStatus = () =>
+      document.querySelector(".runtime-transport .run-engine")!;
+    assert.equal(engineStatus().textContent, "高速");
+    assert.equal(
+      engineStatus().getAttribute("aria-label"),
+      "本次仿真使用高速引擎",
+    );
+    assert(!engineStatus().querySelector("button"));
+    const original = { ...active, engine: "compatibility" as const };
+    await transport(original);
+    assert.equal(engineStatus().textContent, "原版");
+    assert.equal(
+      engineStatus().getAttribute("aria-label"),
+      "本次仿真使用原版引擎",
+    );
+    assert(!engineStatus().querySelector("button"));
+    const fallbackReason = "电路「计数器」中的元件「U1」暂不支持。";
+    await transport({ ...original, fallbackReason });
+    await act(async () => engineStatus().querySelector("button")!.click());
+    assert.equal(
+      document.querySelector(".engine-reason p")?.textContent,
+      fallbackReason,
+    );
+    await transport(active);
+    assert(!document.querySelector(".engine-reason"));
 
     // Verify unified speed control: inline cap editing, slider keyboard stepping
     // into/out of MAX, and fractional live formatting.
@@ -303,6 +361,7 @@ export async function verifyDialogControls() {
     const radios = document.querySelectorAll<HTMLButtonElement>(
       '.vector-check [role="radio"]',
     );
+    assert.match(radios[0].textContent ?? "", /自动/);
     await act(async () => radios[1].click());
     await act(async () => finish({ engine: "rust", rows: [] }));
     assert.match(

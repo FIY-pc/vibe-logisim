@@ -329,8 +329,7 @@ export async function verifyInteractiveInputs(
     assert.equal(client.mirror().run?.engine, run.engine);
     await client.act({ kind: "tick" });
     check("x", "1", 1, 12);
-    if (engine === "auto")
-      assert.equal(client.mirror().run?.engine, "compatibility");
+    assert.equal(client.mirror().run?.engine, run.engine);
     await client.act({ kind: "poke", componentId: "c200_100", x: 200, y: 90 });
     check("x", "0", 1, 12);
     await poke();
@@ -390,20 +389,19 @@ export async function verifyInteractiveInputs(
   await client.ended();
   await command({ op: "close", id, revision: change.revision, discard: true });
   console.log(
-    `PASS: ${version} independent crossing, reset after edit, drawing parity and clock handover.`,
+    `PASS: ${version} independent crossing, reset after edit and a tick without an oscillator.`,
   );
 }
 
 /** Mixed inputs can sample their own disconnected regions without forming
  * the product of all assignments. Joining two lanes must resolve their
- * common wire. Joining all six exceeds the per-region input limit. */
+ * common wire. Joining all six must not require a truth table. */
 export async function verifyIndependentRegions(
   command: Command,
   stream: Stream,
   version: string,
 ) {
   const client = simulationClient(command, stream);
-  const { runtime } = await command({ op: "status", summary: true });
   const ys = [100, 160, 220, 280, 340, 400];
   const lanes = ys
     .map(
@@ -444,11 +442,7 @@ export async function verifyIndependentRegions(
         (m) => sameRun(m.run, run) && !!m.frame,
         "independent inputs",
       );
-      if (engine === "auto")
-        assert.equal(
-          run.engine,
-          joined > 4 && !runtime.builtinEditor ? "compatibility" : "rust",
-        );
+      if (engine === "auto") assert.equal(run.engine, "rust");
       const frames: ReturnType<typeof picture>[] = [];
       function check(bits: string) {
         assert.equal(client.mirror().frame?.commandSequence, frames.length);
@@ -1051,7 +1045,7 @@ async function verifyParentInputs(
   await command({ op: "close", id, revision, discard: true });
 }
 
-/** Keep both views and their inputs when a request needs the original runtime.
+/** Keep both views and their inputs when adding an independent root.
  * The parent, both instances and the independent sheet reuse c60_100. */
 export async function verifyPaneHandover(
   command: Command,
@@ -1129,7 +1123,7 @@ export async function verifyPaneHandover(
     const sequence = before.frame!.commandSequence;
     if (task === "waveform") {
       // Same port id, opposite values. Hide the first recording while
-      // switching focus and handing the other instance to the native engine.
+      // switching focus and adding an independent root at a later tick.
       const focus = async (instancePath: string[]) =>
         client.settled(
           (
@@ -1147,7 +1141,7 @@ export async function verifyPaneHandover(
       assert.deepEqual((await client.act({ kind: "tick" })).trace?.samples, []);
       assert.deepEqual((await client.keep("Second pane")).trace?.samples, []);
       await show("simulationMirror", [], "aux");
-      assert.equal(client.mirror().run?.engine, "compatibility");
+      assert.equal(client.mirror().run?.engine, "rust");
       assert.deepEqual((await client.act({ kind: "tick" })).trace?.signals, []);
       const returned = (await focus(left)).trace!;
       assert.equal(returned.id, trace.id);
@@ -1206,7 +1200,7 @@ export async function verifyPaneHandover(
     }
     const current = client.mirror();
     assert(sameRun(current.run, run));
-    assert.equal(current.run?.engine, "compatibility");
+    assert.equal(current.run?.engine, "rust");
     const frame = current.frame!;
     assert.equal(frame.commandSequence, sequence + 1);
     assert.equal(frame.clock.ticks, 1);
@@ -1255,6 +1249,6 @@ export async function verifyPaneHandover(
   assert.deepEqual(await command({ op: "read", id }), doc);
   await command({ op: "close", id, revision, discard: true });
   console.log(
-    `PASS: ${version} two live instances preserve waveforms across pane focus and engine changes.`,
+    `PASS: ${version} two live instances preserve waveforms across pane focus and late roots.`,
   );
 }

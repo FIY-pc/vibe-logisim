@@ -11,8 +11,10 @@ export function SimulationAlerts() {
   const view = useView();
   if (!ofView(state, view)) return null;
   const clock = state.frame?.clock;
+  const active = view.root && state.unavailableRoots.has(view.root);
   const retry =
     error &&
+    !active &&
     !state.navigating &&
     !live(state, view) &&
     resolvedView(view, state.run);

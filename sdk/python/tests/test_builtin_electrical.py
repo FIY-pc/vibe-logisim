@@ -4,6 +4,7 @@ from pathlib import Path
 import runpy
 from tempfile import TemporaryDirectory
 import unittest
+from xml.etree import ElementTree as ET
 from unittest.mock import patch
 
 from vibelogisim import Project, SDKError
@@ -178,13 +179,26 @@ class BuiltinElectrical(unittest.TestCase):
             self.assertEqual(failed.exception.code, "INTERFACE")
             self.assertEqual(draft.revision, before)
 
-    def test_reject_unconfirmed_reader_and_external_library(self):
+    def test_unknown_reader_and_reachable_external_library(self):
         dep = self.root / "library.circ"
         with self.standalone(), Project.new() as p:
             p.save(dep)
         source = dep.read_text(encoding="utf-8")
-        for xml in (source.replace("2.7.1", "9.1.0"), source.replace(
-                "<main ", '<lib desc="file#library.circ" name="87"/><main ')):
+        library = source.replace("<main ", '<lib desc="file#library.circ" name="87"/><main ')
+        self.assertNotEqual(library, source)
+        # An unused library does not participate in simulation. Structural
+        # editing still requires complete bindings for the document.
+        self.path.write_text(library, encoding="utf-8")
+        with self.standalone(), Project.open(self.path, trust_libraries=True) as p:
+            with p.simulate(engine="rust") as sim:
+                self.assertEqual(sim.engine, "rust")
+            with p.edit() as draft, self.assertRaises(SDKError):
+                draft.main.input("A", (60, 80))
+
+        project = ET.fromstring(library)
+        ET.SubElement(project.find("circuit"), "comp", lib="87", name=project.find("main").get("name"),
+                      loc="(100,100)")
+        for xml in (source.replace("2.7.1", "9.1.0"), ET.tostring(project, encoding="unicode")):
             self.path.write_text(xml, encoding="utf-8")
             with self.standalone(), Project.open(self.path, trust_libraries=True) as p:
                 with self.assertRaises(SDKError):

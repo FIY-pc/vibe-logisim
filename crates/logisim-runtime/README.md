@@ -151,8 +151,11 @@ no edited document. The batch does not place or move parts.
 
 `Clocked::input_width`, `has_clocks` and `reset` support isolated experiments.
 The compatibility equivalent uses the private `experiment` operation on a
-dedicated worker per run. Both observe registered endpoints only after
-propagation. See [the SDK](../../sdk/python/README.md) for timing semantics.
+dedicated worker per run. The worker detaches the idle state created by
+Logisim's project constructor before the first tick and the previous experiment
+state on reset. Otherwise every clock change queues work for a simulator that
+never runs. Both engines observe registered endpoints only after propagation.
+See [the SDK](../../sdk/python/README.md) for timing semantics.
 
 ### Move
 

@@ -5,6 +5,31 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 use ts_rs::TS;
 
+/// A separate root already visible in one of the two panes. The launch
+/// circuit's pins are restored separately, even if the same ids occur here.
+#[derive(Clone, Debug, Deserialize, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct IndependentInputs {
+    pub circuit: String,
+    pub mirror: bool,
+    pub pins: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Copy)]
+pub struct RefreshInputs<'a> {
+    pub primary: &'a BTreeMap<String, String>,
+    pub independent: &'a [IndependentInputs],
+}
+
+impl<'a> From<&'a BTreeMap<String, String>> for RefreshInputs<'a> {
+    fn from(primary: &'a BTreeMap<String, String>) -> Self {
+        Self {
+            primary,
+            independent: &[],
+        }
+    }
+}
+
 /// Propagation currently driving the interactive run. The runtime version
 /// still identifies the original loader, drawing and compatibility target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, TS)]
@@ -14,10 +39,25 @@ pub enum LiveEngine {
     Compatibility,
 }
 
+/// A known component responsible for an engine fallback. The component
+/// belongs to a definition. Resolve an instance only when the path from
+/// rootCircuit is unique in this exact document revision.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FallbackTarget {
+    pub document_id: String,
+    pub revision: String,
+    pub root_circuit: String,
+    pub circuit: String,
+    pub component_id: String,
+    pub reason: String,
+}
+
 /// The run: one root circuit of one document revision. The run ID stays
 /// stable across Save As and changes on every restart, even when two
 /// processes start in the same millisecond. `startedAt` is the start
-/// time in milliseconds since the Unix epoch.
+/// time in milliseconds since the Unix epoch. `fallbackReason` explains
+/// an automatic fallback to the original engine when present.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RunInfo {
@@ -30,6 +70,12 @@ pub struct RunInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub engine: Option<LiveEngine>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fallback_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fallback_target: Option<Box<FallbackTarget>>,
     #[ts(type = "number")]
     pub started_at: u64,
     pub run_id: String,

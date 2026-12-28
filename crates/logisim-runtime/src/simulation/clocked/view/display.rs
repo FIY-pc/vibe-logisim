@@ -11,12 +11,38 @@ pub(super) fn draw(part: &Component, name: &str, ports: &[String]) -> Vec<Value>
     };
     match name {
         "DotMatrix" => matrix(&mut ops, part, ports),
-        "Hex Digit Display" => digit(
-            &mut ops,
-            part,
-            level,
-            ports.get(1).is_some_and(|s| s == "1"),
-        ),
+        "Hex Digit Display" => {
+            let dp = ports.get(1).is_some_and(|p| p == "1");
+            digit(&mut ops, part, hex(level) | (u8::from(dp) << 7), -10, -60);
+        }
+        "7-Segment Display" if ports.len() == 8 => {
+            // Inputs a..g and the decimal point surround the symbol. Only a
+            // true signal is encoded as one, then the active level is applied.
+            let mut mask = 0u8;
+            for (i, level) in ports.iter().enumerate() {
+                mask |= u8::from(level == "1") << i;
+            }
+            if attr(part, "active") == Some("false") {
+                mask = !mask;
+            }
+            digit(&mut ops, part, mask, 0, 0);
+            for (i, (x, y)) in [
+                (20, 0),
+                (30, 0),
+                (20, 60),
+                (10, 60),
+                (0, 60),
+                (10, 0),
+                (0, 0),
+                (30, 60),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                super::instruments::port(&mut ops, ports, i, x, y, false);
+            }
+            return ops;
+        }
         "Button" | "LED" => indicator(&mut ops, part, name == "Button", level),
         _ => return ops,
     }
@@ -94,46 +120,49 @@ fn matrix(ops: &mut Vec<Value>, part: &Component, columns: &[String]) {
     });
 }
 
-fn digit(ops: &mut Vec<Value>, part: &Component, level: &str, dp: bool) {
+fn hex(level: &str) -> u8 {
     // Segments clockwise from the top, then the middle bar. Unknown is
     // rendered as a dash. The native glyph for 9 leaves its bottom bar off.
     const MASKS: [u8; 16] = [
         0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x67, 0x77, 0x7c, 0x39, 0x5e, 0x79,
         0x71,
     ];
-    const SEGMENTS: [[i32; 4]; 7] = [
-        [-7, -52, 19, 4],
-        [13, -50, 4, 19],
-        [13, -30, 4, 19],
-        [-7, -13, 19, 4],
-        [-12, -30, 4, 19],
-        [-12, -50, 4, 19],
-        [-7, -32, 19, 4],
-    ];
-    let mask = usize::from_str_radix(level, 2)
+    usize::from_str_radix(level, 2)
         .ok()
         .and_then(|n| MASKS.get(n))
         .copied()
-        .unwrap_or(0x40);
+        .unwrap_or(0x40)
+}
+
+fn digit(ops: &mut Vec<Value>, part: &Component, mask: u8, x: i32, y: i32) {
+    const SEGMENTS: [[i32; 4]; 7] = [
+        [3, 8, 19, 4],
+        [23, 10, 4, 19],
+        [23, 30, 4, 19],
+        [3, 47, 19, 4],
+        [-2, 30, 4, 19],
+        [-2, 10, 4, 19],
+        [3, 28, 19, 4],
+    ];
     let on = attr(part, "color").unwrap_or("#f00000");
     let off = attr(part, "offcolor").unwrap_or("#dcdcdc");
-    if let Some(bg) = attr(part, "bg") {
-        ops.extend([json!(["C", bg]), json!(["q", -15, -60, 40, 60, 10, 10])]);
-    }
+    let bg = attr(part, "bg").unwrap_or("#ffffff");
     ops.extend([
+        json!(["C", bg]),
+        json!(["q", x - 5, y, 40, 60, 10, 10]),
         json!(["C", "#000000"]),
         json!(["W", 2, 1, 1]),
-        json!(["Q", -15, -60, 40, 60, 10, 10]),
+        json!(["Q", x - 5, y, 40, 60, 10, 10]),
     ]);
-    for (i, [x, y, w, h]) in SEGMENTS.into_iter().enumerate() {
+    for (i, [dx, dy, w, h]) in SEGMENTS.into_iter().enumerate() {
         ops.extend([
             json!(["C", if mask & (1 << i) != 0 { on } else { off }]),
-            json!(["r", x, y, w, h]),
+            json!(["r", x + dx, y + dy, w, h]),
         ]);
     }
     ops.extend([
-        json!(["C", if dp { on } else { off }]),
-        json!(["o", 18, -12, 5, 5]),
+        json!(["C", if mask & 0x80 != 0 { on } else { off }]),
+        json!(["o", x + 28, y + 48, 5, 5]),
     ]);
 }
 
@@ -178,17 +207,17 @@ fn indicator(ops: &mut Vec<Value>, part: &Component, button: bool, level: &str) 
         ]);
     } else {
         let active = attr(part, "active") != Some("false");
-        let fill = if (level == "1") == active {
+        let fill = if level == (if active { "1" } else { "0" }) {
             attr(part, "color").unwrap_or("#f00000")
         } else {
             attr(part, "offcolor").unwrap_or("#404040")
         };
         ops.extend([
             json!(["C", fill]),
-            json!(["o", x, y, 20, 20]),
+            json!(["o", x + 1, y + 1, 18, 18]),
             json!(["C", "#000000"]),
             json!(["W", 2, 1, 1]),
-            json!(["O", x, y, 20, 20]),
+            json!(["O", x + 1, y + 1, 18, 18]),
         ]);
     }
     if let Some(label) = attr(part, "label").filter(|text| !text.is_empty()) {

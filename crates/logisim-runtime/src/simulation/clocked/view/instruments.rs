@@ -1,5 +1,5 @@
 //! Numbers and controls on the running datapath, in native terminal order.
-use super::{Component, Kind, attr, symbol};
+use super::{Component, Kind, Point, attr, symbol};
 use crate::builtin::{color, text_width};
 use serde_json::{Value as Op, json};
 
@@ -112,11 +112,23 @@ fn register(part: &Component, ports: &[String], bits: &str) -> Vec<Op> {
     );
     if counter {
         port(&mut ops, ports, 6, 0, 10, true);
+        port(&mut ops, ports, 8, -20, -20, false);
     }
     ops.extend([
         json!(["C", "#808080"]),
         json!(["T", "0", -13, 16]),
-        json!(["T", if counter { "ct" } else { "en" }, -26, 15]),
+        json!([
+            "T",
+            if !counter {
+                "en"
+            } else if ports.len() > 8 {
+                "↓"
+            } else {
+                "ct"
+            },
+            -26,
+            15
+        ]),
     ]);
     clock(&mut ops, -20, 20);
     let text = grouped(bits, 4);
@@ -128,6 +140,74 @@ fn register(part: &Component, ports: &[String], bits: &str) -> Vec<Op> {
         ops.push(centered(&text, -3));
     }
     label(&mut ops, part, -15, -27);
+    ops
+}
+
+/// Live state follows Q. A disconnected or erroneous output must not be
+/// presented as a latched zero. Draw into the legacy or extended body using
+/// the very same terminal positions that were wired into the engine.
+pub(super) fn flip_flop(part: &Component, offsets: &[Point], ports: &[String]) -> Vec<Op> {
+    let inputs = match part.name.as_str() {
+        "D Flip-Flop" => &["D"][..],
+        "T Flip-Flop" => &["T"][..],
+        "J-K Flip-Flop" => &["J", "K"][..],
+        "S-R Flip-Flop" => &["S", "R"][..],
+        _ => return vec![],
+    };
+    let n = inputs.len();
+    if offsets.len() != n + 5 || ports.len() != offsets.len() {
+        return vec![];
+    }
+    let clk = offsets[n + 4];
+    let large = clk.x == -60;
+    let (left, top, width, height) = if large {
+        (-60, -20, 60, 80)
+    } else {
+        (-40, -10, 40, 40)
+    };
+    let (cx, cy) = (left + width / 2, top + height / 2);
+    let mut ops = body(left, top, width, height);
+    label(&mut ops, part, cx, top - 5);
+    ops.extend([
+        json!(["C", "#000000"]),
+        json!(["F", "Dialog", 0, if large { 12 } else { 10 }]),
+    ]);
+    for (i, name) in inputs.iter().enumerate() {
+        ops.push(json!(["T", name, left + 5, offsets[i].y + 4]));
+    }
+    ops.extend([
+        json!(["T", "Q", -14, 4]),
+        json!(["O", -10, offsets[n + 1].y - 4, 8, 8]),
+    ]);
+    let falling = attr(part, "trigger") == Some("falling");
+    let x = clk.x + if falling { 9 } else { 1 };
+    if falling {
+        ops.push(json!(["O", clk.x + 1, clk.y - 4, 8, 8]));
+    }
+    ops.extend([
+        json!(["L", x, clk.y - 4, x + 5, clk.y]),
+        json!(["L", x + 5, clk.y, x, clk.y + 4]),
+    ]);
+    for (i, mark) in [(n + 2, "0"), (n + 3, "1")] {
+        let p = offsets[i];
+        let dir = if p.y < cy { 1 } else { -1 };
+        let negated = attr(part, "NegatePresetClear") == Some("true");
+        if negated {
+            ops.push(json!(["O", p.x - 4, p.y + dir * 6 - 4, 8, 8]));
+        }
+        let inset = if negated { 16 } else { 9 };
+        ops.push(json!(["T", mark, p.x - 3, p.y + dir * inset + 4]));
+    }
+    ops.extend([
+        json!(["C", color(&ports[n])]),
+        json!(["o", cx - 7, cy - 7, 14, 14]),
+        json!(["C", "#ffffff"]),
+        json!(["F", "Dialog", 1, 10]),
+        json!(["T", &ports[n], cx - 3, cy + 4]),
+    ]);
+    for (i, p) in offsets.iter().enumerate() {
+        port(&mut ops, ports, i, p.x, p.y, i == n || i == n + 1);
+    }
     ops
 }
 

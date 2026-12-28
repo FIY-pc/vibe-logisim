@@ -1,6 +1,6 @@
 /** Real Rust -> Java document, simulation and folder paths against the native host; no model service. */
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import {
   cp,
@@ -136,10 +136,50 @@ async function verifySourceBridge(resources: string, xml: string) {
     await readFile(path.join(copy, "config/runtime-lock.json"), "utf8"),
   );
   await start(copy);
-  for (const [version, key] of [
-    ["2.15.0.2.exe", "logisim-2.15"],
-    ["2.16.2.2.jar", "logisim.jar"],
+  for (const [version, key, file] of [
+    ["2.15.0.2.exe", "logisim-2.15", "logisim-ita-cn-20200118.exe"],
+    ["2.16.2.2.jar", "logisim.jar", "Logisim-ITA.jar"],
   ]) {
+    // Exercise the shipped adapter directly, independently of the rebuild below.
+    // The queue check is deterministic even on a heavily loaded runner.
+    const bin = (name: string) =>
+      path.join(
+        copy,
+        "runtimes/java/bin",
+        process.platform === "win32" ? name + ".exe" : name,
+      );
+    const cp = [
+      path.join(classes, artifacts[key].sha256 + ".jar"),
+      path.join(copy, "native", file),
+    ].join(path.delimiter);
+    const dest = path.join(state, key);
+    await mkdir(dest);
+    const opts = { cwd: dest, timeout: 30_000, windowsHide: true };
+    execFileSync(
+      bin("javac"),
+      [
+        "-encoding",
+        "UTF-8",
+        "-cp",
+        cp,
+        "-d",
+        dest,
+        path.join(import.meta.dirname, "ExperimentStateCheck.java"),
+      ],
+      opts,
+    );
+    execFileSync(
+      bin("java"),
+      [
+        "-Djava.awt.headless=true",
+        "-Duser.home=" + dest,
+        "-cp",
+        dest + path.delimiter + cp,
+        "com.cburch.logisim.file.ExperimentStateCheck",
+        version,
+      ],
+      opts,
+    );
     const { id, revision } = await command({
       op: "import",
       name: "check-" + version + ".circ",

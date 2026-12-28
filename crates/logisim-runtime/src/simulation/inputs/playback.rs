@@ -61,6 +61,16 @@ impl Playback {
         due
     }
 
+    /// A live circuit can take longer to propagate than the wall time
+    /// between ticks. Return only unexecuted credit and wake as soon as it
+    /// is due. Do not drop it, charge it as completed, or create extra edges.
+    pub fn defer(&mut self, ticks: usize) {
+        if ticks != 0 {
+            self.next -= self.interval * ticks as u32;
+            self.sample = self.next;
+        }
+    }
+
     // Charge the actual execution time of the batch as well as the wait.
     pub fn completed(&mut self, now: Instant, ticks: usize, rate: &mut f64) {
         self.count += ticks;
@@ -102,6 +112,23 @@ mod tests {
         assert_eq!(p.deadline(), at(10500));
         let mut p = Playback::new(start, 7.5);
         assert_eq!(p.take(start + Duration::from_nanos(133_333_333)), 0);
+    }
+
+    #[test]
+    fn a_yielded_clock_resumes_due_edges_without_inventing_more_or_losing_credit() {
+        let start = Instant::now();
+        let now = start + FRAME;
+        let mut timer = Playback::new(start, 1000.);
+        let mut rate = 0.;
+        assert_eq!(timer.take(now), 16);
+        timer.defer(12);
+        timer.completed(now, 4, &mut rate);
+        assert!(timer.deadline() <= now);
+        assert_eq!(timer.take(now), 12);
+        assert_eq!(timer.take(now), 0);
+        // A one-second reporting window counts only completed edges.
+        timer.completed(start + Duration::from_secs(1), 12, &mut rate);
+        assert_eq!(rate, 16.);
     }
 
     #[test]

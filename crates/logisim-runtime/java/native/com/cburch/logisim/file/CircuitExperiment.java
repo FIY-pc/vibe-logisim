@@ -141,7 +141,9 @@ final class CircuitExperiment {
         }
         failed = true;
         if (reset) {
-            if (root != null) CircuitWorkbench.releaseState(root);
+            // Project creates its own state on first load. Its simulator is stopped,
+            // so leaving it subscribed would queue clock changes nobody propagates.
+            CircuitWorkbench.releaseState(root == null ? owner.project().getCircuitState() : root);
             displays.reset();
             root = new CircuitState(owner.project(), circuit);
             ticks = 0;

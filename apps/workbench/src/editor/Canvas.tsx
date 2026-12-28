@@ -1188,9 +1188,21 @@ export function Canvas({
       };
     });
   }, [focusTarget?.id, focusTarget?.token, size.width, size.height, scene]);
+  // In-process links have the component key but no symbol geometry.
+  // Use the very bounds that this canvas uses to select and paint it.
+  const marks = useMemo(
+    () =>
+      location?.items.map((item) =>
+        item.kind === "component" && !item.width && !item.height
+          ? { ...item, ...scene.bounds.get(item.id) }
+          : item,
+      ),
+    [location, scene],
+  );
   useLayoutEffect(() => {
     if (
       !location ||
+      !marks ||
       !viewport ||
       location.restoreCamera ||
       !symbols.ready ||
@@ -1204,10 +1216,8 @@ export function Canvas({
       viewport.current = manual;
       setView(before);
     };
-    setView(
-      revealLocation(location.items, before, size, location.preview && !manual),
-    );
-  }, [location, viewport, symbols.ready, size]);
+    setView(revealLocation(marks, before, size, location.preview && !manual));
+  }, [location, marks, viewport, symbols.ready, size]);
   const lastDelete = useRef(deleteRequest?.token);
   useEffect(() => {
     if (!deleteRequest || lastDelete.current === deleteRequest.token) return;
@@ -2347,8 +2357,8 @@ export function Canvas({
               pointerEvents="none"
             />
           )}
-        {location && paintable && (
-          <LocationHalo items={location.items} scale={view.scale} />
+        {marks && paintable && (
+          <LocationHalo items={marks} scale={view.scale} />
         )}
         {terminalHover &&
           !preview &&

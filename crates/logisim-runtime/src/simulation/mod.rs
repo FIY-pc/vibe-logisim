@@ -18,9 +18,10 @@ pub const MIN_CLOCK_FREQUENCY: f64 = 0.25;
 
 pub use error::{Code, SimError};
 pub use model::{
-    ButtonValue, ClockState, Command, ComponentState, Control, EndReason, EndedInfo, Frame,
-    FrameEvent, LiveComponent, LiveEngine, MemoryPage, MemoryStorage, MirrorFrame, PortState,
-    RunInfo, Signal, SimulationEvent, Timing, TraceDelta, TraceKey, TraceSample, TraceSignal,
+    ButtonValue, ClockState, Command, ComponentState, Control, EndReason, EndedInfo,
+    FallbackTarget, Frame, FrameEvent, IndependentInputs, LiveComponent, LiveEngine, MemoryPage,
+    MemoryStorage, MirrorFrame, PortState, RefreshInputs, RunInfo, Signal, SimulationEvent, Timing,
+    TraceDelta, TraceKey, TraceSample, TraceSignal,
 };
 pub use paint::{Op, PaintEvent};
 pub use registry::{RunDocument, SimulationRegistry, Subscription};

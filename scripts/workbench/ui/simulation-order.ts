@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { createWorkbench } from "../../../apps/workbench/src/app/createWorkbench";
-import { createSimulationStore } from "../../../apps/workbench/src/simulation/store";
+import {
+  createSimulationStore,
+  simulationStatus,
+} from "../../../apps/workbench/src/simulation/store";
 import { currentView } from "../../../apps/workbench/src/app/view";
 import type {
   Component,
@@ -328,14 +331,25 @@ export async function verifySimulationOrder() {
     // Switching propagators updates the engine but retains the panel,
     // its frame and the pending release, even after changing documents.
     const beforeSwitch = simulation.getState();
+    const status = () => simulationStatus(simulation.getState(), shown());
+    assert.equal(status().engine, "rust");
     sim.onEvent({
       kind: "run",
       run: { ...pointerOwner, engine: "compatibility" },
     });
-    assert.equal(simulation.getState().run?.engine, "compatibility");
+    assert.equal(status().engine, "compatibility");
+    assert.equal(status().fallbackReason, undefined);
+    const fallbackReason = "当前操作需要原版。";
+    sim.onEvent({
+      kind: "run",
+      run: { ...pointerOwner, engine: "compatibility", fallbackReason },
+    });
+    assert.equal(status().fallbackReason, fallbackReason);
     assert.equal(simulation.getState().frame, beforeSwitch.frame);
     assert.equal(simulation.getState().peripheral, beforeSwitch.peripheral);
     show("second");
+    assert.equal(status().engine, undefined);
+    assert.equal(status().fallbackReason, undefined);
     assert.equal(await pointer(0x20001), null);
     assert.equal(await pointer(0, 1), null);
     assert.deepEqual(writes, [held]);
@@ -343,6 +357,13 @@ export async function verifySimulationOrder() {
     await pointer(0);
     assert.deepEqual(writes, [held, zero]);
     show("first");
+    assert.equal(status().fallbackReason, fallbackReason);
+    sim.onEvent({
+      kind: "run",
+      run: { ...pointerOwner, engine: undefined },
+    });
+    assert.equal(status().engine, "compatibility");
+    assert.equal(status().fallbackReason, undefined);
     await Promise.all([
       pointer(0x38080),
       sim.run(shown(), "toggle-propagation"),
@@ -902,6 +923,26 @@ async function verifyAutomaticRefresh() {
     assert.equal(calls.length, 3);
     assert.equal(simulation.getState().run?.revision, "junction");
     assert.equal(simulation.getState().error, "");
+    // The refresh completed on the host, but its event stream was
+    // delivered after the next edit reply. One switch changed width.
+    calls.length = 0;
+    deferRun = true;
+    end();
+    edit("opening");
+    await debounce();
+    assert.equal(calls.length, 1);
+    edit("resized", [pin("a", "2"), ...pins.slice(1)]);
+    deferRun = false;
+    assert(delayedRun);
+    delayedRun();
+    delayedRun = undefined;
+    end();
+    await debounce();
+    assert.equal(calls.length, 2);
+    assert(calls[1].op === "simulationRefresh");
+    assert.equal(calls[1].revision, "resized");
+    assert.deepEqual(calls[1].pins, { b: "1", c: "0", d: "1", e: "1" });
+
     console.log(
       "PASS: edits coalesce, stable inputs survive, stale starts yield, stop and failure stay idle",
     );

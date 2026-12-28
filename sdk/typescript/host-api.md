@@ -12,7 +12,7 @@
 
 **类型**
 
-[AgentRequest](#agentrequest) · [AppRequest](#apprequest) · [Assertion](#assertion) · [AutoSaveMode](#autosavemode) · [BuiltinLibrary](#builtinlibrary) · [ButtonEvent](#buttonevent) · [ButtonValue](#buttonvalue) · [CaseResult](#caseresult) · [CheckEngine](#checkengine) · [Circuit](#circuit) · [ClockState](#clockstate) · [Code](#code) · [Command](#command) · [ComparedOutput](#comparedoutput) · [Component](#component) · [ComponentState](#componentstate) · [ConnectionIndex](#connectionindex) · [ConnectionPoint](#connectionpoint) · [Control](#control) · [DocumentChange](#documentchange) · [DocumentRequest](#documentrequest) · [DocumentResult](#documentresult) · [DocumentSummary](#documentsummary) · [DocumentView](#documentview) · [Edit](#edit) · [EditResult](#editresult) · [EndReason](#endreason) · [EndedInfo](#endedinfo) · [ErrorCode](#errorcode) · [FolderDiscard](#folderdiscard) · [FolderRequest](#folderrequest) · [Frame](#frame) · [FrameEvent](#frameevent) · [HistoryEntry](#historyentry) · [HistoryList](#historylist) · [HistoryReview](#historyreview) · [HistoryTarget](#historytarget) · [HostErrorShape](#hosterrorshape) · [ImportAction](#importaction) · [ImportChoice](#importchoice) · [InputEvent](#inputevent) · [InstancePort](#instanceport) · [InterfaceImpact](#interfaceimpact) · [InterfacePreview](#interfacepreview) · [InterfaceRead](#interfaceread) · [JsonValue](#jsonvalue) · [Library](#library) · [Listener](#listener) · [LiveComponent](#livecomponent) · [LiveEngine](#liveengine) · [LogicArea](#logicarea) · [LogicCheck](#logiccheck) · [LogicComparison](#logiccomparison) · [LogicDraft](#logicdraft) · [LogicFunction](#logicfunction) · [LogicOutput](#logicoutput) · [LogicPreview](#logicpreview) · [LogicRead](#logicread) · [LogicSamples](#logicsamples) · [MemoryPage](#memorypage) · [MemoryStorage](#memorystorage) · [MirrorFrame](#mirrorframe) · [MovePreview](#movepreview) · [ObservationRecord](#observationrecord) · [ObservationSummary](#observationsummary) · [ObservedSignal](#observedsignal) · [PaintEvent](#paintevent) · [ParentCheck](#parentcheck) · [Peripheral](#peripheral) · [PeripheralPin](#peripheralpin) · [PeripheralPort](#peripheralport) · [Point](#point) · [PortState](#portstate) · [Reading](#reading) · [RecentProject](#recentproject) · [ReferenceRead](#referenceread) · [Reply](#reply) · [Request](#request) · [ResolvedWatch](#resolvedwatch) · [RunInfo](#runinfo) · [RuntimeKind](#runtimekind) · [ScreenPlacement](#screenplacement) · [Segment](#segment) · [Selection](#selection) · [Sequence](#sequence) · [Signal](#signal) · [SimError](#simerror) · [SimulationEvent](#simulationevent) · [SimulationRequest](#simulationrequest) · [SourceStatus](#sourcestatus) · [SymbolDraft](#symboldraft) · [SymbolKey](#symbolkey) · [SymbolPort](#symbolport) · [SymbolShape](#symbolshape) · [SymbolUse](#symboluse) · [TestVector](#testvector) · [Timing](#timing) · [TraceDelta](#tracedelta) · [TraceKey](#tracekey) · [TraceProgramInput](#traceprograminput) · [TraceSample](#tracesample) · [TraceSignal](#tracesignal) · [TraceWatch](#tracewatch) · [Values](#values) · [Vector](#vector) · [Wire](#wire) · [WorkbenchClient](#workbenchclient) · [WorkbenchEvent](#workbenchevent)
+[AgentRequest](#agentrequest) · [AppRequest](#apprequest) · [Assertion](#assertion) · [AutoSaveMode](#autosavemode) · [BuiltinLibrary](#builtinlibrary) · [ButtonEvent](#buttonevent) · [ButtonValue](#buttonvalue) · [CaseResult](#caseresult) · [CheckEngine](#checkengine) · [Circuit](#circuit) · [ClockState](#clockstate) · [Code](#code) · [Command](#command) · [ComparedOutput](#comparedoutput) · [Component](#component) · [ComponentState](#componentstate) · [ConnectionIndex](#connectionindex) · [ConnectionPoint](#connectionpoint) · [Control](#control) · [DocumentChange](#documentchange) · [DocumentRequest](#documentrequest) · [DocumentResult](#documentresult) · [DocumentSummary](#documentsummary) · [DocumentView](#documentview) · [Edit](#edit) · [EditResult](#editresult) · [EndReason](#endreason) · [EndedInfo](#endedinfo) · [ErrorCode](#errorcode) · [FallbackTarget](#fallbacktarget) · [FolderDiscard](#folderdiscard) · [FolderRequest](#folderrequest) · [Frame](#frame) · [FrameEvent](#frameevent) · [HistoryEntry](#historyentry) · [HistoryList](#historylist) · [HistoryReview](#historyreview) · [HistoryTarget](#historytarget) · [HostErrorShape](#hosterrorshape) · [ImportAction](#importaction) · [ImportChoice](#importchoice) · [InputEvent](#inputevent) · [InstancePort](#instanceport) · [InterfaceImpact](#interfaceimpact) · [InterfacePreview](#interfacepreview) · [InterfaceRead](#interfaceread) · [JsonValue](#jsonvalue) · [Library](#library) · [Listener](#listener) · [LiveComponent](#livecomponent) · [LiveEngine](#liveengine) · [LogicArea](#logicarea) · [LogicCheck](#logiccheck) · [LogicComparison](#logiccomparison) · [LogicDraft](#logicdraft) · [LogicFunction](#logicfunction) · [LogicOutput](#logicoutput) · [LogicPreview](#logicpreview) · [LogicRead](#logicread) · [LogicSamples](#logicsamples) · [MemoryPage](#memorypage) · [MemoryStorage](#memorystorage) · [MirrorFrame](#mirrorframe) · [MovePreview](#movepreview) · [ObservationRecord](#observationrecord) · [ObservationSummary](#observationsummary) · [ObservedSignal](#observedsignal) · [PaintEvent](#paintevent) · [ParentCheck](#parentcheck) · [Peripheral](#peripheral) · [PeripheralPin](#peripheralpin) · [PeripheralPort](#peripheralport) · [Point](#point) · [PortState](#portstate) · [Reading](#reading) · [RecentProject](#recentproject) · [ReferenceRead](#referenceread) · [Reply](#reply) · [Request](#request) · [ResolvedWatch](#resolvedwatch) · [RunInfo](#runinfo) · [RuntimeKind](#runtimekind) · [ScreenPlacement](#screenplacement) · [Segment](#segment) · [Selection](#selection) · [Sequence](#sequence) · [Signal](#signal) · [SimError](#simerror) · [SimulationEvent](#simulationevent) · [SimulationRequest](#simulationrequest) · [SourceStatus](#sourcestatus) · [SymbolDraft](#symboldraft) · [SymbolKey](#symbolkey) · [SymbolPort](#symbolport) · [SymbolShape](#symbolshape) · [SymbolUse](#symboluse) · [TestVector](#testvector) · [Timing](#timing) · [TraceDelta](#tracedelta) · [TraceKey](#tracekey) · [TraceProgramInput](#traceprograminput) · [TraceSample](#tracesample) · [TraceSignal](#tracesignal) · [TraceWatch](#tracewatch) · [Values](#values) · [Vector](#vector) · [Wire](#wire) · [WorkbenchClient](#workbenchclient) · [WorkbenchEvent](#workbenchevent)
 
 ## AssignmentReceipt
 
@@ -1746,6 +1746,23 @@ runtime receive them as `SCREAMING_SNAKE_CASE` strings.
 type ErrorCode = "INVALID_DOCUMENT" | "INVALID_COMMAND" | "STALE_REVISION" | "EXTERNAL_CHANGE" | "IO" | "DOCUMENT_NOT_FOUND" | "PERIPHERAL_INTERFACE" | "PERIPHERAL_CHANGED" | "PERIPHERAL_NOT_READY" | "INPUT_NOT_OPERABLE" | "INPUT_OUTSIDE" | "INPUT_FORMAT" | "OSCILLATING" | "FREQUENCY_RANGE" | "NOT_RAM" | "RAM_NEEDS_RUN" | "MEMORY_ADDRESS" | "MEMORY_WIDTH" | "MEMORY_WORD_CHANGED" | "ROM_ISOLATE" | "TRACE_PORT" | "TRACE_LIMIT" | "TRACE_CHANGED" | "INSTANCE_NOT_READY" | "PATH_TOO_DEEP" | "NOT_SUBCIRCUIT" | "DUPLICATE_ID" | "COMPONENT_AMBIGUOUS" | "COMPONENT_MISSING" | "PARENT_INPUT" | "UNKNOWN_CIRCUIT" | "SESSION_ENDED" | "START_TIMEOUT" | "START_FAILED" | "UNRESPONSIVE" | "CLOCK_FAILURE" | "INVALID_INPUT" | "NOT_ALLOWED" | "RECOVERY_FAILED" | "RUNTIME_UNAVAILABLE" | "PROCESS_EXIT" | "TIMEOUT" | "DEPENDENCY_CHANGED" | "INTERNAL" | "UNKNOWN";
 ```
 
+## FallbackTarget
+
+A known component responsible for an engine fallback. The component
+belongs to a definition. Resolve an instance only when the path from
+rootCircuit is unique in this exact document revision.
+
+```ts
+type FallbackTarget = {
+    documentId: string;
+    revision: string;
+    rootCircuit: string;
+    circuit: string;
+    componentId: string;
+    reason: string;
+};
+```
+
 ## FolderDiscard
 
 A boolean preserves the original all-or-none request. The desktop names
@@ -2557,7 +2574,8 @@ type ResolvedWatch = {
 The run: one root circuit of one document revision. The run ID stays
 stable across Save As and changes on every restart, even when two
 processes start in the same millisecond. `startedAt` is the start
-time in milliseconds since the Unix epoch.
+time in milliseconds since the Unix epoch. `fallbackReason` explains
+an automatic fallback to the original engine when present.
 
 ```ts
 type RunInfo = {
@@ -2568,6 +2586,8 @@ type RunInfo = {
     rootCircuit: string;
     runtime: RuntimeKind;
     engine?: LiveEngine;
+    fallbackReason?: string;
+    fallbackTarget?: FallbackTarget;
     startedAt: number;
     runId: string;
 };
@@ -2724,6 +2744,7 @@ type SimulationRequest = {
 } | {
     "op": "simulationStart";
     documentId: string;
+    replaceRunId?: string;
     revision: string;
     circuit: string;
     engine?: CheckEngine;
@@ -2740,11 +2761,13 @@ type SimulationRequest = {
     pins: {
         [key in string]: string;
     };
+    independent?: Array<IndependentInputs>;
 } | {
     "op": "simulationInputs";
     documentId: string;
     revision: string;
     circuit: string;
+    engine?: CheckEngine;
     pins: {
         [key in string]: boolean;
     };
@@ -3109,6 +3132,25 @@ type WorkbenchEvent = {
             type: string;
             [key: string]: JsonValue;
         };
+    };
+};
+```
+
+## 签名中用到的辅助类型
+
+按声明所在模块区分同名类型。这些名称不从当前入口导出。
+
+### generated/IndependentInputs.IndependentInputs
+
+A separate root already visible in one of the two panes. The launch
+circuit's pins are restored separately, even if the same ids occur here.
+
+```ts
+type IndependentInputs = {
+    circuit: string;
+    mirror: boolean;
+    pins: {
+        [key in string]: string;
     };
 };
 ```

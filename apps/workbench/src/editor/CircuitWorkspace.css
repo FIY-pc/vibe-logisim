@@ -111,6 +111,43 @@
 .circuit-tab-bar > button {
   flex: none;
 }
+.pane-sim-off.ui-button,
+.back-to-live.ui-button {
+  --button-padding-inline: 6px;
+  gap: var(--space-1);
+  font-size: var(--font-size-1);
+  color: var(--muted);
+  cursor: pointer;
+}
+.pane-sim-off.ui-button:is(:hover, [data-state="open"]) {
+  background: var(--hover);
+  color: var(--text);
+}
+.pane-sim-off span + span {
+  display: none;
+}
+.back-to-live.ui-button {
+  color: var(--accent);
+  max-width: 35%;
+}
+.back-to-live span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@container circuit-pane (max-width: 415px) {
+  .back-to-live span {
+    display: none;
+  }
+}
+@container circuit-pane (max-width: 320px) {
+  .pane-sim-off span:first-child,
+  .pane-sim-off.ui-button svg {
+    display: none;
+  }
+  .pane-sim-off span + span {
+    display: inline;
+  }
+}
 .circuit-zoom {
   font-variant-numeric: tabular-nums;
   gap: var(--space-1);

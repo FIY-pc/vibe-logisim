@@ -1,4 +1,5 @@
 mod output;
+mod roots;
 
 use super::super::model::TraceKey;
 use super::*;
@@ -40,7 +41,7 @@ fn session() -> (Session, Vec<Circuit>) {
     .collect();
     let sim = Clocked::with_inputs(&revision, "main", None, &pins).unwrap();
     (
-        Session::new(sim, 4096.),
+        Session::new(sim, 4096., revision.clone(), None),
         vec![revision.circuit_view("main").unwrap().unwrap()],
     )
 }
@@ -48,7 +49,7 @@ fn session() -> (Session, Vec<Circuit>) {
 #[test]
 fn storage_survives_rejected_commands_and_mirroring() {
     let (mut s, sheets) = session();
-    assert_eq!(s.sim.memory(&[], RAM, 3), Some(0));
+    assert_eq!(s.machines[LAUNCH].sim.memory(&[], RAM, 3), Some(0));
     let command = |s: &mut Session, c| s.apply(&Action::Command(c), &sheets);
     command(&mut s, Command::Tick).unwrap();
     command(
@@ -92,7 +93,7 @@ fn storage_survives_rejected_commands_and_mirroring() {
     let reset = s.frame(&sheets);
     assert_eq!(reset.clock.ticks, 0);
     assert_eq!(reset.memory.unwrap().words[0], 0);
-    assert_eq!(s.sim.input("c160_120"), Some(0));
+    assert_eq!(s.machines[LAUNCH].sim.input("c160_120"), Some(0));
 }
 
 #[test]
@@ -207,6 +208,8 @@ fn check_display(doc: &Document) {
     let mut s = Session::new(
         Clocked::compile(&doc.snapshot(), "main", None).unwrap(),
         4096.,
+        doc.snapshot(),
+        None,
     );
     let display = |parts: &[(String, super::super::model::LiveComponent)]| {
         parts
@@ -224,9 +227,9 @@ fn check_display(doc: &Document) {
             None,
         ])
     };
-    s.sim.set("c100_140", 5).unwrap();
+    s.machines[LAUNCH].sim.set("c100_140", 5).unwrap();
     s.ticks(4).unwrap();
-    s.sim.set("c100_140", 7).unwrap();
+    s.machines[LAUNCH].sim.set("c100_140", 7).unwrap();
     let focus = |id: &str| Action::Navigate {
         path: vec![id.into()],
         keep_trace: true,
@@ -280,7 +283,10 @@ fn check_display(doc: &Document) {
     assert_eq!(display(&frame.components).display, image("0", "0", "0000"));
     s.command(&Command::Reset, &sheets).unwrap();
     assert_eq!(
-        s.sim.received(&["c200_100".into()], "c400_100").unwrap()[0]
+        s.machines[LAUNCH]
+            .sim
+            .received(&["c200_100".into()], "c400_100")
+            .unwrap()[0]
             .unwrap()
             .number(),
         Some(0)
@@ -303,7 +309,7 @@ fn mouse_drives_four_native_pins_without_packing_or_clocking() {
     let doc = Document::from_bytes("input.circ".into(), None, xml.to_vec(), true).unwrap();
     let sheets = doc.view().unwrap().circuits;
     let sim = Clocked::with_inputs(&doc.snapshot(), "main", None, &BTreeMap::new()).unwrap();
-    let mut s = Session::new(sim, 16.);
+    let mut s = Session::new(sim, 16., doc.snapshot(), None);
     let values = BTreeMap::from([
         ("c300_100".to_owned(), "1".repeat(32)),
         ("c300_130".to_owned(), "1".into()),

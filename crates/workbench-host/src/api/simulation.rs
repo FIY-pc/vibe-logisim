@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use vibe_circuit_document::Edit;
-use vibe_logisim_runtime::simulation::{Command, MemoryPage, MemoryStorage, RunDocument, RunInfo};
+use vibe_logisim_runtime::simulation::{
+    Command, IndependentInputs, MemoryPage, MemoryStorage, RefreshInputs, RunDocument, RunInfo,
+};
 
 /// The interactive run and the frames kept from it.
 ///
@@ -57,9 +59,13 @@ pub enum SimulationRequest {
     },
     /// Ends the current run and starts one of `circuit` at `revision`, its
     /// clock at `frequency` (2 Hz otherwise). Returns the `RunInfo` once the
-    /// run showed its first frame.
+    /// run showed its first frame. Pass replaceRunId to restart only that
+    /// exact run on the same document revision, after preparing a first frame.
     SimulationStart {
         document_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        replace_run_id: Option<String>,
         revision: String,
         circuit: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -72,6 +78,8 @@ pub enum SimulationRequest {
     /// Rebuild only after the previous run ended on an edit and no other
     /// run took over. Restore stable root pins before propagation. Resume
     /// continuous playback only when it was active and propagation is automatic.
+    /// Include only independent roots already running and still visible.
+    /// Their pin ids are local to each circuit. Omit hidden and refused views.
     SimulationRefresh {
         document_id: String,
         revision: String,
@@ -83,13 +91,20 @@ pub enum SimulationRequest {
         frequency: f64,
         automatic: bool,
         pins: BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        independent: Option<Vec<IndependentInputs>>,
     },
-    /// Explicitly replay one binary assignment at this root. Starts if idle.
+    /// Replay one binary assignment. If idle, start this root with the chosen engine.
+    /// An existing run retains its engine and must already belong to this root.
     /// Returns the run ID, start time and command sequence of the assignment.
     SimulationInputs {
         document_id: String,
         revision: String,
         circuit: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        engine: Option<CheckEngine>,
         pins: BTreeMap<String, bool>,
         #[serde(default)]
         #[ts(optional)]
@@ -320,6 +335,7 @@ impl Host {
             }
             SimulationRequest::SimulationStart {
                 document_id,
+                replace_run_id,
                 revision,
                 circuit,
                 engine,
@@ -330,7 +346,7 @@ impl Host {
                 let document = RunDocument { revision, view };
                 value(
                     self.interactive(engine)
-                        .start(document, &circuit, frequency)
+                        .start_replacing(document, &circuit, frequency, replace_run_id.as_deref())
                         .await?,
                 )
             }
@@ -343,6 +359,7 @@ impl Host {
                 frequency,
                 automatic,
                 pins,
+                independent,
             } => {
                 let _starting = self.simulation_start.lock().await;
                 let (revision, view) = self.revision_view(&document_id, &revision).await?;
@@ -355,7 +372,10 @@ impl Host {
                             &previous_run_id,
                             frequency,
                             automatic,
-                            &pins,
+                            RefreshInputs {
+                                primary: &pins,
+                                independent: independent.as_deref().unwrap_or_default(),
+                            },
                         )
                         .await?,
                 )
@@ -364,13 +384,14 @@ impl Host {
                 document_id,
                 revision,
                 circuit,
+                engine,
                 pins,
                 frequency,
             } => {
                 let _starting = self.simulation_start.lock().await;
                 let (revision, view) = self.revision_view(&document_id, &revision).await?;
                 let (run, sequence) = self
-                    .simulation
+                    .interactive(engine)
                     .set_inputs_with_run(RunDocument { revision, view }, &circuit, &pins, frequency)
                     .await?;
                 value(

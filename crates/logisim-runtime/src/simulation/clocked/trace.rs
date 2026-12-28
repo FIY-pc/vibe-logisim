@@ -19,14 +19,26 @@ pub(super) struct Trace {
 }
 
 impl Trace {
-    pub(super) fn hidden(&self, path: &[String]) -> bool {
-        !self.signals.is_empty() && self.path != path
+    pub(super) fn hidden(&self, different_root: bool, path: &[String]) -> bool {
+        !self.signals.is_empty() && (different_root || self.path != path)
     }
 
     pub(super) fn affected(&self, change: &super::OutputChange) -> bool {
         self.signals
             .iter()
             .any(|s| change.affects(&self.path, &s.component_id, s.port as usize))
+    }
+
+    // The run's ring already owns the samples. Keep appending to it.
+    pub(super) fn resume(path: &[String], trace: TraceDelta) -> Self {
+        Self {
+            id: trace.id,
+            recording: trace.recording,
+            signals: trace.signals,
+            total: trace.total,
+            path: path.to_vec(),
+            ..Self::default()
+        }
     }
 
     pub fn reset(&mut self) {

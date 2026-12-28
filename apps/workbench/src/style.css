@@ -46,6 +46,7 @@
   gap: var(--space-2);
 }
 .title-document {
+  container: title-document / inline-size;
   display: flex;
   align-items: center;
   min-width: 0;
@@ -157,24 +158,46 @@
     display: none;
   }
 }
-@media (max-width: 1010px) {
+/* Leave the title and save command usable as the live clock grows. */
+@container title-document (max-width: 382px) {
   .main-menus button > svg {
     display: none;
   }
+  .main-menus .ui-button.rt-variant-ghost {
+    --button-padding-inline: var(--space-1);
+  }
+}
+@container title-document (max-width: 244px) {
+  .brand {
+    display: none;
+  }
+}
+@media (max-width: 1010px) {
   .titlebar {
     padding-inline: var(--space-2);
   }
   .titlebar .title-actions .ui-button {
-    --button-padding-inline: var(--space-2);
-  }
-  .main-menus .ui-button.rt-variant-ghost {
-    --button-padding-inline: var(--space-1);
+    width: var(--control-height);
+    margin-right: 0;
+    padding-inline: 0;
   }
   .titlebar,
   .title-document,
   .file-title,
   .title-actions {
     gap: var(--space-1);
+  }
+}
+@media (max-width: 840px) {
+  /* Keep Save and the six possible icon buttons clear of the tick counter. */
+  .titlebar:has(.runtime-transport) {
+    grid-template-columns: minmax(200px, 1fr) minmax(0, auto) minmax(
+        calc(6 * var(--control-height)),
+        1fr
+      );
+  }
+  .titlebar .title-actions {
+    gap: 0;
   }
 }
 .icon-button {

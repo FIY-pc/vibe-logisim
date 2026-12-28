@@ -68,13 +68,14 @@ export const useSimulation = <T>(selector: (state: SimulationState) => T): T =>
  * `simulationStatus` read. */
 export function useSimulationState(): Pick<
   SimulationState,
-  "run" | "frame" | "ended" | "navigating"
+  "run" | "frame" | "ended" | "navigating" | "unavailableRoots"
 > {
   const run = useSimulation((state) => state.run);
   const frame = useSimulation((state) => state.frame);
   const ended = useSimulation((state) => state.ended);
   const navigating = useSimulation((state) => state.navigating);
-  return { run, frame, ended, navigating };
+  const unavailableRoots = useSimulation((state) => state.unavailableRoots);
+  return { run, frame, ended, navigating, unavailableRoots };
 }
 
 /** The view as of this render. */

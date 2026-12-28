@@ -117,7 +117,7 @@ try {
   await assert.rejects(replay(first, true, { pins: {} }));
   await assert.rejects(replay(first, true, { revision: "old" }));
   assert.equal(run.mirror().run, null);
-  const played = await replay(first, true);
+  const played = await replay(first, true, { engine: "auto" });
   await run.until(
     (m) =>
       m.run?.documentId === first.id &&
@@ -126,6 +126,9 @@ try {
   );
   assert.equal(run.bits(input), "1");
   const active = run.mirror().run!;
+  // This fixture deliberately includes a combined-data RAM in the child.
+  assert.equal(active.engine, "compatibility");
+  assert.match(active.fallbackReason ?? "", /bank.*RAM/);
   assert.equal(played.startedAt, active.startedAt);
   assert(played.runId && played.runId === active.runId);
   await assert.rejects(replay(second, false), /另一电路/);
@@ -134,7 +137,9 @@ try {
     replay(first, false, { pins: { [input]: false, missing: true } }),
   );
   assert.equal(run.bits(input), "1");
-  await run.settled((await replay(first, false)).commandSequence);
+  await run.settled(
+    (await replay(first, false, { engine: "compatibility" })).commandSequence,
+  );
   assert.equal(run.bits(input), "0");
   assert(sameRun(active, run.mirror().run));
   assert.equal(
@@ -147,6 +152,40 @@ try {
   console.log(
     "PASS: atomic root inputs, stale and different target guards, no save or revision.",
   );
+
+  // When idle, replay honors the selected engine and leaves no state in
+  // the other document. The root pin has the same location in both files.
+  const replayPath = path.join(directory, "replay.circ");
+  await writeFile(
+    replayPath,
+    source.replace(/<comp lib="4" name="RAM".*?<\/comp>/, ""),
+  );
+  const own = await command<Document>({ op: "open", path: replayPath });
+  for (const choice of ["auto", "compatibility"] as const) {
+    const assignment = await replay(own, true, { engine: choice });
+    await run.until(
+      (m) =>
+        m.run?.runId === assignment.runId &&
+        (m.frame?.commandSequence ?? -1) >= assignment.commandSequence,
+      "replay with selected engine " + choice,
+    );
+    const started = run.mirror().run!;
+    assert.equal(
+      started.engine,
+      choice === "auto" ? "rust" : "compatibility",
+      started.fallbackReason,
+    );
+    assert.equal(started.fallbackReason, undefined);
+    assert.equal(run.bits(input), "1");
+    await run.stop();
+    await run.ended();
+  }
+  await command({
+    op: "close",
+    id: own.id,
+    revision: own.revision,
+    discard: true,
+  });
 
   const main = await run.start(first, "main", 7.5);
   assert.equal(main.rootCircuit, "main");
@@ -830,6 +869,62 @@ try {
 <circuit name="aux">${counter}</circuit>
 <circuit name="peer">${counter}</circuit>
 <circuit name="leaf"><comp lib="0" name="Pin" loc="(100,160)"/></circuit></project>`;
+    // A refused pane never joined the clock. Moving its keyboard
+    // must not reset the running counter or present an obsolete reason.
+    const draft = await command<Document>({
+      op: "import",
+      name: "draft.circ",
+      xml: clocks
+        .replace("<main ", '<lib desc="#I/O" name="5"/><main ')
+        .replace(
+          '<circuit name="aux">',
+          '<circuit name="aux"><comp lib="5" name="Keyboard" loc="(600,300)"/>',
+        ),
+    });
+    const live = await replay(draft, true, { engine: "auto" });
+    await run.until(
+      (m) =>
+        m.run?.runId === live.runId &&
+        (m.frame?.commandSequence ?? -1) >= live.commandSequence,
+      "a clock with an unsupported draft",
+    );
+    assert.equal(run.mirror().run!.engine, "rust");
+    await run.act({ kind: "tick" });
+    assert.equal(run.bits("c300_200"), "01");
+    await assert.rejects(mirror([], live.runId, "aux"), {
+      code: "INPUT_NOT_OPERABLE",
+    });
+    const moved = await command<{ change: { revision: string } }>({
+      op: "edit",
+      id: draft.id,
+      revision: draft.revision,
+      circuit: "aux",
+      edit: {
+        kind: "move",
+        ids: ["c600_300"],
+        delta: { x: 80, y: 0 },
+      },
+    });
+    for (const attempt of [
+      () => showRoot("aux"),
+      () => mirror([], live.runId, "aux"),
+    ]) {
+      await assert.rejects(attempt(), {
+        code: "INPUT_NOT_OPERABLE",
+        message: /aux.*680, 300/,
+      });
+      assert.equal(run.mirror().run!.runId, live.runId);
+      assert.equal(run.bits("c300_200"), "01");
+    }
+    await run.stop();
+    await run.ended();
+    await command({
+      op: "close",
+      id: draft.id,
+      revision: moved.change.revision,
+      discard: true,
+    });
+
     const clocksPath = path.join(directory, `clocks-${version}.circ`);
     await writeFile(clocksPath, clocks);
     const pair = await command<Document>({ op: "open", path: clocksPath });
@@ -958,6 +1053,75 @@ try {
       (await command<Document>({ op: "read", id: pair.id })).revision,
       pair.revision,
     );
+    assert.equal(await readFile(clocksPath, "utf8"), clocks);
+
+    // Rebuild a running pair after an edit. A pin id names a location
+    // within one circuit, never an input shared between its two panes.
+    for (const engine of ["auto", "compatibility"] as const) {
+      const doc = await command<Document>({ op: "read", id: pair.id });
+      const previous = await run.start(doc, "main", 8);
+      await run.act({ kind: "input", componentId: input, bits: "0" });
+      await showRoot("aux");
+      await run.act({ kind: "input", componentId: input, bits: "1" });
+      await mirror([], previous.runId, "peer");
+      const { change } = await command<{ change: { revision: string } }>({
+        op: "edit",
+        id: doc.id,
+        revision: doc.revision,
+        circuit: "main",
+        edit: {
+          kind: "wire",
+          points: [
+            { x: 100, y: 160 },
+            { x: engine === "auto" ? 150 : 190, y: 160 },
+          ],
+        },
+      });
+      assert.equal((await run.ended())?.reasonCode, "revision-changed");
+      const auxPins = { circuit: "aux", mirror: false, pins: { [input]: "1" } };
+      const peerPins = {
+        circuit: "peer",
+        mirror: true,
+        pins: { [input]: "0" },
+      };
+      const refresh = (independent: (typeof auxPins)[]) =>
+        command<{ runId: string }>({
+          op: "simulationRefresh",
+          documentId: doc.id,
+          revision: change.revision,
+          previousRunId: previous.runId,
+          frequency: 8,
+          automatic: true,
+          circuit: "main",
+          engine,
+          pins: { [input]: "0" },
+          independent,
+        });
+      await assert.rejects(refresh([auxPins, auxPins]));
+      await assert.rejects(refresh([{ ...auxPins, circuit: "main" }]));
+      await assert.rejects(refresh([auxPins, { ...peerPins, mirror: false }]));
+      const rebuilt = await refresh([auxPins, peerPins]);
+      await run.until(
+        (m) => m.run?.runId === rebuilt.runId && !!m.frame,
+        "independent refresh",
+      );
+      const current = run.mirror();
+      assert.equal(
+        current.run!.engine,
+        engine === "auto" ? "rust" : "compatibility",
+        current.run!.fallbackReason,
+      );
+      assert.equal(current.frame!.rootCircuit, "aux");
+      assert.equal(current.frame!.mirror!.rootCircuit, "peer");
+      assert.equal(run.bits(input), "1");
+      assert.equal(current.frame!.mirror!.components[input].input, "0");
+      await run.act({ kind: "tick" });
+      assert.equal(run.bits(count), "01");
+      assert.equal((await mirror([])).mirror!.components[count].ports[0], "01");
+      assert.equal(run.mirror().frame!.mirror!.components[input].input, "0");
+      await run.stop();
+      await run.ended();
+    }
     assert.equal(await readFile(clocksPath, "utf8"), clocks);
     console.log(
       `PASS: ${version} independent circuits share ticks and retain distinct inputs, panel and observation roots.`,

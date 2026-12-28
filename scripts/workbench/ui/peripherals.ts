@@ -20,7 +20,10 @@ import {
   pointerValues,
   pointerWord,
 } from "../../../apps/workbench/src/peripherals/pointer";
-import { rootStimuli } from "../../../apps/workbench/src/simulation/refresh";
+import {
+  rootStimuli,
+  visibleStimuli,
+} from "../../../apps/workbench/src/simulation/refresh";
 import type { RunInfo } from "../../../sdk/typescript/index.ts";
 
 export async function verifyPeripheralRecovery(base: Document) {
@@ -429,4 +432,68 @@ export async function verifyPeripheralRecovery(base: Document) {
   );
   liveInput.recordRootPins({ p: { input: true, bits: pressed } });
   assert.deepEqual(liveInput.snapshot(), {});
+
+  const pair = file("pair");
+  const aux = { ...pair.circuits[0], name: "aux" };
+  pair.circuits.push(aux);
+  const inputs = visibleStimuli(pair, { rootCircuit: root } as RunInfo);
+  const focus = { circuitName: root, ancestors: [] };
+  const second = { circuitName: "aux", ancestors: [] };
+  const frame = (circuit: string, input: string) => ({
+    circuit,
+    rootCircuit: circuit,
+    components: { p: { control: "input" as const, input, ports: [] } },
+    instancePath: [],
+    full: true,
+  });
+  inputs.record(frame(root, "0"));
+  // A still-loading or refused pane is not a reason to change the engine.
+  assert.deepEqual(inputs.restore(pair, focus, second), { pins: { p: "0" } });
+  inputs.record(frame("aux", "1"));
+  inputs.record({ ...frame("aux", "0"), instancePath: ["nested"] });
+  assert.deepEqual(inputs.restore(pair, focus, second), {
+    pins: { p: "0" },
+    independent: [{ circuit: "aux", mirror: true, pins: { p: "1" } }],
+  });
+  assert.deepEqual(inputs.restore(pair, focus), { pins: { p: "0" } });
+  assert.deepEqual(inputs.restore(pair, second, focus), {
+    pins: { p: "0" },
+    independent: [{ circuit: "aux", mirror: false, pins: { p: "1" } }],
+  });
+  // A second edit can arrive before either pane returns to its root.
+  // A new run must remember restored switches, and a reset must erase
+  // all of them, including the root hidden behind a child instance.
+  const saved = inputs.restore(pair, focus, second);
+  const refreshed = visibleStimuli(
+    pair,
+    { rootCircuit: root } as RunInfo,
+    saved,
+  );
+  refreshed.record({ ...frame("aux", "0"), instancePath: ["nested"] });
+  refreshed.record({ ...frame(root, "1"), instancePath: ["child"] });
+  assert.deepEqual(refreshed.restore(pair, focus, second), saved);
+  refreshed.clear();
+  assert.deepEqual(refreshed.restore(pair, focus, second), {
+    pins: {},
+    independent: [{ circuit: "aux", mirror: true, pins: {} }],
+  });
+  const resumed = visibleStimuli(
+    pair,
+    { rootCircuit: root } as RunInfo,
+    inputs.restore(pair, second),
+  );
+  resumed.record(frame("aux", "0"));
+  assert.deepEqual(resumed.restore(pair, second), {
+    pins: { p: "0" },
+    independent: [{ circuit: "aux", mirror: false, pins: { p: "0" } }],
+  });
+  inputs.retain({
+    ...pair,
+    circuits: [pair.circuits[0], { ...aux, components: [] }],
+  });
+  inputs.retain(pair);
+  assert.deepEqual(inputs.restore(pair, focus, second), {
+    pins: { p: "0" },
+    independent: [{ circuit: "aux", mirror: true, pins: {} }],
+  });
 }

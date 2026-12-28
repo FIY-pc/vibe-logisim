@@ -2,19 +2,22 @@
 //! been resolved, so no document wire is reinterpreted by another importer.
 use super::{Device, Index, Instance, Receiver, design::Sheet};
 use crate::Result;
-use logisim_core::{Circuit, Component, Gate, Id, Kind, Plexer, Point};
+use logisim_core::{Arithmetic, Circuit, Component, Gate, Id, Kind, Plexer, Point};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
-pub(super) struct Builder {
+pub(super) struct Builder<'a> {
     pub circuit: Circuit,
     pub index: Index,
     widths: Vec<u8>,
+    pub(super) open_inputs: BTreeSet<Bus>,
     parts: usize,
+    occurrences: usize,
     instances: usize,
-    pub clocks: ClockTree,
+    pub clocks: ClockTree<'a>,
     pub boundaries: BTreeSet<Id>,
-    /// Only requested while proving a change to an already running machine.
+    pub locations: BTreeMap<Id, Origin<'a>>,
+    /// Used to check memory addresses or prove a live output-only change.
     pub bindings: Option<Vec<Vec<usize>>>,
 }
 type Bus = usize;
@@ -23,17 +26,44 @@ type Bus = usize;
 // whereas the original simulator can sample the old value. Accept only
 // dedicated clock nets, including those passed through instance pins.
 #[derive(Default)]
-pub(super) struct ClockTree {
+pub(super) struct ClockTree<'a> {
     sources: BTreeSet<Bus>,
     links: BTreeMap<Bus, Vec<Bus>>,
-    clocks: BTreeSet<Bus>,
+    clocks: BTreeMap<Bus, Origin<'a>>,
     other: BTreeSet<Bus>,
 }
 
-impl ClockTree {
-    fn observe(&mut self, device: &Device, ports: &[Bus], root: bool) {
-        let clock = match device {
-            Device::Bank => Some(4),
+/// Keep document keys through expansion. A simulator id is not a
+/// component id. Only format a human-readable location on a failure.
+#[derive(Clone, Copy)]
+pub(super) struct Origin<'a> {
+    sheet: &'a str,
+    key: &'a str,
+    device: &'a Device,
+}
+
+impl Origin<'_> {
+    pub(super) fn explain(self, reason: &str) -> super::Issue {
+        let name = self.sheet;
+        let at = match self.device {
+            Device::Bank(at) => format!("「{name}」中的寄存器堆（{}, {}）", at.x, at.y),
+            Device::Part(c) => super::design::location(
+                name,
+                super::design::native_name(c.kind.name()),
+                &c.label,
+                c.position.x,
+                c.position.y,
+            ),
+            _ => return reason.into(),
+        };
+        super::Issue::at(name, self.key, &at, reason)
+    }
+}
+
+impl<'a> ClockTree<'a> {
+    fn observe(&mut self, origin: Origin<'a>, ports: &[Bus], root: bool) {
+        let clock = match origin.device {
+            Device::Bank(_) => Some(4),
             Device::Instance { .. } => return,
             Device::Part(c) => match c.kind {
                 Kind::Clock => {
@@ -46,23 +76,24 @@ impl ClockTree {
                 | Kind::Text
                 | Kind::Led
                 | Kind::HexDisplay
+                | Kind::SevenSegment
                 | Kind::DotMatrix => return,
-                Kind::Register | Kind::Counter => Some(2),
+                Kind::Register | Kind::Counter | Kind::FlipFlop(_) => Some(2),
                 Kind::Ram => Some(4),
                 _ => None,
             },
-            Device::WideOr(..) => None,
+            Device::WideGate { .. } => None,
         };
         for (i, &bus) in ports.iter().enumerate() {
             if Some(i) == clock {
-                self.clocks.insert(bus);
+                self.clocks.entry(bus).or_insert(origin);
             } else {
                 self.other.insert(bus);
             }
         }
     }
 
-    pub fn dedicated(mut self) -> bool {
+    pub fn check_dedicated(mut self) -> std::result::Result<(), super::Issue> {
         let mut queue: Vec<_> = self.sources.iter().copied().collect();
         while let Some(bus) = queue.pop() {
             if let Some(next) = self.links.get(&bus) {
@@ -73,7 +104,15 @@ impl ClockTree {
                 }
             }
         }
-        self.clocks.is_subset(&self.sources) && self.sources.is_disjoint(&self.other)
+        for (bus, device) in self.clocks {
+            if !self.sources.contains(&bus) {
+                return Err(device.explain("时钟端没有接到独立的时钟元件"));
+            }
+        }
+        if !self.sources.is_disjoint(&self.other) {
+            return Err("时钟信号还接到了其他类型的端口，高速引擎暂不支持这种接法".into());
+        }
+        Ok(())
     }
 }
 
@@ -83,7 +122,7 @@ fn component(kind: Kind, bits: u8) -> Component {
     c
 }
 
-impl Builder {
+impl<'a> Builder<'a> {
     fn bus(&mut self, width: u8) -> Bus {
         let id = self.widths.len();
         self.widths.push(width);
@@ -106,7 +145,15 @@ impl Builder {
             if c.port_width(i).is_some_and(|n| n != width) {
                 return Err(format!("{:?} 端口 {i} 位宽不匹配", c.kind));
             }
-            let mut link = Component::new(Kind::Tunnel, at);
+            // The native gate ignores a missing terminal, but evaluates
+            // one attached to a dangling wire. Keep the observation tap
+            // away from the gate in the former case so it stays missing.
+            let tap = if self.open_inputs.contains(&bus) {
+                Point::new(c.position.x, 512 + 10 * i as i32)
+            } else {
+                at
+            };
+            let mut link = Component::new(Kind::Tunnel, tap);
             link.bits = width;
             link.label = format!("b{bus}");
             let id = self.circuit.add_component(link);
@@ -122,20 +169,43 @@ impl Builder {
     // read enable. The core's separate RAM always exposes the read word.
     fn ram(&mut self, c: Component, ports: &[Bus]) -> Result<Id> {
         let raw = self.bus(c.bits);
+        // ITA reads unless Load is explicitly 0, including an open pin
+        // or X. A controlled buffer alone would turn X into an error.
+        // With no asserted request the priority encoder's EnableOut is
+        // exactly that predicate, even for a four-state enable.
+        let mut read = component(Kind::Plexer(Plexer::PriorityEncoder), 1);
+        read.plexing.select_bits = 1;
+        let enable = self.bus(1);
+        let taps = [
+            self.bus(1),
+            self.bus(1),
+            enable,
+            ports[7],
+            self.bus(1),
+            self.bus(1),
+        ];
+        self.add(read, &taps)?;
         self.add(
             component(Kind::ControlledBuffer, c.bits),
-            &[ports[0], raw, ports[7]],
+            &[ports[0], raw, enable],
         )?;
         let mut memory = ports[..7].to_vec();
         memory[0] = raw;
         self.add(c, &memory)
     }
 
-    fn wide_or(&mut self, bits: u8, ports: &[Bus]) -> Result<()> {
-        let mut inputs = ports[1..].to_vec();
+    fn wide_gate(&mut self, kind: Gate, bits: u8, negated: u32, ports: &[Bus]) -> Result<()> {
+        let mut inputs: Vec<_> = ports[1..]
+            .iter()
+            .enumerate()
+            .map(|(i, &bus)| (bus, negated & (1 << i) != 0))
+            .collect();
+        // Feed each reduction at least one real input if there is any.
+        // Reducing an all-empty subgroup separately would introduce E.
+        inputs.sort_by_key(|(bus, _)| !self.open_inputs.contains(bus));
         while inputs.len() > 1 {
             let n = inputs.len().min(Gate::MAX_INPUTS.into());
-            let mut gate = component(Kind::Gate(Gate::Or), bits);
+            let mut gate = component(Kind::Gate(kind), bits);
             gate.gate_options.inputs = n as u8;
             let out = if n == inputs.len() {
                 ports[0]
@@ -143,9 +213,12 @@ impl Builder {
                 self.bus(bits)
             };
             let mut terminals = vec![out];
-            terminals.extend(inputs.drain(..n));
+            for (i, (bus, invert)) in inputs.drain(inputs.len() - n..).enumerate() {
+                gate.gate_options.negated |= u8::from(invert) << i;
+                terminals.push(bus);
+            }
             self.add(gate, &terminals)?;
-            inputs.push(out);
+            inputs.push((out, false));
         }
         Ok(())
     }
@@ -192,15 +265,34 @@ impl Builder {
 
     pub(super) fn instantiate(
         &mut self,
-        sheets: &BTreeMap<String, Sheet>,
-        name: &str,
+        sheets: &'a BTreeMap<String, Sheet>,
+        name: &'a str,
         path: &mut Vec<String>,
         mut parent: BTreeMap<String, Bus>,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), super::Issue> {
         let sheet = &sheets[name];
+        let root = path.is_empty();
+        if root
+            && sheets.values().any(|s| {
+                s.devices
+                    .values()
+                    .any(|device| matches!(device, Device::Part(c) if c.kind.is_memory()))
+            })
+        {
+            self.bindings.get_or_insert_with(Vec::new);
+        }
         self.instances += 1;
-        self.parts += sheet.devices.len();
-        if self.instances > 1024 || self.parts > 8192 || path.len() > 32 {
+        // A tunnel is already a net alias and a text annotation creates
+        // no solver node. Bound the retained view separately from the
+        // active components, especially on repeated bus-heavy sheets.
+        self.occurrences += sheet.devices.len();
+        self.parts += sheet
+            .devices
+            .values()
+            .filter(|d| !matches!(d,Device::Part(c) if matches!(c.kind, Kind::Text | Kind::Tunnel)))
+            .count();
+        if self.instances > 1024 || self.parts > 8192 || self.occurrences > 32768 || path.len() > 32
+        {
             return Err("子电路递归或规模过大".into());
         }
         let nets: BTreeMap<_, _> = sheet
@@ -209,7 +301,13 @@ impl Builder {
             .iter()
             .map(|(&net, &bits)| (net, self.bus(bits)))
             .collect();
-        let root = path.is_empty();
+        let mut seen = BTreeSet::new();
+        let mut connected: BTreeSet<_> = sheet.nets.wires.iter().copied().collect();
+        for &net in sheet.nets.ports.values().flatten() {
+            if !seen.insert(net) {
+                connected.insert(net);
+            }
+        }
         let bus = |n: &u32| nets.get(n).copied().unwrap_or(usize::MAX);
         let mut view = Instance {
             name: name.into(),
@@ -229,7 +327,21 @@ impl Builder {
         };
         for (key, device) in &sheet.devices {
             let mut ports: Vec<_> = sheet.nets.ports[key].iter().map(|n| nets[n]).collect();
-            self.clocks.observe(device, &ports, root);
+            if matches!(device, Device::WideGate { .. })
+                || matches!(device, Device::Part(c) if matches!(c.kind, Kind::Gate(g) if !g.unary()) || matches!(c.kind, Kind::Parity(_)))
+            {
+                for &net in &sheet.nets.ports[key][1..] {
+                    if !connected.contains(&net) {
+                        self.open_inputs.insert(nets[&net]);
+                    }
+                }
+            }
+            let origin = Origin {
+                sheet: name,
+                key,
+                device,
+            };
+            self.clocks.observe(origin, &ports, root);
             match device {
                 Device::Instance { name, pins } => {
                     if let Some(display) = sheet.receivers.get(key) {
@@ -239,16 +351,7 @@ impl Builder {
                             {
                                 return Err("显示器需要输入引脚".into());
                             }
-                            let connected = sheet.nets.wires.contains(&net)
-                                || sheet
-                                    .nets
-                                    .ports
-                                    .values()
-                                    .flatten()
-                                    .filter(|&&n| n == net)
-                                    .nth(1)
-                                    .is_some();
-                            sources.push(connected.then_some(nets[&net]));
+                            sources.push(connected.contains(&net).then_some(nets[&net]));
                         }
                         view.receivers
                             .insert(key.clone(), self.index.receivers.len());
@@ -277,8 +380,13 @@ impl Builder {
                     self.instantiate(sheets, name, path, binding)?;
                     path.pop();
                 }
-                Device::WideOr(bits, _) => self.wide_or(*bits, &ports)?,
-                Device::Bank => {
+                Device::WideGate {
+                    gate,
+                    bits,
+                    negated,
+                    ..
+                } => self.wide_gate(*gate, *bits, *negated, &ports)?,
+                Device::Bank(_) => {
                     view.banks.insert(key.clone(), self.bank(&ports)?);
                 }
                 Device::Part(c) => match c.kind {
@@ -309,6 +417,7 @@ impl Builder {
                     }
                     Kind::Ram => {
                         let id = self.ram(*c.clone(), &ports)?;
+                        self.locations.insert(id, origin);
                         view.rams
                             .insert(key.clone(), (id, c.memory.address_bits, c.bits));
                         // Data, address, select, load, clear, clock, store, input.
@@ -316,6 +425,9 @@ impl Builder {
                     }
                     _ => {
                         let id = self.add(*c.clone(), &ports)?;
+                        if c.kind.is_storage() || c.kind == Kind::Rom {
+                            self.locations.insert(id, origin);
+                        }
                         match c.kind {
                             Kind::Rom => {
                                 // ROM is immutable. The solver keeps only mutable RAM
@@ -349,19 +461,54 @@ impl Builder {
                             }
                         }
                         if root && (c.kind == Kind::Button || (c.kind == Kind::Pin && !c.output)) {
+                            if c.kind == Kind::Pin && c.pin.three_state {
+                                self.index.three_state.insert(key.clone());
+                            }
                             self.index.inputs.insert(key.clone(), (id, c.bits));
                         }
                         // Keep observations in file-runtime terminal order.
                         match c.kind {
                             Kind::Register => ports[3..].rotate_right(1),
                             Kind::Counter => ports[3..8].rotate_right(1),
-                            Kind::Arithmetic(logisim_core::Arithmetic::Comparator) => {
-                                ports[..4].rotate_left(1)
+                            Kind::FlipFlop(ff) => {
+                                // Q, /Q, clock, data(s), preset, clear ->
+                                // data(s), Q, /Q, clear, preset, clock.
+                                fn reorder<T>(ports: &mut [T], n: usize) {
+                                    ports[n + 3..].swap(0, 1);
+                                    ports[2..].rotate_left(1);
+                                    ports[..n + 2].rotate_right(n);
+                                }
+                                let n = 1 + usize::from(ff.paired());
+                                let mut offsets = c
+                                    .ports()
+                                    .into_iter()
+                                    .map(|p| p - c.position)
+                                    .collect::<Vec<_>>();
+                                reorder(&mut ports, n);
+                                reorder(&mut offsets, n);
+                                view.flip_flops.insert(key.clone(), offsets);
                             }
+                            Kind::SevenSegment => {
+                                // ITA orders inputs a through g, then decimal point.
+                                ports = [2, 3, 6, 5, 4, 1, 0, 7].map(|i| ports[i]).into();
+                            }
+                            Kind::Arithmetic(Arithmetic::Comparator) => ports[..4].rotate_left(1),
+                            Kind::Arithmetic(Arithmetic::BitAdder)
+                            | Kind::Plexer(Plexer::BitSelector) => {}
+                            Kind::Arithmetic(Arithmetic::BitFinder) => ports.rotate_right(1),
+                            Kind::Arithmetic(Arithmetic::Negator) => ports.swap(0, 1),
                             Kind::Arithmetic(_) => ports[..3].rotate_left(1),
-                            Kind::Plexer(_) => {
-                                ports[..2].swap(0, 1);
-                                ports.rotate_left(2);
+                            Kind::Plexer(Plexer::PriorityEncoder) => {
+                                ports[1..4].reverse();
+                                ports.rotate_left(4);
+                            }
+                            Kind::Plexer(Plexer::Decoder) => {
+                                ports.rotate_left(1 + usize::from(c.plexing.enable));
+                            }
+                            Kind::Plexer(Plexer::Multiplexer | Plexer::Demultiplexer) => {
+                                let n = 2 + usize::from(c.plexing.enable);
+                                ports[..n].rotate_left(1);
+                                ports.rotate_left(n);
                             }
                             _ => {}
                         }
@@ -374,6 +521,9 @@ impl Builder {
             return Err("子电路端口与定义不同".into());
         }
         self.index.views.insert(path.clone(), view);
+        if root && let Some(bindings) = &self.bindings {
+            super::admission::addresses::check(self, bindings, &self.widths)?;
+        }
         Ok(())
     }
 }

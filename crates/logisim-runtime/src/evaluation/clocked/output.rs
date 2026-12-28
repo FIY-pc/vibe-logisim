@@ -186,22 +186,15 @@ impl OutputChange {
             builder
                 .instantiate(&sheets, root, &mut vec![], BTreeMap::new())
                 .ok()?;
-            Some(builder)
+            Some((builder.circuit, builder.index, builder.bindings))
         };
-        let old = build(before, false)?;
-        let new = build(after, true)?;
-        if old.circuit.components.len() != new.circuit.components.len()
-            || !old.index.same_layout(&new.index)
-        {
+        let (old, previous, _) = build(before, false)?;
+        let (circuit, index, bindings) = build(after, true)?;
+        if old.components.len() != circuit.components.len() || !previous.same_layout(&index) {
             return None;
         }
         let mut changed = BTreeSet::new();
-        for (a, b) in old
-            .circuit
-            .components
-            .into_iter()
-            .zip(&new.circuit.components)
-        {
+        for (a, b) in old.components.into_iter().zip(&circuit.components) {
             if &a != b {
                 if !same_except_parameter(a, b) {
                     return None;
@@ -209,10 +202,10 @@ impl OutputChange {
                 changed.insert(b.id);
             }
         }
-        let buses = downstream(&new.circuit, new.bindings.as_ref()?, &changed, &new.index)?;
+        let buses = downstream(&circuit, bindings.as_ref()?, &changed, &index)?;
         Some(Self {
-            circuit: new.circuit,
-            index: new.index,
+            circuit,
+            index,
             buses,
         })
     }
@@ -231,6 +224,7 @@ impl Index {
     fn same_layout(&self, b: &Index) -> bool {
         self.views == b.views
             && self.inputs == b.inputs
+            && self.three_state == b.three_state
             && self.probes == b.probes
             && self.bank_writes == b.bank_writes
             && self.displays == b.displays

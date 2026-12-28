@@ -529,7 +529,7 @@
     padding-inline: 3px;
   }
 }
-@media (max-width: 900px) {
+@media (max-width: 960px) {
   .clock-speed.ui-button {
     min-width: 0;
     padding-inline: 6px 4px;
@@ -537,5 +537,23 @@
   .clock-speed .speed-cap,
   .clock-speed .speed-max-tag {
     display: none;
+  }
+}
+@media (max-width: 840px) {
+  .runtime-transport {
+    min-width: 0;
+    gap: 0;
+    padding-inline: 2px;
+  }
+  .clock-ticks {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: var(--font-size-1);
+    margin-inline: 3px 1px;
+  }
+  .runtime-transport .clock-speed.ui-button {
+    margin-inline-start: 0;
+    padding-inline: 4px 2px;
+    gap: 2px;
   }
 }

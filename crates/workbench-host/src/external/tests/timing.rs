@@ -127,6 +127,7 @@ async fn timing_samples_are_scoped_and_leave_a_live_frame_unchanged() {
     open(&host, &file).await;
     let v = view(&host, 0).await;
     host.dispatch(crate::SimulationRequest::SimulationStart {
+        replace_run_id: None,
         engine: None,
         document_id: v.id.clone(),
         revision: v.revision.clone(),

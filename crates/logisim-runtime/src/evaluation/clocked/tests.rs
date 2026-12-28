@@ -1,10 +1,17 @@
 use super::*;
 use vibe_circuit_document::Document;
 
+mod readers;
+
 fn source(body: &str) -> Revision {
+    version("2.15.0.2.exe", body)
+}
+
+fn version(version: &str, body: &str) -> Revision {
     let xml = format!(
-        r##"<project source="2.15.0.2.exe" version="1.0">
+        r##"<project source="{version}" version="1.0">
         <lib name="w" desc="#Wiring"/><lib name="m" desc="#Memory"/>
+        <lib name="a" desc="#Arithmetic"/>
         <lib name="p" desc="#Plexers"/><lib name="i" desc="#I/O"/>
         <lib name="g" desc="#Gates"/><lib name="b" desc="jar#bank.jar#Bank"/>
         <main name="main"/><circuit name="main">{body}</circuit></project>"##
@@ -61,8 +68,6 @@ fn explicit_register_file_has_two_reads_and_a_hardwired_zero() {
     assert!(Clocked::compile(&revision, "main", Some("jar#other.jar#Bank")).is_err());
     let mut run = Clocked::compile(&revision, "main", Some("jar#bank.jar#Bank")).unwrap();
     assert!(run.supports_bank_root());
-    assert!(run.covers_definitions(1));
-    assert!(!run.covers_definitions(2));
     let word = |run: &Clocked, i| run.register(&[], "c300_180", i).unwrap().number().unwrap();
     let read = |run: &Clocked, i| run.port(&[], "c300_180", i).unwrap().number().unwrap();
     run.set("c180_270", 1).unwrap();
@@ -249,10 +254,16 @@ fn demultiplexer_drives_columns_with_the_high_bit_at_the_top() {
         assert_eq!(port(5), 6);
     }
     assert!(run.matrix_cells(&[], "c120_100").is_none());
+    let floating = body.replace(r#"tristate" val="false"#, r#"tristate" val="true"#);
+    let mut run = Clocked::compile_checked(&source(&floating), "main").unwrap();
+    run.set_inputs(&[("c80_100", 6), ("c140_120", 2)]).unwrap();
+    assert_eq!(run.port(&[], "c120_100", 2).unwrap().number(), Some(6));
+    for i in [0, 1, 3] {
+        assert_eq!(run.port(&[], "c120_100", i).unwrap().bit(0), Bit::Unknown);
+    }
     for (from, to) in [
         (r#"persist" val="0"#, r#"persist" val="1"#),
         ("column", "row"),
-        (r#"tristate" val="false"#, r#"tristate" val="true"#),
     ] {
         assert!(Clocked::compile(&source(&body.replace(from, to)), "main", None).is_err());
     }

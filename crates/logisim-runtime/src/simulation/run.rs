@@ -66,7 +66,7 @@ impl Default for Deadlines {
 pub(super) enum Backend {
     Java(Box<Io>),
     Clocked(Box<(super::clocked::Session, RawFrame)>),
-    Inputs(Box<(Inputs, RawFrame, Option<Resume>)>),
+    Inputs(Box<(Inputs, RawFrame, Resume)>),
 }
 
 struct Request {
@@ -104,6 +104,8 @@ pub(crate) type Events = broadcast::Sender<Arc<SimulationEvent>>;
 struct Waiter {
     sent_at: Instant,
     reply: oneshot::Sender<Result<u64, SimError>>,
+    /// Only commands that change the playback mode carry an intent.
+    continuous: Option<bool>,
 }
 
 /// The waveform as far as frames delivered it. Samples are contiguous and end
@@ -385,6 +387,18 @@ struct State {
     latest: Latest,
 }
 
+impl State {
+    // A queued pause wins even before its frame. If a command is refused,
+    // popping it reveals the last accepted mode or a newer queued request.
+    fn wants_playback(&self) -> bool {
+        self.waiting
+            .iter()
+            .rev()
+            .find_map(|w| w.continuous)
+            .unwrap_or(self.continuous)
+    }
+}
+
 pub(crate) struct Run {
     circuits: Vec<Circuit>,
     deadlines: Deadlines,
@@ -575,7 +589,7 @@ impl Run {
 
     pub(super) fn was_playing(&self) -> bool {
         let state = self.lock();
-        state.continuous
+        state.wants_playback()
             && state.latest.clock.as_ref().is_some_and(|clock| {
                 clock.running && clock.automatic && !clock.oscillating && clock.failure.is_none()
             })
@@ -635,7 +649,12 @@ impl Run {
             return false;
         }
         // From here on the reader hands no frame on: it looks at `ended` under this lock.
-        let waiting = std::mem::take(&mut self.lock().waiting);
+        let waiting = {
+            let mut state = self.lock();
+            // The revision-change hook reads the intent after waiters drain.
+            state.continuous = state.wants_playback();
+            std::mem::take(&mut state.waiting)
+        };
         let error = clock_failure.unwrap_or_else(|| {
             SimError::new(match reason {
                 EndReason::Unresponsive => Code::Unresponsive,
@@ -670,12 +689,10 @@ impl Run {
         let (reply, answer) = oneshot::channel();
         {
             let mut state = self.lock();
-            // Record pause as soon as it is queued. A revision may change
-            // before the worker publishes its paused frame.
             let continuous = match &action {
-                Action::Command(Command::Play) => true,
+                Action::Command(Command::Play) => Some(true),
                 Action::Command(Command::ToggleClock) => {
-                    !state.latest.clock.as_ref().is_some_and(|c| c.running)
+                    Some(!state.latest.clock.as_ref().is_some_and(|c| c.running))
                 }
                 Action::Command(
                     Command::Pause
@@ -687,16 +704,16 @@ impl Run {
                         automatic: Some(false),
                         ..
                     },
-                ) => false,
-                _ => state.continuous,
+                ) => Some(false),
+                _ => None,
             };
             if self.ended.get().is_some() || self.commands.send(Request { line, action }).is_err() {
                 return Err(Code::SessionEnded.into());
             }
-            state.continuous = continuous;
             state.waiting.push_back(Waiter {
                 sent_at: Instant::now(),
                 reply,
+                continuous,
             });
         }
         answer
@@ -710,12 +727,18 @@ impl Run {
         let waiter = {
             let mut state = self.lock();
             state.last_ack_at = Instant::now();
-            state.waiting.pop_front()
+            let Some(waiter) = state.waiting.pop_front() else {
+                return false;
+            };
+            if result.is_ok()
+                && let Some(continuous) = waiter.continuous
+            {
+                state.continuous = continuous;
+            }
+            waiter
         };
-        waiter.is_some_and(|waiter| {
-            let _ = waiter.reply.send(result);
-            true
-        })
+        let _ = waiter.reply.send(result);
+        true
     }
 
     /// Lays a frame over the newest state and, once the run is announced,
@@ -938,6 +961,18 @@ impl Drop for Run {
     }
 }
 
+// A next-frame step and a clock which is behind schedule are already ready.
+// Registering a timer for "now" rounds it up to the next timer tick. In a
+// frame step that can add a wait after every 32 simulated edges. The queue
+// still takes priority and the simulation task yields at its slice boundary.
+async fn wait_for_clock(deadline: Option<Instant>) {
+    match deadline {
+        None => std::future::pending().await,
+        Some(at) if at > Instant::now() => tokio::time::sleep_until(at.into()).await,
+        Some(_) => {}
+    }
+}
+
 // Process commands and elapsed oscillator edges on a single ordered queue.
 // A command failure leaves the live machine intact. A solver failure cannot
 // be handed off without a complete snapshot of internal state.
@@ -947,6 +982,7 @@ async fn simulate(
     mut killed: oneshot::Receiver<()>,
     exit: watch::Sender<bool>,
 ) {
+    let mut last_yield = Instant::now();
     loop {
         let deadline = {
             let Some(current) = run.upgrade() else { break };
@@ -957,10 +993,7 @@ async fn simulate(
             biased;
             _ = &mut killed => break,
             item = queue.recv() => match item {Some(item)=>Some(item),None=>break},
-            _ = async {match deadline {
-                Some(at)=>tokio::time::sleep_until(at.into()).await,
-                None=>std::future::pending().await,
-            }} => None,
+            _ = wait_for_clock(deadline) => None,
         };
         let Some(current) = run.upgrade() else { break };
         let mut session = current.clocked().expect("clocked backend").lock().await;
@@ -977,7 +1010,11 @@ async fn simulate(
             }
         }
         if let Some(request) = request {
-            match session.apply(&request.action, current.circuits()) {
+            let applied = session
+                .open_root(&request.action)
+                .await
+                .and_then(|_| session.apply(&request.action, current.circuits()));
+            match applied {
                 Ok(()) => {
                     current.frame(session.frame(current.circuits()));
                     current.acknowledge(Ok(session.sequence));
@@ -992,6 +1029,19 @@ async fn simulate(
                 }
             }
         }
+        // If simulation is slower than the selected rate, another timer
+        // can already be ready. Give the executor a chance to deliver
+        // commands and publish the frame before the next batch of edges.
+        // Keep cheap circuits running between these time slices too.
+        // At full speed a batch of 512 simple ticks can take less than 1 ms.
+        if last_yield.elapsed() >= super::clocked::SLICE
+            && session.deadline().is_some_and(|at| at <= Instant::now())
+        {
+            drop(session);
+            drop(current);
+            tokio::task::yield_now().await;
+            last_yield = Instant::now();
+        }
     }
     exit.send_replace(true);
 }
@@ -1001,7 +1051,7 @@ async fn simulate(
 async fn propagate(
     run: Weak<Run>,
     mut inputs: Inputs,
-    resume: Option<Resume>,
+    resume: Resume,
     mut queue: mpsc::UnboundedReceiver<Request>,
     mut killed: oneshot::Receiver<()>,
     exit: watch::Sender<bool>,
@@ -1022,7 +1072,37 @@ async fn propagate(
                 current.frame(frame);
             }
             let Some(command) = &request else { continue };
-            let standalone = resume.is_none().then(|| current.circuits());
+            let split = matches!(command.action, Action::Independent { .. });
+            if split || matches!(command.action, Action::Command(Command::Peripheral { .. })) {
+                match super::clocked::Session::extend(&resume, &inputs, &current, &command.action)
+                    .await
+                {
+                    Ok(mut session) => {
+                        if current.ended().is_some() {
+                            break;
+                        }
+                        let sequence = session.sequence;
+                        let first = session.frame(current.circuits());
+                        current
+                            .clocked
+                            .get_or_init(|| Box::new(tokio::sync::Mutex::new(session)));
+                        current.frame(first);
+                        current.acknowledge(Ok(sequence));
+                        drop(current);
+                        drop(inputs);
+                        drop(resume);
+                        return simulate(run, queue, killed, exit).await;
+                    }
+                    Err(error) if split => {
+                        current.acknowledge(Err(error));
+                        continue;
+                    }
+                    // A panel unsupported by the stateful evaluator can still
+                    // use the original renderer with the same stimuli.
+                    Err(_) => {}
+                }
+            }
+            let standalone = resume.runtime.is_none().then(|| current.circuits());
             match inputs.request(&command.action, standalone) {
                 Ok(Some(frame)) => {
                     current.frame(frame);
@@ -1035,13 +1115,13 @@ async fn propagate(
                 }
                 Ok(None) => {}
             }
-            if resume.is_none() {
+            if resume.runtime.is_none() {
                 current.acknowledge(Err(SimError::new(Code::InputNotOperable)
                     .with_message("这项操作需要 Logisim 兼容运行时，当前仿真仍然保留。")));
                 continue;
             }
         }
-        let Some(resume) = &resume else {
+        if resume.runtime.is_none() {
             current.end(
                 EndReason::Failed,
                 Some(
@@ -1066,6 +1146,21 @@ async fn propagate(
                 break;
             }
             state.info.engine = Some(LiveEngine::Compatibility);
+            state.info.fallback_reason = Some(
+                match request.as_ref().map(|r| &r.action) {
+                    Some(Action::Command(
+                        Command::Step
+                        | Command::TogglePropagation
+                        | Command::Configure {
+                            automatic: Some(false),
+                            ..
+                        },
+                    )) => "手动逐步传播需要原版。可在「仿真」菜单重新开启自动传播。",
+                    Some(Action::Command(Command::Poke { .. })) => "这个元件的交互需要原版。",
+                    _ => "当前操作需要原版，已接续原有输入和时钟进度。",
+                }
+                .to_owned(),
+            );
             if state.announced {
                 let _ = current.events.send(Arc::new(SimulationEvent::Run {
                     run: state.info.clone(),
@@ -1263,6 +1358,20 @@ pub(crate) mod tests {
 
     pub(crate) const WAIT: Duration = Duration::from_secs(60);
 
+    #[tokio::test]
+    async fn only_due_clock_work_runs_on_the_first_poll() {
+        async fn ready(at: Option<Instant>) -> bool {
+            tokio::select! {
+                biased;
+                _ = wait_for_clock(at) => true,
+                _ = std::future::ready(()) => false,
+            }
+        }
+        assert!(ready(Some(Instant::now())).await);
+        assert!(!ready(Some(Instant::now() + WAIT)).await);
+        assert!(!ready(None).await);
+    }
+
     /// The runtime end of a run: what the host wrote, and its output.
     pub(crate) struct Fake {
         commands: Lines<BufReader<DuplexStream>>,
@@ -1326,6 +1435,8 @@ pub(crate) mod tests {
         let ends = Arc::new(AtomicUsize::new(0));
         let counted = ends.clone();
         let info = RunInfo {
+            fallback_reason: None,
+            fallback_target: None,
             run_id: uuid::Uuid::new_v4().to_string(),
             document_id: "d1".into(),
             document_name: "test.circ".into(),
@@ -1432,7 +1543,67 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn refused_manual_propagation_keeps_a_clocked_run_playing_across_edits() {
+        use crate::simulation::{RunDocument, SimulationRegistry};
+        use crate::{Launcher, Native, RuntimeFacts};
+        use vibe_circuit_document::{Document, Edit};
+
+        let dir = tempfile::tempdir().unwrap();
+        let launcher = Launcher::new(
+            RuntimeFacts::standalone(dir.path().into()),
+            dir.path().join("state"),
+        );
+        let native = Native::with_launcher(launcher.clone());
+        let registry =
+            SimulationRegistry::new(launcher).automatic(Arc::new(tokio::sync::Mutex::new(native)));
+        let xml = r##"<project source="2.16.2.2" version="1.0">
+            <lib name="w" desc="#Wiring"/><lib name="m" desc="#Memory"/>
+            <main name="main"/><circuit name="main">
+            <comp lib="w" name="Clock" loc="(280,220)"/>
+            <comp lib="m" name="Counter" loc="(300,200)">
+              <a name="width" val="4"/><a name="max" val="0xf"/>
+            </comp></circuit></project>"##;
+        let mut doc = Document::from_bytes("test.circ".into(), None, xml.into(), true).unwrap();
+        let source = |doc: &Document| RunDocument {
+            revision: doc.snapshot(),
+            view: doc.view().unwrap(),
+        };
+        let run = registry.start(source(&doc), "main", None).await.unwrap();
+        assert_eq!(run.engine, Some(LiveEngine::Rust));
+        registry.command(Command::Play).await.unwrap();
+        for command in [Command::Step, Command::TogglePropagation] {
+            let error = registry.command(command).await.unwrap_err();
+            assert_eq!(error.code, Code::InputNotOperable);
+            assert!(registry.frame().unwrap().1.clock.running);
+        }
+        doc.edit(
+            &run.revision,
+            "main",
+            Edit::Attributes {
+                id: "c300_200".into(),
+                values: BTreeMap::from([("max".into(), "0x7".into())]),
+            },
+        )
+        .unwrap();
+        assert!(registry.reconcile(|_| Some(doc.revision())));
+        registry
+            .refresh(
+                source(&doc),
+                "main",
+                &run.run_id,
+                2.,
+                true,
+                &BTreeMap::new(),
+            )
+            .await
+            .unwrap();
+        assert!(registry.frame().unwrap().1.clock.running);
+        assert!(registry.stop());
+    }
+
+    #[tokio::test]
     async fn only_continuous_play_survives_an_edit_and_a_queued_pause_wins() {
+        let refusal = r#"<ack error="unsupported" code="INPUT_NOT_OPERABLE"/>"#;
         for (command, continuous) in [
             (Command::Play, true),
             (Command::ToggleClock, true),
@@ -1453,11 +1624,17 @@ pub(crate) mod tests {
             assert!(fake.line(&ack(1)).await);
             start.await.unwrap().unwrap();
             assert_eq!(run.was_playing(), continuous);
+            // Refusing an earlier command must not erase a later pause.
+            let step = send(Command::Step);
+            fake.command().await;
             let pause = send(Command::Pause);
             fake.command().await;
+            assert!(fake.line(refusal).await);
+            assert!(step.await.unwrap().is_err());
             assert!(!run.was_playing());
             run.end(EndReason::RevisionChanged, None, None);
             assert!(pause.await.unwrap().is_err());
+            assert!(!run.was_playing());
         }
     }
 

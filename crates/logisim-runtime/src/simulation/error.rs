@@ -99,6 +99,9 @@ pub struct SimError {
     pub message: String,
     #[serde(skip)]
     detail: Option<String>,
+    // Only the host error context carries a rejected pane's location.
+    #[serde(skip)]
+    pub fallback_target: Option<Box<super::FallbackTarget>>,
 }
 
 impl SimError {
@@ -107,6 +110,7 @@ impl SimError {
             code,
             message: code.message().into(),
             detail: None,
+            fallback_target: None,
         }
     }
     pub fn with_message(mut self, message: impl Into<String>) -> Self {

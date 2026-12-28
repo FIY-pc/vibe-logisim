@@ -262,8 +262,72 @@
   color: var(--text);
   padding-inline: 6px 3px;
 }
-.runtime-transport button:first-of-type {
+.runtime-transport > button:first-of-type:enabled {
   color: var(--accent);
+}
+.run-engine {
+  display: inline-flex;
+  align-items: center;
+}
+.run-engine > span,
+.run-engine > .ui-button {
+  padding-inline: var(--space-1);
+  --button-padding-inline: var(--space-1);
+  gap: 3px;
+  border-radius: var(--radius-2);
+  font-size: var(--font-size-1);
+  font-weight: 500;
+}
+.run-engine > span {
+  color: var(--muted);
+  padding-inline: 6px;
+}
+.run-engine > .ui-button {
+  --button-padding-inline: 7px;
+  color: var(--warning);
+  background: var(--warning-soft);
+}
+.run-engine > .ui-button:is(:hover, [data-state="open"]) {
+  color: var(--text);
+  background: var(--amber-4);
+}
+.engine-reason {
+  padding: 14px 16px;
+  overflow-wrap: anywhere;
+}
+.engine-reason p:has(+ .engine-location) {
+  margin-bottom: var(--space-2);
+}
+.engine-reason .engine-location {
+  gap: var(--space-2);
+  padding: var(--space-2);
+  justify-content: flex-start;
+  background: var(--surface-subtle);
+  color: var(--accent);
+  cursor: pointer;
+}
+.engine-reason .engine-location:hover {
+  background: var(--hover);
+}
+.engine-chevron {
+  margin-inline: 6px;
+  color: var(--muted);
+}
+.engine-coordinates {
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: var(--font-size-1);
+  margin-left: auto;
+}
+.join-actions {
+  margin-top: var(--space-3);
+  display: flex;
+  justify-content: flex-end;
+}
+.engine-reason p {
+  overflow-wrap: anywhere;
+  margin: var(--space-2) 0 0;
+  color: var(--muted);
 }
 .clock-ticks {
   font-variant-numeric: tabular-nums;

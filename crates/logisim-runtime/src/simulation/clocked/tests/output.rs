@@ -46,17 +46,27 @@ fn change(
     OutputChange::prepare(&before, &doc.snapshot(), "main", None)
 }
 fn number(s: &Session, id: &str) -> u32 {
-    s.sim.port(&[], id, 0).unwrap().number().unwrap()
+    s.machines[LAUNCH]
+        .sim
+        .port(&[], id, 0)
+        .unwrap()
+        .number()
+        .unwrap()
 }
 
 #[test]
 fn a_high_clock_does_not_capture_the_new_input_on_change_undo_or_redo() {
     let mut d = doc(REG);
-    let mut s = Session::new(Clocked::compile(&d.snapshot(), "main", None).unwrap(), 100.);
+    let mut s = Session::new(
+        Clocked::compile(&d.snapshot(), "main", None).unwrap(),
+        100.,
+        d.snapshot(),
+        None,
+    );
     let sheets = [d.snapshot().circuit_view("main").unwrap().unwrap()];
-    s.sim.set("c200_120", 0xc7).unwrap();
-    s.sim.set("c210_140", 1).unwrap();
-    s.sim.set("c200_120", 0x12).unwrap();
+    s.machines[LAUNCH].sim.set("c200_120", 0xc7).unwrap();
+    s.machines[LAUNCH].sim.set("c210_140", 1).unwrap();
+    s.machines[LAUNCH].sim.set("c200_120", 0x12).unwrap();
     assert_eq!(number(&s, "c510_140"), 0x47);
     s.command(
         &Command::Trace {
@@ -93,8 +103,8 @@ fn a_high_clock_does_not_capture_the_new_input_on_change_undo_or_redo() {
         assert_eq!(next.samples[0].values, [format!("{y:08b}")]);
         trace = next.id;
     }
-    s.sim.set("c210_140", 0).unwrap();
-    s.sim.set("c210_140", 1).unwrap();
+    s.machines[LAUNCH].sim.set("c210_140", 0).unwrap();
+    s.machines[LAUNCH].sim.set("c210_140", 1).unwrap();
     assert_eq!(number(&s, "c510_140"), 0x12);
 }
 
@@ -115,7 +125,12 @@ fn repeated_occurrences_are_checked_beyond_the_definition_boundary() {
         <wire from="(40,70)" to="(110,70)"/>"#;
     let update = |d: &mut Document| change(d, "mask", "c40_70", "value", "0x1");
     let mut d = doc(body);
-    let mut run = Session::new(Clocked::compile(&d.snapshot(), "main", None).unwrap(), 100.);
+    let mut run = Session::new(
+        Clocked::compile(&d.snapshot(), "main", None).unwrap(),
+        100.,
+        d.snapshot(),
+        None,
+    );
     assert!(run.revise_outputs(update(&mut d).unwrap()));
     assert_eq!(number(&run, "c330_100"), 1);
     assert_eq!(number(&run, "c330_160"), 1);
@@ -161,8 +176,14 @@ fn ram_and_its_high_clock_phase_survive_a_readout_edit() {
     let mut d = Document::from_bytes("test.circ".into(), None, body.into_bytes(), true).unwrap();
     let start = d.snapshot();
     let sheets = [start.circuit_view("main").unwrap().unwrap()];
-    let mut s = Session::new(Clocked::compile(&start, "main", None).unwrap(), 32.);
-    s.sim
+    let mut s = Session::new(
+        Clocked::compile(&start, "main", None).unwrap(),
+        32.,
+        start.clone(),
+        None,
+    );
+    s.machines[LAUNCH]
+        .sim
         .set_inputs(&[
             ("c160_100", 3),
             ("c160_120", 0xa5),
@@ -182,18 +203,18 @@ fn ram_and_its_high_clock_phase_survive_a_readout_edit() {
     .unwrap();
     s.ticks(1).unwrap();
     let first = s.frame(&sheets).trace.unwrap();
-    s.sim.set("c160_120", 0x12).unwrap();
-    assert_eq!(s.sim.memory(&[], RAM, 3), Some(0xa5));
+    s.machines[LAUNCH].sim.set("c160_120", 0x12).unwrap();
+    assert_eq!(s.machines[LAUNCH].sim.memory(&[], RAM, 3), Some(0xa5));
     assert!(s.revise_outputs(change(&mut d, "main", "c430_180", "value", "0x0").unwrap()));
     let frame = s.frame(&sheets);
     assert_eq!(frame.clock.ticks, 1);
     assert!(frame.trace.is_none());
     assert_eq!(number(&s, "c490_180"), 0);
-    assert_eq!(s.sim.memory(&[], RAM, 3), Some(0xa5));
+    assert_eq!(s.machines[LAUNCH].sim.memory(&[], RAM, 3), Some(0xa5));
     s.ticks(1).unwrap();
-    assert_eq!(s.sim.memory(&[], RAM, 3), Some(0xa5));
+    assert_eq!(s.machines[LAUNCH].sim.memory(&[], RAM, 3), Some(0xa5));
     s.ticks(1).unwrap();
-    assert_eq!(s.sim.memory(&[], RAM, 3), Some(0x12));
+    assert_eq!(s.machines[LAUNCH].sim.memory(&[], RAM, 3), Some(0x12));
     let next = s.frame(&sheets).trace.unwrap();
     assert_eq!(first.id, next.id);
     assert_eq!(next.total, 4);
@@ -219,7 +240,12 @@ fn readout_function_changes_use_current_inputs() {
         <comp lib="w" name="Constant" loc="(160,410)"/>
         <comp lib="g" name="XOR Gate" loc="(200,400)"><a name="inputs" val="3"/><a name="size" val="30"/><a name="xor" val="odd"/></comp>
         <wire from="(200,400)" to="(260,400)"/><comp lib="w" name="Probe" loc="(260,400)"/>"#);
-    let mut run = Session::new(Clocked::compile(&d.snapshot(), "main", None).unwrap(), 100.);
+    let mut run = Session::new(
+        Clocked::compile(&d.snapshot(), "main", None).unwrap(),
+        100.,
+        d.snapshot(),
+        None,
+    );
     for (device, key, setting, probe, from, to) in [
         ("c200_100", "type", "sign", "c260_100", 8, 0xf8),
         ("c200_200", "shift", "ar", "c260_200", 0x40, 0xc0),

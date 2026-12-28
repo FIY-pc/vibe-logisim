@@ -128,26 +128,27 @@ fn convert(sheet: Sheet, nets: Nets) -> Result<design::Sheet> {
 }
 
 impl Clocked {
-    /// Files outside the 2.15 family lack the specialized clocked reader.
-    pub fn needs_builtin_reader(source: &Revision) -> bool {
-        !source
-            .source_version()
-            .is_some_and(|v| v.starts_with("2.15."))
-    }
-
     pub fn compile_sdk(source: &Revision, root: &str) -> Result<Self> {
-        if Self::needs_builtin_reader(source) {
-            return Self::from_builtin(source, root);
-        }
-        // The specialized reader can run larger 2.15 designs, but rejects
-        // some ordinary gates without explicit dimensions. Try the same
-        // validated built-in projection as the editor. Both paths enforce
-        // admission after expanding the complete reachable circuit.
         Self::compile_checked(source, root)
-            .or_else(|primary| Self::from_builtin(source, root).map_err(|_| primary))
     }
 
-    fn from_builtin(source: &Revision, root: &str) -> Result<Self> {
+    // Both entry points bind the reachable definitions of the same immutable
+    // revision. A successful load must still pass the timing and storage checks.
+    // Never try a different reader to get around a failed timing check.
+    pub(crate) fn for_run(
+        source: &Revision,
+        root: &str,
+        bank: Option<&str>,
+        pins: &BTreeMap<String, String>,
+    ) -> std::result::Result<Self, design::Issue> {
+        let sheets = match design::load(source, root, bank) {
+            Ok(sheets) => sheets,
+            Err(primary) => Self::builtin_sheets(source, root).map_err(|_| primary)?,
+        };
+        Self::from_sheets(&sheets, root, pins, true)
+    }
+
+    fn builtin_sheets(source: &Revision, root: &str) -> Result<BTreeMap<String, design::Sheet>> {
         let design = Library::electrical_design(source, root)?;
         let mut sheets = BTreeMap::new();
         for (name, (sheet, nets)) in design
@@ -157,6 +158,6 @@ impl Clocked {
         {
             sheets.insert(name, convert(sheet, nets)?);
         }
-        Self::from_sheets(&sheets, root, &BTreeMap::new(), true)
+        Ok(sheets)
     }
 }

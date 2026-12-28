@@ -1,14 +1,14 @@
 //! The compiled simulator samples simultaneous edges after settling the
 //! combinational logic. An ITA propagation delay can change the answer if a
-//! stimulus also reaches the sampling clock. Admit only a direct, common
-//! clock with the same number of instance crossings to each storage element.
+//! stimulus also reaches the sampling clock. Require direct clock paths
+//! and bound their skew before assuming simultaneous state updates.
 use super::{Result, hierarchy::Element};
 use logisim_core::{Arithmetic, Id, Kind};
 use logisim_sim::{
     Simulator,
     combinational::{CompiledCircuit, Port, Source},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(super) struct Timing {
@@ -30,9 +30,12 @@ fn clock_port(kind: Kind) -> Option<usize> {
 /// An individual event settles after one assignment. A batch may change a
 /// clock pin and data together, before either has propagated.
 #[derive(Clone, Copy)]
-pub(super) enum Stimulus {
+pub(super) enum Stimulus<'a> {
     Individual,
     Batch,
+    /// Direct document expansion keeps native splitters in the simulator.
+    /// These whole buses must never be mistaken for unconnected controls.
+    Clocked(&'a BTreeSet<u32>),
 }
 
 impl Timing {
@@ -40,8 +43,18 @@ impl Timing {
         parts: &[Element<'_>],
         ids: &[Id],
         drives: &BTreeMap<u32, Source>,
-        stimulus: Stimulus,
+        stimulus: Stimulus<'_>,
     ) -> Result<Self> {
+        Self::check_with(parts, ids, drives, stimulus, |_, why| why.to_owned())
+    }
+
+    pub fn check_with<E: From<String> + From<&'static str>>(
+        parts: &[Element<'_>],
+        ids: &[Id],
+        drives: &BTreeMap<u32, Source>,
+        stimulus: Stimulus<'_>,
+        describe: impl Fn(Id, &str) -> E,
+    ) -> std::result::Result<Self, E> {
         let mut timing = Self::default();
         if !parts
             .iter()
@@ -53,12 +66,20 @@ impl Timing {
         let by_id: BTreeMap<_, _> = ids.iter().copied().zip(parts).collect();
         // Follow only the buffers inserted at child boundaries. User gates,
         // including nominally transparent buffers, have actual timing.
-        let origin = |mut net| -> Result<_> {
-            if !drives.contains_key(&net) {
-                return Ok(None);
-            }
+        let split = |net| matches!(stimulus, Stimulus::Clocked(buses) if buses.contains(&net));
+        let origin = |mut net, control: bool| -> Result<_> {
             for depth in 0..=64 {
-                let source = *drives.get(&net).ok_or("子电路输入悬空")?;
+                if control && split(net) {
+                    return Err("存储元件的分线控制信号需要原版仿真".into());
+                }
+                let Some(&source) = drives.get(&net) else {
+                    // A floating data bus is not the oscillator. Its
+                    // actual four-state value stays in the solver.
+                    if depth == 0 || !control {
+                        return Ok(None);
+                    }
+                    return Err("子电路输入悬空".into());
+                };
                 let owner = by_id[&source.port.0];
                 if !owner.link {
                     return Ok(Some((source, depth, owner)));
@@ -73,7 +94,7 @@ impl Timing {
             Err("时序信号跨越过多子电路边界".into())
         };
 
-        let batch = matches!(stimulus, Stimulus::Batch)
+        let batch = !matches!(stimulus, Stimulus::Individual)
             && parts
                 .iter()
                 .filter(|p| {
@@ -83,31 +104,93 @@ impl Timing {
                 .nth(1)
                 .is_some();
         let mut domain = None;
+        let (mut earliest, mut latest) = (usize::MAX, 0);
         for (&id, part) in &by_id {
             let component = &part.component;
             let Some(clock_input) = clock_port(component.kind) else {
                 continue;
             };
+            let explain = |reason: &str| describe(id, reason);
+            let control = |net| origin(net, true).map_err(|why| explain(&why));
+            let (source, depth, owner) = control(part.ends[clock_input].bits[0])?
+                .ok_or_else(|| explain("无法确认时钟来源"))?;
+            if !matches!(owner.component.kind, Kind::Pin | Kind::Button | Kind::Clock)
+                || owner.component.bits != 1
+            {
+                return Err(explain(
+                    "使用逻辑电路产生的时钟（派生时钟），高速引擎暂不支持这种接法",
+                ));
+            }
+            let oscillator = owner.component.kind == Kind::Clock;
+            earliest = earliest.min(depth);
+            latest = latest.max(depth);
+            // Both ITA readers delay each instance pin by one propagation
+            // unit. A flip-flop is the earliest state output (5), ahead of
+            // register/counter (8) and RAM (10). All samples must finish
+            // before any updated data can arrive. External pins/buttons
+            // can change data in the same batch and require equal depth.
+            if domain
+                .replace(source.port)
+                .is_some_and(|other| other != source.port)
+                || latest - earliest >= 5
+                || ((!oscillator || !matches!(stimulus, Stimulus::Clocked(_)))
+                    && earliest != latest)
+            {
+                return Err(explain(
+                    "不同时钟或跨层时钟的到达时间可能不同，需要原版仿真",
+                ));
+            }
+            if owner.component.kind == Kind::Pin {
+                timing.clock_pin = Some(source.port.0);
+            }
+            let inactive = |i: usize| -> std::result::Result<bool, E> {
+                Ok(match control(part.ends[i].bits[0])? {
+                    None => true,
+                    Some((_, _, driver)) => match driver.component.kind {
+                        Kind::Ground => true,
+                        Kind::Constant => {
+                            driver.component.bits == 1 && driver.component.constant & 1 == 0
+                        }
+                        _ => false,
+                    },
+                })
+            };
             for (i, end) in part.ends.iter().enumerate() {
                 if component.drives_port(i) {
                     continue;
                 }
+                if split(end.bits[0]) {
+                    // The actual synchronized graph resolves individual
+                    // bits. A dedicated oscillator cannot change a split
+                    // data bus until after this edge was sampled. Never
+                    // extend that argument to asynchronous controls.
+                    let data = match component.kind {
+                        Kind::Register => matches!(i, 1 | 3),
+                        Kind::Counter => i == 1,
+                        Kind::FlipFlop(_) => (3..part.ends.len() - 2).contains(&i),
+                        Kind::Ram => matches!(i, 1 | 2 | 3 | 5),
+                        _ => false,
+                    };
+                    if oscillator && data {
+                        continue;
+                    }
+                    return Err(explain("存储元件的分线输入需要原版仿真"));
+                }
                 let Some(source) = drives.get(&end.bits[0]) else {
                     let optional = match component.kind {
                         Kind::Register => i >= 3,
-                        Kind::Ram => i == 6,
+                        // An unconnected select or store pin enables
+                        // the port. The separate RAM kernel treats X as
+                        // enabled, just like the native memory component.
+                        Kind::Ram => matches!(i, 3 | 5 | 6),
                         Kind::FlipFlop(_) => i >= part.ends.len() - 2,
-                        Kind::Counter => {
-                            i >= 3
-                                || (i == 1
-                                    && part.ends[3].bits.iter().all(|n| !drives.contains_key(n)))
-                        }
+                        Kind::Counter => i >= 3 || (i == 1 && inactive(3)?),
                         _ => false,
                     };
                     if optional {
                         continue;
                     }
-                    return Err("存储元件的输入悬空".into());
+                    return Err(explain("存储元件的输入悬空"));
                 };
                 if !end.bits.iter().enumerate().all(|(bit, net)| {
                     drives.get(net)
@@ -121,24 +204,11 @@ impl Timing {
                     .map(usize::from)
                     != Some(end.bits.len())
                 {
-                    return Err("存储元件的分线输入需要原版仿真".into());
+                    return Err(explain("存储元件的分线输入需要原版仿真"));
                 }
                 timing.connections.push(((id, i), source.port));
             }
 
-            let (source, depth, owner) =
-                origin(part.ends[clock_input].bits[0])?.ok_or("无法确认时钟")?;
-            if !matches!(owner.component.kind, Kind::Pin | Kind::Clock) || owner.component.bits != 1
-            {
-                return Err("派生时钟需要原版仿真".into());
-            }
-            let clock = (source.port, depth);
-            if domain.replace(clock).is_some_and(|other| other != clock) {
-                return Err("不同时钟或跨层时钟需要原版仿真".into());
-            }
-            if owner.component.kind == Kind::Pin {
-                timing.clock_pin = Some(source.port.0);
-            }
             let controls = match component.kind {
                 Kind::Register => 4..7,
                 Kind::Counter => 6..part.ends.len(),
@@ -149,16 +219,35 @@ impl Timing {
             let mut asynchronous_pin = None;
             for i in controls {
                 let net = part.ends[i].bits[0];
-                let Some((source, control_depth, driver)) = origin(net)? else {
+                let Some((source, control_depth, driver)) = control(net)? else {
                     continue;
                 };
+                if component.kind == Kind::Counter {
+                    // ITA forces carry low during clear. This is also the
+                    // compiled result when counting up towards a nonzero
+                    // maximum. Old counters reverse via Load, new via Down.
+                    let up = inactive(if component.sequential.counter_old {
+                        3
+                    } else {
+                        4
+                    })?;
+                    let simple_clear = i == 7 && up && component.sequential.counter_max != 0;
+                    // A disabled native counter holds carry and ignores
+                    // Load. With no Down or Load path these agree as well.
+                    let simple_enable = i == 8 && up && inactive(3)?;
+                    if (simple_clear || simple_enable)
+                        && matches!(driver.component.kind, Kind::Button | Kind::Pin)
+                    {
+                        continue;
+                    }
+                }
                 let level = match driver.component.kind {
                     Kind::Power => true,
                     Kind::Ground => false,
                     Kind::Constant if driver.component.bits == 1 => {
                         driver.component.constant & 1 == 1
                     }
-                    Kind::Pin
+                    Kind::Pin | Kind::Button
                         if component.kind != Kind::Counter
                             && !(component.kind == Kind::Register && i == 4) =>
                     {
@@ -170,51 +259,51 @@ impl Timing {
                             && other != net
                             && (pin == source.port || (batch && other_depth != control_depth))
                         {
-                            return Err("预置和清零经不同路径同时变化，需要原版仿真".into());
+                            return Err(explain("预置和清零经不同路径同时变化，需要原版仿真"));
                         }
                         asynchronous_pin = Some((source.port, net, control_depth));
                         continue;
                     }
-                    _ => return Err("动态片选或派生异步信号需要原版仿真".into()),
+                    _ => return Err(explain("动态片选或派生异步信号需要原版仿真")),
                 };
                 if component.kind == Kind::Register
                     && i == 4
                     && level != component.sequential.select_high
                 {
-                    return Err("高阻态寄存器需要原版仿真".into());
+                    return Err(explain("高阻态寄存器需要原版仿真"));
                 }
                 // The ITA counter stops before LOAD when disabled. Its
                 // carry on preset/clear differs from the compiled model.
                 if component.kind == Kind::Counter && level != (i == 8) {
-                    return Err("此计数器控制模式需要原版仿真".into());
+                    return Err(explain("此计数器控制模式需要原版仿真"));
                 }
             }
             // With a direct pin clock, ITA samples the old value behind
             // even one inverter when data and clock change together. A
             // compiled edge would sample the new value after settling.
             // A built-in oscillator always ticks separately from a set.
-            if batch && owner.component.kind == Kind::Pin {
+            if batch && matches!(owner.component.kind, Kind::Pin | Kind::Button) {
                 for (i, end) in part.ends.iter().enumerate() {
                     if component.drives_port(i) || i == clock_input {
                         continue;
                     }
-                    let Some((_, input_depth, driver)) = origin(end.bits[0])? else {
+                    let Some((_, input_depth, driver)) = control(end.bits[0])? else {
                         continue;
                     };
                     match driver.component.kind {
-                        Kind::Pin if input_depth == depth => {}
+                        Kind::Pin | Kind::Button if input_depth == depth => {}
                         Kind::Constant
                         | Kind::Power
                         | Kind::Ground
                         | Kind::Clock
                         | Kind::Register
                         | Kind::Counter => {}
-                        _ => return Err("同时改变外部时钟和延迟输入需要原版仿真".into()),
+                        _ => return Err(explain("同时改变外部时钟和延迟输入需要原版仿真")),
                     }
                 }
             }
         }
-        if let Some((clock, _)) = domain {
+        if let Some(clock) = domain {
             // A second oscillator can change data on the same tick as
             // the sampling edge, even without driving a second register.
             if parts
@@ -226,7 +315,12 @@ impl Timing {
                 return Err("多个内置时钟需要原版仿真".into());
             }
             for part in parts {
-                if part.link || part.component.kind == Kind::Pin {
+                if part.link
+                    || matches!(
+                        part.component.kind,
+                        Kind::Pin | Kind::Probe | Kind::Led | Kind::HexDisplay | Kind::SevenSegment
+                    )
+                {
                     continue;
                 }
                 for (i, end) in part.ends.iter().enumerate() {
@@ -234,7 +328,7 @@ impl Timing {
                         continue;
                     }
                     for &net in &end.bits {
-                        if origin(net)?.is_some_and(|(s, _, _)| s.port == clock) {
+                        if origin(net, false)?.is_some_and(|(s, _, _)| s.port == clock) {
                             return Err("时钟同时参与数据计算，需要原版仿真".into());
                         }
                     }
