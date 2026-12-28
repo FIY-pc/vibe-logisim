@@ -6,15 +6,51 @@ use super::Issue;
 use logisim_core::{Arithmetic, Component, Kind, Plexer, PlexerRole};
 use std::collections::BTreeMap;
 
-// A splitter is a passive, bitwise connection. It can carry a partially
-// floating word even though every terminal reports a known bus width.
+// Solve passive connections bit by bit. Reaching the same output through
+// two splitter paths is harmless. Two distinct outputs may disagree.
+#[derive(Clone, Copy, PartialEq)]
+enum Drive {
+    Open,
+    Fixed(bool),
+    Output(u32),
+    Conflict,
+}
+
+impl Drive {
+    fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Open, x) | (x, Self::Open) => x,
+            (a, b) if a == b => a,
+            _ => Self::Conflict,
+        }
+    }
+}
+
+struct Source {
+    fixed: Option<u32>,
+    floating: bool,
+    driven: bool,
+    conflict: bool,
+}
+
+impl Source {
+    // ITA treats an open select or enable as active. A constant can
+    // disable it just as effectively as a changing signal.
+    fn can_disable(&self, active_high: bool) -> bool {
+        self.driven && self.fixed.is_none_or(|v| (v != 0) != active_high)
+    }
+}
+
 fn sources<'a>(
     parts: impl Iterator<Item = (&'a Component, &'a Vec<usize>)>,
     widths: &[u8],
-) -> (Vec<bool>, Vec<bool>) {
-    let mut changes = vec![false; widths.len()];
-    let mut driven = vec![0u32; widths.len()];
+) -> Vec<Source> {
+    let mut bits: Vec<_> = widths
+        .iter()
+        .map(|&w| vec![Drive::Open; w as usize])
+        .collect();
     let mut aliases = vec![vec![]; widths.len()];
+    let mut output = 0;
     for (c, ports) in parts {
         if c.kind == Kind::Splitter {
             let trunk = ports[0];
@@ -25,44 +61,60 @@ fn sources<'a>(
                     .into_iter()
                     .enumerate()
                 {
-                    aliases[trunk].push((1u32 << bit, branch, 1u32 << j));
-                    aliases[branch].push((1u32 << j, trunk, 1u32 << bit));
+                    aliases[trunk].push((bit as usize, branch, j));
+                    aliases[branch].push((j, trunk, bit as usize));
                 }
             }
             continue;
         }
         for (i, &net) in ports.iter().enumerate() {
-            if c.drives_port(i) {
-                driven[net] = u32::MAX;
-                changes[net] |= !matches!(c.kind, Kind::Power | Kind::Ground | Kind::Constant);
+            if !c.drives_port(i) {
+                continue;
+            }
+            for (bit, drive) in bits[net].iter_mut().enumerate() {
+                let source = match c.kind {
+                    Kind::Power => Drive::Fixed(true),
+                    Kind::Ground => Drive::Fixed(false),
+                    Kind::Constant => Drive::Fixed(c.constant & (1 << bit) != 0),
+                    _ => {
+                        output += 1;
+                        Drive::Output(output)
+                    }
+                };
+                *drive = drive.merge(source);
             }
         }
     }
     let mut pending: Vec<_> = (0..widths.len())
-        .filter(|&net| driven[net] != 0 && !aliases[net].is_empty())
+        .filter(|&net| !aliases[net].is_empty())
         .collect();
     while let Some(net) = pending.pop() {
-        for &(mask, other, bit) in &aliases[net] {
-            if driven[net] & mask != 0
-                && (driven[other] & bit == 0 || (changes[net] && !changes[other]))
-            {
-                driven[other] |= bit;
-                changes[other] |= changes[net];
+        for &(bit, other, to) in &aliases[net] {
+            let merged = bits[other][to].merge(bits[net][bit]);
+            if bits[other][to] != merged {
+                bits[other][to] = merged;
                 pending.push(other);
             }
         }
     }
-    let floating = driven
-        .iter()
-        .zip(widths)
-        .map(|(word, &width)| word.trailing_ones() < u32::from(width))
-        .collect();
-    (changes, floating)
+    bits.into_iter()
+        .map(|word| Source {
+            fixed: word.iter().rev().try_fold(0, |n, bit| match bit {
+                Drive::Fixed(level) => Some((n << 1) | u32::from(*level)),
+                _ => None,
+            }),
+            floating: word.contains(&Drive::Open),
+            driven: word.iter().any(|b| *b != Drive::Open),
+            conflict: word.contains(&Drive::Conflict),
+        })
+        .collect()
 }
 
-fn reads_floating(c: &Component, i: usize) -> bool {
+fn reads_floating(c: &Component, i: usize, source: &Source) -> bool {
     match c.kind {
-        // Carry in, borrow in and the optional high operand default to zero.
+        // Carry and borrow default to zero. Only a fully open extra
+        // operand defaults to zero for multiply and divide.
+        Kind::Arithmetic(Arithmetic::Multiplier | Arithmetic::Divider) if i == 3 => source.driven,
         Kind::Arithmetic(a) => a == Arithmetic::BitAdder || i <= 2,
         Kind::Plexer(Plexer::PriorityEncoder) => false,
         Kind::Plexer(_) => c
@@ -81,31 +133,25 @@ fn check_bank_data<'a>(
     builder: &Builder,
     parts: impl Iterator<Item = (&'a Component, &'a Vec<usize>)>,
     links: &[Vec<usize>],
+    nets: &[Source],
 ) -> Result<(), Issue> {
     if builder.index.bank_writes.is_empty() {
         return Ok(());
     }
-    let mut fixed = vec![None; links.len()];
-    let mut polarity = BTreeMap::new();
-    for (c, ports) in parts {
-        match c.kind {
-            Kind::Power => fixed[ports[0]] = Some(1),
-            Kind::Ground => fixed[ports[0]] = Some(0),
-            Kind::Constant => fixed[ports[0]] = Some(c.constant),
-            Kind::Ram => {
-                polarity.insert(c.id, c.memory.select_high);
-            }
-            _ => {}
-        }
-    }
+    let polarity: BTreeMap<_, _> = parts
+        .filter(|(c, _)| c.kind == Kind::Ram)
+        .map(|(c, _)| (c.id, c.memory.select_high))
+        .collect();
     let mut pending = vec![];
     for view in builder.index.views.values() {
         for (key, &(id, _, _)) in &view.rams {
             // The public RAM pins include the load-controlled output,
             // unlike the internal memory behind its controlled buffer.
             let pins = &view.ports[key];
-            let inactive = fixed[pins[2]].is_some_and(|v| (v != 0) != polarity[&id]);
-            if inactive || fixed[pins[3]] == Some(0) {
+            let inactive = nets[pins[2]]
+                .fixed
+                .is_some_and(|v| (v != 0) != polarity[&id]);
+            if inactive || nets[pins[3]].fixed == Some(0) {
                 pending.push((pins[0], id));
             }
         }
@@ -121,8 +167,8 @@ fn check_bank_data<'a>(
         }
     }
     for &[enable, address, data] in &builder.index.bank_writes {
-        if fixed[enable] != Some(0)
-            && fixed[address] != Some(0)
+        if nets[enable].fixed != Some(0)
+            && nets[address].fixed != Some(0)
             && let Some(id) = risk[data]
         {
             return Err(builder.locations[&id].explain("读出端始终关闭，可能向寄存器堆写入未知值"));
@@ -142,9 +188,13 @@ pub(in super::super) fn check(
         .iter()
         .filter(|c| c.kind != Kind::Tunnel)
         .zip(bindings);
-    let (changes, floating) = sources(parts.clone(), widths);
+    let nets = sources(parts.clone(), widths);
     let mut links = vec![vec![]; widths.len()];
-    let mut pending = vec![];
+    let mut pending: Vec<_> = nets
+        .iter()
+        .enumerate()
+        .filter_map(|(net, s)| s.conflict.then_some(net))
+        .collect();
     let mut addresses = vec![];
     for (c, ports) in parts.clone() {
         let inputs = |i: usize| !c.drives_port(i);
@@ -157,7 +207,8 @@ pub(in super::super) fn check(
             Kind::Ram | Kind::Rom => {
                 addresses.push((c.id, ports[1]));
                 let select = if c.kind == Kind::Ram { 3 } else { 2 };
-                if changes[ports[select]] {
+                if nets[ports[select]].can_disable(c.memory.select_high) || nets[ports[1]].floating
+                {
                     pending.push(ports[0]);
                 }
             }
@@ -177,7 +228,8 @@ pub(in super::super) fn check(
                 // A priority encoder may release the numeric result
                 // when no input is set, even with an active enable.
                 if c.kind == Kind::Plexer(Plexer::PriorityEncoder)
-                    && (!c.plexing.no_input_zero || (!c.plexing.disabled_zero && changes[ports[3]]))
+                    && (!c.plexing.no_input_zero
+                        || (!c.plexing.disabled_zero && nets[ports[3]].can_disable(true)))
                 {
                     pending.push(ports[0]);
                 }
@@ -191,7 +243,7 @@ pub(in super::super) fn check(
                         c.plexing.three_state
                             || (c.plexing.enable
                                 && !c.plexing.disabled_zero
-                                && changes[ports[enable]])
+                                && nets[ports[enable]].can_disable(true))
                     }
                     _ => false,
                 };
@@ -199,9 +251,9 @@ pub(in super::super) fn check(
                 // the address changes. A truly missing pin is ignored.
                 let may_float = ports.iter().enumerate().any(|(i, &net)| {
                     inputs(i)
-                        && floating[net]
+                        && nets[net].floating
                         && !builder.open_inputs.contains(&net)
-                        && reads_floating(c, i)
+                        && reads_floating(c, i, &nets[net])
                 }) || ports[1..]
                     .iter()
                     .all(|net| builder.open_inputs.contains(net));
@@ -238,5 +290,5 @@ pub(in super::super) fn check(
             );
         }
     }
-    check_bank_data(builder, parts, &links)
+    check_bank_data(builder, parts, &links, &nets)
 }

@@ -2,6 +2,104 @@ use super::{Clocked, VERSIONS, pin, value, version};
 use logisim_core::Bit;
 
 #[test]
+fn a_disabled_source_can_be_unmasked_at_a_later_rom_address() {
+    let downstream = r#"<comp lib="m" name="ROM" loc="(520,200)">
+        <a name="addrWidth" val="4"/><a name="dataWidth" val="4"/>
+        <a name="contents">addr/data: 4 4
+b c</a></comp>"#;
+    let target = format!(r#"<wire from="(360,200)" to="(380,200)"/>{downstream}"#);
+    let mask = format!(
+        r#"<wire from="(300,210)" to="(330,210)"/>
+        <comp lib="g" name="AND Gate" loc="(360,200)"><a name="size" val="30"/>
+        <a name="width" val="4"/><a name="inputs" val="2"/></comp>{}{target}"#,
+        pin(330, 190, 4)
+    );
+    let rom = r#"<comp lib="m" name="ROM" loc="(300,210)">
+        <a name="addrWidth" val="4"/><a name="dataWidth" val="4"/>
+        <a name="Select" val="high"/></comp>"#;
+    let address =
+        r#"<comp lib="w" name="Constant" loc="(160,210)"><a name="width" val="4"/></comp>"#;
+    let mux = r#"<comp lib="p" name="Multiplexer" loc="(300,210)"><a name="width" val="4"/>
+        <a name="select" val="1"/><a name="enable" val="true"/><a name="disabled" val="Z"/></comp>
+        <comp lib="w" name="Constant" loc="(270,200)"><a name="width" val="4"/></comp>
+        <comp lib="w" name="Constant" loc="(270,220)"><a name="width" val="4"/></comp>
+        <comp lib="w" name="Ground" loc="(280,230)"/>"#;
+    for v in VERSIONS {
+        let check = |body: &str| Clocked::compile_checked(&version(v, body), "main");
+        let reject = |body: &str| {
+            let error = check(body)
+                .err()
+                .expect("requires native address retention");
+            assert!(
+                error.contains("520, 200") && error.contains("地址"),
+                "{error}"
+            );
+        };
+        // Mask=0 reads 0xb. Mask=1 makes A undefined. ITA holds 0xb.
+        reject(&format!("{rom}{mask}"));
+        for (part, x, y) in [
+            (format!("{rom}{address}"), 210, 250),
+            (mux.to_owned(), 290, 230),
+        ] {
+            let gate =
+                |source| format!(r#"{part}<comp lib="w" name="{source}" loc="({x},{y})"/>{mask}"#);
+            reject(&gate("Ground"));
+            check(&gate("Power")).unwrap();
+            check(&format!("{part}{mask}")).unwrap();
+            if v != "2.7.1" && x == 210 {
+                reject(&gate("Power").replace("high", "low"));
+                check(&gate("Ground").replace("high", "low")).unwrap();
+            }
+        }
+        let grounded = format!(r#"{mux}<comp lib="w" name="Ground" loc="(290,230)"/>{mask}"#);
+        check(&grounded.replace("val=\"Z\"", "val=\"0\"")).unwrap();
+        let split = r#"<comp lib="w" name="Splitter" loc="(270,230)">
+            <a name="incoming" val="2"/><a name="fanout" val="1"/><a name="appear" val="center"/>
+            <a name="bit0" val="0"/><a name="bit1" val="none"/></comp>
+            <comp lib="w" name="Constant" loc="(230,230)"><a name="width" val="2"/>
+            <a name="value" val="0x2"/></comp><wire from="(230,230)" to="(270,230)"/>"#;
+        reject(&format!("{mux}{split}{mask}"));
+        check(&format!("{mux}{}{mask}", split.replace("0x2", "0x1"))).unwrap();
+        reject(&format!(
+            r#"{}<wire from="(300,200)" to="(360,200)"/>
+            <comp lib="w" name="Constant" loc="(360,200)"><a name="width" val="4"/>
+            <a name="value" val="0x0"/></comp>{target}"#,
+            pin(300, 200, 4)
+        ));
+        let branch = format!(
+            r#"{}<wire from="(320,200)" to="(360,200)"/>
+            <comp lib="w" name="Splitter" loc="(360,200)"><a name="incoming" val="4"/>
+            <a name="fanout" val="1"/><a name="appear" val="center"/>
+            <a name="bit0" val="0"/><a name="bit1" val="0"/><a name="bit2" val="0"/>
+            <a name="bit3" val="0"/></comp>{downstream}"#,
+            pin(320, 200, 4)
+        );
+        check(&branch).unwrap();
+        reject(&format!(
+            r#"{branch}<comp lib="w" name="Constant" loc="(380,260)">
+            <a name="width" val="4"/></comp><wire from="(380,200)" to="(380,260)"/>"#
+        ));
+        for name in ["Multiplier", "Divider"] {
+            let arith = format!(
+                r#"<comp lib="a" name="{name}" loc="(300,210)">
+                <a name="width" val="4"/></comp>
+                <comp lib="w" name="Constant" loc="(260,200)"><a name="width" val="4"/></comp>
+                <comp lib="w" name="Constant" loc="(260,220)"><a name="width" val="4"/></comp>{mask}"#
+            );
+            check(&arith).unwrap();
+            reject(&format!(
+                r#"{arith}<comp lib="w" name="Splitter" loc="(280,160)">
+                <a name="incoming" val="4"/><a name="fanout" val="1"/><a name="appear" val="center"/>
+                <a name="bit0" val="0"/><a name="bit1" val="0"/><a name="bit2" val="0"/>
+                <a name="bit3" val="none"/></comp>
+                <comp lib="w" name="Constant" loc="(300,160)"><a name="width" val="3"/></comp>
+                <wire from="(280,160)" to="(280,190)"/>"#
+            ));
+        }
+    }
+}
+
+#[test]
 fn permanently_disabled_memory_must_not_feed_a_later_bank_write() {
     let compile = |level: &str, select: u8, load: u8, link: bool, we: &str| {
         let wire = if link {
