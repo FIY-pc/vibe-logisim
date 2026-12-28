@@ -113,7 +113,8 @@ class SDKTests(unittest.TestCase):
 
     def test_timeout_and_unknown_bits_across_runtimes(self):
         for version, engine in (("2.15.0.2", "rust"), ("2.15.0.2", "compatibility"),
-                                ("2.16.0", "auto")):
+                                ("2.16.0", "auto"), ("2.16.0", "compatibility"),
+                                ("2.7.1", "auto")):
             with self.subTest(version=version, engine=engine):
                 self.write('''<comp lib="0" name="Clock" loc="(100,60)"/>
                            <comp lib="0" name="Clock" loc="(100,100)"/>'''
@@ -123,7 +124,7 @@ class SDKTests(unittest.TestCase):
                     probes = {"a": c.one("Clock", at=(100, 60))[0],
                               "b": c.one("Clock", at=(100, 100))[0], "open": c.pin("Open")}
                     with p.simulate(observe=probes, engine=engine) as s:
-                        self.assertEqual(s.engine, "compatibility" if engine == "auto" else engine)
+                        self.assertEqual(s.engine, "rust" if engine == "auto" else engine)
                         self.assertEqual("xxxx", s.bits("open"))
                         with self.assertRaises(SDKError):
                             s.read("open")

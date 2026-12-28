@@ -7,7 +7,8 @@ use super::{
     error::{Code, SimError},
     inputs::{Action, Inputs},
     model::{
-        Command, EndReason, EndedInfo, Frame, LiveEngine, RunInfo, SimulationEvent, TraceDelta,
+        Command, EndReason, EndedInfo, Frame, IndependentInputs, LiveEngine, RefreshInputs,
+        RunInfo, SimulationEvent, TraceDelta,
     },
     paint::{PaintEvent, Routes},
     protocol::{self, View},
@@ -105,12 +106,13 @@ struct Current {
 }
 
 enum Start<'a> {
-    Replace,
+    Replace(Option<&'a str>),
     Reuse,
     Refresh {
         previous: &'a str,
         automatic: bool,
         pins: &'a BTreeMap<String, String>,
+        independent: &'a [IndependentInputs],
     },
 }
 
@@ -317,8 +319,9 @@ enum Choice {
 /// eligible. Recheck the loaded runtime before restoring the root pins.
 pub(super) struct Resume {
     registry: Weak<Shared>,
-    revision: Revision,
-    runtime: PathBuf,
+    pub(super) revision: Revision,
+    pub(super) bank: Option<String>,
+    pub(super) runtime: Option<PathBuf>,
 }
 
 impl Resume {
@@ -332,7 +335,8 @@ impl Resume {
             self.registry.upgrade().ok_or(Code::SessionEnded)?,
             Choice::Default,
         );
-        let bytes = tokio::fs::read(&self.runtime)
+        let runtime = self.runtime.as_ref().ok_or(Code::RuntimeUnavailable)?;
+        let bytes = tokio::fs::read(runtime)
             .await
             .map_err(|_| Code::RuntimeUnavailable)?;
         if digest(&bytes) != inputs.digest {
@@ -361,6 +365,7 @@ impl Resume {
             Some(protocol::Restore {
                 automatic: true,
                 pins: &inputs.pins(),
+                independent: &[],
                 view: view.as_deref(),
                 mirror: mirror.as_deref(),
                 trace: inputs.resume_trace.then(|| run.waveform()).as_ref(),
@@ -378,7 +383,7 @@ impl Resume {
             }),
         )?;
         registry
-            .spawn(&self.runtime, &init, self.revision.bytes(), None)
+            .spawn(runtime, &init, self.revision.bytes(), None)
             .await
     }
 }
@@ -536,26 +541,41 @@ impl SimulationRegistry {
         circuit: &str,
         frequency: Option<f64>,
     ) -> Result<RunInfo, SimError> {
+        self.start_replacing(document, circuit, frequency, None)
+            .await
+    }
+
+    /// An optional expected run binds a confirmed restart to this opening
+    /// and revision. Keep that run until its replacement has a first frame.
+    pub async fn start_replacing(
+        &self,
+        document: RunDocument,
+        circuit: &str,
+        frequency: Option<f64>,
+        previous: Option<&str>,
+    ) -> Result<RunInfo, SimError> {
         Ok(self
-            .start_run(document, circuit, frequency, Start::Replace)
+            .start_run(document, circuit, frequency, Start::Replace(previous))
             .await?
             .info())
     }
 
     /// Resume interactive editing, never replacing a run started in the meantime.
-    pub async fn refresh(
+    pub async fn refresh<'a>(
         &self,
         document: RunDocument,
         circuit: &str,
         previous: &str,
         frequency: f64,
         automatic: bool,
-        pins: &BTreeMap<String, String>,
+        inputs: impl Into<RefreshInputs<'a>>,
     ) -> Result<RunInfo, SimError> {
+        let inputs = inputs.into();
         let mode = Start::Refresh {
             previous,
             automatic,
-            pins,
+            pins: inputs.primary,
+            independent: inputs.independent,
         };
         Ok(self
             .start_run(document, circuit, Some(frequency), mode)
@@ -656,10 +676,14 @@ impl SimulationRegistry {
             &view.circuits,
             match mode {
                 Start::Refresh {
-                    automatic, pins, ..
+                    automatic,
+                    pins,
+                    independent,
+                    ..
                 } => Some(protocol::Restore {
                     automatic,
                     pins,
+                    independent,
                     ticks: 0,
                     clock: None,
                     view: None,
@@ -693,6 +717,21 @@ impl SimulationRegistry {
         let _start = self.0.starts.lock().await;
         let (current, opening) = {
             let active = self.0.lock();
+            if let Start::Replace(Some(previous)) = mode
+                && !(active.run.as_ref().is_some_and(|run| {
+                    let info = run.info();
+                    info.run_id == previous
+                        && info.document_id == view.id
+                        && info.revision == view.revision
+                        && info.document_path == view.path
+                }) && active
+                    .source
+                    .as_ref()
+                    .is_some_and(|(source, _)| revision.has_identity(&source.identity())))
+            {
+                return Err(SimError::new(Code::SessionEnded)
+                    .with_message("当前电路或运行已变化，请重新确认。"));
+            }
             if let Start::Refresh { previous, .. } = mode
                 && (active.run.is_some()
                     || active
@@ -708,7 +747,8 @@ impl SimulationRegistry {
             }
             (active.run.clone(), active.opening)
         };
-        if matches!(mode, Start::Refresh { .. })
+        let guarded = matches!(mode, Start::Replace(Some(_)));
+        if (guarded || matches!(mode, Start::Refresh { .. }))
             && let Some(opening) = opening
         {
             let source = self.source_guard(&revision, &view.path).await?;
@@ -718,9 +758,10 @@ impl SimulationRegistry {
                     .is_ok_and(|doc| doc.instance() == opening)
             }) {
                 return Err(SimError::new(Code::SessionEnded)
-                    .with_message("文件已重新载入，未恢复旧输入。"));
+                    .with_message("文件已重新载入，请在当前电路重新启动仿真。"));
             }
         }
+        let expected = current.as_ref().filter(|_| guarded).cloned();
         if let Some(current) = current {
             if matches!(mode, Start::Reuse) {
                 let info = current.info();
@@ -754,7 +795,9 @@ impl SimulationRegistry {
                 return Ok(current);
             }
             let _source = self.source_guard(&revision, &view.path).await?;
-            current.end(EndReason::Replaced, None, None);
+            if !guarded {
+                current.end(EndReason::Replaced, None, None);
+            }
         }
         let before = fingerprint(&revision).await;
         // The edit may have stopped the old run before its dependency
@@ -782,7 +825,7 @@ impl SimulationRegistry {
             .preparing
             .take()
             .filter(|p| match (&p.menu, &mode) {
-                (Some(menu), Start::Replace) => {
+                (Some(menu), Start::Replace(_)) => {
                     menu.document == revision.document() && revision.has_identity(&menu.source)
                 }
                 (None, Start::Refresh { .. }) => true,
@@ -795,62 +838,97 @@ impl SimulationRegistry {
                 ..
             }
         );
-        let restore = match mode {
-            Start::Refresh { pins, .. } => Some(pins),
+        let inputs_to_restore = match mode {
+            Start::Refresh {
+                pins, independent, ..
+            } => Some(RefreshInputs {
+                primary: pins,
+                independent,
+            }),
             _ => None,
         };
-        let clocked = match (&self.1, &runtime, &before) {
-            (Choice::Auto(native), Some(_), Some(deps)) if !manual => {
-                super::clocked::Session::prepare(
-                    native,
-                    &revision,
-                    deps,
-                    circuit,
-                    &view.circuits,
-                    frequency,
-                    restore,
-                )
-                .await
+        let restore = inputs_to_restore.map(|i| i.primary);
+        let independent = inputs_to_restore.map_or(&[][..], |i| i.independent);
+        // Retain the lightweight input path (including its original-engine
+        // handover) for storage-free circuits. A miss there is not a reason
+        // to exclude counters, memories, peripherals or multi-bit inputs.
+        let mut inputs = None;
+        let mut clocked = None;
+        let mut fallback_reason = None;
+        let mut fallback_target = None;
+        if runtime.is_none() && matches!(self.1, Choice::Default) {
+            if !independent.is_empty() {
+                return Err(Code::RuntimeUnavailable.into());
             }
-            _ => None,
-        };
-        let stateful = clocked.is_some();
-        let inputs = match (&self.1, &runtime) {
-            _ if stateful => None,
-            (_, None) => {
-                if manual {
-                    return Err(SimError::new(Code::RuntimeUnavailable)
-                        .with_message("手动传播需要 Logisim 兼容运行时。"));
-                }
-                Some(
-                    Inputs::builtin(&revision, circuit, frequency, restore)
-                        .await
-                        .map_err(|error| {
-                            SimError::new(Code::RuntimeUnavailable).with_message(error)
-                        })?,
-                )
+            if manual {
+                return Err(SimError::new(Code::RuntimeUnavailable)
+                    .with_message("手动传播需要 Logisim 兼容运行时。"));
             }
-            (Choice::Auto(native), Some(path)) if !manual => {
-                // No input enumeration or helper process for supported sheets.
-                // Keep the pinned digest so the original runtime can subsequently
-                // restore the run if a command requires it.
-                let digest = native
-                    .try_lock()
-                    .ok()
-                    .and_then(|mut n| n.builtin_digest(&revision));
-                if let Some(digest) = digest
+            inputs = Some(
+                Inputs::builtin(&revision, circuit, frequency, restore)
+                    .await
+                    .map_err(|error| SimError::new(Code::RuntimeUnavailable).with_message(error))?,
+            );
+        } else if let Choice::Auto(native) = &self.1 {
+            if manual {
+                fallback_reason =
+                    Some("手动逐步传播需要原版。可在「仿真」菜单重新开启自动传播。".into());
+            } else {
+                let digest = if runtime.is_some() {
+                    native.lock().await.evaluation_runtime(&revision).ok()
+                } else {
+                    None
+                };
+                if independent.is_empty()
+                    && (digest.is_some() || runtime.is_none())
                     && let Ok((mut session, first)) =
                         Inputs::builtin(&revision, circuit, frequency, restore).await
                 {
-                    session.digest = digest;
-                    Some((session, first))
-                } else {
-                    Inputs::prepare(native, &revision, path, definition, &view.circuits, &init)
-                        .await
+                    if let Some(digest) = digest {
+                        session.digest = digest;
+                    }
+                    inputs = Some((session, first));
+                }
+                // A verified input picture can hand off at the exact gate
+                // propagation step. Keep it for eligible shared buses before
+                // choosing a stateful machine without that capability.
+                if inputs.is_none()
+                    && independent.is_empty()
+                    && let Some(path) = &runtime
+                {
+                    inputs =
+                        Inputs::prepare(native, &revision, path, definition, &view.circuits, &init)
+                            .await;
+                }
+                if inputs.is_none() {
+                    let result =
+                        match &before {
+                            Some(deps) => {
+                                super::clocked::Session::prepare(
+                                    native,
+                                    &revision,
+                                    deps,
+                                    circuit,
+                                    frequency,
+                                    inputs_to_restore,
+                                )
+                                .await
+                            }
+                            None => Err(SimError::new(Code::InputNotOperable)
+                                .with_message("无法核对元件库")),
+                        };
+                    match result {
+                        Ok(session) => clocked = Some(session),
+                        Err(error) => {
+                            fallback_reason =
+                                Some(super::clocked::explain(circuit, &error.message));
+                            fallback_target = error.fallback_target;
+                        }
+                    }
                 }
             }
-            _ => None,
-        };
+        }
+        let stateful = clocked.is_some();
         let (backend, engine) = if let Some(mut session) = clocked {
             let first = session.frame(&view.circuits);
             (
@@ -858,11 +936,14 @@ impl SimulationRegistry {
                 Some(LiveEngine::Rust),
             )
         } else if let Some((session, first)) = inputs {
-            let resume = runtime.map(|runtime| Resume {
+            let resume = Resume {
+                bank: before
+                    .as_ref()
+                    .and_then(|deps| super::clocked::bank(&revision, deps)),
                 registry: Arc::downgrade(&self.0),
                 revision: revision.clone(),
                 runtime,
-            });
+            };
             (
                 Backend::Inputs(Box::new((session, first, resume))),
                 Some(LiveEngine::Rust),
@@ -870,7 +951,12 @@ impl SimulationRegistry {
         } else {
             let io = self
                 .spawn(
-                    runtime.as_deref().ok_or(Code::RuntimeUnavailable)?,
+                    runtime.as_deref().ok_or_else(|| {
+                        SimError::new(Code::RuntimeUnavailable).with_message(format!(
+                            "{}。请用包含原版 Logisim 的完整版打开。",
+                            fallback_reason.as_deref().unwrap_or("当前仿真")
+                        ))
+                    })?,
                     &init,
                     revision.bytes(),
                     preparing,
@@ -878,7 +964,7 @@ impl SimulationRegistry {
                 .await?;
             (
                 Backend::Java(Box::new(io)),
-                matches!(self.1, Choice::Auto(_)).then_some(LiveEngine::Compatibility),
+                (!matches!(self.1, Choice::Default)).then_some(LiveEngine::Compatibility),
             )
         };
         let info = RunInfo {
@@ -890,6 +976,8 @@ impl SimulationRegistry {
             root_circuit: circuit.into(),
             runtime: kind,
             engine,
+            fallback_reason,
+            fallback_target,
             started_at: now_ms(),
         };
         let registry = Arc::downgrade(&self.0);
@@ -914,7 +1002,7 @@ impl SimulationRegistry {
         }
         let after = fingerprint(&revision).await;
         let loaded = before.filter(|deps| Some(deps) == after.as_ref());
-        if loaded.is_none() && (stateful || matches!(mode, Start::Refresh { .. })) {
+        if loaded.is_none() && (guarded || stateful || matches!(mode, Start::Refresh { .. })) {
             self.0.lock().refreshable = None;
             run.end(EndReason::DependenciesChanged, None, None);
             return Err(Code::SessionEnded.into());
@@ -931,6 +1019,15 @@ impl SimulationRegistry {
         }
         {
             let source = self.source_guard(&revision, &view.path).await?;
+            // Starts are serialized, but a stop or edit can still win while
+            // the replacement boots. Never revive it after an explicit stop.
+            if let Some(old) = expected
+                && run.ended().is_none()
+                && !old.end(EndReason::Replaced, None, None)
+            {
+                run.end(EndReason::Replaced, None, None);
+                return Err(Code::SessionEnded.into());
+            }
             let mut current = self.0.lock();
             if run.announce() {
                 current.opening = source.as_ref().and_then(|workspace| {
@@ -940,6 +1037,9 @@ impl SimulationRegistry {
                         .map(Document::instance)
                 });
                 current.roots = roots::Roots::launch(&revision, circuit);
+                for pane in independent {
+                    current.roots.claim_running(&pane.circuit);
+                }
                 current.source = Some((revision, loaded));
                 current.refreshable = None;
                 current.run = Some(run.clone());
@@ -1086,7 +1186,7 @@ impl SimulationRegistry {
         Ok(())
     }
 
-    fn view_request(
+    async fn view_request(
         &self,
         run: &Arc<Run>,
         root: Option<&str>,
@@ -1095,28 +1195,75 @@ impl SimulationRegistry {
     ) -> Result<String, SimError> {
         let line = view_line(run, root, path, view);
         let Some(root) = root else { return line };
-        let mut current = self.0.lock();
-        if !current.run.as_ref().is_some_and(|r| Arc::ptr_eq(r, run)) {
-            return Err(Code::SessionEnded.into());
-        }
-        if !current.roots.stale(root) {
-            if line.is_ok() {
-                current.roots.claim(root);
-            }
-            return line;
-        }
-        if current
-            .source
-            .as_ref()
-            .is_some_and(|(source, _)| matches!(source.circuit(root), Ok(None)))
-        {
-            return Err(Code::UnknownCircuit.into());
+        let rust = run.info().engine == Some(LiveEngine::Rust);
+        let mut checked = None;
+        loop {
+            let (revision, bank) = {
+                let mut current = self.0.lock();
+                if !current.run.as_ref().is_some_and(|r| Arc::ptr_eq(r, run)) {
+                    return Err(Code::SessionEnded.into());
+                }
+                if !current.roots.stale(root) {
+                    if line.is_ok() {
+                        current.roots.reserve(root);
+                    }
+                    return line;
+                }
+                let Some((source, libraries)) = current.source.as_ref() else {
+                    break;
+                };
+                if matches!(source.circuit(root), Ok(None)) {
+                    return Err(Code::UnknownCircuit.into());
+                }
+                if !rust {
+                    break;
+                }
+                if let Some((identity, result)) = checked.take()
+                    && source.has_identity(&identity)
+                {
+                    result?;
+                    break;
+                }
+                (
+                    source.clone(),
+                    libraries
+                        .as_ref()
+                        .and_then(|s| super::clocked::bank(source, s)),
+                )
+            };
+            // Editing a refused sheet does not give it state. If it still
+            // cannot join, keep the running machine and its entire history.
+            // Recheck both the session and revision after the worker returns.
+            let identity = revision.identity();
+            let result = super::clocked::Session::compile_root(revision, root, bank)
+                .await
+                .map(drop);
+            checked = Some((identity, result));
         }
         // A disconnected sheet changed while it had no state. Loading it
         // now requires a fresh session. Never bind a new id to the old VM.
-        drop(current);
         run.end(EndReason::RevisionChanged, None, None);
         Err(Code::SessionEnded.into())
+    }
+
+    async fn send_view(
+        &self,
+        run: &Arc<Run>,
+        line: String,
+        action: Action,
+    ) -> Result<u64, SimError> {
+        let Action::Independent { root, .. } = &action else {
+            return run.send_action(line, action).await;
+        };
+        let name = root.clone();
+        let result = run.send_action(line, action).await;
+        let mut current = self.0.lock();
+        if current.run.as_ref().is_some_and(|r| Arc::ptr_eq(r, run)) {
+            // Only a definite refusal before joining is safe to release.
+            let refused = matches!(&result, Err(e) if e.code == Code::InputNotOperable);
+            current.roots.finish(&name, !refused);
+        }
+        result
     }
 
     /// Shows a subcircuit instance of the run: `instance_path` holds component
@@ -1151,18 +1298,24 @@ impl SimulationRegistry {
         } else {
             View::Navigate
         };
-        let line = self.view_request(&run, root, &instance_path, view)?;
-        let action = if root.is_some_and(|name| name != run.info().root_circuit) {
-            // Independent roots own separate input and clock states. They
-            // must never be addressed by a path in the launch circuit.
-            Action::Compatibility
+        let line = self.view_request(&run, root, &instance_path, view).await?;
+        let action = if let Some(name) = root.filter(|n| *n != run.info().root_circuit) {
+            Action::Independent {
+                root: name.into(),
+                path: instance_path,
+                view: if keep_trace {
+                    View::Focus
+                } else {
+                    View::Navigate
+                },
+            }
         } else {
             Action::Navigate {
                 path: instance_path,
                 keep_trace,
             }
         };
-        run.send_action(line, action).await
+        self.send_view(&run, line, action).await
     }
 
     /// A second view reads the existing instance without moving the interactive
@@ -1175,17 +1328,18 @@ impl SimulationRegistry {
     ) -> Result<u64, SimError> {
         let run = self.target(Some(id)).ok_or(Code::SessionEnded)?;
         let line = match &instance_path {
-            Some(path) => self.view_request(&run, root, path, View::Mirror)?,
+            Some(path) => self.view_request(&run, root, path, View::Mirror).await?,
             None => "<mirror-stop/>\n".to_owned(),
         };
-        let action = if instance_path.is_some()
-            && root.is_some_and(|name| name != run.info().root_circuit)
-        {
-            Action::Compatibility
-        } else {
-            Action::Mirror(instance_path)
+        let action = match (instance_path, root) {
+            (Some(path), Some(name)) if name != run.info().root_circuit => Action::Independent {
+                root: name.into(),
+                path,
+                view: View::Mirror,
+            },
+            (path, _) => Action::Mirror(path),
         };
-        run.send_action(line, action).await
+        self.send_view(&run, line, action).await
     }
 
     /// Ends the run because the user stopped it. False when there is none.
@@ -2063,6 +2217,55 @@ mod tests {
         let mut after = h.registry.subscribe();
         assert_eq!(ended(&next(&mut after).await), EndReason::Stopped);
         assert_eq!(ended(&next(&mut early).await), EndReason::Stopped);
+    }
+
+    #[tokio::test]
+    async fn confirmed_restart_only_replaces_the_expected_run_after_a_frame() {
+        let mut h = Harness::new(Deadlines::default());
+        let _live = h.started("main").await;
+        let first = h.registry.run().unwrap();
+        let restart = |h: &Harness, previous: String| {
+            let registry = h.registry.clone();
+            let document = RunDocument {
+                revision: h.document.snapshot(),
+                view: h.document.view().unwrap(),
+            };
+            tokio::spawn(async move {
+                registry
+                    .start_replacing(document, "main", None, Some(&previous))
+                    .await
+            })
+        };
+        let failed = restart(&h, first.run_id.clone());
+        let mut launch = h.spawned().await;
+        assert_eq!(h.registry.run().unwrap(), first);
+        assert!(
+            launch
+                .fake
+                .line(r#"<start-error error="failure" code="UNKNOWN_CIRCUIT" message="x"/>"#)
+                .await
+        );
+        assert_eq!(refused(failed).await.code, Code::UnknownCircuit);
+        assert_eq!(h.registry.run().unwrap(), first);
+
+        let pending = restart(&h, first.run_id.clone());
+        let mut launch = h.spawned().await;
+        assert_eq!(h.registry.run().unwrap(), first);
+        assert!(launch.fake.line(&frame_line(true, 1)).await);
+        let second = timeout(WAIT, pending).await.unwrap().unwrap().unwrap();
+        assert_ne!(second.run_id, first.run_id);
+        assert_eq!(
+            refused(restart(&h, first.run_id)).await.code,
+            Code::SessionEnded
+        );
+        assert_eq!(h.registry.run().unwrap(), second);
+
+        let late = restart(&h, second.run_id.clone());
+        let mut launch = h.spawned().await;
+        assert!(h.registry.stop_for(Some(&second.run_id)));
+        assert!(launch.fake.line(&frame_line(true, 1)).await);
+        assert_eq!(refused(late).await.code, Code::SessionEnded);
+        assert!(h.registry.run().is_none());
     }
 
     #[tokio::test]

@@ -86,6 +86,7 @@ pub(crate) struct InputValues {
 }
 
 pub(crate) struct InputPlan {
+    pub period: usize,
     pub circuits: Vec<InputCircuit>,
     pub layout: Option<InputLayout>,
     pub resume_trace: bool,
@@ -191,6 +192,7 @@ impl InputCircuit {
         let Some(groups) = netlist.input_groups.take() else {
             let circuit = Self::region(&mut netlist, root, local)?;
             return Ok(InputPlan {
+                period: circuit.period,
                 circuits: vec![circuit],
                 layout: None,
                 resume_trace,
@@ -217,8 +219,9 @@ impl InputCircuit {
         }
         // The compatibility session must be able to restore all oscillator
         // phases together, even if the regions have different periods.
-        periodic::period(circuits.iter().map(|c| c.period))?;
+        let period = periodic::period(circuits.iter().map(|c| c.period))?;
         Ok(InputPlan {
+            period,
             circuits,
             layout: Some(layout),
             resume_trace,

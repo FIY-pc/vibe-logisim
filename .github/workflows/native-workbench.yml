@@ -114,6 +114,7 @@ jobs:
           npm --prefix sdk/typescript test
           python3 -I -B -S plugins/codex/test_install.py
           PYTHONPATH="$PWD/sdk/python" python3 -B -m unittest discover -s sdk/python/tests -v
+          python3 -B -m unittest discover -s benchmarks/tests -t benchmarks
       - name: Verify classroom grading with the real Logisim runtime
         run: |
           node packages/classroom/scripts/build-grader.mts
@@ -193,6 +194,9 @@ jobs:
       - name: Verify Windows portable extraction path budget
         if: runner.os == 'Windows'
         run: node scripts/workbench/verify-portable-paths.mts
+      - name: Check both simulation engines in the Windows portable build
+        if: runner.os == 'Windows'
+        run: python -X utf8 -B benchmarks/run.py --app .workbench-cache/Vibe-Logisim-win32-x64 --quick
       - name: Build Windows installer upgrade baseline
         if: runner.os == 'Windows'
         run: node scripts/workbench/package.mts --upgrade-baseline

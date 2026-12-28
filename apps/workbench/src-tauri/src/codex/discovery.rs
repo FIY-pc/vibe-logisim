@@ -214,15 +214,14 @@ mod tests {
     #[tokio::test]
     async fn recheck_after_history_read_uses_new_login_and_creates_with_the_checked_cli() {
         use super::super::{ClientPool, writer};
-        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::os::unix::fs::symlink;
 
         let root = env::temp_dir().join(format!("codex-check-{}", Uuid::new_v4()));
         let script = |dir: &str, body: &str| {
             let folder = root.join(dir);
             fs::create_dir_all(&folder).unwrap();
             let path = folder.join("codex");
-            fs::write(&path, body).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            super::super::tests::write_cli(&path, body);
             path
         };
         let ignored = script("cwd", "#!/bin/sh\nexit 1");

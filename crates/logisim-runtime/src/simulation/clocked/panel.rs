@@ -1,7 +1,7 @@
 //! The panel always observes the launch root, regardless of the active canvas.
 //! Latch all display outputs at a commit. Switches still show the current drive.
 use crate::{
-    evaluation::clocked::Clocked,
+    evaluation::clocked::{Clocked, PinDrive},
     simulation::{
         Code, SimError,
         model::{Peripheral, PeripheralPin, PeripheralPort},
@@ -177,13 +177,10 @@ impl Panel {
             outputs(sim, &mut state, tick);
         }
         for (id, pin) in &mut state.pins {
-            pin.bits = sim.port(&[], id, 0).map(|v| {
-                if let Some(value) = sim.input(id) {
-                    format!("{value:0width$b}", width = usize::from(v.width()))
-                } else {
-                    bits(v)
-                }
-            });
+            pin.bits = sim
+                .input_value(id)
+                .or_else(|| sim.port(&[], id, 0))
+                .map(bits);
         }
         state
     }
@@ -214,12 +211,12 @@ impl Panel {
     }
 
     /// Resolve toggles against the current drives before applying the group.
-    pub(super) fn drive<'a>(
+    pub(super) fn drive(
         &self,
         sim: &Clocked,
         generation: u32,
-        values: &'a BTreeMap<String, String>,
-    ) -> Result<Vec<(&'a str, u32)>, SimError> {
+        values: &BTreeMap<String, String>,
+    ) -> Result<Vec<PinDrive>, SimError> {
         self.check(generation)?;
         if values.is_empty() || values.len() > self.state.pins.len() {
             return Err(Code::PeripheralInterface.into());
@@ -230,26 +227,27 @@ impl Panel {
                 if !self.state.pins.get(id).is_some_and(|pin| pin.input) {
                     return Err(Code::InputNotOperable.into());
                 }
-                let old = sim.input(id).ok_or(Code::InputNotOperable)?;
-                let width = sim.port(&[], id, 0).ok_or(Code::InputNotOperable)?.width();
-                if bits.len() != usize::from(width) {
+                let old = sim.input_value(id).ok_or(Code::InputNotOperable)?;
+                if bits.len() != usize::from(old.width()) {
                     return Err(Code::InputFormat.into());
                 }
-                let mut value = 0u32;
-                for (index, bit) in bits.bytes().rev().enumerate() {
-                    let mask = 1u32 << index;
-                    match bit {
-                        b'0' => (),
-                        b'1' => value |= mask,
-                        b'!' => value |= !old & mask,
-                        b'x' => {
-                            return Err(SimError::new(Code::InputFormat)
-                                .with_message("当前仿真不支持未知输入 x，请使用 0 或 1"));
-                        }
-                        _ => return Err(Code::InputFormat.into()),
+                let resolved: String = bits
+                    .bytes()
+                    .zip(old.binary().bytes())
+                    .map(|(new, was)| match new {
+                        b'!' if was == b'1' => '0',
+                        b'!' => '1',
+                        bit => char::from(bit),
+                    })
+                    .collect();
+                sim.pin_drive(id, &resolved).ok_or_else(|| {
+                    if resolved.contains('x') {
+                        SimError::new(Code::InputFormat)
+                            .with_message("此引脚不支持未知输入 x，请使用 0 或 1")
+                    } else {
+                        Code::InputFormat.into()
                     }
-                }
-                Ok((id.as_str(), value))
+                })
             })
             .collect()
     }
@@ -266,11 +264,11 @@ mod tests {
 
     // Two independent pass-through buses. A display commit must capture the
     // second bus at the strobe, even if the next snapshot is much later.
-    fn circuit() -> (Clocked, Circuit) {
+    fn circuit() -> (Clocked, Circuit, vibe_circuit_document::Revision) {
         fixture(false)
     }
 
-    fn fixture(clock: bool) -> (Clocked, Circuit) {
+    fn fixture(clock: bool) -> (Clocked, Circuit, vibe_circuit_document::Revision) {
         let xml = r##"<project source="2.15.0.2.exe" version="1.0">
           <lib name="w" desc="#Wiring"/><main name="main"/>
           <circuit name="main">
@@ -304,7 +302,11 @@ mod tests {
                 .unwrap()
                 .snapshot();
         let root = revision.circuit_view("main").unwrap().unwrap();
-        (Clocked::compile(&revision, "main", None).unwrap(), root)
+        (
+            Clocked::compile(&revision, "main", None).unwrap(),
+            root,
+            revision,
+        )
     }
 
     fn q(image: &Peripheral) -> &str {
@@ -320,7 +322,7 @@ mod tests {
 
     #[test]
     fn commit_keeps_the_whole_image_but_inputs_remain_live() {
-        let (mut sim, root) = circuit();
+        let (mut sim, root, _) = circuit();
         let mut panel = Panel::default();
         let pins = [DATA.into(), STROBE.into()];
         panel
@@ -333,11 +335,11 @@ mod tests {
         panel.validate_next(1).unwrap();
         panel.validate_pulse(&sim, 1, STROBE).unwrap();
         let values = BTreeMap::from([(DATA.into(), "!001".into()), (STROBE.into(), "1".into())]);
-        sim.set_inputs(&panel.drive(&sim, 1, &values).unwrap())
+        sim.set_drives(panel.drive(&sim, 1, &values).unwrap())
             .unwrap();
         assert!(panel.capture(&sim, 3));
         assert!(panel.validate_pulse(&sim, 1, STROBE).is_err());
-        sim.set_inputs(&panel.drive(&sim, 1, &values).unwrap())
+        sim.set_drives(panel.drive(&sim, 1, &values).unwrap())
             .unwrap();
         assert!(!panel.capture(&sim, 4));
         panel
@@ -359,7 +361,7 @@ mod tests {
 
     #[test]
     fn malformed_binding_or_input_preserves_the_previous_panel() {
-        let (mut sim, root) = circuit();
+        let (mut sim, root, _) = circuit();
         let mut panel = Panel::default();
         panel
             .bind(
@@ -403,8 +405,8 @@ mod tests {
     #[test]
     fn next_frame_ignores_playback_rate_and_stops_at_the_first_commit() {
         use super::super::{Command, Session};
-        let (sim, root) = fixture(true);
-        let mut s = Session::new(sim, 0.25);
+        let (sim, root, revision) = fixture(true);
+        let mut s = Session::new(sim, 0.25, revision, None);
         let sheets = &[root];
         s.command(
             &Command::Peripheral {

@@ -20,33 +20,24 @@ impl Experiments {
         if req["op"] != "start" {
             return Err("需要启动实验".into());
         }
-        use vibe_logisim_runtime::evaluation::clocked::Clocked;
-        match req["engine"].as_str().unwrap_or("auto") {
+        let runtime = match req["engine"].as_str().unwrap_or("auto") {
             "rust" => return self.runs.request(doc, req),
             "auto" => {
-                // Preserve the compatibility reader for newer formats whenever
-                // it is installed. The standalone build has no such reader.
-                let source = doc.snapshot();
-                if Clocked::needs_builtin_reader(&source) {
-                    let runtime = native();
-                    if runtime
-                        .facts()
-                        .runtime_for_version(source.source_version().as_deref())
-                        .is_ok()
-                    {
-                        return self.java.start(doc, req, runtime).await;
+                let mut runtime = native();
+                // Use the same reader and runtime guard as the workbench.
+                // A rejected request must never be replayed on another engine.
+                if runtime.verify_builtin_simulation(&doc.snapshot()).is_ok() {
+                    match self.runs.request(doc, req) {
+                        Err(e) if e.starts_with(run::UNSUPPORTED) => {}
+                        result => return result,
                     }
-                    return self.runs.request(doc, req);
                 }
-                match self.runs.request(doc, req) {
-                    Err(e) if e.starts_with(run::UNSUPPORTED) => {}
-                    result => return result,
-                }
+                runtime
             }
-            "compatibility" => {}
+            "compatibility" => native(),
             _ => return Err("未知运行时".into()),
-        }
-        self.java.start(doc, req, native()).await
+        };
+        self.java.start(doc, req, runtime).await
     }
 
     pub async fn command(

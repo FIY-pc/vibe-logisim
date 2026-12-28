@@ -514,6 +514,7 @@ pub(crate) enum ResumeClock {
 pub(crate) struct Restore<'a> {
     pub automatic: bool,
     pub pins: &'a std::collections::BTreeMap<String, String>,
+    pub independent: &'a [super::IndependentInputs],
     // Only a handover in the same run may carry elapsed time.
     pub ticks: u64,
     pub clock: Option<ResumeClock>,
@@ -598,6 +599,7 @@ pub(crate) fn init_document(
     if let Some(Restore {
         automatic,
         pins,
+        independent,
         ticks,
         clock,
         view,
@@ -631,12 +633,46 @@ pub(crate) fn init_document(
             session = session.attr("resumeTicks", &ticks.to_string())?;
         }
         session = session.attr("automatic", if automatic { "true" } else { "false" })?;
-        for (id, bits) in pins {
+        let add_pins = |out: &mut Vec<String>,
+                        values: &std::collections::BTreeMap<String, String>|
+         -> Result<(), SimError> {
+            for (id, bits) in values {
+                out.push(
+                    Element::new("pin")
+                        .attr("componentId", id)?
+                        .attr("bits", bits)?
+                        .empty(),
+                );
+            }
+            Ok(())
+        };
+        add_pins(&mut children, pins)?;
+        // At most one independent root per pane. Bind each pin against its
+        // own sheet before propagating anything, even for equal location ids.
+        for (i, pane) in independent.iter().enumerate() {
+            if pane.circuit == circuit
+                || independent[..i]
+                    .iter()
+                    .any(|p| p.circuit == pane.circuit || p.mirror == pane.mirror)
+            {
+                return Err(Code::InputNotOperable.into());
+            }
+            let sheet = circuits
+                .iter()
+                .find(|c| c.name == pane.circuit)
+                .ok_or(Code::UnknownCircuit)?;
+            let mut parts = sheet
+                .components
+                .iter()
+                .map(|c| located("component", c))
+                .collect::<Result<Vec<_>, _>>()?;
+            add_pins(&mut parts, &pane.pins)?;
+            let tag = if pane.mirror { "mirror" } else { "view" };
             children.push(
-                Element::new("pin")
-                    .attr("componentId", id)?
-                    .attr("bits", bits)?
-                    .empty(),
+                Element::new(tag)
+                    .attr("circuit", &pane.circuit)?
+                    .attr("rootCircuit", &pane.circuit)?
+                    .children(&parts, tag),
             );
         }
     }

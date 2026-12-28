@@ -5,14 +5,16 @@ import type {
   CheckEngine,
   ClockState,
   EndedInfo,
+  FallbackTarget,
   LiveComponent,
+  LiveEngine,
   MemoryPage,
   ObservationRecord,
   PaintEvent,
   RunInfo,
   TraceDelta,
 } from "../../../../sdk/typescript/index.ts";
-import { simulationPath } from "../editor/circuitPages";
+import { simulationPath, type CircuitPage } from "../editor/circuitPages";
 import type { View } from "../app/view";
 import { field, type Update } from "../shared/setter";
 
@@ -102,6 +104,10 @@ export interface SimulationState {
   ended: (EndedInfo & { refreshing?: boolean }) | null;
   /** Why the last request failed, until the next one succeeds. */
   error: string;
+  /** Independent circuits the current run cannot simulate, by root name. */
+  unavailableRoots: ReadonlyMap<string, UnavailableRoot>;
+  /** An attempted input opens the same explanation as the tab affordance. */
+  explainPage: CircuitPage | null;
   pending: PendingInput[];
   /** The button held down on the canvas or in the inspector. */
   pressed: string | null;
@@ -121,6 +127,11 @@ export interface SimulationState {
   setObservations(target: Update<ObservationsTarget | null>): void;
 }
 
+export interface UnavailableRoot {
+  reason: string;
+  target?: FallbackTarget;
+}
+
 export const initialRun = () => ({
   run: null,
   navigating: false,
@@ -133,6 +144,8 @@ export const initialRun = () => ({
   page: null,
   ended: null,
   error: "",
+  unavailableRoots: new Map<string, UnavailableRoot>(),
+  explainPage: null,
   pending: [],
   pressed: null,
 });
@@ -261,8 +274,14 @@ export interface SimulationStatus {
   exists: boolean;
   /** The run is the view's (`ofView`). */
   current: boolean;
+  /** The propagator driving this revision, independent of the next start. */
+  engine?: LiveEngine;
+  fallbackReason?: string;
+  fallbackTarget?: FallbackTarget;
   /** The canvas shows the run (`live`). */
   live: boolean;
+  /** The shown page can only be viewed as a drawing in this run. */
+  unavailable?: boolean;
   running: boolean;
   automatic: boolean;
   ticks: number | undefined;
@@ -277,7 +296,10 @@ export interface SimulationStatus {
 }
 
 export function simulationStatus(
-  state: Pick<SimulationState, "run" | "frame" | "ended" | "navigating">,
+  state: Pick<
+    SimulationState,
+    "run" | "frame" | "ended" | "navigating" | "unavailableRoots"
+  >,
   view: Shown,
 ): SimulationStatus {
   const { run, frame, ended } = state;
@@ -292,7 +314,15 @@ export function simulationStatus(
   return {
     exists: Boolean(run),
     current,
+    // A run explicitly started with the original engine can omit the field.
+    engine: clock ? (run?.engine ?? "compatibility") : undefined,
+    fallbackReason:
+      clock && run?.engine === "compatibility" ? run.fallbackReason : undefined,
+    fallbackTarget:
+      clock && run?.engine === "compatibility" ? run.fallbackTarget : undefined,
     live: Boolean(live(state, view)),
+    unavailable:
+      current && !!view.root && state.unavailableRoots.has(view.root),
     running: Boolean(clock?.running),
     automatic: clock?.automatic !== false,
     ticks: clock?.ticks,

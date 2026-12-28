@@ -84,7 +84,6 @@ export function SimulationMenuRegion({
           stores.simulation.getState().setObservations({ documentId: doc.id })
         }
         engineChoice={engineChoice}
-        activeEngine={run?.engine}
         onApply={(engine) => {
           if (!issue) stores.simulation.getState().chooseEngine(engine);
         }}

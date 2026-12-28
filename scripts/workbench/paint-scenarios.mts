@@ -60,6 +60,43 @@ function picture(frames: FrameEvent[]) {
   return { wires, dots, components };
 }
 
+/** Rust centers pin digits on a fixed grid. AWT centers the same glyphs
+ * using the host's Dialog font. Only their origin can round differently.
+ * Replays within one engine still compare the unmodified frames exactly. */
+function assertSamePictures(
+  actual: ReturnType<typeof picture>[],
+  native: ReturnType<typeof picture>[],
+) {
+  const expected = structuredClone(native);
+  for (const [index, frame] of expected.entries()) {
+    for (const [id, ops] of frame.components) {
+      const drawn = actual[index]?.components.get(id);
+      for (const [i, op] of ops.entries()) {
+        const other = drawn?.[i];
+        if (
+          !Array.isArray(op) ||
+          op[0] !== "T" ||
+          !/^[01xE]$/.test(op[1]) ||
+          !Array.isArray(other)
+        )
+          continue;
+        assert.deepEqual(ops[i - 1], ["F", "Dialog", 0, 12]);
+        const text = [...op];
+        for (const axis of [2, 3]) {
+          if (
+            Number.isInteger(op[axis]) &&
+            Number.isInteger(other[axis]) &&
+            Math.abs(op[axis] - other[axis]) === 1
+          )
+            text[axis] = other[axis];
+        }
+        ops[i] = text;
+      }
+    }
+  }
+  assert.deepEqual(actual, expected);
+}
+
 /** The run's picture as the window gets it: the first frame carries the
  * whole view, later ones only what changed, a new subscription starts with
  * the whole state again, and a circuit may lie anywhere. */
@@ -329,8 +366,7 @@ export async function verifyInteractiveInputs(
     assert.equal(client.mirror().run?.engine, run.engine);
     await client.act({ kind: "tick" });
     check("x", "1", 1, 12);
-    if (engine === "auto")
-      assert.equal(client.mirror().run?.engine, "compatibility");
+    assert.equal(client.mirror().run?.engine, run.engine);
     await client.act({ kind: "poke", componentId: "c200_100", x: 200, y: 90 });
     check("x", "0", 1, 12);
     await poke();
@@ -339,7 +375,7 @@ export async function verifyInteractiveInputs(
     await client.ended();
     return states;
   };
-  assert.deepEqual(await play("auto"), await play("compatibility"));
+  assertSamePictures(await play("auto"), await play("compatibility"));
   assert.deepEqual(await command({ op: "read", id }), doc);
   // Editing preserves explicit stimuli in a new run. Reset on that
   // run must restore the original defaults on both independent wires.
@@ -390,20 +426,19 @@ export async function verifyInteractiveInputs(
   await client.ended();
   await command({ op: "close", id, revision: change.revision, discard: true });
   console.log(
-    `PASS: ${version} independent crossing, reset after edit, drawing parity and clock handover.`,
+    `PASS: ${version} independent crossing, reset after edit and a tick without an oscillator.`,
   );
 }
 
 /** Mixed inputs can sample their own disconnected regions without forming
  * the product of all assignments. Joining two lanes must resolve their
- * common wire. Joining all six exceeds the per-region input limit. */
+ * common wire. Joining all six must not require a truth table. */
 export async function verifyIndependentRegions(
   command: Command,
   stream: Stream,
   version: string,
 ) {
   const client = simulationClient(command, stream);
-  const { runtime } = await command({ op: "status", summary: true });
   const ys = [100, 160, 220, 280, 340, 400];
   const lanes = ys
     .map(
@@ -444,11 +479,7 @@ export async function verifyIndependentRegions(
         (m) => sameRun(m.run, run) && !!m.frame,
         "independent inputs",
       );
-      if (engine === "auto")
-        assert.equal(
-          run.engine,
-          joined > 4 && !runtime.builtinEditor ? "compatibility" : "rust",
-        );
+      if (engine === "auto") assert.equal(run.engine, "rust");
       const frames: ReturnType<typeof picture>[] = [];
       function check(bits: string) {
         assert.equal(client.mirror().frame?.commandSequence, frames.length);
@@ -505,7 +536,7 @@ export async function verifyIndependentRegions(
       await client.ended();
       return frames;
     };
-    assert.deepEqual(await play("auto"), await play("compatibility"));
+    assertSamePictures(await play("auto"), await play("compatibility"));
     assert.deepEqual(await command({ op: "read", id }), doc);
     await command({ op: "close", id, revision, discard: true });
   }
@@ -609,7 +640,7 @@ export async function verifyInteractiveBus(
     await client.ended();
     return frames;
   };
-  assert.deepEqual(await play("auto"), await play("compatibility"));
+  assertSamePictures(await play("auto"), await play("compatibility"));
   assert.deepEqual(await command({ op: "read", id }), doc);
   await command({ op: "close", id, revision, discard: true });
 }
@@ -736,7 +767,7 @@ export async function verifyInteractiveClocks(
     await client.ended();
     return frames;
   }
-  assert.deepEqual(await play("auto"), await play("compatibility"));
+  assertSamePictures(await play("auto"), await play("compatibility"));
 
   // Pictures can skip edges. Samples must remain contiguous even when
   // the bridge rejects a new selection in the middle of playback.
@@ -981,7 +1012,7 @@ export async function verifyInteractiveInstances(
     return frames;
   };
   for (const reset of [false, true])
-    assert.deepEqual(
+    assertSamePictures(
       await play("auto", reset),
       await play("compatibility", reset),
     );
@@ -1051,7 +1082,7 @@ async function verifyParentInputs(
   await command({ op: "close", id, revision, discard: true });
 }
 
-/** Keep both views and their inputs when a request needs the original runtime.
+/** Keep both views and their inputs when adding an independent root.
  * The parent, both instances and the independent sheet reuse c60_100. */
 export async function verifyPaneHandover(
   command: Command,
@@ -1129,7 +1160,7 @@ export async function verifyPaneHandover(
     const sequence = before.frame!.commandSequence;
     if (task === "waveform") {
       // Same port id, opposite values. Hide the first recording while
-      // switching focus and handing the other instance to the native engine.
+      // switching focus and adding an independent root at a later tick.
       const focus = async (instancePath: string[]) =>
         client.settled(
           (
@@ -1147,7 +1178,7 @@ export async function verifyPaneHandover(
       assert.deepEqual((await client.act({ kind: "tick" })).trace?.samples, []);
       assert.deepEqual((await client.keep("Second pane")).trace?.samples, []);
       await show("simulationMirror", [], "aux");
-      assert.equal(client.mirror().run?.engine, "compatibility");
+      assert.equal(client.mirror().run?.engine, "rust");
       assert.deepEqual((await client.act({ kind: "tick" })).trace?.signals, []);
       const returned = (await focus(left)).trace!;
       assert.equal(returned.id, trace.id);
@@ -1206,7 +1237,7 @@ export async function verifyPaneHandover(
     }
     const current = client.mirror();
     assert(sameRun(current.run, run));
-    assert.equal(current.run?.engine, "compatibility");
+    assert.equal(current.run?.engine, "rust");
     const frame = current.frame!;
     assert.equal(frame.commandSequence, sequence + 1);
     assert.equal(frame.clock.ticks, 1);
@@ -1255,6 +1286,6 @@ export async function verifyPaneHandover(
   assert.deepEqual(await command({ op: "read", id }), doc);
   await command({ op: "close", id, revision, discard: true });
   console.log(
-    `PASS: ${version} two live instances preserve waveforms across pane focus and engine changes.`,
+    `PASS: ${version} two live instances preserve waveforms across pane focus and late roots.`,
   );
 }

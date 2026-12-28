@@ -68,6 +68,7 @@ export type { PortState } from "./generated/PortState.ts";
 export type { RecentProject } from "./generated/RecentProject.ts";
 export type { ReferenceRead } from "./generated/ReferenceRead.ts";
 export type { Request } from "./generated/Request.ts";
+export type { FallbackTarget } from "./generated/FallbackTarget.ts";
 export type { RunInfo } from "./generated/RunInfo.ts";
 export type { RuntimeKind } from "./generated/RuntimeKind.ts";
 export type { Segment } from "./generated/Segment.ts";

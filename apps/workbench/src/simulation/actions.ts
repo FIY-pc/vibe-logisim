@@ -1,5 +1,6 @@
 import { defaultSpeed, requestedFrequency } from "./clockSpeed";
 import {
+  HostError,
   MIN_CLOCK_FREQUENCY,
   mergeReadings,
   type LiveFrame,
@@ -15,15 +16,23 @@ import type {
   RunInfo,
   SimulationEvent,
 } from "../../../../sdk/typescript/index.ts";
-import { otherPage, rootOf, simulationPath } from "../editor/circuitPages";
+import {
+  activePage,
+  otherPage,
+  rootOf,
+  simulationPath,
+  type CircuitPage,
+} from "../editor/circuitPages";
 import {
   pointerValues,
   type MousePorts,
   type PointerValue,
   type WritePointer,
 } from "../peripherals/pointer";
+import { originalRequired, unavailableRoot } from "./fallback";
+import { restartPlan, type RestartPlan } from "./restart";
 import { observeAssignment } from "./assignment";
-import { rootStimuli } from "./refresh";
+import { visibleStimuli } from "./refresh";
 import { workbench } from "../shared/transport";
 import type { Component, Point } from "../shared/types";
 import { libraryDescriptor } from "../editor/componentLabels";
@@ -52,6 +61,12 @@ const keyOf = (run: RunInfo) =>
   runKey(run.documentId, run.revision, run.rootCircuit);
 const sameRun = (one: RunInfo | null, two: RunInfo) =>
   !!one && one.runId === two.runId;
+// Edits and engine changes can keep the run while changing which other
+// circuits it can accept. A refusal belongs to the design that was tried.
+const sameCapabilities = (current: RunInfo | null, owner: RunInfo) =>
+  sameRun(current, owner) &&
+  current?.revision === owner.revision &&
+  current.engine === owner.engine;
 const sameView = (one: View, two: View) =>
   one.scope === two.scope &&
   one.doc?.path === two.doc?.path &&
@@ -215,6 +230,7 @@ export function createSimulationActions(stores: Stores) {
     silent: boolean | (() => boolean) = false,
     valid?: () => boolean,
   ): Promise<Reply<R> | null> => {
+    const owner = state().run;
     const next = queue.then(async () => {
       if (valid && !valid()) return null;
       const payload = typeof body === "function" ? await body() : body;
@@ -239,6 +255,33 @@ export function createSimulationActions(stores: Stores) {
         return result;
       },
       (error: unknown) => {
+        // The host kept the previous frame. Remember a definitive refusal
+        // only for this independent circuit, regardless of which pane asked.
+        if (
+          typeof body !== "function" &&
+          (body.op === "simulationNavigate" ||
+            body.op === "simulationMirror") &&
+          body.rootCircuit &&
+          error instanceof HostError &&
+          error.code === "INPUT_NOT_OPERABLE" &&
+          !error.retryable
+        ) {
+          const { run, unavailableRoots } = state();
+          if (
+            run &&
+            owner &&
+            sameCapabilities(run, owner) &&
+            run.runId === body.runId &&
+            run.rootCircuit !== body.rootCircuit
+          )
+            patch({
+              unavailableRoots: new Map(unavailableRoots).set(
+                body.rootCircuit,
+                unavailableRoot(error),
+              ),
+            });
+          return null;
+        }
         if (typeof silent === "function" ? silent() : silent) return null;
         patch({ error: message(error) });
         toast(message(error));
@@ -282,13 +325,14 @@ export function createSimulationActions(stores: Stores) {
     return send(change, owner, false, valid);
   };
   let starting: {
+    inputs: ReturnType<typeof visibleStimuli>;
     requestedAt: number;
     documentId: string;
     scope: string;
     done: Promise<RunInfo | null>;
   } | null = null;
 
-  let stimuli: ReturnType<typeof rootStimuli> | null = null;
+  let stimuli: ReturnType<typeof visibleStimuli> | null = null;
   let quickRefreshAfter = Infinity;
   let refresh: {
     previous: RunInfo;
@@ -379,6 +423,7 @@ export function createSimulationActions(stores: Stores) {
     const path = simulationPath(doc, run.rootCircuit, page);
     if (!path) return null;
     const root = rootOf(path);
+    if (state().unavailableRoots.has(root)) return null;
     if (
       root === run.rootCircuit &&
       !path.ancestors.length &&
@@ -411,16 +456,42 @@ export function createSimulationActions(stores: Stores) {
   // immediately while keeping the original run and the host's explanation.
   let rejectedView: (() => boolean) | undefined;
   let rejectedMirror: (() => boolean) | undefined;
+  // A clock action already queued for both panes must not silently advance
+  // only one if the host refuses the other. A fresh action can proceed.
+  const clockTarget = (restart?: RestartPlan) => {
+    const page = otherPage(editor.getState().pages);
+    const peer =
+      page && stores.files.getState().readerMode !== "pane"
+        ? rootOf(page)
+        : undefined;
+    return {
+      peer:
+        peer && (restart || !state().unavailableRoots.has(peer))
+          ? peer
+          : undefined,
+      restart,
+    };
+  };
   const ready = (
     view: View,
     owner: RunInfo,
-    clock = false,
+    clock?: ReturnType<typeof clockTarget>,
   ): Promise<boolean> => {
     const check = () =>
       clock
-        ? clockReady(view, owner)
+        ? clockReady(view, owner) && (!clock.restart || clock.restart.joined())
         : sameRun(live(state(), view)?.run ?? null, owner);
-    if (!stillHere(view)) return Promise.resolve(false);
+    const unavailable = () => {
+      if (!sameRun(state().run, owner)) return false;
+      const roots = state().unavailableRoots;
+      return (
+        (view.root && roots.has(view.root)) ||
+        (clock?.peer && roots.has(clock.peer))
+      );
+    };
+    const changed = () =>
+      !stillHere(view) || (clock?.restart && !clock.restart.current());
+    if (changed() || unavailable()) return Promise.resolve(false);
     if (check()) return Promise.resolve(true);
     return new Promise((resolve) => {
       let seen = sameRun(state().run, owner);
@@ -432,7 +503,8 @@ export function createSimulationActions(stores: Stores) {
       const inspect = () => {
         if (
           discarded(owner) ||
-          !stillHere(view) ||
+          unavailable() ||
+          changed() ||
           (seen && !sameRun(state().run, owner))
         )
           return finish(false);
@@ -510,6 +582,16 @@ export function createSimulationActions(stores: Stores) {
     const opened = documents.getState().opening(doc.id);
     const job = refresh;
     const generation = job?.generation;
+    const pages = editor.getState().pages;
+    const restored = job
+      ? stimuli?.restore(
+          doc,
+          activePage(pages),
+          stores.files.getState().readerMode === "pane"
+            ? undefined
+            : otherPage(pages),
+        )
+      : undefined;
     const target = {
       documentId: doc.id,
       revision: doc.revision,
@@ -528,7 +610,7 @@ export function createSimulationActions(stores: Stores) {
             previousRunId: job.previous.runId,
             frequency: job.frequency,
             automatic: job.automatic,
-            pins: stimuli?.snapshot() ?? {},
+            ...(restored ?? { pins: {} }),
           }
         : {
             op: "simulationStart",
@@ -551,6 +633,9 @@ export function createSimulationActions(stores: Stores) {
       return owner;
     });
     starting = {
+      // Track the exact definitions used for this request. Another edit
+      // can reach the document before the run's first event arrives.
+      inputs: visibleStimuli(doc, { rootCircuit: root }, restored),
       requestedAt: performance.now(),
       documentId: doc.id,
       scope,
@@ -558,6 +643,102 @@ export function createSimulationActions(stores: Stores) {
     };
     return done;
   };
+  const askRestart = (page: CircuitPage) => {
+    const plan = restartPlan(stores, page);
+    if (!plan) {
+      toast("请先确认两栏的电路和实例，再重新运行。");
+      return;
+    }
+    const { doc, view, run: previous, circuit, peer, current, names } = plan;
+    const valid = () =>
+      current() &&
+      canRun(view) &&
+      state().run === previous &&
+      !documents.getState().compatibilityIssue;
+    const restart = async () => {
+      const issue = documents.getState().compatibilityIssue;
+      if (issue) throw new Error(originalRequired(issue));
+      const clock = state().frame?.clock;
+      if (!clock || starting || !valid())
+        throw new Error("当前电路或运行已变化，请取消后重新确认。");
+      // This start deliberately bypasses reuse and the saved preference.
+      // Keep a local start marker so the first frame cannot steal focus.
+      const done = request(
+        {
+          op: "simulationStart",
+          documentId: doc.id,
+          revision: doc.revision,
+          replaceRunId: previous.runId,
+          circuit,
+          engine: "compatibility",
+          frequency: clock.frequency,
+        },
+        false,
+        valid,
+      );
+      starting = {
+        documentId: doc.id,
+        scope: runKey(doc.id, doc.revision, circuit),
+        inputs: visibleStimuli(doc, { rootCircuit: circuit }),
+        requestedAt: performance.now(),
+        done,
+      };
+      const owner = await done;
+      if (!owner) {
+        if (starting?.done === done) starting = null;
+        throw new Error(
+          state().error || "未能重新启动仿真，请核对当前电路和运行。",
+        );
+      }
+      // The location preview keeps the previous run on its original sheet.
+      // Only a successful restart turns the selected drawing into a live view.
+      if (current() && editor.getState().location)
+        editor.setState({ location: null });
+      const readyToPlay = () => {
+        const frame = state().frame;
+        return (
+          current() &&
+          !!frame &&
+          frame.clock.ticks === 0 &&
+          !frame.clock.running &&
+          !!live(state(), view) &&
+          sameRun(state().run, owner) &&
+          plan.joined()
+        );
+      };
+      const joined =
+        owner.engine === "compatibility" &&
+        (await ready(view, owner, clockTarget(plan)));
+      if (!joined || !readyToPlay()) {
+        if (!sameRun(state().run, owner) || !current())
+          throw new Error(
+            "电路或运行已变化，未恢复时钟。请取消后核对当前状态。",
+          );
+        throw new Error(
+          "上一次仿真已结束。未收到全部电路的起始画面，未恢复时钟。请检查电路后重试。",
+        );
+      }
+      if (
+        clock.running &&
+        (await send({ kind: "play" }, owner, false, readyToPlay)) === null
+      )
+        throw new Error(
+          state().error || "已重新启动仿真，未能恢复时钟。请检查当前状态。",
+        );
+    };
+    notices.getState().setDecision({
+      title: peer ? "从头运行这两张图？" : `改为运行${names}？`,
+      message: `「${previous.rootCircuit}」的当前仿真会结束。输入、内存和未留存的波形会重置。${peer ? names : "这张图"}将从 T0 开始，仅本次使用原版引擎。`,
+      actions: [
+        {
+          label: peer ? "重新运行" : "运行这张图",
+          primary: true,
+          run: () => ordered(restart),
+        },
+      ],
+    });
+  };
+
   /** Ends only the run the action was made against. */
   const stop = async (): Promise<boolean> => {
     if (refresh) {
@@ -653,9 +834,10 @@ export function createSimulationActions(stores: Stores) {
     }
     const target = ensureRun(view, replace);
     if (!target) return false;
+    const clock = clockTarget();
     return ordered(async () => {
       const owner = await target;
-      if (!owner || !(await ready(view, owner, true))) return false;
+      if (!owner || !(await ready(view, owner, clock))) return false;
       if (action === "start") return true;
       // A fresh start already enables propagation. A refresh preserves
       // its previous setting, so the user's toggle must still be sent.
@@ -667,12 +849,7 @@ export function createSimulationActions(stores: Stores) {
         (await send({ kind: action }, owner, false, () =>
           clockReady(view, owner),
         )) !== null;
-      if (
-        accepted &&
-        action === "reset" &&
-        (view.instance.length || view.root !== owner.rootCircuit) &&
-        sameRun(state().run, owner)
-      )
+      if (accepted && action === "reset" && sameRun(state().run, owner))
         stimuli?.clear();
       return accepted;
     });
@@ -979,13 +1156,29 @@ export function createSimulationActions(stores: Stores) {
       toast("此电路有多个实例，请先在图名旁选择一个实例。");
       return null;
     }
+    const explain = () => {
+      if (
+        view.root &&
+        stillHere(view) &&
+        ofView(state(), view) &&
+        state().unavailableRoots.has(view.root)
+      ) {
+        patch({ explainPage: activePage(editor.getState().pages) });
+        return true;
+      }
+      return false;
+    };
+    if (explain()) return null;
     const target = ensureRun(view);
     if (!target) return null;
     const marker = beginInput(component.id);
     return ordered(async () => {
       try {
         const owner = await target;
-        if (!owner || !(await ready(view, owner))) return null;
+        if (!owner || !(await ready(view, owner))) {
+          if (owner && sameRun(state().run, owner)) explain();
+          return null;
+        }
         const sequence = await sendHere(view, change, owner);
         settle(marker, sequence);
         return sequence !== null ? owner : null;
@@ -1128,6 +1321,7 @@ export function createSimulationActions(stores: Stores) {
     const result = await request(
       {
         op: "simulationInputs",
+        engine: engine(),
         documentId: doc.id,
         revision: doc.revision,
         circuit: circuit.name,
@@ -1485,9 +1679,10 @@ export function createSimulationActions(stores: Stores) {
           ))
     ) {
       const target = ensureRun(view);
+      const clock = clockTarget();
       return ordered(async () => {
         const owner = await target;
-        if (!owner || !(await ready(view, owner, true))) return false;
+        if (!owner || !(await ready(view, owner, clock))) return false;
         const here = () => valid() && clockReady(view, owner);
         const result = await send(
           { kind: "configure", frequency: value },
@@ -1519,10 +1714,16 @@ export function createSimulationActions(stores: Stores) {
           run.documentName !== event.run.documentName ||
           run.documentPath !== event.run.documentPath ||
           run.revision !== event.run.revision ||
-          run.engine !== event.run.engine
+          run.engine !== event.run.engine ||
+          run.fallbackReason !== event.run.fallbackReason
         ) {
           if (adopting === run) adopting = event.run;
-          patch({ run: event.run });
+          patch({
+            run: event.run,
+            unavailableRoots: sameCapabilities(run, event.run)
+              ? current.unavailableRoots
+              : new Map(),
+          });
         }
         return;
       }
@@ -1535,6 +1736,7 @@ export function createSimulationActions(stores: Stores) {
         mine && starting && now - starting.requestedAt < EDIT_PAUSE_MS
           ? now + EDIT_PAUSE_MS
           : Infinity;
+      const pendingInputs = mine ? starting?.inputs : undefined;
       if (mine) starting = null;
       acknowledged = 0;
       adopting = mine ? null : event.run;
@@ -1549,7 +1751,8 @@ export function createSimulationActions(stores: Stores) {
             doc.revision === event.run.revision,
         );
       pointers.clear();
-      stimuli = source ? rootStimuli(source, event.run) : null;
+      stimuli =
+        pendingInputs ?? (source ? visibleStimuli(source, event.run) : null);
       patch({ ...initialRun(), run: event.run });
       if (reset) toast("电路已更新，时序状态和波形已重置。");
       return;
@@ -1623,9 +1826,15 @@ export function createSimulationActions(stores: Stores) {
     )
       return;
     const { full } = event;
-    if (!event.instancePath.length && event.circuit === current.run.rootCircuit)
-      stimuli?.record(event.components, full);
-    else if (stimuli) stimuli.recordRootPins(event.peripheral.pins);
+    if (stimuli) {
+      if (
+        event.instancePath.length ||
+        event.circuit !== current.run.rootCircuit
+      )
+        stimuli.recordRootPins(event.peripheral.pins);
+      stimuli.record(event);
+      if (event.mirror) stimuli.record(event.mirror);
+    }
     const values = readings ?? mergeReadings(current, event);
     patch({
       peripheral: event.peripheral,
@@ -1711,6 +1920,7 @@ export function createSimulationActions(stores: Stores) {
       return;
     }
     if (live(state(), view) || !ofView(state(), view)) return;
+    if (view.root && current.unavailableRoots.has(view.root)) return;
     // While a repeated definition awaits selection, move the input camera
     // off the previously shown graph. Only the machine and visible peer tick.
     const resolved = resolvedView(view, run);
@@ -1728,7 +1938,10 @@ export function createSimulationActions(stores: Stores) {
             frame.instancePath,
           )));
     const target: Moving = { run, view };
-    const valid = () => sameRun(state().run, run) && stillHere(view);
+    const valid = () =>
+      sameCapabilities(state().run, run) &&
+      stillHere(view) &&
+      !(view.root && state().unavailableRoots.has(view.root));
     rejectedView = undefined;
     moving = target;
     patch({ navigating: true });
@@ -1750,7 +1963,7 @@ export function createSimulationActions(stores: Stores) {
         if (valid()) rejectedView = valid;
         moving = null;
         patch({ navigating: false });
-        if (!stillHere(view)) follow();
+        if (!stillHere(view) || !sameCapabilities(state().run, run)) follow();
         return;
       }
       target.sequence = result.commandSequence;
@@ -1785,7 +1998,13 @@ export function createSimulationActions(stores: Stores) {
         else if (source !== before) stimuli?.retain(source);
       }
       if (refresh && closed(refresh.previous.documentId)) cancelRefresh();
-      if (starting && closed(starting.documentId)) starting = null;
+      if (starting) {
+        const id = starting.documentId;
+        const source = docs.find((doc) => doc.id === id);
+        if (!source) starting = null;
+        else if (!previous.docs.includes(source))
+          starting.inputs.retain(source);
+      }
       if (
         (run && closed(run.documentId)) ||
         (ended && closed(ended.documentId))
@@ -1847,12 +2066,14 @@ export function createSimulationActions(stores: Stores) {
     };
     const watchMirror = reaction(
       [simulation, documents, editor, stores.files],
-      () => [state().run?.runId, mirrorKey()] as const,
-      ([runId, key]) => {
-        if (subscribed?.runId !== runId) subscribed = undefined;
-        if (!runId || key === undefined || key === (subscribed?.key ?? null))
+      () => [state().run, mirrorKey()] as const,
+      function syncMirror([run, key]) {
+        if (subscribed?.runId !== run?.runId) subscribed = undefined;
+        if (!run || key === undefined || key === (subscribed?.key ?? null))
           return;
-        const valid = () => state().run?.runId === runId && mirrorKey() === key;
+        const { runId } = run;
+        const valid = () =>
+          sameCapabilities(state().run, run) && mirrorKey() === key;
         const target = key ? { runId, key } : undefined;
         void request(
           {
@@ -1871,8 +2092,15 @@ export function createSimulationActions(stores: Stores) {
           },
         ).then((result) => {
           if (result !== null || subscribed !== target) return;
+          // The run may have changed while this key looked subscribed.
+          // Only a failed request needs another attempt for the new design.
+          if (target && !sameCapabilities(state().run, run)) {
+            subscribed = undefined;
+            syncMirror([state().run, mirrorKey()]);
+            return;
+          }
           if (mirrorKey() === undefined) subscribed = undefined;
-          if (valid() && mirrorTarget()?.rootCircuit) {
+          if (valid() && mirrorTarget()) {
             rejectedMirror = valid;
             patch({ mirror: null });
           }
@@ -1928,6 +2156,7 @@ export function createSimulationActions(stores: Stores) {
       forgetClosed();
       following();
       watchMirror();
+      subscribed = undefined;
       moving = null;
       watchMemory();
       window.removeEventListener("blur", letGo);
@@ -1940,6 +2169,7 @@ export function createSimulationActions(stores: Stores) {
 
   return {
     run,
+    askRestart,
     prepareStart,
     retryNavigation: follow,
     stop,

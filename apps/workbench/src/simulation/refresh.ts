@@ -2,8 +2,12 @@ import { uniqueParts } from "../peripherals/parts";
 import type {
   Peripheral,
   RunInfo,
+  SimulationRequest,
+  MirrorFrame,
   LiveComponent,
 } from "../../../../sdk/typescript/index.ts";
+import { rootOf, simulationPath } from "../editor/circuitPages";
+import type { CircuitPath } from "../editor/circuitPath";
 import type { Document } from "../shared/types";
 import { libraryDescriptor } from "../editor/componentLabels";
 
@@ -31,9 +35,15 @@ function pins(doc: Document, root: string) {
 
 /** Only values actually shown for this root survive an edit. A child can
  * have identical ids, but its input pins are driven by the parent. */
-export function rootStimuli(doc: Document, run: RunInfo) {
+export function rootStimuli(
+  doc: Document,
+  run: Pick<RunInfo, "rootCircuit">,
+  restored: Record<string, string> = {},
+) {
   const known = pins(doc, run.rootCircuit);
-  const values = new Map<string, string>();
+  const values = new Map(
+    Object.entries(restored).filter(([key]) => known.has(key)),
+  );
   return {
     // An authorized live controller owns this input for the run. Never
     // replay a held gesture as an ordinary switch after a structural edit.
@@ -73,5 +83,86 @@ export function rootStimuli(doc: Document, run: RunInfo) {
       }
     },
     snapshot: () => Object.fromEntries(values),
+  };
+}
+
+type RestoredInputs = Pick<
+  Extract<SimulationRequest, { op: "simulationRefresh" }>,
+  "pins" | "independent"
+>;
+
+// Only a frame from a successfully joined root can make it a participant
+// in the next refresh. Neither an unrelated sheet nor a refused pane can
+// cause a fallback. Hidden roots are not restored after a structural edit.
+export function visibleStimuli(
+  source: Document,
+  run: Pick<RunInfo, "rootCircuit">,
+  restored?: RestoredInputs,
+) {
+  // A successful refresh already installed these switches. While a pane
+  // shows a child or a different root, its frames cannot report them.
+  const main = rootStimuli(source, run, restored?.pins);
+  const roots = new Map([[run.rootCircuit, main]]);
+  const removed = new Set<string>();
+  for (const { circuit, pins } of restored?.independent ?? [])
+    roots.set(circuit, rootStimuli(source, { rootCircuit: circuit }, pins));
+  const record = (
+    frame: Pick<
+      MirrorFrame,
+      "instancePath" | "circuit" | "components" | "full" | "rootCircuit"
+    >,
+  ) => {
+    const root = frame.rootCircuit ?? run.rootCircuit;
+    if (removed.has(root)) return;
+    let inputs = roots.get(root);
+    if (!inputs) {
+      inputs = rootStimuli(source, { rootCircuit: root });
+      roots.set(root, inputs);
+    }
+    if (!frame.instancePath.length && frame.circuit === root)
+      inputs.record(frame.components, frame.full);
+  };
+  return {
+    transient: main.transient,
+    clear() {
+      for (const inputs of roots.values()) inputs.clear();
+    },
+    retain(next: Document) {
+      source = next;
+      for (const [name, inputs] of roots) {
+        inputs.retain(next);
+        if (!next.circuits.some((c) => c.name === name)) {
+          roots.delete(name);
+          removed.add(name);
+        }
+      }
+    },
+    record,
+    recordRootPins: main.recordRootPins,
+    restore(doc: Document, focus: CircuitPath, second?: CircuitPath) {
+      const independent = [];
+      const seen = new Set([run.rootCircuit]);
+      for (const [mirror, path] of [
+        [false, focus],
+        [true, second],
+      ] as const) {
+        const resolved = path && simulationPath(doc, run.rootCircuit, path);
+        if (!resolved) continue;
+        const circuit = rootOf(resolved);
+        const inputs = roots.get(circuit);
+        if (
+          !inputs ||
+          seen.has(circuit) ||
+          !doc.circuits.some((c) => c.name === circuit)
+        )
+          continue;
+        seen.add(circuit);
+        independent.push({ circuit, mirror, pins: inputs.snapshot() });
+      }
+      return {
+        pins: main.snapshot(),
+        ...(independent.length ? { independent } : {}),
+      };
+    },
   };
 }

@@ -111,6 +111,7 @@ async fn applying_from_the_window_is_bound_to_the_reviewed_run() {
     let first = view(&host, 1).await;
     let start = || {
         host.dispatch(crate::SimulationRequest::SimulationInputs {
+            engine: None,
             document_id: first.id.clone(),
             revision: first.revision.clone(),
             circuit: "main".into(),
@@ -173,6 +174,7 @@ async fn pending_suggestions_cannot_replace_a_live_run_or_survive_human_edits() 
     let first = view(&host, 1).await;
     for value in [false, true] {
         host.dispatch(crate::SimulationRequest::SimulationInputs {
+            engine: None,
             document_id: first.id.clone(),
             revision: first.revision.clone(),
             circuit: "main".into(),

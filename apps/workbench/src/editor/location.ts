@@ -14,6 +14,7 @@ import {
   pageFields,
   rootOf,
   type CircuitPage,
+  type Side,
 } from "./circuitPages";
 import { wireBounds } from "./geometry";
 import type { EditorState } from "./store";
@@ -40,7 +41,7 @@ export interface CircuitLocation {
   items: LocationItem[];
   /** Only an inspection. The interactive simulation stays on its old page. */
   preview: boolean;
-  origin: Pick<EditorState, "pages" | "display"> &
+  origin: Pick<EditorState, "pages" | "display" | "selected"> &
     Pick<FilesState, "editorFocus" | "readerMode">;
   restoreCamera?: () => void;
 }
@@ -74,10 +75,11 @@ function validItem(sheet: Circuit, item: LocationItem) {
   );
 }
 
-function showLocation(
+export function showLocation(
   { documents, editor, files, shell, simulation, notices }: Stores,
   target: Destination,
   dragging: boolean,
+  selectIn?: Side,
 ) {
   const refuse = (message: string) => {
     notices.getState().setNotice(message);
@@ -124,6 +126,7 @@ function showLocation(
   const origin = state.location?.origin ?? {
     pages: state.pages,
     display: state.display,
+    selected: state.selected,
     editorFocus,
     readerMode,
   };
@@ -141,14 +144,17 @@ function showLocation(
     run.rootCircuit === root &&
     rootOf(other) === root;
   const shown = navigatePage(
-    beside
-      ? { ...pages, focus: pages.focus === "left" ? "right" : "left" }
-      : pages,
+    selectIn
+      ? { ...pages, focus: selectIn }
+      : beside
+        ? { ...pages, focus: pages.focus === "left" ? "right" : "left" }
+        : pages,
     path,
   );
   const page = activePage(shown);
-  const next =
-    found && found.group.shown === page
+  const next = selectIn
+    ? shown
+    : found && found.group.shown === page
       ? pages
       : shown.focus === pages.focus
         ? shown
@@ -157,6 +163,12 @@ function showLocation(
   files.getState().showCircuit(shown.focus);
   editor.setState({
     ...pageFields(next),
+    ...(selectIn && {
+      selected: {
+        scope: `${doc.id}:${doc.revision}:${circuit}`,
+        ids: items.map((item) => item.id),
+      },
+    }),
     display: display?.viewport === page.viewport ? null : display,
     focusTarget: null,
     location: {
@@ -178,6 +190,7 @@ export function backFromLocation({ editor, files }: Stores) {
   editor.setState({
     ...pageFields(origin.pages),
     display: origin.display,
+    selected: origin.selected,
     location: null,
   });
   files.setState({
@@ -204,7 +217,6 @@ export function backFromLocation({ editor, files }: Stores) {
 /** A host event represents an explicit visit. Nothing is followed as the
  * other program reads the document, makes a picture or disconnects. */
 export function listenForLocations(stores: Stores) {
-  if (!desktop()) return () => {};
   const { editor, documents, files, notices } = stores;
   const pointers = new Set<number>();
   const listeners = new window.AbortController();
@@ -274,14 +286,16 @@ export function listenForLocations(stores: Stores) {
     )
       clear();
   });
-  const unlisten = listen<Destination>("circuit-location", ({ payload }) => {
-    if (listeners.signal.aborted) return;
-    const ok = showLocation(stores, payload, !!pointers.size);
-    if (payload?.ticket)
-      void invoke("location_result", { ticket: payload.ticket, ok }).catch(
-        notices.getState().onError,
-      );
-  });
+  const unlisten = desktop()
+    ? listen<Destination>("circuit-location", ({ payload }) => {
+        if (listeners.signal.aborted) return;
+        const ok = showLocation(stores, payload, !!pointers.size);
+        if (payload?.ticket)
+          void invoke("location_result", { ticket: payload.ticket, ok }).catch(
+            notices.getState().onError,
+          );
+      })
+    : Promise.resolve(() => {});
   void unlisten.catch(notices.getState().onError);
   return () => {
     listeners.abort();

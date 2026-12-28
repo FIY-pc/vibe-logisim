@@ -202,6 +202,7 @@ impl Inputs {
             return Err("输入引脚已更改，无法恢复输入值".into());
         }
         let mut inputs = Self {
+            period: plan.period,
             regions,
             pin_regions,
             timed,

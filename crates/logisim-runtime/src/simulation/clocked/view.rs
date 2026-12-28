@@ -29,7 +29,7 @@ pub(super) struct View {
 
 #[derive(Default)]
 struct Reading {
-    input: Option<u32>,
+    input: Option<Value>,
     ports: Vec<Option<Value>>,
     display: Option<Vec<Option<Value>>>,
     storage: Storage,
@@ -81,7 +81,7 @@ impl View {
                 _ => None,
             };
             let input = if control == Some(Control::Input) {
-                sim.input(&part.id)
+                sim.input_value(&part.id)
             } else {
                 None
             };
@@ -147,7 +147,7 @@ impl View {
                 .unwrap_or(1)
                 .clamp(1, 32);
             let input = match control {
-                Some(Control::Input) => input.map(|v| Value::known(width, v).binary()),
+                Some(Control::Input) => input.map(|v| bits(Some(v))),
                 Some(Control::ParentInput) => ports.first().cloned(),
                 _ => None,
             };
@@ -175,6 +175,10 @@ impl View {
                         .drawing(&live.ports, None)
                         .0
                 }
+                "D Flip-Flop" | "T Flip-Flop" | "J-K Flip-Flop" | "S-R Flip-Flop" => sim
+                    .flip_flop_ports(path, &part.id)
+                    .map(|offsets| instruments::flip_flop(part, offsets, &live.ports))
+                    .unwrap_or_default(),
                 "Register" | "Counter" | "Probe" | "Constant" => {
                     instruments::draw(part, &live.ports)
                 }

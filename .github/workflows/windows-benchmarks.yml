@@ -1,0 +1,87 @@
+name: Windows package benchmarks
+
+on:
+  workflow_dispatch:
+    inputs:
+      workbench_run:
+        description: "Successful Workbench run ID for the current main commit"
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  compare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - name: Require a successful build of exactly this main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ inputs.workbench_run }}
+        run: |
+          [[ "$BUILD_RUN" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" > build.json
+          python - <<'PY'
+          import json, os
+          with open("build.json", encoding="utf-8") as f:
+              build = json.load(f)
+          expected = dict(path=".github/workflows/native-workbench.yml", event="push",
+                          head_branch="main", head_sha=os.environ["GITHUB_SHA"], conclusion="success")
+          if any(build[k] != v for k, v in expected.items()):
+              raise SystemExit("Select the successful Workbench push run for this main commit")
+          print(build["html_url"], build["head_sha"])
+          PY
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: workbench-win32-x64
+          path: package
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.workbench_run }}
+      - name: Check distribution hashes and extract the portable ZIP
+        working-directory: package
+        run: |
+          sha256sum --check --strict SHA256SUMS-win32-x64.txt
+          python -m zipfile -e vibe-logisim-*-win32-x64.zip extracted
+      - name: Measure paired CPU and Cache runs
+        run: |
+          app=package/extracted/Vibe-Logisim-win32-x64
+          python -B benchmarks/stability.py --app "$app" --out measurements/before
+          python -B benchmarks/run.py --app "$app" --build "$GITHUB_SHA" --out measurements/paired
+          python -B benchmarks/stability.py --app "$app" --out measurements/after
+      - name: Recompute both results and check repeatability
+        run: |
+          python -B benchmarks/report.py measurements/paired
+          for dir in before paired after; do
+            python -B benchmarks/stability.py "measurements/$dir"
+          done
+          python - <<'PY'
+          import json
+          with open("measurements/paired/results.json", encoding="utf-8") as f:
+              summary = json.load(f)["summary"]
+          for case in ("cpu", "cache"):
+              if summary[case]["status"] != "measured":
+                  raise SystemExit(f"{case} cannot be scored under mixed power conditions")
+          PY
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: measurements-win32-x64
+          path: |
+            package/SHA256SUMS-win32-x64.txt
+            measurements/*/*.json
+            measurements/*/cpu.circ
+            measurements/paired/cache.circ
+          if-no-files-found: error
+          retention-days: 7

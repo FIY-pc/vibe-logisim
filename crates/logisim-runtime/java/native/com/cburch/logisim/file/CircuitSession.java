@@ -265,11 +265,7 @@ public final class CircuitSession {
         // Sending a sequence of pokes later can create spurious clock edges.
         if (init != null && init.hasAttribute("automatic")) {
             automatic = Boolean.parseBoolean(init.getAttribute("automatic"));
-            NodeList pins = init.getElementsByTagName("pin");
-            for (int i = 0; i < pins.getLength(); i++) {
-                Element item = (Element) pins.item(i);
-                drivePin(state, rootComponents.get(item.getAttribute("componentId")), item.getAttribute("bits"));
-            }
+            restorePins(state, rootComponents, init);
         }
         state.getPropagator().propagate();
         // A handover of a storage-free root carries the elapsed tick count.
@@ -300,9 +296,24 @@ public final class CircuitSession {
         }
     }
 
+    private void restorePins(CircuitState root, Map<String, Component> components, Element owner) {
+        NodeList pins = owner.getElementsByTagName("pin");
+        for (int i = 0; i < pins.getLength(); i++) {
+            Element item = (Element) pins.item(i);
+            if (item.getParentNode() != owner) continue;
+            drivePin(root, components.get(item.getAttribute("componentId")), item.getAttribute("bits"));
+        }
+    }
+
     private CircuitState createRoot(Circuit target) {
+        return createRoot(target, null);
+    }
+
+    private CircuitState createRoot(Circuit target, Element restored) {
         CircuitState root = new CircuitState(project, target);
         try {
+            if (restored != null && restored.getElementsByTagName("pin").getLength() != 0)
+                restorePins(root, new CircuitSessionView(target, restored).components, restored);
             root.getPropagator().propagate();
             return root;
         } catch (RuntimeException | LinkageError error) {
@@ -346,7 +357,7 @@ public final class CircuitSession {
         if (target == null) throw new SessionError("UNKNOWN_CIRCUIT", "Unknown circuit");
         CircuitState root = roots.get(target);
         boolean created = root == null;
-        if (created) root = createRoot(target);
+        if (created) root = createRoot(target, request);
         try {
             if (secondary) mirror = new Camera(view.mirror(request, root));
             else {

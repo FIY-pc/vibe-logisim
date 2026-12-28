@@ -6,16 +6,19 @@ use super::super::{
     model::End,
     timing::{Stimulus, Timing},
 };
-use crate::Result;
+use super::{Issue, build::Origin};
 use logisim_core::{Circuit, Id, Kind};
 use logisim_sim::{Simulator, combinational::Source};
 use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) mod addresses;
 
 pub(super) fn check(
     circuit: Circuit,
     boundaries: &BTreeSet<Id>,
     simulator: &Simulator,
-) -> Result<()> {
+    locations: &BTreeMap<Id, Origin<'_>>,
+) -> Result<(), Issue> {
     let storage = |kind: Kind| kind.is_storage() || kind == Kind::Ram;
     if !circuit.components.iter().any(|c| storage(c.kind)) {
         return Ok(());
@@ -35,12 +38,22 @@ pub(super) fn check(
     let mut ids = vec![];
     let mut drives = BTreeMap::new();
     let mut split = BTreeSet::new();
+    let mut fixed = BTreeMap::new();
     for component in circuit
         .components
         .into_iter()
         .filter(|c| c.kind != Kind::Tunnel)
     {
         let mut ends = vec![];
+        // Several identical supply symbols on a bus are equivalent to
+        // one fixed drive. Neither a mutable drive nor a conflicting bit
+        // can be coalesced this way.
+        let constant = match component.kind {
+            Kind::Ground => Some(0),
+            Kind::Power => Some(u32::MAX),
+            Kind::Constant => Some(component.constant),
+            _ => None,
+        };
         for i in 0..component.ports().len() {
             let port = (component.id, i);
             let bits: Vec<_> = nets
@@ -52,6 +65,12 @@ pub(super) fn check(
                 split.insert(bits[0]);
             } else if component.drives_port(i) {
                 for (bit, &net) in bits.iter().enumerate() {
+                    if let Some(value) = constant {
+                        let level = (value >> bit) & 1;
+                        if fixed.insert(net, level) == Some(level) {
+                            continue;
+                        }
+                    }
                     if drives
                         .insert(
                             net,
@@ -80,16 +99,17 @@ pub(super) fn check(
             ends,
         });
     }
-    // signal_nets exposes whole buses. A control driven by a branch of
-    // a splitter must not silently count as an unconnected optional pin.
-    if parts.iter().any(|p| {
-        storage(p.component.kind)
-            && p.ends
-                .iter()
-                .enumerate()
-                .any(|(i, end)| !p.component.drives_port(i) && split.contains(&end.bits[0]))
-    }) {
-        return Err("存储元件的分线输入需要原版仿真".into());
-    }
-    Timing::check(&parts, &ids, &drives, Stimulus::Batch)?.verify(simulator)
+    Timing::check_with(
+        &parts,
+        &ids,
+        &drives,
+        Stimulus::Clocked(&split),
+        |id, why| {
+            locations
+                .get(&id)
+                .map_or_else(|| Issue::from(why), |origin| origin.explain(why))
+        },
+    )?
+    .verify(simulator)?;
+    Ok(())
 }

@@ -31,8 +31,17 @@ use waveform::Waveform;
 pub(super) enum Action {
     Command(Command),
     Vector(BTreeMap<String, bool>),
-    Navigate { path: Vec<String>, keep_trace: bool },
+    Navigate {
+        path: Vec<String>,
+        keep_trace: bool,
+    },
     Mirror(Option<Vec<String>>),
+    Independent {
+        root: String,
+        path: Vec<String>,
+        view: protocol::View,
+    },
+    #[cfg(test)]
     Compatibility,
     Elapsed(usize),
 }
@@ -100,6 +109,7 @@ impl Region {
 }
 
 pub(super) struct Inputs {
+    period: usize,
     regions: Vec<Region>,
     loose: RawPaint,
     pin_regions: BTreeMap<String, usize>,
@@ -300,6 +310,7 @@ impl Inputs {
             initial[i].verify(&mut region.circuit, region.index)?;
         }
         let inputs = Self {
+            period: plan.period,
             regions,
             pin_regions,
             timed,
@@ -324,6 +335,35 @@ impl Inputs {
 impl Inputs {
     pub fn pins(&self) -> BTreeMap<String, String> {
         self.regions.iter().flat_map(Region::levels).collect()
+    }
+
+    // A storage-free launch is periodic at a fixed assignment. Transfer
+    // just its phase, never replay elapsed wall time or a history of clicks.
+    pub(super) fn phase(&self) -> Option<u64> {
+        self.panel
+            .is_none()
+            .then(|| self.clock.ticks % self.period as u64)
+    }
+
+    pub(super) fn agrees(&self, sim: &crate::evaluation::clocked::Clocked) -> bool {
+        self.regions.iter().all(|region| {
+            let pictures = &region.pictures[region.picture_index(region.index)];
+            std::iter::once((&[][..], &pictures.root))
+                .chain(
+                    pictures
+                        .views
+                        .iter()
+                        .map(|(path, view)| (path.as_slice(), view)),
+                )
+                .all(|(path, view)| {
+                    view.ports.iter().all(|(id, part)| {
+                        part.ports.iter().enumerate().all(|(i, level)| {
+                            sim.port(path, id, i)
+                                .is_some_and(|v| v.binary().replace('X', "x") == *level)
+                        })
+                    })
+                })
+        })
     }
 
     pub async fn wait_tick(&self) {
@@ -387,8 +427,8 @@ impl Inputs {
                     }
                 }
             }
-            Action::Command(Command::Play | Command::ToggleClock) if !self.timed.is_empty() => {}
-            Action::Command(Command::Tick) | Action::Elapsed(_) if !self.timed.is_empty() => {
+            Action::Command(Command::Play | Command::ToggleClock) => {}
+            Action::Command(Command::Tick) | Action::Elapsed(_) => {
                 // The drawing needs only the final phase. The waveform
                 // below still samples every edge, including whole periods.
                 let ticks = action.ticks();
@@ -582,7 +622,9 @@ impl Inputs {
                 self.mirror.clone_from(path);
                 (Update::default(), None)
             }
+            #[cfg(test)]
             Action::Compatibility => return None,
+            Action::Independent { .. } => return None,
             Action::Command(Command::Peripheral { .. }) if self.panel.is_some() => {
                 (Update::default(), None)
             }

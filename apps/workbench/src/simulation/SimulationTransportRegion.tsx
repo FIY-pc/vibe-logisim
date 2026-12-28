@@ -71,7 +71,7 @@ export function SimulationTransportRegion({
           key={view.scope}
           open={open}
           onOpenChange={onOpenChange}
-          disabled={disabled}
+          disabled={disabled || !!status.unavailable}
           active={status.current}
           running={status.running}
           speed={speed}

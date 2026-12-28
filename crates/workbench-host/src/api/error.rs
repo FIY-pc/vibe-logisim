@@ -145,7 +145,11 @@ impl From<vibe_logisim_runtime::simulation::Code> for ErrorCode {
 
 impl From<vibe_logisim_runtime::simulation::SimError> for HostError {
     fn from(error: vibe_logisim_runtime::simulation::SimError) -> Self {
-        Self::new(error.code.into(), error.message)
+        let failure = Self::new(error.code.into(), error.message);
+        match error.fallback_target {
+            Some(target) => failure.with_context(serde_json::json!({ "fallbackTarget": target })),
+            None => failure,
+        }
     }
 }
 

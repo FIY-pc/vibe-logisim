@@ -1,8 +1,17 @@
-import { Button, IconButton } from "../design/ui";
-import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
+import { Popover } from "@radix-ui/themes";
+import { Button, Heading, IconButton } from "../design/ui";
+import {
+  type ReactNode,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   ChevronDown,
+  Info,
   Pause,
   Play,
   RotateCcw,
@@ -22,9 +31,15 @@ import type {
   LiveEngine,
 } from "../../../../sdk/typescript/index.ts";
 import { CheckEngineChoice, CompatibilityProblem } from "./CheckEngineChoice";
+import { EngineReason } from "./EngineReason";
+import { originalRequired } from "./fallback";
 import type { SimulationStatus } from "./store";
 import { DialogFrame, DialogBody, DialogFooter } from "../shared/Dialog";
-import { tip } from "../shared/Tooltips";
+import { keepKeys } from "../shared/layer";
+import { fullText, tip } from "../shared/Tooltips";
+
+const engineName = (engine: LiveEngine) =>
+  engine === "rust" ? "高速" : "原版";
 
 interface SimulationProps {
   /** What the controls show for the shown circuit, and whether each can act. */
@@ -38,7 +53,6 @@ interface MenuProps extends SimulationProps {
   circuitName: string | null;
   onSpeed: () => void;
   engineChoice: CheckEngine;
-  activeEngine?: LiveEngine;
   onApply: (engine: CheckEngine) => void;
   capture: () => Promise<void>;
   onObservations: () => void;
@@ -62,7 +76,6 @@ export function SimulationMenu({
   onError,
   onSpeed,
   engineChoice,
-  activeEngine,
   onApply,
 }: MenuProps) {
   const [open, setOpen] = useState(false);
@@ -71,6 +84,7 @@ export function SimulationMenu({
   const active = status.current;
   const running = status.running;
   const automatic = status.automatic;
+  const blocked = disabled || !!status.unavailable;
   useEffect(() => {
     setOpen(false);
     setSettings(false);
@@ -118,7 +132,7 @@ export function SimulationMenu({
       >
         <MenuLabel>
           {circuitName ? state : "尚未打开电路"}
-          {active && (activeEngine === "rust" ? " · Rust" : " · 原版")}
+          {status.engine && ` · ${engineName(status.engine)}引擎`}
         </MenuLabel>
         {onReturnToSimulation && (
           <MenuItem onSelect={onReturnToSimulation}>返回运行电路</MenuItem>
@@ -128,27 +142,28 @@ export function SimulationMenu({
           running ? "暂停时钟" : "运行时钟",
           "toggle-clock",
           shortcuts.clock,
+          disabled || (!!status.unavailable && !running),
         )}
-        <MenuItem disabled={disabled || !!status.refreshing} onSelect={onSpeed}>
+        <MenuItem disabled={blocked || !!status.refreshing} onSelect={onSpeed}>
           时钟调速…
         </MenuItem>
         {action(
           "时钟一步",
           "tick",
           shortcuts.tick,
-          disabled || !active || running,
+          blocked || !active || running,
         )}
         <MenuSeparator />
         <MenuCheckboxItem
           checked={automatic}
           shortcut={shortcuts.propagation}
-          disabled={disabled || !active}
+          disabled={blocked || !active}
           onCheckedChange={() => run("toggle-propagation")}
         >
           自动传播
         </MenuCheckboxItem>
-        {action("传播一步", "step", shortcuts.step, disabled || !active)}
-        {action("复位仿真", "reset", shortcuts.reset, disabled || !active)}
+        {action("传播一步", "step", shortcuts.step, blocked || !active)}
+        {action("复位仿真", "reset", shortcuts.reset, blocked || !active)}
         <MenuSeparator />
         {onCheck && (
           <MenuItem disabled={disabled} onSelect={onCheck}>
@@ -185,6 +200,7 @@ export function SimulationMenu({
       {settings &&
         createPortal(
           <SimulationEngine
+            current={status.engine}
             engineChoice={engineChoice}
             onApply={onApply}
             onClose={() => {
@@ -199,10 +215,12 @@ export function SimulationMenu({
 }
 
 function SimulationEngine({
+  current,
   engineChoice,
   onApply,
   onClose,
 }: {
+  current?: LiveEngine;
   engineChoice: CheckEngine;
   onApply: (engine: CheckEngine) => void;
   onClose: () => void;
@@ -221,23 +239,24 @@ function SimulationEngine({
       <DialogBody>
         {!issue ? (
           <>
+            {current && <p>本次仿真使用{engineName(current)}引擎。</p>}
             <div className="simulation-engine">
-              交互仿真
-              <CheckEngineChoice value={engine} onChange={setEngine} />
+              引擎偏好
+              <CheckEngineChoice
+                value={engine}
+                onChange={setEngine}
+                autoLabel="高速"
+              />
             </div>
             <p>
-              自动模式优先使用内置引擎，遇到不支持的电路时用原版
-              Logisim。下次启动仿真或改图后生效。
+              高速引擎不支持当前电路时，会自动改用原版
+              Logisim。偏好在下次启动仿真时生效。
             </p>
           </>
         ) : (
           <p>
-            当前使用内置引擎。
-            {issue === "incomplete"
-              ? "兼容包不完整或版本不匹配，请重新安装后重启。"
-              : issue === "missing"
-                ? "如需原版 Logisim，便携版可加装同版本兼容包，也可直接使用完整版。"
-                : "需要原版 Logisim 的电路，请使用完整版打开。"}
+            当前仅可使用高速引擎。
+            {originalRequired(issue)}
           </p>
         )}
       </DialogBody>
@@ -257,6 +276,63 @@ function SimulationEngine({
         )}
       </DialogFooter>
     </DialogFrame>
+  );
+}
+
+function RunningEngine({
+  engine,
+  reason,
+  target,
+}: {
+  engine: LiveEngine;
+  reason?: string;
+  target?: SimulationStatus["fallbackTarget"];
+}) {
+  const description = useId();
+  const label = engineName(engine);
+  return (
+    <span
+      className="run-engine"
+      role="status"
+      aria-label={`本次仿真使用${label}引擎`}
+    >
+      {reason ? (
+        <Popover.Root>
+          <Popover.Trigger>
+            <Button
+              variant="ghost"
+              aria-label="原版引擎，查看切换原因"
+              {...tip("为什么改用原版引擎？")}
+            >
+              {label}
+              <Info aria-hidden />
+            </Button>
+          </Popover.Trigger>
+          <Popover.Content
+            className="engine-reason"
+            width="320px"
+            maxHeight="var(--radix-popover-content-available-height)"
+            align="start"
+            sideOffset={8}
+            collisionPadding={12}
+            aria-label="改用原版引擎的原因"
+            aria-describedby={description}
+            onKeyDown={keepKeys}
+          >
+            <Heading as="h2">本次仿真已改用原版引擎</Heading>
+            <div id={description}>
+              {target ? (
+                <EngineReason target={target} reason={reason} />
+              ) : (
+                <p>{reason}</p>
+              )}
+            </div>
+          </Popover.Content>
+        </Popover.Root>
+      ) : (
+        <span {...tip(`本次仿真使用${label}引擎`)}>{label}</span>
+      )}
+    </span>
   );
 }
 
@@ -300,11 +376,20 @@ export function SimulationTransport({
       aria-label="仿真控制"
       data-running={running}
     >
+      {status.engine && (
+        <RunningEngine
+          engine={status.engine}
+          reason={status.fallbackReason}
+          target={status.fallbackTarget}
+        />
+      )}
       <output role="status" aria-live="polite">
         {text}
       </output>
       {active && status.ticks !== undefined && (
-        <span className="clock-ticks">T{status.ticks}</span>
+        <span className="clock-ticks" {...fullText(`T${status.ticks}`)}>
+          T{status.ticks}
+        </span>
       )}
       {status.refreshing ? (
         <IconButton
@@ -319,7 +404,7 @@ export function SimulationTransport({
           <IconButton
             aria-label={running ? "暂停时钟" : "运行时钟"}
             {...tip(running ? "暂停时钟" : "运行时钟", shortcuts.clock)}
-            disabled={disabled}
+            disabled={disabled || (status.unavailable && !running)}
             onClick={() => dispatch("toggle-clock")}
           >
             {running ? <Pause size={16} /> : <Play size={16} />}
@@ -329,7 +414,7 @@ export function SimulationTransport({
             {...(running
               ? tip("先暂停时钟，再逐步推进")
               : tip("时钟一步", shortcuts.tick))}
-            disabled={disabled || running || !active}
+            disabled={disabled || status.unavailable || running || !active}
             onClick={() => dispatch("tick")}
           >
             <StepForward size={16} />
@@ -337,7 +422,7 @@ export function SimulationTransport({
           <IconButton
             aria-label="复位仿真"
             {...tip("复位仿真", shortcuts.reset)}
-            disabled={disabled || !active}
+            disabled={disabled || status.unavailable || !active}
             onClick={() => dispatch("reset")}
           >
             <RotateCcw size={16} />

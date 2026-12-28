@@ -23,6 +23,7 @@ import {
   ReaderSplit,
   useDocumentTabs,
 } from "../workspace/DocumentWorkspace";
+import { PaneSimulation } from "../simulation/PaneSimulation";
 import { InstancePath } from "../simulation/InstanceBar";
 import type { ZoomRequest } from "./Canvas";
 import { Button, IconButton } from "../design/ui";
@@ -357,6 +358,7 @@ function CircuitPane({
         </DocumentStrip>
         {!reading && (
           <>
+            <PaneSimulation page={shown} side={side} />
             {located && (
               <Button
                 className="location-back"
