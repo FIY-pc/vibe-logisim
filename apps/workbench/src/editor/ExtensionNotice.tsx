@@ -62,18 +62,21 @@ function CompatibilityDialog({
               文件时，部分扩展元件可能缺失或显示不全。
             </p>
             {tool.display ? (
-              <p>请保留原文件。用原版覆盖保存会丢失画面设计。</p>
+              <p>
+                自定义面板的画面需要 Vibe
+                Logisim。用原版覆盖保存会丢失画面设计。
+              </p>
             ) : tool.button ? (
               <p>用原版覆盖保存后，按钮仍能用鼠标按下，但会丢失键位和外观。</p>
             ) : tool.mouse ? (
               <p>请保留原文件。用原版覆盖保存会把鼠标输入变成四个普通引脚。</p>
             ) : (
               <p>
-                如需用原版 Logisim 打开，请选择
+                如需用原版 Logisim 打开，请先确认对方的版本支持这些元件，再用
                 <span style={{ whiteSpace: "nowrap" }}>
                   「文件 → 导出工程」
                 </span>
-                。
+                打包。
               </p>
             )}
           </>

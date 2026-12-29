@@ -29,22 +29,52 @@
 .project-info h3 {
   margin: var(--space-4) 0 var(--space-2);
 }
-.project-info ul {
+.project-compatibility {
+  margin-top: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  background: var(--amber-2);
+  border: 1px solid var(--amber-5);
+  border-radius: var(--radius-3);
+  color: var(--amber-12);
+  line-height: 1.6;
+}
+.project-compatibility h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+}
+.project-compatibility svg,
+.project-compatibility li::marker {
+  color: var(--warning);
+}
+.project-compatibility ul {
+  margin: var(--space-2) 0;
+  padding-inline-start: 1.4em;
+  list-style: disc;
+}
+.project-compatibility li + li {
+  margin-top: var(--space-1);
+}
+.project-compatibility p {
+  margin: 0;
+}
+.project-libraries {
   list-style: none;
   padding: 0;
   margin: 0;
 }
-.project-info li {
+.project-libraries li {
   display: flex;
   gap: var(--space-3);
   justify-content: space-between;
   border-bottom: 1px solid var(--border);
   padding: var(--space-2) 0;
 }
-.project-info li span {
+.project-libraries li span {
   overflow-wrap: anywhere;
 }
-.project-info li .rt-Text {
+.project-libraries li .rt-Text {
   text-align: right;
 }
 .project-warning {

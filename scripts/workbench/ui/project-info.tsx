@@ -54,9 +54,17 @@ export async function verifyProjectInfoUI() {
         dirty: true,
         circuits: 2,
         builtInLibraries: 1,
-        hasPictureDisplays: ["with-meter", "no-compiler"].includes(
+        libraryRevision: "checked-libraries",
+        originalLimitations: ["picture-only", "standard"].includes(
           request.revision,
-        ),
+        )
+          ? []
+          : ["自定义面板只保留接线，看不到画面。"],
+        hasPictureDisplays: [
+          "with-meter",
+          "no-compiler",
+          "picture-only",
+        ].includes(request.revision),
         pictureExportAvailable: request.revision === "with-meter",
         libraries: [
           {
@@ -69,13 +77,19 @@ export async function verifyProjectInfoUI() {
         issues: missing ? ["missing"] : [],
         exportable: !missing,
         runtimeAvailable: true,
-        runtimeVersion: null,
+        runtimeVersion: "2.16.2.2.jar",
         sourceStatus: { state: "unchanged" },
       };
     if (request.op === "projectExportTarget") return { revision: target };
     if (request.op === "projectExport") {
       if (failure) throw failure;
-      return { saved: true, name: "fixture.zip" };
+      return {
+        saved: true,
+        name: "fixture.zip",
+        openingHint: request.native_display
+          ? "原版副本 logisim/ 仅适配图片显示器。"
+          : "自定义面板需用 Vibe Logisim。",
+      };
     }
     throw Error(`Unexpected request ${request.op}`);
   };
@@ -88,31 +102,66 @@ export async function verifyProjectInfoUI() {
     libraries: [{ id: "5", descriptor: "#I/O" }],
     circuits: [{ name: "main", components: [] }],
   };
-  try {
+  const showInfo = async (revision: string, circuits = doc.circuits) => {
     await act(async () =>
-      root.render(<ProjectInfo doc={doc} onClose={() => {}} />),
+      root.render(
+        <ProjectInfo doc={{ ...doc, revision, circuits }} onClose={() => {}} />,
+      ),
     );
+    return document.querySelector(".project-info")!;
+  };
+  const notice = '[aria-label="原版兼容性"]';
+  try {
+    const carrier = { name: "VibeDisplay_1", displayCarrier: true };
+    const withPanel = [...doc.circuits, carrier];
+    const dialog = await showInfo(doc.revision, withPanel);
     assert.equal(calls.length, 1);
     assert.equal(
       calls[0].op,
       "projectInfo",
       "Opening metadata must not start simulation or checks",
     );
-    assert.match(
-      document.querySelector(".project-info")!.textContent!,
-      /尚未载入/,
+    assert.deepEqual(
+      Array.from(dialog.querySelectorAll("dl > *"), (el) => el.textContent),
+      ["电路", "1", "内置组件库", "1"],
+      "File information should count the same visible pages as the rail",
     );
-    assert.match(
-      document.querySelector(".project-info")!.textContent!,
-      /未保存的改动/,
-    );
-    assert.doesNotMatch(
-      document.querySelector(".project-info")!.textContent!,
-      /导出/,
-    );
+    assert.doesNotMatch(dialog.textContent!, /2\.16\.2\.2\.jar|导出/);
+    assert.match(dialog.textContent!, /未保存的改动/);
+    assert.equal(dialog.querySelectorAll("[role=checkbox]").length, 0);
+    const panel = dialog.querySelector(notice)!;
     assert.equal(
-      document.querySelectorAll(".project-info [role=checkbox]").length,
-      0,
+      panel.querySelector("h3")!.textContent,
+      "原版 Logisim 兼容性提示",
+    );
+    assert.match(panel.textContent!, /自定义面板.*Vibe Logisim/);
+    assert.equal(panel.querySelectorAll("li").length, 1);
+
+    const picture = await showInfo("picture-only");
+    assert.match(
+      picture.textContent!,
+      /用原版打开此文件时，图片显示器只显示点阵/,
+    );
+    assert.doesNotMatch(picture.textContent!, /自定义面板/);
+    const mixed = await showInfo("with-meter", withPanel);
+    const items = mixed.querySelectorAll(notice + " li");
+    assert.equal(items.length, 2);
+    assert.match(items[0].textContent!, /图片显示器.*覆盖保存会丢失图片/);
+    assert.match(items[1].textContent!, /自定义面板/);
+
+    const standard = await showInfo("standard", [
+      ...doc.circuits,
+      { name: carrier.name },
+    ]);
+    assert.equal(standard.querySelector(notice), null);
+    assert.equal(
+      standard.querySelector("dd")!.textContent,
+      "2",
+      "A name alone does not hide a user circuit",
+    );
+    assert.match(
+      standard.querySelector('[aria-label="外部组件库"] li')!.textContent!,
+      /library\.circ/,
     );
     await act(async () => root.render(null));
     g.__saveTarget = null;
@@ -123,10 +172,15 @@ export async function verifyProjectInfoUI() {
     await start(doc);
     assert.equal(exports().length, 0);
     await answer("替换文件");
+    assert.equal(
+      notices.getState().notice,
+      "工程包已导出。自定义面板需用 Vibe Logisim。",
+    );
     const exported = exports()[0];
     assert.equal(exported.id, "doc-a");
     assert.equal(exported.revision, "r1");
     assert.equal(exported.expected_revision, "target-version");
+    assert.equal(exported.expected_libraries, "checked-libraries");
     assert(
       !(
         "panel" in exported ||
@@ -156,6 +210,7 @@ export async function verifyProjectInfoUI() {
       ],
     };
     await start(meter);
+    assert.match(notices.getState().notice, /原版副本.*仅适配图片显示器/);
     assert.equal(exports().at(-1).native_display, true);
     assert(
       !("panel" in exports().at(-1)),
@@ -191,12 +246,17 @@ export async function verifyProjectInfoUI() {
 
     const previous = exports().length;
     await start({ ...meter, revision: "no-compiler" });
+    assert.match(
+      notices.getState().decision!.message,
+      /只能显示点阵.*自定义面板/,
+    );
     assert.equal(
       exports().length,
       previous,
       "An incomplete native copy requires a decision",
     );
     await answer("仅导出 Vibe 工程");
+    assert.doesNotMatch(notices.getState().notice, /原版副本/);
     assert(!("native_display" in exports().at(-1)));
 
     target = "replace-this";
@@ -213,6 +273,7 @@ export async function verifyProjectInfoUI() {
     await answer("仅导出 Vibe 工程");
     const fallback = exports().at(-1);
     assert.equal(fallback.expected_revision, "replace-this");
+    assert.equal(fallback.expected_libraries, "checked-libraries");
     assert.equal(fallback.panel, included.panel);
     assert.equal(fallback.artwork, included.artwork);
     assert(!("native_display" in fallback));
@@ -229,19 +290,18 @@ export async function verifyProjectInfoUI() {
     const beforeMissing = exports().length;
     await assert.rejects(start(meter), /missing/);
     assert.equal(exports().length, beforeMissing);
-    await act(async () =>
-      root.render(
-        <ProjectInfo doc={{ ...doc, revision: "r2" }} onClose={() => {}} />,
-      ),
-    );
-    assert.match(
-      document.querySelector(".project-info")!.textContent!,
-      /组件库文件不存在/,
-    );
+    const broken = await showInfo("r2");
+    assert.match(broken.textContent!, /组件库文件不存在/);
     await act(async () => root.render(null));
     const circuit: any = {
       name: "main",
       components: [
+        {
+          id: "panel",
+          name: "VibeDisplay_1",
+          attributes: { label: "比分", vibeDisplay: "{}" },
+          location: { x: 100, y: 100 },
+        },
         {
           id: "prefix",
           name: "Pin",
@@ -272,14 +332,24 @@ export async function verifyProjectInfoUI() {
     );
     const input =
       document.querySelector<HTMLInputElement>(".find-dialog input")!;
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(
-        window.HTMLInputElement.prototype,
-        "value",
-      )!.set!;
-      setter.call(input, "clock");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    const find = async (query: string) => {
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(
+          window.HTMLInputElement.prototype,
+          "value",
+        )!.set!;
+        setter.call(input, query);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+    for (const query of ["显示器", "custom panel", "自定义面板", "比分"]) {
+      await find(query);
+      assert.match(
+        document.querySelector(".find-results")!.textContent!,
+        /比分自定义面板/,
+      );
+    }
+    await find("clock");
     const active = input.getAttribute("aria-activedescendant");
     assert(active);
     assert.match(

@@ -14,6 +14,11 @@ import {
 import type { LiveComponent } from "../../../../sdk/typescript/index.ts";
 import type { Circuit, Component, Edit, Point } from "../shared/types";
 
+// Keep the original search term and serialized component identity.
+export const CUSTOM_PANEL_LABEL = "自定义面板";
+export const CUSTOM_PANEL_KEYWORDS =
+  "显示器 屏幕 画面 图像 数字 文字 图形 Screen Custom Panel";
+
 /** Electrical envelope only. The drawing editor validates the layer language. */
 export interface DisplayDefinition {
   version: 1;
@@ -44,6 +49,10 @@ function carrier(widths: number[]) {
 
 export function isDisplayCircuit(c: Circuit) {
   return c.displayCarrier === true;
+}
+
+export function visibleCircuitCount(circuits: readonly Circuit[]) {
+  return circuits.filter((c) => !isDisplayCircuit(c)).length;
 }
 
 /** Read the original drawing, including a damaged definition that needs repair. */

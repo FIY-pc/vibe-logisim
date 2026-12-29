@@ -41,7 +41,7 @@ pub(super) async fn draw(native: &mut Native, doc: &Document, req: &Value) -> Re
                 }
                 if attributes.contains_key(mouse::KEY) || display::definition(attributes).is_some()
                 {
-                    return Err(invalid("请单独放置鼠标输入或显示器"));
+                    return Err(invalid("请单独放置鼠标输入或自定义面板"));
                 }
                 peripherals::check(doc, name, item)?;
             }

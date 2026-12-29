@@ -26,7 +26,7 @@ pub fn is_placement(
 }
 
 pub(crate) fn duplicate() -> String {
-    format!("显示器的画面定义重复，请仅保留一个 {KEY} 或 {LEGACY_KEY} 属性")
+    format!("自定义面板的画面定义重复，请仅保留一个 {KEY} 或 {LEGACY_KEY} 属性")
 }
 
 /// Check the XML before projecting attributes to a map. Never guess which
@@ -92,9 +92,11 @@ pub struct Display {
 impl Display {
     pub fn parse(raw: &str) -> Result<Self> {
         let invalid =
-            || Error::InvalidCommand("请检查显示器的画幅、输入名称、位宽和更新条件".into());
+            || Error::InvalidCommand("请检查自定义面板的画幅、输入名称、位宽和更新条件".into());
         if raw.len() > MAX_DISPLAY_DEFINITION_BYTES {
-            return Err(Error::InvalidCommand("显示器定义超过 2 MiB".into()));
+            return Err(Error::InvalidCommand(
+                "自定义面板的画面定义超过 2 MiB".into(),
+            ));
         }
         let Definition {
             screen_id,
@@ -167,7 +169,7 @@ impl crate::Document {
                 attribute(tree, part).transpose().map(|a| {
                     let raw = tree.property(a?);
                     if Display::parse(&raw)?.carrier() != tree.get(part, "name") {
-                        return Err(Error::InvalidCommand("显示器的端口定义不匹配".into()));
+                        return Err(Error::InvalidCommand("自定义面板的端口定义不匹配".into()));
                     }
                     Ok(raw)
                 })

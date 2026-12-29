@@ -12,6 +12,7 @@ import { live, mirrored } from "../../simulation/store";
 import type { Component, Document, Point } from "../../shared/types";
 import {
   blankDisplay,
+  CUSTOM_PANEL_LABEL,
   displayDefinition,
   displaySymbol,
   displayValues,
@@ -91,9 +92,9 @@ export function Screen({
   const running = useSimulation((s) => s.frame?.clock.running);
   let hint: string | undefined;
   if (!definition) hint = "画面定义无效";
-  else if (!part) hint = "显示器";
+  else if (!part) hint = CUSTOM_PANEL_LABEL;
   else if (!definition.layers.length)
-    hint = select && !preview ? "双击编辑画面" : "空白显示器";
+    hint = select && !preview ? "双击编辑画面" : "空白面板";
   else if (!running && !displayFrame(definition, values).some(drawn)) {
     const waiting =
       definition.inputs.length && Object.values(values).every((v) => v == null);
@@ -221,7 +222,7 @@ export function DisplayInspector({ part }: { part: Component }) {
   return (
     <>
       <div className="panel-heading">
-        显示器
+        {CUSTOM_PANEL_LABEL}
         <div>
           <DefinitionButton part={part} definition={definition} />
           {definition && (
@@ -265,7 +266,10 @@ export function DisplayInspector({ part }: { part: Component }) {
                 }}
               >
                 <summary>输入读数</summary>
-                <table className="pin-table" aria-label="显示器接收的输入值">
+                <table
+                  className="pin-table"
+                  aria-label="自定义面板接收的输入值"
+                >
                   <thead>
                     <tr>
                       <th>输入</th>

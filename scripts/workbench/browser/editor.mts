@@ -111,7 +111,7 @@ async function extensionNotice({ page, read, key, button }: EditorControls) {
   await instruments.waitFor();
   assert.deepEqual(await instruments.getByRole("button").allTextContents(), [
     "按钮",
-    "显示器",
+    "自定义面板",
     "鼠标输入",
   ]);
   for (const [term, label] of [
@@ -150,7 +150,7 @@ async function extensionNotice({ page, read, key, button }: EditorControls) {
   await search.fill("图片显示器");
   assert.equal(await button("图片显示器").count(), 0);
   await search.fill("显示器");
-  await button("显示器").click();
+  await button("自定义面板").click();
   await page.locator(".canvas:focus").waitFor();
   assert.equal(await dialog.count(), 0);
   await key("Escape");

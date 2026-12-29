@@ -487,6 +487,10 @@ pub enum DocumentRequest {
         #[serde(default)]
         #[ts(optional)]
         expected_revision: Option<String>,
+        // Bind the sender's choice of entrypoints to the libraries they saw.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        expected_libraries: Option<String>,
         // Explicitly selected data. No local permissions are exported.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -925,7 +929,7 @@ impl Host {
                         .circuit_view(&name)?
                         .is_some_and(|c| c.display_carrier == Some(true))
                 {
-                    return Err("请从显示器元件放置，或复制已有显示器".into());
+                    return Err("请从元件栏放置自定义面板，或复制已有面板".into());
                 }
                 let cap = take_button(source, library.as_deref(), &name, &mut attributes)?;
                 let mouse = mouse::take(source, library.as_deref(), &name, &mut attributes)?;
@@ -1808,6 +1812,7 @@ impl Host {
                 revision,
                 path,
                 expected_revision,
+                expected_libraries,
                 panel,
                 artwork,
                 native_display,
@@ -1818,6 +1823,7 @@ impl Host {
                     path.as_deref(),
                     expected_revision.as_deref(),
                     project_info::Extras {
+                        expected_libraries: expected_libraries.as_deref(),
                         panel: panel.as_deref(),
                         artwork: artwork.as_deref(),
                         native_display: native_display.unwrap_or(false),

@@ -364,7 +364,7 @@ pub(super) fn load(
                         *off != Point::new(0, i as i32 * 20) || *width != display.widths[i]
                     })
                 {
-                    return Err(describe(p, "显示器端口与电路不匹配"));
+                    return Err(describe(p, "自定义面板端口与电路不匹配"));
                 }
                 receivers.insert(p.id.clone(), display);
             }

@@ -1,7 +1,13 @@
-import { isDisplay, isDisplayCircuit } from "../display/device";
+import {
+  CUSTOM_PANEL_LABEL,
+  CUSTOM_PANEL_KEYWORDS,
+  isDisplay,
+  isDisplayCircuit,
+} from "../display/device";
 import { mouseIndex } from "../peripherals/mouse";
 import { Text } from "../design/ui";
 import { Command } from "cmdk";
+import { useMemo, useState } from "react";
 
 import { CommandButton, CommandSearch } from "../shared/command";
 import type { Circuit, Document } from "../shared/types";
@@ -22,6 +28,75 @@ const names: Record<string, string> = {
   Comparator: "比较器",
   Text: "文字",
 };
+function findItems(
+  mode: "circuit" | "component",
+  doc: Document,
+  circuit: Circuit,
+) {
+  const mice = mouseIndex(doc, circuit.components);
+  return mode === "circuit"
+    ? doc.circuits
+        .filter((c) => !isDisplayCircuit(c))
+        .map((c) => ({
+          id: c.name,
+          label: c.name,
+          detail: "",
+          search: "",
+          circuit: c.name,
+          component: undefined,
+        }))
+    : circuit.components.flatMap((c) => {
+        const mouse = mice.byId.get(c.id);
+        if (mouse && mouse.x.id !== c.id) return [];
+        const panel = isDisplay(c);
+        const name = panel
+          ? CUSTOM_PANEL_LABEL
+          : mouse
+            ? "鼠标输入"
+            : names[c.name] || c.name;
+        const label =
+          mouse?.data.label || c.attributes.label || c.attributes.text || name;
+        const position = `${c.location.x}, ${c.location.y}`;
+        return [
+          {
+            id: c.id,
+            label,
+            detail: label === name ? position : `${name} · ${position}`,
+            search: mouse
+              ? "Mouse Pointer"
+              : panel
+                ? [c.name, CUSTOM_PANEL_KEYWORDS].join(" ")
+                : c.name,
+            circuit: circuit.name,
+            component: c.id,
+          },
+        ];
+      });
+}
+
+// cmdk sorts the mounted nodes. Replacing a search can bring back results
+// that were unmounted, so order the matches before selecting the first row.
+function matches(items: ReturnType<typeof findItems>, text: string) {
+  const query = text.toLocaleLowerCase().trim();
+  if (!query) return items;
+  const terms = query.split(/\s+/);
+  type Item = (typeof items)[number];
+  const exact: Item[] = [],
+    prefix: Item[] = [],
+    rest: Item[] = [];
+  for (const item of items) {
+    const label = item.label.toLocaleLowerCase();
+    const haystack = [label, item.detail, item.search]
+      .join(" ")
+      .toLocaleLowerCase();
+    if (!terms.every((term) => haystack.includes(term))) continue;
+    if (label === query) exact.push(item);
+    else if (label.startsWith(query)) prefix.push(item);
+    else rest.push(item);
+  }
+  return [...exact, ...prefix, ...rest];
+}
+
 export function FindDialog({
   mode,
   doc,
@@ -37,41 +112,12 @@ export function FindDialog({
 }) {
   const title = mode === "circuit" ? "查找电路" : "查找元件";
   const placeholder = mode === "circuit" ? "电路名称" : "元件名称或标签";
-  const mice = mouseIndex(doc, circuit.components);
-  const items =
-    mode === "circuit"
-      ? doc.circuits
-          .filter((c) => !isDisplayCircuit(c))
-          .map((c) => ({
-            id: c.name,
-            label: c.name,
-            detail: "",
-            circuit: c.name,
-            component: undefined,
-          }))
-      : circuit.components.flatMap((c) => {
-          const mouse = mice.byId.get(c.id);
-          if (mouse && mouse.x.id !== c.id) return [];
-          const name = isDisplay(c)
-            ? "显示器"
-            : mouse
-              ? "鼠标输入"
-              : names[c.name] || c.name;
-          return [
-            {
-              id: c.id,
-              label:
-                mouse?.data.label ||
-                c.attributes.label ||
-                c.attributes.text ||
-                name,
-              detail: `${name} · ${c.location.x}, ${c.location.y}`,
-              search: mouse ? "Mouse Pointer" : c.name,
-              circuit: circuit.name,
-              component: c.id,
-            },
-          ];
-        });
+  const [query, setQuery] = useState("");
+  const items = useMemo(
+    () => findItems(mode, doc, circuit),
+    [mode, doc, circuit],
+  );
+  const results = matches(items, query);
   return (
     <DialogFrame
       title={title}
@@ -81,37 +127,20 @@ export function FindDialog({
       align="start"
     >
       <DialogBody>
-        <Command
-          label={title}
-          filter={(_value, search, keywords = []) => {
-            const [label = "", ...detail] = keywords;
-            const query = search.toLocaleLowerCase().trim();
-            const haystack = [label, ...detail].join(" ").toLocaleLowerCase();
-            if (!query.split(/\s+/).every((part) => haystack.includes(part)))
-              return 0;
-            return label.toLocaleLowerCase() === query
-              ? 1
-              : label.toLocaleLowerCase().startsWith(query)
-                ? 0.75
-                : 0.5;
-          }}
-        >
+        <Command label={title} shouldFilter={false}>
           <CommandSearch
+            value={query}
+            onValueChange={setQuery}
             data-autofocus
             aria-label={placeholder}
             placeholder={placeholder}
           />
           <Command.List className="command-list find-results" label={title}>
-            {items.map((item) => (
+            {results.map((item) => (
               <Command.Item
                 asChild
                 key={item.id}
                 value={item.id}
-                keywords={[
-                  item.label,
-                  item.detail,
-                  "search" in item ? item.search : "",
-                ]}
                 onSelect={() => {
                   onChoose(item.circuit, item.component);
                   onClose();

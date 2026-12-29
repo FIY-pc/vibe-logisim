@@ -63,7 +63,7 @@ function devices(
     if (display || pictureDevice) {
       const current = painted.source?.read(frame.live);
       if (current?.components[id] !== painted.readings?.components[id])
-        throw new Error("显示器已更新");
+        throw new Error("画面已更新");
     }
     svg.append(el.cloneNode(true));
   }

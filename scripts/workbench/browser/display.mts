@@ -36,8 +36,8 @@ export async function verifyDisplay(
     await page.mouse.up();
   });
   await key("Escape");
-  await search.fill("显示器");
-  const tool = button("显示器");
+  await search.fill("Custom Panel");
+  const tool = button("自定义面板");
   await tool.hover();
   await commit(async () => {
     await page.mouse.down();
@@ -59,7 +59,7 @@ export async function verifyDisplay(
   const field = page.getByRole("textbox", { name: "画面定义 JSON" });
   const drawing = JSON.parse(await field.inputValue());
   assert.deepEqual(drawing.size, [640, 360]);
-  const apply = button("应用到显示器");
+  const apply = button("应用到自定义面板");
   await field.fill("{");
   assert.ok(await apply.isDisabled());
   await field.fill(JSON.stringify(drawing));

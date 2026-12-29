@@ -69,7 +69,7 @@ impl Document {
         )?;
         let tree = &result.source.tree;
         if editing::display::is_carrier(tree, editing::find(tree, name)?) {
-            return Err(reject("新定义不能作为显示器接口"));
+            return Err(reject("新定义不能作为自定义面板接口"));
         }
         Ok(result)
     }

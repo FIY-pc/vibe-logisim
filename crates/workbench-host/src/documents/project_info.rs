@@ -1,5 +1,6 @@
 //! Portable source packages are frozen from the requested draft, never from a stale disk copy.
 mod display;
+mod guide;
 use super::images::Pending;
 use crate::{Host, Result};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
@@ -18,6 +19,7 @@ use xmltree::Element;
 use zip::{ZipWriter, write::SimpleFileOptions};
 #[derive(Default)]
 pub(crate) struct Extras<'a> {
+    pub expected_libraries: Option<&'a str>,
     pub panel: Option<&'a str>,
     pub artwork: Option<&'a str>,
     pub native_display: bool,
@@ -25,7 +27,7 @@ pub(crate) struct Extras<'a> {
 
 struct Package {
     source: SourcePackage,
-    displays: std::collections::BTreeSet<String>,
+    guide: guide::Guide,
 }
 impl std::ops::Deref for Package {
     type Target = SourcePackage;
@@ -36,15 +38,8 @@ impl std::ops::Deref for Package {
 impl Package {
     fn new(doc: &Document, pending: &Pending) -> Result<Self> {
         let source = SourcePackage::new(doc, &pending.0)?;
-        let mut displays = std::collections::BTreeSet::new();
-        for (name, bytes) in &source.entries {
-            if name.to_ascii_lowercase().ends_with(".circ")
-                && Element::parse(bytes.as_slice()).is_ok_and(|tree| display::has_display(&tree))
-            {
-                displays.insert(name.clone());
-            }
-        }
-        Ok(Self { source, displays })
+        let guide = guide::Guide::inspect(&source);
+        Ok(Self { source, guide })
     }
     fn add_entry(&mut self, name: String, bytes: Vec<u8>) -> Result<()> {
         Ok(self.source.add_entry(name, bytes)?)
@@ -98,13 +93,18 @@ impl Host {
             .clone();
         doc.check(revision).map_err(|e| e.to_string())?;
         let view = doc.view().map_err(|e| e.to_string())?;
+        let dependencies = self.publication_sources(&doc);
         let mut package = Package::new(&doc, &self.pending_images(id))?;
-        if let Err(error) = self.publication_sources(&doc) {
-            package.source.issues.push(error.to_string());
-        }
+        let library_revision = match dependencies {
+            Ok(libraries) => Some(libraries.fingerprint()),
+            Err(error) => {
+                package.source.issues.push(error.to_string());
+                None
+            }
+        };
         let native = self.native.lock().await;
         let runtime_available = native.runtime().is_ok();
-        let pictures = !package.displays.is_empty();
+        let pictures = !package.guide.pictures.is_empty();
         Ok(json!({
             "documentId": id,
             "revision": revision,
@@ -113,6 +113,8 @@ impl Host {
             "dirty": view.dirty,
             "circuits": view.circuits.len(),
             "hasPictureDisplays": pictures,
+            "originalLimitations": package.guide.limitations(),
+            "libraryRevision": library_revision,
             "pictureExportAvailable": pictures && runtime_available && native.launcher().has_display_compiler(),
             "builtInLibraries": view.libraries.iter().filter(|l| l.descriptor.starts_with('#')).count(),
             "libraries": package.libraries,
@@ -141,6 +143,12 @@ impl Host {
             .clone();
         doc.check(revision).map_err(|e| e.to_string())?;
         let dependencies = self.publication_sources(&doc)?;
+        if extras
+            .expected_libraries
+            .is_some_and(|expected| dependencies.fingerprint() != expected)
+        {
+            return Err("选择保存位置期间组件库已改变，请核对后重新导出".into());
+        }
         let mut package = Package::new(&doc, &self.pending_images(id))?;
         if extras.native_display {
             if !package.issues.is_empty() {
@@ -176,6 +184,7 @@ impl Host {
             // Keep the order of the user's summary fields.
             package.add_entry(name, raw.as_bytes().to_vec())?;
         }
+        let opening_hint = package.add_guide()?;
         let bytes = package.archive()?;
         // Bind publication to the exact draft reviewed when export was requested.
         let workspace = self.workspace.lock().await;
@@ -198,7 +207,9 @@ impl Host {
             )
         );
         let Some(path) = path else {
-            return Ok(json!({"name":name,"data":B64.encode(bytes),"entry":package.main}));
+            return Ok(
+                json!({"name":name,"data":B64.encode(bytes),"entry":package.main,"openingHint":opening_hint}),
+            );
         };
         if path
             .extension()
@@ -216,7 +227,9 @@ impl Host {
             return Err("不能覆盖工程源文件或组件库".into());
         }
         crate::app::exports::save_archive(&path, &bytes, expected_revision)?;
-        Ok(json!({"saved":true,"name":name,"bytes":bytes.len(),"entry":package.main}))
+        Ok(
+            json!({"saved":true,"name":name,"bytes":bytes.len(),"entry":package.main,"openingHint":opening_hint}),
+        )
     }
 }
 #[cfg(test)]
@@ -253,9 +266,13 @@ mod tests {
         std::fs::write(&a, &source).unwrap();
         let draft = circuit(r#"<lib name="1" desc="file#b.circ"/>"#, "draft");
         let doc = Document::from_bytes("a.circ".into(), Some(a.clone()), draft, false).unwrap();
-        let package = Package::new(&doc, &Pending::default()).unwrap();
+        let mut package = Package::new(&doc, &Pending::default()).unwrap();
         assert!(package.issues.is_empty());
         assert_eq!(package.libraries.len(), 2);
+        assert!(package.add_guide().unwrap().contains("JAR"));
+        let guide = std::str::from_utf8(&package.entries["README.txt"]).unwrap();
+        assert!(guide.contains("外部 JAR") && guide.contains("project/a.circ"));
+        assert!(!guide.contains("logisim/") && !guide.contains("自定义面板"));
         let bytes = package.archive().unwrap();
         let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
         let mut root = String::new();
@@ -322,6 +339,7 @@ mod tests {
         let name = format!("{}.panel.json", result["entry"].as_str().unwrap());
         let contents: Value = serde_json::from_reader(zip.by_name(&name).unwrap()).unwrap();
         assert_eq!(contents, profile);
+        assert!(result["openingHint"].as_str().unwrap().contains("作品设置"));
         assert!(
             host.project_export(
                 id,
@@ -343,9 +361,11 @@ mod tests {
                 .is_err()
         );
         assert!(!target.exists());
-        host.project_export(id, rev, Some(&target), None, Extras::default())
+        let saved = host
+            .project_export(id, rev, Some(&target), None, Extras::default())
             .await
             .unwrap();
+        assert!(!saved["openingHint"].as_str().unwrap().contains("作品设置"));
         assert!(
             host.project_export(id, rev, Some(&target), None, Extras::default())
                 .await
@@ -363,6 +383,69 @@ mod tests {
         );
         assert_eq!(std::fs::read(&target).unwrap(), b"new user content");
         assert!(host.workspace.lock().await.get(id).unwrap().path.is_none());
+    }
+    #[tokio::test]
+    async fn a_changed_library_invalidates_the_choice_before_any_copy_is_written() {
+        let temp = tempfile::tempdir().unwrap();
+        let host = Host::new(temp.path().into(), temp.path().join("state"), None).unwrap();
+        let source = temp.path().join("board.circ");
+        let library = temp.path().join("child.circ");
+        let target = temp.path().join("board.zip");
+        std::fs::write(&library, circuit("", "unit")).unwrap();
+        std::fs::write(
+            &source,
+            circuit(r#"<lib name="1" desc="file#child.circ"/>"#, "main"),
+        )
+        .unwrap();
+        let doc = host
+            .dispatch(crate::DocumentRequest::Open { path: source })
+            .await
+            .unwrap();
+        let id = doc["id"].as_str().unwrap();
+        let rev = doc["revision"].as_str().unwrap();
+        let info = host.project_info(id, rev).await.unwrap();
+        assert_eq!(info["hasPictureDisplays"], false);
+        std::fs::write(
+            &library,
+            r##"<project source="2.7.1" version="1.0">
+            <lib name="9" desc="#I/O"/><main name="unit"/><circuit name="unit"/>
+            <circuit name="spare"><comp lib="9" name="DotMatrix" loc="(10,10)">
+            <a name="vibePicture" val="{}"/></comp></circuit></project>"##,
+        )
+        .unwrap();
+        let current = host.project_info(id, rev).await.unwrap();
+        assert_eq!(current["hasPictureDisplays"], true);
+        let stale = Extras {
+            expected_libraries: info["libraryRevision"].as_str(),
+            ..Extras::default()
+        };
+        let err = host
+            .project_export(id, rev, Some(&target), None, stale)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("组件库已改变"), "{err}");
+        assert!(!target.exists());
+        let checked = Extras {
+            expected_libraries: current["libraryRevision"].as_str(),
+            ..Extras::default()
+        };
+        let export = host
+            .project_export(id, rev, Some(&target), None, checked)
+            .await
+            .unwrap();
+        assert!(
+            export["openingHint"]
+                .as_str()
+                .unwrap()
+                .contains("图片显示器")
+        );
+        let mut zip = zip::ZipArchive::new(Cursor::new(std::fs::read(target).unwrap())).unwrap();
+        let mut guide = String::new();
+        zip.by_name("README.txt")
+            .unwrap()
+            .read_to_string(&mut guide)
+            .unwrap();
+        assert!(guide.contains("点阵") && !guide.contains("logisim/"));
     }
     #[tokio::test]
     async fn export_keeps_local_records_private_and_binds_source_and_packaged_bytes() {
@@ -428,7 +511,8 @@ mod tests {
             .unwrap();
         let bytes = B64.decode(result["data"].as_str().unwrap()).unwrap();
         let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-        assert_eq!(zip.len(), 3); // Main, library and manifest only.
+        assert_eq!(zip.len(), 4); // Main, library, manifest and opening instructions.
+        assert!(zip.by_name("README.txt").is_ok());
         for index in 0..zip.len() {
             let mut entry = String::new();
             zip.by_index(index)
@@ -518,8 +602,9 @@ mod tests {
             true
         );
         export().await.unwrap();
-        let zip = zip::ZipArchive::new(Cursor::new(std::fs::read(&target).unwrap())).unwrap();
-        assert_eq!(zip.len(), 3);
+        let mut zip = zip::ZipArchive::new(Cursor::new(std::fs::read(&target).unwrap())).unwrap();
+        assert_eq!(zip.len(), 4);
+        assert!(zip.by_name("README.txt").is_ok());
         std::fs::remove_file(&target).unwrap();
         std::fs::write(library, logic("Buffer")).unwrap();
         assert_eq!(

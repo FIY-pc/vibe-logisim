@@ -1,6 +1,7 @@
 import { IconButton, Heading, Text } from "../design/ui";
 import { useEffect, useState } from "react";
-import { Copy } from "lucide-react";
+import { Copy, Info as InfoIcon } from "lucide-react";
+import { visibleCircuitCount } from "../display/device";
 import type { Document } from "../shared/types";
 import { DialogFrame, DialogBody } from "../shared/Dialog";
 import { readProjectInfo, type Info } from "./projectExport";
@@ -62,21 +63,37 @@ export function ProjectInfo({
             </div>
             <dl>
               <dt>电路</dt>
-              <dd>{info.circuits}</dd>
-              <dt>原版 Logisim</dt>
-              <dd>
-                {info.runtimeVersion ||
-                  (info.runtimeAvailable
-                    ? "尚未载入"
-                    : "未安装 · 使用内置引擎")}
-              </dd>
+              <dd>{visibleCircuitCount(doc.circuits)}</dd>
               <dt>内置组件库</dt>
               <dd>{info.builtInLibraries}</dd>
             </dl>
+            {(info.originalLimitations.length > 0 ||
+              info.hasPictureDisplays) && (
+              <section
+                className="project-compatibility"
+                aria-label="原版兼容性"
+              >
+                <Heading as="h3">
+                  <InfoIcon size={16} aria-hidden="true" />
+                  原版 Logisim 兼容性提示
+                </Heading>
+                <ul>
+                  {info.hasPictureDisplays && (
+                    <li>
+                      用原版打开此文件时，图片显示器只显示点阵，覆盖保存会丢失图片。
+                    </li>
+                  )}
+                  {info.originalLimitations.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+                <p>要保留这些设置，请用 Vibe Logisim 编辑和保存。</p>
+              </section>
+            )}
             {info.libraries.length > 0 && (
               <section aria-label="外部组件库">
                 <Heading as="h3">外部组件库</Heading>
-                <ul>
+                <ul className="project-libraries">
                   {info.libraries.map((library, index) => (
                     <li key={index}>
                       <span>{library.name}</span>
