@@ -1546,6 +1546,7 @@ type DocumentRequest = {
     revision: string;
     path?: string;
     expected_revision?: string;
+    expected_libraries?: string;
     panel?: string;
     artwork?: string;
     native_display?: boolean;
