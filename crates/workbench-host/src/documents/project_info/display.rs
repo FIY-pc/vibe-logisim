@@ -8,7 +8,7 @@ use xmltree::XMLNode;
 const JAR: &str = "vibe-display.jar";
 const CLASS: &str = "vibe.display.PictureLibrary";
 
-fn libraries<'a>(root: &'a Element, desc: &'a str) -> impl Iterator<Item = &'a String> {
+pub(super) fn libraries<'a>(root: &'a Element, desc: &'a str) -> impl Iterator<Item = &'a String> {
     root.children
         .iter()
         .filter_map(XMLNode::as_element)
@@ -16,7 +16,7 @@ fn libraries<'a>(root: &'a Element, desc: &'a str) -> impl Iterator<Item = &'a S
         .filter_map(|n| n.attributes.get("name"))
 }
 
-fn is_display(io: &BTreeSet<String>, part: &Element) -> bool {
+pub(super) fn is_display(io: &BTreeSet<String>, part: &Element) -> bool {
     part.name == "comp"
         && part
             .attributes
@@ -28,16 +28,6 @@ fn is_display(io: &BTreeSet<String>, part: &Element) -> bool {
             .iter()
             .filter_map(XMLNode::as_element)
             .any(|a| a.name == "a" && a.attributes.get("name").is_some_and(|s| s == picture::KEY))
-}
-
-pub(super) fn has_display(root: &Element) -> bool {
-    let io = libraries(root, "#I/O").cloned().collect();
-    root.children
-        .iter()
-        .filter_map(XMLNode::as_element)
-        .filter(|n| n.name == "circuit")
-        .flat_map(|c| c.children.iter().filter_map(XMLNode::as_element))
-        .any(|p| is_display(&io, p))
 }
 
 // ITA leaves propagation idle when a project opens with an empty toolbar
@@ -174,7 +164,7 @@ impl Package {
         &mut self,
         launcher: &vibe_logisim_runtime::Launcher,
     ) -> Result<()> {
-        if self.displays.is_empty() {
+        if self.guide.pictures.is_empty() {
             return Err("工程中没有图片显示器".into());
         }
         self.add_entry(format!("logisim/libraries/{JAR}"), jar(launcher).await?)?;
@@ -186,12 +176,12 @@ impl Package {
             .collect::<Vec<_>>();
         for file in files {
             let bytes = &self.entries[&file];
-            let copy = if file == self.main || self.displays.contains(&file) {
+            let copy = if file == self.main || self.guide.pictures.contains(&file) {
                 let mut xml = Element::parse(&bytes[..]).map_err(|_| "电路格式无效")?;
                 if file == self.main {
                     ensure_toolbar(&mut xml);
                 }
-                if self.displays.contains(&file) {
+                if self.guide.pictures.contains(&file) {
                     convert(&mut xml, file != self.main)?;
                 }
                 vibe_logisim_runtime::encode_xml(&xml)?
@@ -200,20 +190,19 @@ impl Package {
             };
             self.add_entry(file.replacen("project/", "logisim/", 1), copy)?;
         }
-        let entry = self.main.trim_start_matches("project/");
-        let guide = format!(
-            "请完整解压，保留 libraries 文件夹。
-原版 Logisim 打开 logisim/{entry}。
-Vibe Logisim 打开 project/{entry}。
-"
-        );
-        self.add_entry("README.txt".into(), guide.into_bytes())
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn has_display(root: &Element) -> bool {
+        let mut guide = super::super::guide::Guide::default();
+        guide.inspect_circuit("main.circ", root);
+        !guide.pictures.is_empty()
+    }
+
     fn sample() -> Element {
         Element::parse(br##"<project>
           <lib name="io" desc="#I/O"/><lib name="b" desc="#Base"/>

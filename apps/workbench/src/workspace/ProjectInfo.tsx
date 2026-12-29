@@ -73,6 +73,19 @@ export function ProjectInfo({
               <dt>内置组件库</dt>
               <dd>{info.builtInLibraries}</dd>
             </dl>
+            {(info.originalLimitations.length > 0 ||
+              info.hasPictureDisplays) && (
+              <section aria-label="原版兼容性">
+                <Heading as="h3">直接用原版 Logisim-ITA 打开</Heading>
+                {info.hasPictureDisplays && (
+                  <div>图片显示器只显示点阵，覆盖保存会丢失图片。</div>
+                )}
+                {info.originalLimitations.map((item) => (
+                  <div key={item}>{item}</div>
+                ))}
+                <p>要保留这些设置，请用 Vibe Logisim 编辑和保存。</p>
+              </section>
+            )}
             {info.libraries.length > 0 && (
               <section aria-label="外部组件库">
                 <Heading as="h3">外部组件库</Heading>

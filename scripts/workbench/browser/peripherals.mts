@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
+import { unzipSync } from "fflate";
 import type { Page, Request } from "playwright";
 
 const picture = JSON.stringify({
@@ -109,7 +110,16 @@ export async function verifyArtwork(page: Page, path: string) {
   await page.getByRole("menuitem", { name: "导出工程…" }).click();
   const exported = (await request).postDataJSON();
   assert.equal(exported.native_display, true);
-  assert.equal((await download).suggestedFilename(), "meter.zip");
+  const file = await download;
+  assert.equal(file.suggestedFilename(), "meter.zip");
+  const zip = unzipSync(await readFile(await file.path()));
+  const guide = new TextDecoder().decode(zip["README.txt"]);
+  for (const entry of ["project/meter.circ", "logisim/meter.circ"]) {
+    assert(zip[entry] && guide.includes(entry));
+  }
+  assert.match(guide, /作品设置/);
+  assert.match(guide, /仅适配图片显示器/);
+  assert.doesNotMatch(guide, /外部 JAR/);
   assert.equal(await readFile(sidecar, "utf8"), before);
   assert.equal(await readFile(path, "utf8"), updated);
   await center(42);

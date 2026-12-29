@@ -18,6 +18,8 @@ export interface Info {
   circuits: number;
   builtInLibraries: number;
   hasPictureDisplays: boolean;
+  originalLimitations: string[];
+  libraryRevision: string | null;
   libraries: {
     name: string;
     kind: string;
@@ -107,19 +109,25 @@ export async function exportProject(
     revision: doc.revision,
     path,
     expected_revision: target?.revision ?? undefined,
+    expected_libraries: info.libraryRevision ?? undefined,
     ...(artwork && { artwork }),
     ...(panel && { panel }),
   };
 
   async function write(native: boolean): Promise<boolean> {
     try {
-      const result = await command<{ data?: string; name: string }>({
+      const result = await command<{
+        data?: string;
+        name: string;
+        openingHint: string;
+      }>({
         ...request,
         ...(native && { native_display: true }),
       });
       if (result.data) download(result.data, result.name);
       const done = result.data ? "已开始下载工程包" : "工程包已导出";
-      notices.setNotice(incomplete ? done + "，未能读取完整的作品设置" : done);
+      const status = incomplete ? done + "，未能读取完整的作品设置" : done;
+      notices.setNotice(status + "。" + result.openingHint);
       return true;
     } catch (error) {
       if (
@@ -134,9 +142,10 @@ export async function exportProject(
 
   function offerVibeOnly(): false {
     notices.setDecision({
-      title: "无法为原版 Logisim 打包图片",
+      title: "无法生成图片显示器的原版副本",
       message:
-        "图片仍可在 Vibe Logisim 中查看。用原版打开只会看到点阵，覆盖保存会丢失图片。",
+        "仍可用 Vibe Logisim 打开并编辑。原版 Logisim-ITA 只能显示点阵，覆盖保存会丢失图片。" +
+        info.originalLimitations.join(""),
       actions: [
         { label: "仅导出 Vibe 工程", primary: true, run: () => write(false) },
       ],

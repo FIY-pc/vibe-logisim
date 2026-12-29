@@ -54,9 +54,16 @@ export async function verifyProjectInfoUI() {
         dirty: true,
         circuits: 2,
         builtInLibraries: 1,
-        hasPictureDisplays: ["with-meter", "no-compiler"].includes(
-          request.revision,
-        ),
+        libraryRevision: "checked-libraries",
+        originalLimitations:
+          request.revision === "picture-only"
+            ? []
+            : ["自定义面板只保留接线，看不到画面。"],
+        hasPictureDisplays: [
+          "with-meter",
+          "no-compiler",
+          "picture-only",
+        ].includes(request.revision),
         pictureExportAvailable: request.revision === "with-meter",
         libraries: [
           {
@@ -75,7 +82,13 @@ export async function verifyProjectInfoUI() {
     if (request.op === "projectExportTarget") return { revision: target };
     if (request.op === "projectExport") {
       if (failure) throw failure;
-      return { saved: true, name: "fixture.zip" };
+      return {
+        saved: true,
+        name: "fixture.zip",
+        openingHint: request.native_display
+          ? "原版副本 logisim/ 仅适配图片显示器。"
+          : "自定义面板需用 Vibe Logisim。",
+      };
     }
     throw Error(`Unexpected request ${request.op}`);
   };
@@ -93,6 +106,10 @@ export async function verifyProjectInfoUI() {
       root.render(<ProjectInfo doc={doc} onClose={() => {}} />),
     );
     assert.equal(calls.length, 1);
+    assert.match(
+      document.querySelector(".project-info")!.textContent!,
+      /原版 Logisim-ITA.*自定义面板.*Vibe Logisim/,
+    );
     assert.equal(
       calls[0].op,
       "projectInfo",
@@ -114,6 +131,22 @@ export async function verifyProjectInfoUI() {
       document.querySelectorAll(".project-info [role=checkbox]").length,
       0,
     );
+    await act(async () =>
+      root.render(
+        <ProjectInfo
+          doc={{ ...doc, revision: "picture-only" }}
+          onClose={() => {}}
+        />,
+      ),
+    );
+    assert.match(
+      document.querySelector(".project-info")!.textContent!,
+      /图片显示器只显示点阵/,
+    );
+    assert.doesNotMatch(
+      document.querySelector(".project-info")!.textContent!,
+      /自定义面板/,
+    );
     await act(async () => root.render(null));
     g.__saveTarget = null;
     await start(doc);
@@ -123,10 +156,15 @@ export async function verifyProjectInfoUI() {
     await start(doc);
     assert.equal(exports().length, 0);
     await answer("替换文件");
+    assert.equal(
+      notices.getState().notice,
+      "工程包已导出。自定义面板需用 Vibe Logisim。",
+    );
     const exported = exports()[0];
     assert.equal(exported.id, "doc-a");
     assert.equal(exported.revision, "r1");
     assert.equal(exported.expected_revision, "target-version");
+    assert.equal(exported.expected_libraries, "checked-libraries");
     assert(
       !(
         "panel" in exported ||
@@ -156,6 +194,7 @@ export async function verifyProjectInfoUI() {
       ],
     };
     await start(meter);
+    assert.match(notices.getState().notice, /原版副本.*仅适配图片显示器/);
     assert.equal(exports().at(-1).native_display, true);
     assert(
       !("panel" in exports().at(-1)),
@@ -191,12 +230,17 @@ export async function verifyProjectInfoUI() {
 
     const previous = exports().length;
     await start({ ...meter, revision: "no-compiler" });
+    assert.match(
+      notices.getState().decision!.message,
+      /只能显示点阵.*自定义面板/,
+    );
     assert.equal(
       exports().length,
       previous,
       "An incomplete native copy requires a decision",
     );
     await answer("仅导出 Vibe 工程");
+    assert.doesNotMatch(notices.getState().notice, /原版副本/);
     assert(!("native_display" in exports().at(-1)));
 
     target = "replace-this";
@@ -213,6 +257,7 @@ export async function verifyProjectInfoUI() {
     await answer("仅导出 Vibe 工程");
     const fallback = exports().at(-1);
     assert.equal(fallback.expected_revision, "replace-this");
+    assert.equal(fallback.expected_libraries, "checked-libraries");
     assert.equal(fallback.panel, included.panel);
     assert.equal(fallback.artwork, included.artwork);
     assert(!("native_display" in fallback));
