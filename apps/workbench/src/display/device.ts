@@ -51,6 +51,10 @@ export function isDisplayCircuit(c: Circuit) {
   return c.displayCarrier === true;
 }
 
+export function visibleCircuitCount(circuits: readonly Circuit[]) {
+  return circuits.filter((c) => !isDisplayCircuit(c)).length;
+}
+
 /** Read the original drawing, including a damaged definition that needs repair. */
 export function displayAttribute(c: Component) {
   return (
