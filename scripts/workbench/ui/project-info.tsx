@@ -288,6 +288,12 @@ export async function verifyProjectInfoUI() {
       name: "main",
       components: [
         {
+          id: "panel",
+          name: "VibeDisplay_1",
+          attributes: { label: "比分", vibeDisplay: "{}" },
+          location: { x: 100, y: 100 },
+        },
+        {
           id: "prefix",
           name: "Pin",
           attributes: { label: "clock enable" },
@@ -317,14 +323,24 @@ export async function verifyProjectInfoUI() {
     );
     const input =
       document.querySelector<HTMLInputElement>(".find-dialog input")!;
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(
-        window.HTMLInputElement.prototype,
-        "value",
-      )!.set!;
-      setter.call(input, "clock");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    const find = async (query: string) => {
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(
+          window.HTMLInputElement.prototype,
+          "value",
+        )!.set!;
+        setter.call(input, query);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+    for (const query of ["显示器", "custom panel", "自定义面板", "比分"]) {
+      await find(query);
+      assert.match(
+        document.querySelector(".find-results")!.textContent!,
+        /比分自定义面板/,
+      );
+    }
+    await find("clock");
     const active = input.getAttribute("aria-activedescendant");
     assert(active);
     assert.match(

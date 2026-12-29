@@ -929,7 +929,7 @@ impl Host {
                         .circuit_view(&name)?
                         .is_some_and(|c| c.display_carrier == Some(true))
                 {
-                    return Err("请从显示器元件放置，或复制已有显示器".into());
+                    return Err("请从元件栏放置自定义面板，或复制已有面板".into());
                 }
                 let cap = take_button(source, library.as_deref(), &name, &mut attributes)?;
                 let mouse = mouse::take(source, library.as_deref(), &name, &mut attributes)?;

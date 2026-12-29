@@ -1,4 +1,8 @@
-import { isDisplayCircuit } from "../display/device";
+import {
+  CUSTOM_PANEL_LABEL,
+  CUSTOM_PANEL_KEYWORDS,
+  isDisplayCircuit,
+} from "../display/device";
 import type {
   CatalogGroup,
   CatalogTool,
@@ -111,9 +115,9 @@ export function instrumentGroups(doc: Document, catalog: CatalogGroup[]) {
     {
       library: "",
       name: "Display",
-      label: "显示器",
+      label: CUSTOM_PANEL_LABEL,
       display: true,
-      keywords: "屏幕 画面 图像 数字 文字 图形 Screen",
+      keywords: CUSTOM_PANEL_KEYWORDS,
     },
   ];
   if (

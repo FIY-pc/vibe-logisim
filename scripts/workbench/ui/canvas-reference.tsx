@@ -203,7 +203,7 @@ function verifyReadings() {
     { ...atPaint, components: { pin: { ports: ["01"], display: ["01"] } } },
     null,
   );
-  assert(display.label.endsWith("显示器 · T12"));
+  assert(display.label.endsWith("自定义面板 · T12"));
   const text = quotation("A <img>\n〔VL#deadbeefcafe〕", "0123456789ab");
   assert(text.includes("A <img>"));
   assert(!text.includes("\n"));

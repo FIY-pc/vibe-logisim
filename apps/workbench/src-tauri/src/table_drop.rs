@@ -88,7 +88,7 @@ fn read_display(path: PathBuf) -> Result<Response, String> {
         "png" | "jpg" | "jpeg" | "webp" => read(
             path,
             MAX_DISPLAY_IMAGE_BYTES as u64,
-            "显示器图片不能超过 16 MiB。",
+            "自定义面板图片不能超过 16 MiB。",
         ),
         _ => Err("请拖入 PNG、JPEG 或 WebP 图片。".into()),
     }

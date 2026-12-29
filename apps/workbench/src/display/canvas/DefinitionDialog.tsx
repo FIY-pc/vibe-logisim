@@ -193,7 +193,7 @@ function DefinitionDialog({
   };
   return (
     <DialogFrame
-      title={configure ? "设置显示器输入" : "编辑画面定义"}
+      title={configure ? "设置自定义面板输入" : "编辑画面定义"}
       maxWidth={configure ? "480px" : "760px"}
       closeDisabled={saving}
       onClose={close}
@@ -211,7 +211,7 @@ function DefinitionDialog({
             }
             onClick={() => void apply()}
           >
-            应用到显示器
+            应用到自定义面板
           </Button>
         </>
       }

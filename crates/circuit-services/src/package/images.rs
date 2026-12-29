@@ -136,21 +136,23 @@ fn collect(doc: &Document, exporting: bool) -> Result<BTreeSet<String>> {
         .collect::<vibe_circuit_document::Result<BTreeSet<_>>>()
         .map_err(|e| e.to_string())?;
     for raw in doc.display_definitions() {
-        let definition: Value =
-            serde_json::from_str(&raw.map_err(|e| e.to_string())?).map_err(|_| "显示器定义无效")?;
+        let definition: Value = serde_json::from_str(&raw.map_err(|e| e.to_string())?)
+            .map_err(|_| "自定义面板的画面定义无效")?;
         // Unused entries are still present in the editable XML. Refuse to
         // disclose an absolute path, but never read a file solely on this basis.
         if exporting && let Some(assets) = definition.get("assets") {
-            for path in assets.as_object().ok_or("显示器素材表无效")?.values() {
-                check_path(path.as_str().ok_or("显示器图片缺少路径")?)?;
+            for path in assets.as_object().ok_or("自定义面板素材表无效")?.values() {
+                check_path(path.as_str().ok_or("自定义面板图片缺少路径")?)?;
             }
         }
-        let layers = definition["layers"].as_array().ok_or("显示器图层无效")?;
+        let layers = definition["layers"]
+            .as_array()
+            .ok_or("自定义面板图层无效")?;
         let mut add = |key: &str| -> Result<()> {
             let path = definition["assets"]
                 .get(key)
                 .and_then(Value::as_str)
-                .ok_or_else(|| format!("显示器图片缺少路径 · {key}"))?;
+                .ok_or_else(|| format!("自定义面板图片缺少路径 · {key}"))?;
             paths.insert(path.to_owned());
             Ok(())
         };

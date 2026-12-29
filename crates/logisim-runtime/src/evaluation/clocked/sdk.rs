@@ -17,36 +17,36 @@ pub(crate) fn receiver(
     part: &Placed,
     wiring: &BTreeMap<String, String>,
 ) -> Result<(Component, Vec<String>)> {
-    let display = Display::of(part).ok_or("显示器端口定义无效")?;
+    let display = Display::of(part).ok_or("自定义面板端口定义无效")?;
     let name = &part.name;
     let child = source
         .circuit_view(name)
         .map_err(|e| e.to_string())?
-        .ok_or("找不到显示器载体")?;
+        .ok_or("找不到自定义面板的接收电路")?;
     if child.display_carrier != Some(true) {
-        return Err("自定义显示器载体需要 Logisim 兼容运行时。".into());
+        return Err("自定义面板的接收电路已修改，需要原版 Logisim 引擎。".into());
     }
     let Device::Instance { pins, .. } = design::instance(source, name, wiring)? else {
-        return Err("缺少显示器端口".into());
+        return Err("缺少自定义面板端口".into());
     };
     let appearance = source
         .circuit_appearance(name)
         .map_err(|e| e.to_string())?
-        .ok_or("缺少显示器外观")?;
+        .ok_or("缺少自定义面板外观")?;
     let draw = Element::parse(appearance.as_bytes()).map_err(|e| e.to_string())?;
     let anchor = design::center(draw.get_child("circ-anchor").ok_or("缺少锚点")?)?;
-    let rect = draw.get_child("rect").ok_or("缺少显示器边界")?;
+    let rect = draw.get_child("rect").ok_or("缺少自定义面板边界")?;
     let at = |attr: &str| {
         rect.attributes
             .get(attr)
             .and_then(|v| v.parse::<i32>().ok())
-            .ok_or("无效显示器边界")
+            .ok_or("无效自定义面板边界")
     };
     let id = source
         .circuit_headers()
         .iter()
         .position(|sheet| &sheet.name == name)
-        .ok_or("找不到显示器")?;
+        .ok_or("找不到自定义面板")?;
     let mut spec = Component::new(Kind::Subcircuit(id as u64 + 1), Point::ZERO);
     let face = &mut spec.interface;
     face.name = name.clone();
@@ -58,7 +58,7 @@ pub(crate) fn receiver(
             .components
             .iter()
             .find(|c| c.id == id)
-            .ok_or("显示器引脚已变化")?;
+            .ok_or("自定义面板引脚已变化")?;
         ids.push(id);
         face.ports.push(InterfacePort {
             pin: i as u64 + 1,
@@ -69,7 +69,7 @@ pub(crate) fn receiver(
         });
     }
     if !face.ports.iter().map(|p| p.bits).eq(display.widths) {
-        return Err("显示器位宽不匹配".into());
+        return Err("自定义面板位宽不匹配".into());
     }
     Ok((spec, ids))
 }

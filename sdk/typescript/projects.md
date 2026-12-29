@@ -21,7 +21,7 @@ node sdk/typescript/examples/ram.mjs
 
 ## 在电路中添加外设
 
-下面的代码在一个新草稿的 `main` 上放置按钮和显示器。表达式使用显示器真实输入的名字。
+下面的代码在一个新草稿的 `main` 上放置按钮和自定义面板（Custom Panel）。`io.display(...)` 创建这块面板，表达式使用面板实际输入的名字。
 
 ```js
 const io = main.peripherals;

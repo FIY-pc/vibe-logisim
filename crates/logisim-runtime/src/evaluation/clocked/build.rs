@@ -349,7 +349,7 @@ impl<'a> Builder<'a> {
                         for ((pin, _, _), &net) in pins.iter().zip(&sheet.nets.ports[key]) {
                             if !matches!(sheets[name].devices.get(pin), Some(Device::Part(c)) if !c.output)
                             {
-                                return Err("显示器需要输入引脚".into());
+                                return Err("自定义面板需要输入引脚".into());
                             }
                             sources.push(connected.contains(&net).then_some(nets[&net]));
                         }

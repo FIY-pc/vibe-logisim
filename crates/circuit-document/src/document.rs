@@ -1011,7 +1011,7 @@ impl Document {
         let tree = &preview.source.tree;
         if editing::display::is_carrier(tree, editing::find(tree, name)?) {
             return Err(Error::InvalidCommand(
-                "新名称会将副本识别为显示器接口".into(),
+                "新名称会将副本识别为自定义面板接口".into(),
             ));
         }
         Ok(preview)
@@ -1662,15 +1662,15 @@ fn edit_title(edit: &Edit, circuit: &str, doc: &Document) -> String {
             library,
             attributes,
             ..
-        } if display::is_placement(name, library.as_deref(), attributes) => "放置显示器".into(),
+        } if display::is_placement(name, library.as_deref(), attributes) => "放置自定义面板".into(),
         Edit::Attributes { id, values }
             if let Some(raw) = display::definition(values)
                 && let Ok(Some(attr)) =
                     editing::display::current(&doc.source.tree, circuit, id) =>
         {
             editing::display::change_title(&doc.source.tree, attr, raw)
-                .map(|title| format!("显示器 · {title}"))
-                .unwrap_or_else(|| "修改显示器".into())
+                .map(|title| format!("自定义面板 · {title}"))
+                .unwrap_or_else(|| "修改自定义面板".into())
         }
         Edit::Place { attributes, .. } | Edit::PlaceBuiltin { attributes, .. }
             if attributes.contains_key(crate::button::KEY) =>

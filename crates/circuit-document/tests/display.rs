@@ -223,10 +223,10 @@ fn display_layer_edits_have_one_document_history_entry_with_an_object_title() {
         }
     };
     let add = d.edit(&d.revision(), "main", change(90)).unwrap();
-    assert_eq!(add.title, "显示器 · 添加矩形");
+    assert_eq!(add.title, "自定义面板 · 添加矩形");
     let first = d.bytes().to_vec();
     let moved = d.edit(&d.revision(), "main", change(12)).unwrap();
-    assert_eq!(moved.title, "显示器 · 矩形 X 90 → 12");
+    assert_eq!(moved.title, "自定义面板 · 矩形 X 90 → 12");
     assert_eq!(d.undo(&d.revision()).unwrap().title, moved.title);
     assert_eq!(d.bytes(), first);
     d.undo(&d.revision()).unwrap();
@@ -280,7 +280,7 @@ fn editing_a_legacy_drawing_replaces_just_its_attribute_and_undo_restores_the_by
     let changed = d
         .edit(&d.revision(), "main", set(KEY, raw.clone()))
         .unwrap();
-    assert_eq!(changed.title, "显示器 · 修改输入");
+    assert_eq!(changed.title, "自定义面板 · 修改输入");
     let view = d.view().unwrap();
     let part = &view.circuits[0].components[0];
     assert_eq!(view.circuits.len(), 2);
@@ -331,7 +331,7 @@ fn duplicate_definitions_are_rejected_only_on_local_display_occurrences() {
                 },
             )
             .unwrap();
-        assert!(!change.title.contains("显示器"));
+        assert!(!change.title.contains("自定义面板"));
         let attrs = &d.view().unwrap().circuits[0].components[0].attributes;
         assert_eq!(attrs[KEY], "custom value");
         assert_eq!(attrs[LEGACY_KEY], definition(4));
@@ -376,7 +376,7 @@ fn screen_placement_is_visual_and_saved_per_instance() {
     let change = doc.edit(&doc.revision(), "main", edit).unwrap();
     let adjusted = doc.snapshot();
     assert!(before.display_only_change(&adjusted));
-    assert_eq!(change.title, "显示器 · 调整屏幕");
+    assert_eq!(change.title, "自定义面板 · 调整屏幕");
     doc.undo(&doc.revision()).unwrap();
     assert!(adjusted.display_only_change(&doc.snapshot()));
     assert_eq!(doc.bytes(), original);

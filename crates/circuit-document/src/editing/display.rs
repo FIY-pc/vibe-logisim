@@ -164,7 +164,7 @@ fn ensure(tree: &Tree, display: &Display, out: &mut Splices<'_>) -> Result<()> {
     if let Ok(existing) = find(tree, &name) {
         if !expected.matches(tree, existing) {
             return Err(Error::InvalidCommand(format!(
-                "同名电路 {name} 与显示器端口不一致，请先将该电路改名"
+                "同名电路 {name} 与自定义面板端口不一致，请先将该电路改名"
             )));
         }
     } else {
@@ -179,7 +179,7 @@ fn drawing(values: &BTreeMap<String, String>) -> Result<&str> {
     }
     definition(values)
         .filter(|_| values.len() == 1)
-        .ok_or_else(|| Error::InvalidCommand("请单独修改显示器画面".into()))
+        .ok_or_else(|| Error::InvalidCommand("请单独修改自定义面板画面".into()))
 }
 
 pub(super) fn place(
@@ -199,10 +199,10 @@ pub(super) fn place(
         attributes.insert(KEY.into(), raw);
     }
     if display.carrier() != name || tree.get(node, "name") == name {
-        return Err(Error::InvalidCommand("显示器的端口定义不匹配".into()));
+        return Err(Error::InvalidCommand("自定义面板的端口定义不匹配".into()));
     }
     if location.x % 10 != 0 || location.y % 10 != 0 {
-        return Err(Error::InvalidCommand("请把显示器放在网格上".into()));
+        return Err(Error::InvalidCommand("请把自定义面板放在网格上".into()));
     }
     if location.x.checked_add(220).is_none()
         || location.y.checked_sub(60).is_none()
@@ -211,13 +211,13 @@ pub(super) fn place(
             .checked_add(20 * display.widths.len() as i32 + 70)
             .is_none()
     {
-        return Err(Error::InvalidCommand("显示器坐标越界".into()));
+        return Err(Error::InvalidCommand("自定义面板坐标越界".into()));
     }
     if tree.named(node, "comp").any(|c| {
         tree.get(c, "loc") == location.xml()
             && (tree.get(c, "name") == name || attribute(tree, c).is_ok_and(|a| a.is_some()))
     }) {
-        return Err(Error::InvalidCommand("此位置已有显示器".into()));
+        return Err(Error::InvalidCommand("此位置已有自定义面板".into()));
     }
     ensure(tree, &display, out)
 }
@@ -230,13 +230,13 @@ pub(super) fn update(
 ) -> Result<()> {
     let tree = sheet.tree;
     let Some(attr) = attribute(tree, c.node)? else {
-        return Err(Error::InvalidCommand("请选择显示器修改画面".into()));
+        return Err(Error::InvalidCommand("请选择自定义面板修改画面".into()));
     };
     let raw = drawing(values)?;
     let display = Display::parse(raw)?;
     let name = display.carrier();
     if tree.get(sheet.node, "name") == name {
-        return Err(Error::InvalidCommand("请选择显示器修改画面".into()));
+        return Err(Error::InvalidCommand("请选择自定义面板修改画面".into()));
     }
     let receiver = find(tree, &c.name)?;
     if is_carrier(tree, receiver) {
@@ -247,7 +247,7 @@ pub(super) fn update(
             .is_ok_and(|previous| previous.widths == display.widths)
     {
         return Err(Error::InvalidCommand(
-            "显示器的接收电路已被改动，请检查原有接线".into(),
+            "自定义面板的接收电路已被改动，请检查原有接线".into(),
         ));
     }
     if tree.property(attr) != raw {

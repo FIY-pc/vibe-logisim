@@ -157,8 +157,8 @@ export async function verifyMouse(
   assert.equal((await read()).revision, revision);
   // Attach to the screen and check both the zoomed surface and the return
   // to the circuit. Neither operation should change the electrical ranges.
-  await search.fill("显示器");
-  await button("显示器").click();
+  await search.fill("自定义面板");
+  await button("自定义面板").click();
   await commit(() => click(280, 350));
   const face = page.locator("[data-display-face]");
   const screen = await face.boundingBox();

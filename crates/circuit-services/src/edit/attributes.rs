@@ -36,12 +36,12 @@ pub(crate) async fn check(
             } => {
                 if display::is_placement(name, library.as_deref(), attributes) {
                     if attributes.len() != 1 {
-                        return Err(invalid("显示器放置只接受画面定义"));
+                        return Err(invalid("放置自定义面板时只能指定画面定义"));
                     }
                     continue;
                 }
                 if display::definition(attributes).is_some() {
-                    return Err(invalid("画面定义需要显示器元件"));
+                    return Err(invalid("画面定义需要自定义面板元件"));
                 }
                 if attributes.len() == 1
                     && attributes.contains_key(button::KEY)
@@ -93,7 +93,7 @@ pub(crate) async fn check(
                         c.id == *id
                             && display::is_placement(&c.name, c.library.as_deref(), &c.attributes)
                     }) {
-                        return Err(invalid("画面定义需要显示器元件"));
+                        return Err(invalid("画面定义需要自定义面板元件"));
                     }
                 }
                 let metadata = take_metadata(values);

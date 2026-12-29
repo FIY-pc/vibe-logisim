@@ -207,6 +207,28 @@ mod tests {
     }
 
     #[test]
+    fn current_and_legacy_panels_keep_their_serialized_identity() {
+        for key in ["displayDefinition", "vibeDisplay"] {
+            let xml = format!(
+                r#"<project version="1.0"><main name="main"/><circuit name="main">
+                  <comp name="VibeDisplay_0" loc="(180,90)">
+                    <a name="{key}" val='{{"version":1,"size":[180,100],"inputs":[],"update":"live","layers":[]}}'/>
+                  </comp>
+                </circuit><circuit name="VibeDisplay_0"/></project>"#
+            );
+            let doc =
+                Document::from_bytes("panel.circ".into(), None, xml.as_bytes().to_vec(), false)
+                    .unwrap();
+            let mut package = Package::new(&doc, &Pending::default()).unwrap();
+            let hint = package.add_guide().unwrap();
+            let guide = std::str::from_utf8(&package.entries["README.txt"]).unwrap();
+            assert!(hint.contains("自定义面板"));
+            assert!(guide.contains("自定义面板") && !guide.contains("图片显示器"));
+            assert_eq!(package.entries["project/panel.circ"], xml.as_bytes());
+        }
+    }
+
+    #[test]
     fn picture_copy_is_not_a_second_editable_workbench_entrypoint() {
         let xml = br##"<project source="2.7.1" version="1.0"><lib name="9" desc="#I/O"/>
           <main name="main"/><circuit name="main">
