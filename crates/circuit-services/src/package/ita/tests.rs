@@ -48,7 +48,7 @@ fn unavailable(source: &str, expected: &str) {
     assert!(reason.contains(expected), "{reason}");
     assert_eq!(p.entries, before);
     let hint = p.add_guide(&info, Some(&copy)).unwrap();
-    assert!(hint.contains("未生成原版副本"));
+    assert!(hint.contains("未生成原版可运行版本"));
     p.archive().unwrap();
 }
 use crate::package::guide::Guide;

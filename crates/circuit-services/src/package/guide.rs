@@ -141,14 +141,16 @@ impl Package {
         guide.push_str("\n用原版 Logisim-ITA 打开\n");
         if let Some(Companion::Included { entry }) = copy {
             guide.push_str(&format!("  {entry}\n"));
-            guide.push_str("请用 Logisim-ITA 2.16 打开此副本。它使用随附的 Java 元件库，请仅打开来源可信的工程。\n");
+            guide.push_str("请用 Logisim-ITA 2.16 打开此版本。它使用随附的 Java 元件库，请仅打开来源可信的工程。\n");
             guide.push_str("请保留整个 logisim/ 文件夹，包括 libraries/。另存时请选择同一目录。\n");
             guide.push_str("使用手形工具，点击画布后再操作键盘或鼠标。两份电路的修改不会同步。\n");
             guide.push_str("\n如果直接用原版打开 project/ 中的电路\n");
         } else if let Some(Companion::Unavailable { reason }) = copy {
             guide.push_str(&format!(
-                "未生成原版副本：{reason}。请用 Vibe Logisim 打开 project/ 中的电路。\n"
+                "未生成原版可运行版本：{reason}。请用 Vibe Logisim 打开 project/ 中的电路。\n"
             ));
+        } else if info.needs_copy() {
+            guide.push_str("本次未附带原版可运行版本。请用 Vibe Logisim 打开 project/ 中的电路，以保留交互功能。\n");
         } else {
             guide.push_str("若原版支持本工程的元件和组件库，可打开同一文件。\n");
         }
@@ -165,9 +167,9 @@ impl Package {
             guide.push_str("请勿用原版覆盖 project/ 中的电路，以免丢失设置。\n");
         }
         let mut hint = if let Some(Companion::Included { .. }) = copy {
-            "用原版 Logisim-ITA 2.16 打开 logisim/ 中的副本，请保留整个文件夹。继续编辑请用 project/。".into()
+            "用原版 Logisim-ITA 2.16 打开 logisim/ 中的电路，请保留整个文件夹。继续编辑请用 project/。".into()
         } else if let Some(Companion::Unavailable { reason }) = copy {
-            format!("未生成原版副本：{reason}。请用 Vibe Logisim 打开 project/ 中的电路。")
+            format!("未生成原版可运行版本：{reason}。请用 Vibe Logisim 打开 project/ 中的电路。")
         } else if !needs.is_empty() {
             format!(
                 "请用 Vibe Logisim 打开 project/，保留{}。",

@@ -11,7 +11,7 @@ import type { Stores } from "../app/createWorkbench";
 import type { View } from "../app/view";
 
 import { downloadCircuit } from "./download";
-import { exportProject } from "./projectExport";
+import { exportProject, type ExportPlan } from "./projectExport";
 import { requiresCopy } from "./documents";
 import { within, samePath } from "./paths";
 import { createReaderActions } from "./reader/sources";
@@ -499,8 +499,8 @@ export function createWorkspaceActions(stores: Stores) {
     beginVisit,
     openRecentProject,
     showDocument,
-    exportProject: (doc: Document) =>
-      busy(() => exportProject(doc, notices.getState())).catch(onError),
+    exportProject: (plan: ExportPlan, includeLogisim: boolean) =>
+      busy(() => exportProject(plan, includeLogisim, notices.getState())),
     newFile,
     createFile,
     openFile,

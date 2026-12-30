@@ -484,6 +484,17 @@ pub enum DocumentRequest {
         expected: Option<String>,
         artwork: String,
     },
+    /// Check the frozen editable entry and optional ITA version without publishing a ZIP.
+    ProjectExportPreview {
+        id: String,
+        revision: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        panel: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        artwork: Option<String>,
+    },
     ProjectExport {
         id: String,
         revision: String,
@@ -497,6 +508,13 @@ pub enum DocumentRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         expected_libraries: Option<String>,
+        // The reviewed editable files and the user's explicit choice for this export.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        expected_package: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        include_logisim: Option<bool>,
         // Explicitly selected data. No local permissions are exported.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -580,6 +598,7 @@ impl DocumentRequest {
         "importDisplayImage",
         "readDisplayImage",
         "writeArtwork",
+        "projectExportPreview",
         "projectExport",
         "projectExportTarget",
         "historyList",
@@ -670,6 +689,7 @@ impl DocumentRequest {
             Self::ImportDisplayImage { .. }
             | Self::ReadDisplayImage { .. }
             | Self::ProjectInfo { .. }
+            | Self::ProjectExportPreview { .. }
             | Self::ProjectExportTarget { .. } => Meta::new(Read),
             Self::HistoryList { .. } => Meta::new(Read).agent(),
             Self::HistoryReview { .. } => Meta::new(Read),
@@ -1796,12 +1816,31 @@ impl Host {
                 self.write_artwork(&id, &revision, &stamp, expected.as_deref(), &artwork)
                     .await
             }
+            DocumentRequest::ProjectExportPreview {
+                id,
+                revision,
+                panel,
+                artwork,
+            } => {
+                self.project_export_preview(
+                    &id,
+                    &revision,
+                    project_info::Extras {
+                        panel: panel.as_deref(),
+                        artwork: artwork.as_deref(),
+                        ..Default::default()
+                    },
+                )
+                .await
+            }
             DocumentRequest::ProjectExport {
                 id,
                 revision,
                 path,
                 expected_revision,
                 expected_libraries,
+                expected_package,
+                include_logisim,
                 panel,
                 artwork,
             } => {
@@ -1812,6 +1851,8 @@ impl Host {
                     expected_revision.as_deref(),
                     project_info::Extras {
                         expected_libraries: expected_libraries.as_deref(),
+                        expected_package: expected_package.as_deref(),
+                        include_logisim,
                         panel: panel.as_deref(),
                         artwork: artwork.as_deref(),
                     },

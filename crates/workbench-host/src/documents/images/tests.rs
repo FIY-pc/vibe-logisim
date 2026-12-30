@@ -279,6 +279,63 @@ async fn folder_autosave_writes_the_import_only_after_the_edit() {
 }
 
 #[tokio::test]
+async fn reviewed_export_never_replaces_a_required_version_with_an_editable_only_package() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let host = Host::new(root.into(), root.join("state"), None).unwrap();
+    let source = root.join("board.circ");
+    let library = root.join("controls.circ");
+    fs::write(
+        &source,
+        r##"<project source="2.7.1" version="1.0">
+        <lib name="1" desc="file#controls.circ"/><main name="board"/>
+        <circuit name="board"><comp lib="1" name="controls" loc="(200,100)"/></circuit>
+    </project>"##,
+    )
+    .unwrap();
+    fs::write(&library, r##"<project source="2.7.1" version="1.0">
+        <lib name="1" desc="#I/O"/><main name="controls"/>
+        <circuit name="controls"><comp lib="1" name="Button" loc="(100,100)">
+        <a name="buttonDefinition" val='{"version":1,"width":100,"height":60,"radius":0.2,"color":"#2366ae","label":"Go"}'/>
+        </comp></circuit></project>"##).unwrap();
+    let doc = host
+        .dispatch(DocumentRequest::Open { path: source })
+        .await
+        .unwrap();
+    let plan = request(&host, &doc, json!({"op":"projectExportPreview"}))
+        .await
+        .unwrap();
+    assert!(plan.get("data").is_none() && plan.get("verification").is_none());
+    assert_eq!(plan["logisim"]["status"], "unavailable");
+    let reason = plan["logisim"]["reason"].as_str().unwrap();
+    assert!(reason.contains("电路库中含按钮"));
+    let target = root.join("previous.zip");
+    fs::write(&target, b"previous").unwrap();
+    let mut save = json!({"op":"projectExport","path":target,"expected_revision":digest(b"previous"),
+        "include_logisim":true,"expected_libraries":plan["libraryRevision"],"expected_package":plan["packageRevision"]});
+    let error = request(&host, &doc, save.clone()).await.unwrap_err();
+    assert!(error.to_string().contains(reason));
+    assert_eq!(fs::read(&target).unwrap(), b"previous");
+    save["include_logisim"] = json!(false);
+    let saved = request(&host, &doc, save).await.unwrap();
+    assert!(saved["logisim"].is_null());
+    let mut archive = zip::ZipArchive::new(fs::File::open(target).unwrap()).unwrap();
+    assert!(archive.by_name("project/board.circ").is_ok());
+    assert!(
+        !archive
+            .file_names()
+            .any(|entry| entry.unwrap().starts_with("logisim/"))
+    );
+    let mut guide = String::new();
+    archive
+        .by_name("README.txt")
+        .unwrap()
+        .read_to_string(&mut guide)
+        .unwrap();
+    assert!(guide.contains("本次未附带原版可运行版本"));
+}
+
+#[tokio::test]
 async fn library_images_resolve_beside_their_own_circuits_and_collisions_stop_export() {
     let temp = tempfile::tempdir().unwrap();
     let host = Host::new(temp.path().into(), temp.path().join("state"), None).unwrap();
@@ -323,6 +380,9 @@ async fn library_images_resolve_beside_their_own_circuits_and_collisions_stop_ex
     );
     let other = root.join("right").join(path);
     fs::write(&other, &png).unwrap();
+    let plan = request(&host, &main, json!({"op":"projectExportPreview"}))
+        .await
+        .unwrap();
     let zip = export().await.unwrap();
     assert_eq!(zip["logisim"]["status"], "unavailable");
     assert!(
@@ -340,7 +400,7 @@ async fn library_images_resolve_beside_their_own_circuits_and_collisions_stop_ex
         .read_to_string(&mut guide)
         .unwrap();
     assert_eq!(guide.matches("- 自定义面板").count(), 1);
-    assert!(guide.contains("未生成原版副本"));
+    assert!(guide.contains("未生成原版可运行版本"));
     assert!(!guide.contains("logisim/"));
     let mut bytes = Vec::new();
     archive
@@ -356,6 +416,19 @@ async fn library_images_resolve_beside_their_own_circuits_and_collisions_stop_ex
         .unwrap();
     fs::write(&other, different.into_inner()).unwrap();
     assert!(export().await.is_err());
+    // Both images now agree with each other but no longer match the reviewed package.
+    fs::copy(&other, root.join("left").join(path)).unwrap();
+    let stale = request(
+        &host,
+        &main,
+        json!({
+            "op":"projectExport","expected_package":plan["packageRevision"],"include_logisim":false,
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert!(stale.to_string().contains("导出内容已改变"), "{stale}");
+    assert!(export().await.is_ok());
 }
 
 fn button() -> Value {

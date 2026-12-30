@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { Menu, MenuItem, MenuSeparator, MenuSub } from "../shared/Menu";
 import { bindingLabel } from "../shared/shortcuts";
@@ -15,6 +16,7 @@ import { requiresCopy, sourceStatusOf } from "./documents";
 import { readerKey } from "./reader/types";
 import { readingOnly } from "./filesStore";
 import { useWorkbench } from "../app/provider";
+import { ProjectExportDialog } from "./ProjectExportDialog";
 
 /** Document and project commands. */
 export function FileMenu({ onExternal }: { onExternal?: () => void }) {
@@ -42,7 +44,12 @@ export function FileMenu({ onExternal }: { onExternal?: () => void }) {
     (state) => !!state.pages.right || state.pages.left.tabs.length > 1,
   );
   const closing = reader?.name ?? doc?.name;
-  return (
+  const [exporting, setExporting] = useState<string | null>(null);
+  useEffect(() => {
+    if (exporting && exporting !== doc?.id) setExporting(null);
+  }, [exporting, doc?.id]);
+
+  const menu = (
     <Menu
       label="文件"
       trigger={
@@ -107,10 +114,7 @@ export function FileMenu({ onExternal }: { onExternal?: () => void }) {
               {desktop() ? "另存为…" : "下载副本"}
             </MenuItem>
           )}
-          <MenuItem
-            disabled={busy}
-            onSelect={() => void workspace.exportProject(doc)}
-          >
+          <MenuItem disabled={busy} onSelect={() => setExporting(doc.id)}>
             导出工程…
           </MenuItem>
           <MenuItem
@@ -178,5 +182,18 @@ export function FileMenu({ onExternal }: { onExternal?: () => void }) {
         </>
       )}
     </Menu>
+  );
+  return (
+    <>
+      {menu}
+      {doc && exporting === doc.id && (
+        <ProjectExportDialog
+          key={doc.revision}
+          doc={doc}
+          onExport={workspace.exportProject}
+          onClose={() => setExporting(null)}
+        />
+      )}
+    </>
   );
 }

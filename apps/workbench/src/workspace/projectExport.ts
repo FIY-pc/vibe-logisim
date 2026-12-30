@@ -87,66 +87,84 @@ interface ExportResult {
   verification: { trial: "completed" | "externalLibraries" | "unavailable" };
 }
 
-function exportNotice(
-  { data, logisim, verification }: ExportResult,
-  incomplete = false,
-) {
-  let message = data ? "已开始下载工程包" : "工程包已导出";
-  if (logisim?.status === "included") {
-    message +=
-      verification.trial === "completed"
-        ? "（含原版 Logisim 可运行副本）"
-        : "（含原版 Logisim 副本）";
-  } else if (logisim?.status === "unavailable") {
-    message += `（仅含 Vibe Logisim 版，${logisim.reason}）`;
-  }
+interface ExportPreview {
+  libraryRevision: string;
+  packageRevision: string;
+  logisim:
+    { status: "available" } | { status: "unavailable"; reason: string } | null;
+}
 
-  const warnings = [];
-  if (incomplete) warnings.push("未能读取完整的作品设置");
+export async function previewProjectExport(doc: Document) {
+  const { artwork, panel, incomplete } = await presentation(doc);
+  const source = {
+    id: doc.id,
+    revision: doc.revision,
+    ...(artwork && { artwork }),
+    ...(panel && { panel }),
+  };
+  const preview = await command<ExportPreview>({
+    op: "projectExportPreview",
+    ...source,
+  });
+  return {
+    name: doc.name.replace(/\.circ$/i, "") + ".zip",
+    logisim: preview.logisim,
+    incomplete,
+    source: {
+      ...source,
+      expected_libraries: preview.libraryRevision,
+      expected_package: preview.packageRevision,
+    },
+  };
+}
+
+export type ExportPlan = Awaited<ReturnType<typeof previewProjectExport>>;
+
+function exportNotice({ data, logisim, verification }: ExportResult) {
+  const done = data ? "已开始下载工程包" : "工程包已导出";
   if (verification.trial === "unavailable")
-    warnings.push("主电路未完成自检，建议先打开复核");
-  if (warnings.length) message += "，但" + warnings.join("，");
-  return message + "。";
+    return done + "，但主电路未完成自检，建议先打开复核。";
+  return (
+    done +
+    (logisim?.status === "included" ? "（含原版 Logisim 可运行版本）。" : "。")
+  );
 }
 
 export async function exportProject(
-  doc: Document,
+  plan: ExportPlan,
+  includeLogisim: boolean,
   notices: Pick<NoticesState, "setDecision" | "setNotice">,
 ) {
-  const info = await readProjectInfo(doc);
-  if (!info.exportable)
-    throw Error(info.issues.join("\n") || "请先检查缺少的组件库。");
+  if (includeLogisim && plan.logisim?.status !== "available")
+    throw Error(plan.logisim?.reason ?? "当前工程无需转换。");
   const path = desktop()
     ? await (
         await import("@tauri-apps/plugin-dialog")
       ).save({
-        defaultPath: info.name.replace(/\.circ$/i, "") + ".zip",
+        defaultPath: plan.name,
         filters: [{ name: "ZIP", extensions: ["zip"] }],
       })
     : undefined;
-  if (path === null) return;
+  if (path === null) return false;
   const target = path
     ? await command<{ revision: string | null }>({
         op: "projectExportTarget",
         path,
       })
     : null;
-  const { artwork, panel, incomplete } = await presentation(doc);
   const request = {
     op: "projectExport" as const,
-    id: doc.id,
-    revision: doc.revision,
+    ...plan.source,
+    include_logisim: includeLogisim,
     path,
     expected_revision: target?.revision ?? undefined,
-    expected_libraries: info.libraryRevision ?? undefined,
-    ...(artwork && { artwork }),
-    ...(panel && { panel }),
   };
-
   const proceed = async () => {
     const result = await command<ExportResult>(request);
+    if (includeLogisim && result.logisim?.status !== "included")
+      throw Error("未能生成原版可运行版本，请重新检查。");
     if (result.data) download(result.data, result.name);
-    notices.setNotice(exportNotice(result, incomplete));
+    notices.setNotice(exportNotice(result));
     return true;
   };
   if (target?.revision) {
@@ -156,4 +174,5 @@ export async function exportProject(
       actions: [{ label: "替换文件", primary: true, run: proceed }],
     });
   } else await proceed();
+  return true;
 }

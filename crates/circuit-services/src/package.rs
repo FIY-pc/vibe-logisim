@@ -324,32 +324,82 @@ pub struct Delivery {
     pub opening_hint: String,
 }
 
+#[derive(Default)]
+pub struct DeliveryOptions {
+    pub always_include_guide: bool,
+    /// None preserves automatic inclusion for SDK and older host clients.
+    /// Some(true) is a requirement, not permission to fall back silently.
+    pub include_logisim: Option<bool>,
+}
+
+async fn peripheral_library(info: &guide::Guide, launcher: &Launcher) -> Option<Result<Vec<u8>>> {
+    if let Some(feature) = info.library_feature {
+        Some(Err(format!(
+            "电路库中含{feature}，目前仅能转换主电路中的外设"
+        )))
+    } else if info.needs_copy() {
+        Some(
+            launcher
+                .peripherals_jar()
+                .await
+                .map_err(|_| "缺少适用于原版的外设库".to_string()),
+        )
+    } else {
+        None
+    }
+}
+
 impl Package {
+    /// Bind a dialog choice to the actual draft, including pending assets and layout.
+    pub fn fingerprint(&self) -> Result<String> {
+        Ok(digest(&self.record()?))
+    }
+
+    /// Use the real conversion, including its resource and size checks, but
+    /// never compress, extract, start a simulation, or write a destination.
+    pub async fn preview_logisim(mut self, launcher: &Launcher) -> Result<Option<Companion>> {
+        let info = guide::Guide::inspect(&self);
+        let Some(library) = peripheral_library(&info, launcher).await else {
+            return Ok(None);
+        };
+        tokio::task::spawn_blocking(move || {
+            let copy = self.companion(library);
+            if matches!(copy, Companion::Included { .. })
+                && let Err(reason) = self
+                    .add_guide(&info, Some(&copy))
+                    .and_then(|_| self.record())
+            {
+                return Some(Companion::Unavailable { reason });
+            }
+            Some(copy)
+        })
+        .await
+        .map_err(|_| "未能检查原版兼容性，请重试".to_string())
+    }
+
     /// All optional files are derived from this frozen revision. Never reopen
     /// the user's sources or load their libraries during the conversion.
     pub async fn deliver(
         mut self,
         launcher: &Launcher,
-        always_include_guide: bool,
+        options: DeliveryOptions,
     ) -> Result<Delivery> {
         let info = guide::Guide::inspect(&self);
-        let library = if let Some(feature) = info.library_feature {
-            Some(Err(format!(
-                "电路库中含{feature}，目前仅能转换主电路中的外设"
-            )))
-        } else if info.needs_copy() {
-            Some(
-                launcher
-                    .peripherals_jar()
-                    .await
-                    .map_err(|_| "缺少适用于原版的外设库".to_string()),
-            )
-        } else {
+        let library = if options.include_logisim == Some(false) {
             None
+        } else {
+            peripheral_library(&info, launcher).await
         };
         tokio::task::spawn_blocking(move || {
             let logisim = library.map(|lib| self.companion(lib));
-            let opening_hint = if always_include_guide || logisim.is_some() {
+            if options.include_logisim == Some(true) {
+                match &logisim {
+                    Some(Companion::Included { .. }) => {}
+                    Some(Companion::Unavailable { reason }) => return Err(reason.clone()),
+                    None => return Err("当前工程没有需要转换的交互外设，请重新检查".into()),
+                }
+            }
+            let opening_hint = if options.always_include_guide || logisim.is_some() {
                 self.add_guide(&info, logisim.as_ref())?
             } else {
                 String::new()
@@ -394,7 +444,7 @@ pub(super) async fn export(
         },
         ..
     } = package
-        .deliver(launcher, false)
+        .deliver(launcher, DeliveryOptions::default())
         .await
         .map_err(|e| err("EXPORT", e))?;
     let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(|e| err("EXPORT", e))?;

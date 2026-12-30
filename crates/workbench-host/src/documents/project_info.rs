@@ -10,13 +10,33 @@ use std::{
 };
 use vibe_circuit_document::{Document, digest};
 pub(crate) use vibe_circuit_services::package::filename;
-use vibe_circuit_services::package::{Archive, Delivery, PACKAGE_LIMIT, Package, guide::Guide};
+use vibe_circuit_services::package::{
+    Archive, Companion, Delivery, DeliveryOptions, PACKAGE_LIMIT, Package, guide::Guide,
+};
 use vibe_logisim_runtime::LibrarySnapshot;
 #[derive(Default)]
 pub(crate) struct Extras<'a> {
     pub expected_libraries: Option<&'a str>,
+    pub expected_package: Option<&'a str>,
+    pub include_logisim: Option<bool>,
     pub panel: Option<&'a str>,
     pub artwork: Option<&'a str>,
+}
+
+struct ExportSource {
+    doc: Document,
+    dependencies: LibrarySnapshot,
+    package: Package,
+}
+
+impl ExportSource {
+    fn fingerprint(&self) -> Result<String> {
+        Ok(format!(
+            "{}:{}",
+            self.doc.instance(),
+            self.package.fingerprint()?
+        ))
+    }
 }
 
 pub(crate) fn export_target(path: &Path) -> Result<Value> {
@@ -101,14 +121,12 @@ impl Host {
             "entry": package.main,
         }))
     }
-    pub(crate) async fn project_export(
+    async fn export_source(
         &self,
         id: &str,
         revision: &str,
-        path: Option<&Path>,
-        expected_revision: Option<&str>,
-        extras: Extras<'_>,
-    ) -> Result<Value> {
+        extras: &Extras<'_>,
+    ) -> Result<ExportSource> {
         let doc = self
             .workspace
             .lock()
@@ -149,6 +167,58 @@ impl Host {
             // Keep the order of the user's summary fields.
             package.add_entry(name, raw.as_bytes().to_vec())?;
         }
+        if !package.issues.is_empty() {
+            return Err(package.issues.join("\n").into());
+        }
+        Ok(ExportSource {
+            doc,
+            dependencies,
+            package,
+        })
+    }
+
+    pub(crate) async fn project_export_preview(
+        &self,
+        id: &str,
+        revision: &str,
+        extras: Extras<'_>,
+    ) -> Result<Value> {
+        let source = self.export_source(id, revision, &extras).await?;
+        let stamp = source.fingerprint()?;
+        let launcher = self.native.lock().await.launcher().clone();
+        let logisim = match source.package.preview_logisim(&launcher).await? {
+            None => Value::Null,
+            Some(Companion::Included { .. }) => json!({"status":"available"}),
+            Some(Companion::Unavailable { reason }) => {
+                json!({"status":"unavailable","reason":reason})
+            }
+        };
+        Ok(json!({
+            "libraryRevision":source.dependencies.fingerprint(),
+            "packageRevision":stamp,
+            "logisim":logisim,
+        }))
+    }
+
+    pub(crate) async fn project_export(
+        &self,
+        id: &str,
+        revision: &str,
+        path: Option<&Path>,
+        expected_revision: Option<&str>,
+        extras: Extras<'_>,
+    ) -> Result<Value> {
+        let source = self.export_source(id, revision, &extras).await?;
+        if let Some(expected) = extras.expected_package
+            && source.fingerprint()? != expected
+        {
+            return Err("导出内容已改变，请重新检查后导出".into());
+        }
+        let ExportSource {
+            doc,
+            dependencies,
+            package,
+        } = source;
         let launcher = self.native.lock().await.launcher().clone();
         let Delivery {
             package,
@@ -158,7 +228,15 @@ impl Host {
                 bytes,
                 verification,
             },
-        } = package.deliver(&launcher, true).await?;
+        } = package
+            .deliver(
+                &launcher,
+                DeliveryOptions {
+                    always_include_guide: true,
+                    include_logisim: extras.include_logisim,
+                },
+            )
+            .await?;
         // Bind publication to the exact draft reviewed when export was requested.
         let workspace = self.workspace.lock().await;
         let current = workspace.get(id)?;

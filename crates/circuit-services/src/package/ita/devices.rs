@@ -10,7 +10,7 @@ use vibe_circuit_document::{Component, DocumentView, button, display, mouse};
 
 const MOUSE: &str = "请检查鼠标输入的四个引脚和坐标范围";
 const PANEL: &str = "自定义面板的画面或接口不适用于原版";
-const IMAGE: &str = "无法将图片嵌入原版副本";
+const IMAGE: &str = "无法将图片嵌入原版电路";
 const BUTTON: &str = "请检查按钮的外观和键位";
 type Plan = BTreeMap<usize, Option<(&'static str, String)>>;
 
@@ -67,7 +67,7 @@ impl Devices<'_> {
     fn panel(&mut self, index: usize, part: &Component, raw: &str) -> Result<Option<String>> {
         let panel = display::Display::of(part).ok_or(PANEL)?;
         if panel.trigger.is_some() {
-            return Err("自定义面板需设为「实时」才生成原版副本".into());
+            return Err("请将自定义面板的更新方式设为「实时」".into());
         }
         let mut spec: Value = serde_json::from_str(raw).map_err(|_| PANEL)?;
         for layer in spec["layers"].as_array().ok_or(PANEL)? {
