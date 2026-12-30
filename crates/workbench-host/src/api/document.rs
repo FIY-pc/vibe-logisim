@@ -263,6 +263,12 @@ pub enum DocumentRequest {
         #[ts(optional)]
         point: Option<ConnectionPoint>,
     },
+    /// Check for JAR dependencies and inspect a direct JAR manifest without loading code.
+    JarInfo {
+        id: String,
+        revision: String,
+        path: String,
+    },
     /// Read one optional built-in group without modifying the open file.
     BuiltinCatalog {
         id: String,
@@ -554,6 +560,7 @@ impl DocumentRequest {
         "observeEdits",
         "symbols",
         "connections",
+        "jarInfo",
         "builtinCatalog",
         "builtinTemplate",
         "template",
@@ -612,14 +619,16 @@ impl DocumentRequest {
                     .history(Action::edit(id, edit));
                 if matches!(
                     edit,
-                    Edit::PlaceBuiltin { .. } | Edit::AddCircuitLibrary { .. }
+                    Edit::PlaceBuiltin { .. }
+                        | Edit::AddCircuitLibrary { .. }
+                        | Edit::AddJarLibrary { .. }
                 ) {
                     meta
                 } else {
                     meta.agent()
                 }
             }
-            Self::BuiltinCatalog { .. } | Self::BuiltinTemplate { .. } => {
+            Self::BuiltinCatalog { .. } | Self::BuiltinTemplate { .. } | Self::JarInfo { .. } => {
                 Meta::new(Read).stage(Stage::Library)
             }
             Self::MovePreview { .. } => Meta::new(Read),
@@ -875,7 +884,26 @@ impl Host {
         placement_source: Option<&vibe_circuit_document::Revision>,
     ) -> Result<(Edit, Option<Value>)> {
         match edit {
-            Edit::AddCircuitLibrary { path } => {
+            Edit::AddJarLibrary {
+                path,
+                class,
+                sha256,
+            } => {
+                let doc = self.checked_document(id, revision).await?;
+                crate::documents::interfaces::source_ready(&doc)?;
+                let edit = vibe_circuit_services::jar_library(
+                    &mut *self.native.lock().await,
+                    &doc,
+                    circuit,
+                    &path,
+                    Some(&class),
+                    vibe_circuit_services::LibraryConsent::Desktop(Some(&sha256)),
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                Ok((edit, None))
+            }
+            Edit::AddCircuitLibrary { path, sha256 } => {
                 let doc = self.checked_document(id, revision).await?;
                 crate::documents::interfaces::source_ready(&doc)?;
                 let edit = vibe_circuit_services::circuit_library(
@@ -883,6 +911,7 @@ impl Host {
                     &doc,
                     circuit,
                     path,
+                    vibe_circuit_services::LibraryConsent::Desktop(sha256.as_deref()),
                 )
                 .await
                 .map_err(|e| e.to_string())?;
@@ -1487,6 +1516,10 @@ impl Host {
                     .connections(&revision, &circuit, &seeds)
                     .await?;
                 return Ok(Reply::Text(text));
+            }
+            DocumentRequest::JarInfo { id, revision, path } => {
+                let doc = self.checked_document(&id, &revision).await?;
+                Ok(vibe_circuit_services::jar_info(&doc, &path).map_err(|e| e.to_string())?)
             }
             DocumentRequest::BuiltinCatalog {
                 id,

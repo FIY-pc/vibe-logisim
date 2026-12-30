@@ -655,6 +655,14 @@ applying. Exiting the with block discards unapplied changes.
 
 Create an empty native definition in this draft.
 
+### Draft.add_jar_library
+
+`Draft.add_jar_library(path: str | PathLike[str], class_name: str | None = None, *, trust_library: bool = False) -> str`
+
+Load a trusted Logisim JAR in a saved standalone project. This can execute
+Java code. Supply class_name if the manifest lacks Library-Class. Pass the
+returned descriptor to Circuit.place() to use a component.
+
 ### Draft.add_library
 
 `Draft.add_library(descriptor: str) -> str`

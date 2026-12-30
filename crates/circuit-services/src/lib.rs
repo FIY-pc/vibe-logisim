@@ -20,7 +20,7 @@ mod rewire_test;
 pub mod run;
 
 pub use experiments::Experiments;
-pub use management::{circuit_library, usable_group};
+pub use management::{LibraryConsent, circuit_library, jar_info, jar_library, usable_group};
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -390,7 +390,12 @@ impl Workspace {
             &mut f.doc
         };
         doc.check(expected)?;
-        let link = op == "edit" && draft.is_some() && req["edit"]["kind"] == "addCircuitLibrary";
+        let link = op == "edit"
+            && draft.is_some()
+            && matches!(
+                req["edit"]["kind"].as_str(),
+                Some("addCircuitLibrary" | "addJarLibrary")
+            );
         if link {
             // Even a failed catalog check may have loaded external Java code.
             f.storage.as_mut().ok_or_else(host_owned)?.loaded_external = true;
@@ -530,8 +535,14 @@ impl Workspace {
             | "route" | "connectAt" | "connectMany" | "routeMany" | "edit"
                 if draft.is_some() =>
             {
-                let (preview, mut result) =
-                    management::stage(&mut self.runtime, doc, op, req).await?;
+                let (preview, mut result) = management::stage(
+                    &mut self.runtime,
+                    doc,
+                    op,
+                    req,
+                    f.storage.as_ref().map(|s| &s.bindings),
+                )
+                .await?;
                 if link {
                     let current = binding.clone();
                     let libraries = dependencies(&preview)?;

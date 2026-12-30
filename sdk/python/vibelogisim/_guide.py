@@ -6,7 +6,7 @@ import sys
 from .errors import SDKError
 
 
-GUIDES = ("README", "projects", "api", "changes", "construction", "partial", "reuse", "fragments",
+GUIDES = ("README", "projects", "api", "changes", "components", "construction", "partial", "reuse", "fragments",
           "peripherals", "events", "sequence", "timing", "continuity", "evidence", "export", "desktop")
 EXAMPLES = {
     "rows": "按表先走时钟再写输入，第 1 步读到 0，预期 9 有意失败",

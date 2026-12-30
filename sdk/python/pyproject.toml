@@ -18,7 +18,7 @@ packages = ["vibelogisim"]
 [tool.setuptools.data-files]
 "share/vibelogisim/sdk/python" = [
     "README.md", "projects.md", "timing.md", "api.md", "changes.md", "construction.md", "partial.md", "reuse.md", "fragments.md", "peripherals.md", "events.md",
-    "sequence.md", "continuity.md", "evidence.md", "export.md", "desktop.md",
+    "sequence.md", "continuity.md", "evidence.md", "export.md", "desktop.md", "components.md",
 ]
 "share/vibelogisim/sdk/python/examples" = [
     "examples/clock.py", "examples/rows.py", "examples/register.circ",

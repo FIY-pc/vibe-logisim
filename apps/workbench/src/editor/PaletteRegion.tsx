@@ -6,12 +6,14 @@ import type {
   CatalogTool,
   Circuit,
   Document,
+  Edit,
   XmlNode,
 } from "../shared/types";
 import { Plus } from "lucide-react";
 import { Button } from "../design/ui";
 import type { BuiltinLibrary } from "../../../../sdk/typescript/index.ts";
 import { libraryLabels } from "./componentLabels";
+import { JarLibraryDialog, type JarSelection } from "./JarLibraryDialog";
 import { ComponentPalette } from "./ComponentPalette";
 import { useEditor, useSettings, useView } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
@@ -110,6 +112,12 @@ export function PaletteRegion({
             .includes(query),
       )
     : [];
+  const [jar, setJar] = useState<JarSelection | null>(null);
+  const [reveal, setReveal] = useState<{
+    doc: string;
+    palette: string;
+    id: string;
+  }>();
   async function addFile() {
     if (!doc) return;
     const opening = stores.documents.getState().opening(doc.id);
@@ -118,16 +126,56 @@ export function PaletteRegion({
       return;
     }
     const path = desktop()
-      ? await openPath()
-      : window.prompt("输入电路库的 .circ 路径");
-    if (
-      !path ||
-      !opening ||
-      stores.documents.getState().opening(doc.id) !== opening ||
-      stores.documents.getState().active !== doc.id
-    )
-      return;
-    await actions.editor.edit(view, { kind: "addCircuitLibrary", path });
+      ? await openPath(true)
+      : window.prompt("输入 .circ 或 .jar 元件库路径");
+    const current = () =>
+      opening &&
+      stores.documents.getState().opening(doc.id) === opening &&
+      stores.documents.getState().active === doc.id;
+    if (!path || !current()) return;
+    const info = await command<{
+      class?: string | null;
+      sha256: string | null;
+    }>({
+      op: "jarInfo",
+      id: doc.id,
+      revision: doc.revision,
+      path,
+    });
+    if (!current()) return;
+    const add = async (change: Edit) => {
+      if (!current()) throw Error("电路已切换，请重新选择元件库。");
+      await actions.editor.edit(view, change);
+      const updated = stores.documents
+        .getState()
+        .docs.find((d) => d.id === doc.id);
+      if (!current() || !updated) return;
+      const library = updated.libraries.find(
+        (l) => !doc.libraries.some((old) => old.id === l.id),
+      );
+      if (library)
+        setReveal({
+          doc: doc.id,
+          palette: updated.paletteIdentity,
+          id: library.id,
+        });
+    };
+    const { sha256 } = info;
+    if (/\.jar$/i.test(path)) {
+      if (!sha256) throw Error("无法确认 JAR 元件库，请重新选择。");
+      setJar({
+        kind: "jar",
+        path,
+        class: info.class ?? null,
+        add: (entry) =>
+          add({ kind: "addJarLibrary", path, class: entry, sha256 }),
+      });
+    } else if (sha256) {
+      const change = { kind: "addCircuitLibrary" as const, path, sha256 };
+      setJar({ kind: "circuit", path, add: () => add(change) });
+    } else {
+      await add({ kind: "addCircuitLibrary", path });
+    }
   }
   const addLibrary = (library: BuiltinLibrary) => {
     if (!doc) return;
@@ -148,52 +196,64 @@ export function PaletteRegion({
     });
   };
   return (
-    <ComponentPalette
-      key={doc?.id}
-      scope={JSON.stringify([doc?.id, doc?.revision, circuit?.name])}
-      catalog={doc ? instrumentGroups(doc, groups) : groups}
-      previews={{ TTL: ttl, "I/O": io }}
-      additions={
-        insert
-          ? null
-          : [
-              ...(!query
-                ? [
-                    <Button
-                      key="external"
-                      variant="ghost"
-                      onClick={() =>
-                        void addFile().catch(stores.notices.getState().onError)
-                      }
-                    >
-                      <Plus size={15} aria-hidden />
-                      添加电路库…
-                    </Button>,
-                  ]
-                : []),
-              ...missing.map((library) => (
-                <Button
-                  key={library}
-                  variant="ghost"
-                  onClick={() => addLibrary(library)}
-                >
-                  <Plus size={15} aria-hidden />
-                  添加 {libraryLabels[library]} 元件库…
-                </Button>
-              )),
-            ]
-      }
-      search={search}
-      onBeginSearch={
-        insert ? undefined : () => stores.editor.getState().setPlace(null)
-      }
-      onSearch={insert ? setFilter : setSearch}
-      inputRef={insert ? field : searchInput}
-      shortcut={insert ? "" : shortcuts.palette}
-      place={place}
-      dragTarget={insert ? undefined : stores.editor.getState().partDrag}
-      onExit={insert ? undefined : actions.editor.focusCanvas}
-      onSelect={insert ?? ((t) => actions.editor.startPlacing(view, t))}
-    />
+    <>
+      {jar && <JarLibraryDialog jar={jar} close={() => setJar(null)} />}
+      <ComponentPalette
+        key={doc?.id}
+        reveal={
+          reveal &&
+          doc?.id === reveal.doc &&
+          doc.paletteIdentity === reveal.palette
+            ? { id: reveal.id, done: () => setReveal(undefined) }
+            : undefined
+        }
+        scope={JSON.stringify([doc?.id, doc?.revision, circuit?.name])}
+        catalog={doc ? instrumentGroups(doc, groups) : groups}
+        previews={{ TTL: ttl, "I/O": io }}
+        additions={
+          insert
+            ? null
+            : [
+                ...(!query
+                  ? [
+                      <Button
+                        key="external"
+                        variant="ghost"
+                        onClick={() =>
+                          void addFile().catch(
+                            stores.notices.getState().onError,
+                          )
+                        }
+                      >
+                        <Plus size={15} aria-hidden />
+                        添加元件库…
+                      </Button>,
+                    ]
+                  : []),
+                ...missing.map((library) => (
+                  <Button
+                    key={library}
+                    variant="ghost"
+                    onClick={() => addLibrary(library)}
+                  >
+                    <Plus size={15} aria-hidden />
+                    添加 {libraryLabels[library]} 元件库…
+                  </Button>
+                )),
+              ]
+        }
+        search={search}
+        onBeginSearch={
+          insert ? undefined : () => stores.editor.getState().setPlace(null)
+        }
+        onSearch={insert ? setFilter : setSearch}
+        inputRef={insert ? field : searchInput}
+        shortcut={insert ? "" : shortcuts.palette}
+        place={place}
+        dragTarget={insert ? undefined : stores.editor.getState().partDrag}
+        onExit={insert ? undefined : actions.editor.focusCanvas}
+        onSelect={insert ?? ((t) => actions.editor.startPlacing(view, t))}
+      />
+    </>
   );
 }

@@ -461,11 +461,27 @@ pub(crate) fn apply(tree: &Tree, circuit: &str, edit: Edit) -> Result<Option<Str
     let node = find(tree, circuit)?;
     let mut out = Splices::new(tree);
     match edit {
-        Edit::AddCircuitLibrary { path } => {
+        Edit::AddCircuitLibrary { path, .. } => {
             let descriptor = format!("file#{path}");
             if path.is_empty() || path.contains('#') || builtin_id(tree, &descriptor)?.is_some() {
                 return Err(Error::InvalidCommand(
                     "请选择未添加的电路库，路径不能含 #".into(),
+                ));
+            }
+            insert_library(tree, &descriptor, &mut out);
+        }
+        Edit::AddJarLibrary { path, class, .. } => {
+            let descriptor = format!("jar#{path}#{class}");
+            if path.is_empty()
+                || path.contains('#')
+                || class.is_empty()
+                || class.contains(['#', '/', '\\', ':'])
+                || class.chars().any(char::is_whitespace)
+                || descriptor.chars().any(char::is_control)
+                || builtin_id(tree, &descriptor)?.is_some()
+            {
+                return Err(Error::InvalidCommand(
+                    "请选择未添加的 JAR 元件库，检查路径和入口类".into(),
                 ));
             }
             insert_library(tree, &descriptor, &mut out);

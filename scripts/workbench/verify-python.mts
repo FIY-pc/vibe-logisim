@@ -172,6 +172,23 @@ export async function verifyPythonInstallation(
       )
     )
       throw new Error("Expected the SDK example to save a display");
+    // A standalone build has no bundled toolchain, even while using a separate
+    // compatibility pack for simulation. Only full installations build JARs.
+    const manifest = JSON.parse(
+      await readFile(path.join(options.resources, "product.json"), "utf8"),
+    );
+    if (!manifest.standalone)
+      await run(
+        python,
+        [
+          ...isolated,
+          "-X",
+          "utf8",
+          path.join(import.meta.dirname, "portable_components.py"),
+          path.join(sdk, "vibe.py"),
+        ],
+        { cwd, env },
+      );
     await verifyPythonBundle(options.resources);
     return "peripherals";
   } finally {

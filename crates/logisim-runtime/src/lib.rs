@@ -417,8 +417,15 @@ pub struct LibrarySnapshot {
     // A rebase may change path spelling. Keep each resolved edge in
     // traversal order, including duplicate references to the same file.
     resolved: Vec<(PathBuf, String)>,
+    jar_digests: Vec<String>,
 }
 impl LibrarySnapshot {
+    /// Byte identities of executable libraries, including transitive imports.
+    /// Descriptor kind, rather than suffix, determines whether Java will load code.
+    pub fn jar_digests(&self) -> &[String] {
+        &self.jar_digests
+    }
+
     /// Ordered library content identity, independent of local paths and timestamps.
     pub fn fingerprint(&self) -> String {
         let mut bytes = Vec::new();
@@ -545,6 +552,9 @@ impl LibraryCache {
             }
             let target = path.canonicalize().map_err(|e| e.to_string())?;
             let known = self.get(&target, circuit)?;
+            if !circuit {
+                snapshot.jar_digests.push(known.digest.clone());
+            }
             snapshot.files.insert(target.clone(), known.stamp.clone());
             snapshot
                 .resolved

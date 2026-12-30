@@ -520,6 +520,28 @@ export class Draft extends Drawing {
     return descriptor;
   }
   /**
+   * Load a trusted Logisim JAR in a saved standalone project. This can execute
+   * Java code. Set className if the manifest lacks Library-Class. Pass the
+   * returned descriptor to place().
+   */
+  async addJarLibrary(
+    path: string,
+    {
+      className,
+      trustLibrary = false,
+    }: {
+      className?: string;
+      trustLibrary?: boolean;
+    } = {},
+  ) {
+    const before = new Set(Object.values(this.libraries));
+    await this.change("edit", {
+      circuit: this.main.name,
+      edit: { kind: "addJarLibrary", path, class: className, trustLibrary },
+    });
+    return Object.values(this.libraries).find((desc) => !before.has(desc))!;
+  }
+  /**
    * Link a trusted external `.circ` relative to a saved standalone project. Verify
    * the library and its dependencies before enabling `trustLibraries`. Pass the
    * returned descriptor to `place()`. For a copy, use `importCircuit()`.
