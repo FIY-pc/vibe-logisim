@@ -164,9 +164,18 @@ export async function verifyFiles(page: Page, folder: string) {
     await entry("slides.pptx").click();
     const unavailable = page.locator(".reader-unavailable");
     await unavailable.waitFor();
-    assert.match(await unavailable.innerText(), /导出为 PDF/);
-    assert.doesNotMatch(await unavailable.innerText(), /2 MB/);
+    assert.match(await unavailable.innerText(), /暂不支持在工作台内预览此文件/);
+    assert.doesNotMatch(await unavailable.innerText(), /2 MB|PDF/);
     assert.deepEqual(reads, []);
+    await unavailable.getByRole("button", { name: "引用文件路径" }).click();
+    const remove = page.getByRole("button", {
+      name: /取消引用 slides\.pptx · 路径/,
+    });
+    await remove.waitFor();
+    assert.deepEqual(reads, ["folderFilePath"]);
+    await remove.click();
+    await remove.waitFor({ state: "hidden" });
+    await page.getByRole("button", { name: "助手", exact: true }).click();
     assert.deepEqual(await readFile(file("slides.pptx")), archive);
   } finally {
     page.off("request", track);

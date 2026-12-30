@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{DragDropEvent, Manager, Window, WindowEvent, ipc::Response};
+use tauri_plugin_dialog::DialogExt;
 use vibe_workbench_host::MAX_DISPLAY_IMAGE_BYTES;
 
 const EXPIRED: &str = "请把文件重新拖入文本框。";
@@ -121,6 +122,55 @@ pub async fn read_table_drop(
         .map_err(|_| UNREADABLE.to_string())?
 }
 
+/// A DOM File has no usable path. Let the native picker establish the same
+/// short-lived, single-use selection as a native drop, including for text.
+#[tauri::command]
+pub async fn pick_chat_files(
+    window: Window,
+    recent: tauri::State<'_, TableDrop>,
+) -> Result<Vec<PathBuf>, String> {
+    let paths = tauri::async_runtime::spawn_blocking(move || {
+        window
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .blocking_pick_files()
+    })
+    .await
+    .map_err(|_| UNREADABLE)?
+    .unwrap_or_default()
+    .into_iter()
+    .map(|file| file.into_path().map_err(|_| UNREADABLE))
+    .collect::<Result<Vec<_>, _>>()?;
+    if !paths.is_empty() {
+        recent.record(&paths);
+    }
+    Ok(paths)
+}
+
+fn regular_path(path: PathBuf) -> Result<PathBuf, String> {
+    if !path.is_absolute()
+        || !fs::symlink_metadata(&path)
+            .map_err(|_| UNREADABLE)?
+            .is_file()
+    {
+        return Err("请选择普通文件。".into());
+    }
+    Ok(path)
+}
+
+/// Only quote the location of a user-selected file, regardless of file size.
+#[tauri::command]
+pub async fn chat_file_path(
+    recent: tauri::State<'_, TableDrop>,
+    path: String,
+) -> Result<PathBuf, String> {
+    let path = recent.chat_file(&path).map_err(|_| "请重新选择文件。")?;
+    tauri::async_runtime::spawn_blocking(move || regular_path(path))
+        .await
+        .map_err(|_| UNREADABLE.to_string())?
+}
+
 /// A native drop on a message is temporary. Never import it into the project.
 #[tauri::command]
 pub async fn read_chat_material(
@@ -157,6 +207,30 @@ mod tests {
             .unwrap();
         assert!(read_display(image).is_err());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn path_only_attachments_do_not_require_a_bounded_read() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("课件 slides.PPTX");
+        File::create(&file)
+            .unwrap()
+            .set_len(25 * 1024 * 1024)
+            .unwrap();
+        let recent = TableDrop::default();
+        recent.record(std::slice::from_ref(&file));
+        let selected = recent.chat_file(file.to_str().unwrap()).unwrap();
+        assert_eq!(regular_path(selected).unwrap(), file);
+        assert!(recent.chat_file(file.to_str().unwrap()).is_err());
+        assert!(regular_path(dir.clone()).is_err());
+        assert!(regular_path(dir.join("missing")).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(file, dir.join("alias")).unwrap();
+            assert!(regular_path(dir.join("alias")).is_err());
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

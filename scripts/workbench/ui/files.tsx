@@ -643,7 +643,7 @@ export async function verifyFilesUI() {
       "Never request a binary archive as text",
     );
     assert.equal(previews.at(-1).location, folder.path + "/slides.PPTX");
-    assert.match(previews.at(-1).unavailable, /导出为 PDF/);
+    assert.match(previews.at(-1).unavailable, /暂不支持在工作台内预览此文件/);
     assert.equal(previews.at(-1).data, undefined);
     await openMenu("文件夹操作", node);
     await clickMenuItem("文件改动…");

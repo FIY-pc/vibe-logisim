@@ -4,7 +4,9 @@ import type {
 } from "../../../../sdk/typescript/index.ts";
 import type { PreviewFile } from "./FilePreview";
 import {
-  rejectUnsupportedMaterial,
+  binaryFile,
+  noPreview,
+  previewFailure,
   usesFolderPreview,
 } from "./materialPreview";
 import { TextPrompt } from "../shared/TextPrompt";
@@ -113,10 +115,6 @@ function EntryIcon({
                 : PlainFile;
   return <Icon size={size} />;
 }
-const unreadable = (error: unknown) => {
-  const message = error instanceof Error ? error.message : String(error);
-  return /UTF-8/.test(message) ? "应用内可查看文本、PDF 和图片。" : message;
-};
 export const absolutePath = (folderPath: string, relative: string) => {
   const base = folderPath
     .replace(/^\\\\\?\\UNC\\/, "\\\\")
@@ -568,7 +566,7 @@ function FolderFiles({
       return;
     }
     try {
-      rejectUnsupportedMaterial(entry.name);
+      if (binaryFile(entry.name)) throw new Error(noPreview);
       if (usesFolderPreview(entry.name)) {
         const result = await command<PreviewFile>({
           op: "folderPreview",
@@ -593,8 +591,11 @@ function FolderFiles({
         onPreview({
           name: entry.name,
           path: entry.path,
+          folderId,
           location: absolute(entry.path),
-          unavailable: unreadable(error),
+          unavailable:
+            previewFailure(error) ??
+            (error instanceof Error ? error.message : String(error)),
         });
     }
   };

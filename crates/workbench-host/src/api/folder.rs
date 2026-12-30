@@ -90,6 +90,12 @@ pub enum FolderRequest {
         #[serde(default)]
         path: String,
     },
+    /// Resolve a user-selected file for a path-only quotation. This is not
+    /// a snapshot or a versioned reader link and never reads the file body.
+    FolderFilePath {
+        folder_id: String,
+        path: String,
+    },
     FolderRead {
         path: String,
         #[serde(default)]
@@ -189,6 +195,7 @@ impl FolderRequest {
         "folderOpen",
         "folderClose",
         "folderList",
+        "folderFilePath",
         "folderRead",
         "folderPreview",
         "folderResolve",
@@ -210,6 +217,7 @@ impl FolderRequest {
             Self::FolderOpen { .. }
             | Self::FolderRecent
             | Self::FolderForget { .. }
+            | Self::FolderFilePath { .. }
             | Self::FolderPreview { .. }
             | Self::FolderResolve { .. } => Meta::new(Read).stage(Stage::Files),
             Self::FolderClose { .. } => Meta::new(Write).stage(Stage::Files),
@@ -348,6 +356,20 @@ impl Host {
                     ReferenceRead::Content => with_content(result, bytes, mime),
                 }
             }
+            FolderRequest::FolderFilePath { folder_id, path } => {
+                let guard = self.folder.lock().await;
+                let folder = guard
+                    .as_ref()
+                    .filter(|f| f.id == folder_id)
+                    .ok_or("工程文件夹已改变，请重新选择文件")?;
+                folder.verified_identity()?;
+                let location = folder.resolve(&path, true)?;
+                if !std::fs::metadata(&location)?.is_file() {
+                    return Err("请选择普通文件".into());
+                }
+                let relative = file_references::relative_path(folder, &location)?;
+                Ok(json!({"folderId":folder.id, "path":relative, "location":location}))
+            }
             FolderRequest::FolderRead { path, folder_id } => {
                 let guard = self.folder.lock().await;
                 let folder = guard.as_ref().ok_or("请先打开工程文件夹")?;
@@ -478,6 +500,45 @@ mod tests {
             )
             .unwrap();
         document
+    }
+
+    #[tokio::test]
+    async fn path_quotations_require_a_live_regular_project_file_but_no_preview() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("project");
+        std::fs::create_dir_all(project.join("资料")).unwrap();
+        let host = Host::new(temp.path().into(), temp.path().join("state"), None).unwrap();
+        let folder_id = open_folder(&host, &project).await;
+        let name = "资料/first draft.PPTX";
+        let file = project.join(name);
+        std::fs::File::create(&file)
+            .unwrap()
+            .set_len(25 * 1024 * 1024)
+            .unwrap();
+        let quote = |id: &str, path: &str| FolderRequest::FolderFilePath {
+            folder_id: id.into(),
+            path: path.into(),
+        };
+        let result = host.dispatch(quote(&folder_id, name)).await.unwrap();
+        assert_eq!(
+            result,
+            json!({"folderId":folder_id, "path":name, "location":file.canonicalize().unwrap()})
+        );
+        assert!(host.dispatch(quote("different", name)).await.is_err());
+        for path in ["资料", "missing", "../outside"] {
+            assert!(host.dispatch(quote(&folder_id, path)).await.is_err());
+        }
+        #[cfg(unix)]
+        {
+            let outside = temp.path().join("outside");
+            std::fs::write(&outside, b"not in project").unwrap();
+            std::os::unix::fs::symlink(outside, project.join("alias")).unwrap();
+            assert!(host.dispatch(quote(&folder_id, "alias")).await.is_err());
+        }
+        std::fs::rename(&project, temp.path().join("moved")).unwrap();
+        std::fs::create_dir_all(project.join("资料")).unwrap();
+        std::fs::write(&file, b"same path, different project").unwrap();
+        assert!(host.dispatch(quote(&folder_id, name)).await.is_err());
     }
 
     #[tokio::test]

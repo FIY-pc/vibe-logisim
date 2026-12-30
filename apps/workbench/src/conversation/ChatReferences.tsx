@@ -330,7 +330,14 @@ export function useChatReferences({
       }
       if (quote.files) {
         for (const path of quote.files.paths)
-          inputs.push(await fileReference(quote.files.folderId, path));
+          inputs.push(
+            await fileReference(
+              quote.files.folderId,
+              path,
+              "project",
+              quote.files.pathOnly,
+            ),
+          );
       }
       const added = await runtime<ReferenceSummary[]>("stageReferences", {
         documentId: quote.documentId,

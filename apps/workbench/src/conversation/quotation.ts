@@ -3,7 +3,7 @@ import type { ObservationRecord } from "../../../../sdk/typescript/index.ts";
 import type { CanvasReference } from "../editor/canvasReference";
 import type { Quotation, ReferenceInput } from "./references";
 import { fileReference, pdfText } from "../workspace/fileReference";
-import { rejectUnsupportedMaterial } from "../workspace/materialPreview";
+import { binaryFile } from "../workspace/materialPreview";
 
 export const attachmentTypes =
   "image/png,image/jpeg,image/webp,text/*,.pdf,.circ";
@@ -70,7 +70,12 @@ export async function quotedMaterials(quote: Quotation): Promise<Material[]> {
   const inputs = quote.files
     ? await Promise.all(
         quote.files.paths.map((path) =>
-          fileReference(quote.files!.folderId, path, true),
+          fileReference(
+            quote.files!.folderId,
+            path,
+            "codex",
+            quote.files!.pathOnly,
+          ),
         ),
       )
     : quote.references;
@@ -97,9 +102,12 @@ export async function material(input: ReferenceInput): Promise<Material> {
   };
 }
 
+export const temporaryAttachmentHint =
+  "临时附件支持文本、PDF 和图片。工程内的文件可以引用路径。";
+
 export async function temporaryFile(file: File): Promise<ReferenceInput> {
   const label = file.name || "截图.png";
-  rejectUnsupportedMaterial(label);
+  if (binaryFile(label)) throw new Error(temporaryAttachmentHint);
   if (file.size > 8 * 1024 * 1024)
     throw new Error("附件超过 8 MB，请只引用需要的部分。");
   const base = { kind: "material", label, path: "" } as const;
