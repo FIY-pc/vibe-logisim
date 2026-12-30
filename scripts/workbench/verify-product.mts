@@ -1,5 +1,7 @@
 /** Run the product resources outside the checkout with no system Java/Node on the child PATH. */
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { unzipSync } from "fflate";
 import { mkdtemp, cp, rm, readFile, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { spawn } from "node:child_process";
@@ -25,6 +27,40 @@ try {
   assert.equal(manifest.logisimLegacy, undefined);
   assert.equal(manifest.displayJarSha256, undefined);
   assert(!(await readdir(native)).includes("vibe-display.jar"));
+  const library = await readFile(path.join(native, "vibe-peripherals.jar"));
+  assert.equal(
+    createHash("sha256").update(library).digest("hex"),
+    manifest.peripheralsJarSha256,
+  );
+  const entries = unzipSync(library);
+  assert.match(
+    Buffer.from(entries["META-INF/MANIFEST.MF"]).toString(),
+    /^Library-Class: vibe\.peripherals\.PeripheralLibrary\r?$/m,
+  );
+  const ext = "crates/logisim-runtime/java/extensions";
+  const verify = async (name: string, file: string) => {
+    const member = "META-INF/" + name;
+    const expected = await readFile(path.join(root, file));
+    assert(entries[member] && expected.equals(entries[member]), member);
+    delete entries[member];
+  };
+  await verify("LICENSE", "LICENSE");
+  await verify("BUILD.txt", ext + "/peripherals-build.txt");
+  for (const name of [
+    "Artwork",
+    "Formula",
+    "InputSurface",
+    "Inputs",
+    "Panel",
+    "PeripheralLibrary",
+  ])
+    await verify(`src/${name}.java`, `${ext}/peripherals/${name}.java`);
+  assert(entries["vibe/peripherals/PeripheralLibrary.class"]);
+  for (const [name, bytes] of Object.entries(entries)) {
+    if (name === "META-INF/MANIFEST.MF") continue;
+    assert.match(name, /^vibe\/peripherals\/[\w$]+\.class$/);
+    assert.equal(Buffer.from(bytes).readUInt16BE(6), 52);
+  }
   assert.equal(
     (await readdir(native)).some((name) => name.endsWith(".exe")),
     false,

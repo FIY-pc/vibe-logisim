@@ -4752,6 +4752,7 @@ dependencies = [
  "uuid",
  "vibe-circuit-document",
  "vibe-logisim-runtime",
+ "xmltree",
  "zip",
 ]
 

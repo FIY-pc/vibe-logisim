@@ -324,7 +324,13 @@ async fn library_images_resolve_beside_their_own_circuits_and_collisions_stop_ex
     let other = root.join("right").join(path);
     fs::write(&other, &png).unwrap();
     let zip = export().await.unwrap();
-    assert!(zip["openingHint"].as_str().unwrap().contains("自定义面板"));
+    assert_eq!(zip["logisim"]["status"], "unavailable");
+    assert!(
+        zip["openingHint"]
+            .as_str()
+            .unwrap()
+            .contains("电路库中含自定义面板")
+    );
     let zipped = BASE64.decode(zip["data"].as_str().unwrap()).unwrap();
     let mut archive = zip::ZipArchive::new(Cursor::new(zipped)).unwrap();
     let mut guide = String::new();
@@ -333,7 +339,8 @@ async fn library_images_resolve_beside_their_own_circuits_and_collisions_stop_ex
         .unwrap()
         .read_to_string(&mut guide)
         .unwrap();
-    assert_eq!(guide.matches("自定义面板").count(), 1);
+    assert_eq!(guide.matches("- 自定义面板").count(), 1);
+    assert!(guide.contains("未生成原版副本"));
     assert!(!guide.contains("logisim/"));
     let mut bytes = Vec::new();
     archive

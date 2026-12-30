@@ -1034,7 +1034,9 @@ discards them.
 
 Write the current design, libraries and referenced assets to a new ZIP without
 requiring save(). The receipt's entry identifies the circuit to open after
-extraction.
+extraction. For interactive components, logisim reports a separate ITA 2.16
+copy and its entry or explains why only the editable project was included.
+It is None for a design without those components.
 
 ### Project.inspect
 

@@ -30,6 +30,23 @@ class Peripherals(unittest.TestCase):
         self.root = Path(folder.name)
         self.destination = self.root / "board.circ"
 
+    def test_triggered_panel_is_never_exported_as_a_live_screen(self):
+        with Project.new() as project:
+            with project.edit() as draft:
+                draft.main.peripherals.display((220, 100), inputs={"Frame": 1},
+                                               update={"onChange": "Frame"})
+                project.apply(draft)
+            project.save(self.destination)
+            before = self.destination.read_bytes()
+            receipt = project.export(self.root / "out.zip")
+            self.assertEqual(receipt["logisim"]["status"], "unavailable")
+            self.assertEqual(receipt["sourceRevision"], project.revision)
+            self.assertEqual(self.destination.read_bytes(), before)
+        with ZipFile(self.root / "out.zip") as package:
+            self.assertEqual(package.read(receipt["entry"]), before)
+            self.assertNotIn("logisim", {n.split("/")[0] for n in package.namelist()})
+            self.assertIn(receipt["logisim"]["reason"], package.read("README.txt").decode())
+
     def exercise(self, project):
         devices = project.main.peripherals
         button = devices.buttons.one()

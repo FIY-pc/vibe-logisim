@@ -26,6 +26,11 @@ export async function verifyProjectInfoUI() {
     if ((await action!.run()) !== false) notices.getState().setDecision(null);
   };
   const exports = () => calls.filter((c) => c.op === "projectExport");
+  const includedHint =
+    "用原版 Logisim-ITA 2.16 打开 logisim/ 中的副本，请保留整个文件夹。继续编辑请用 project/。";
+  const reason = "自定义面板不在主电路中";
+  const unavailableHint = `未生成原版副本：${reason}。请用 Vibe Logisim 打开 project/ 中的电路。`;
+  const plainHint = "请发送完整 ZIP，解压后打开 project/ 中的电路。";
   const source = {
     stamp: null,
     artwork: undefined as string | undefined,
@@ -55,7 +60,10 @@ export async function verifyProjectInfoUI() {
         circuits: 2,
         builtInLibraries: 1,
         libraryRevision: "checked-libraries",
-        originalLimitations: request.revision === "standard" ? [] : ["自定义面板只保留接线，看不到画面。"],
+        originalLimitations:
+          request.revision === "standard"
+            ? []
+            : ["自定义面板只保留接线，看不到画面。"],
         libraries: [
           {
             name: "library.circ",
@@ -73,9 +81,28 @@ export async function verifyProjectInfoUI() {
     if (request.op === "projectExportTarget") return { revision: target };
     if (request.op === "projectExport") {
       if (failure) throw failure;
-      return {
+      const zip = {
         saved: true,
         name: "fixture.zip",
+        verification: { trial: "completed" },
+      };
+      if (request.revision === "included")
+        return {
+          ...zip,
+          logisim: { status: "included", entry: "logisim/fixture.circ" },
+          openingHint: includedHint,
+        };
+      if (request.revision === "unavailable")
+        return {
+          ...zip,
+          logisim: { status: "unavailable", reason },
+          openingHint: unavailableHint,
+        };
+      if (request.revision === "standard")
+        return { ...zip, logisim: null, openingHint: plainHint };
+      return {
+        ...zip,
+        logisim: null,
         verification: { trial: "externalLibraries" },
         openingHint: "自定义面板需用 Vibe Logisim。",
       };
@@ -115,7 +142,7 @@ export async function verifyProjectInfoUI() {
       ["电路", "1", "内置组件库", "1"],
       "File information should count the same visible pages as the rail",
     );
-    assert.doesNotMatch(dialog.textContent!, /2\.16\.2\.2\.jar|导出/);
+    assert.doesNotMatch(dialog.textContent!, /2\.16\.2\.2\.jar/);
     assert.match(dialog.textContent!, /未保存的改动/);
     assert.equal(dialog.querySelectorAll("[role=checkbox]").length, 0);
     const panel = dialog.querySelector(notice)!;
@@ -123,7 +150,14 @@ export async function verifyProjectInfoUI() {
       panel.querySelector("h3")!.textContent,
       "原版 Logisim 兼容性提示",
     );
-    assert.match(panel.textContent!, /自定义面板.*Vibe Logisim/);
+    assert.match(
+      panel.textContent!,
+      /直接打开当前文件.*自定义面板.*Vibe Logisim/,
+    );
+    assert.match(
+      panel.textContent!,
+      /文件 → 导出工程.*导出提示.*ZIP.*是否附有原版副本/,
+    );
     assert.equal(panel.querySelectorAll("li").length, 1);
 
     const standard = await showInfo("standard", [
@@ -158,14 +192,27 @@ export async function verifyProjectInfoUI() {
     assert.equal(exported.revision, "r1");
     assert.equal(exported.expected_revision, "target-version");
     assert.equal(exported.expected_libraries, "checked-libraries");
-    assert(
-      !(
-        "panel" in exported ||
-        "artwork" in exported
-      ),
-    );
+    assert(!("panel" in exported || "artwork" in exported));
 
     target = null;
+    await start({ ...doc, revision: "included" });
+    assert.equal(
+      notices.getState().notice,
+      "工程包已导出。已解压核对并试跑主电路。" + includedHint,
+    );
+    await start({ ...doc, revision: "unavailable" });
+    assert.equal(
+      notices.getState().notice,
+      "可编辑工程已导出。已解压核对并试跑主电路。" + unavailableHint,
+    );
+    assert.equal(notices.getState().decision, null);
+    assert.equal(notices.getState().error, "");
+    await start({ ...doc, revision: "standard" });
+    assert.equal(
+      notices.getState().notice,
+      "工程包已导出。已解压核对并试跑主电路。" + plainHint,
+    );
+
     const meter = {
       ...doc,
       revision: "with-meter",
@@ -232,6 +279,7 @@ export async function verifyProjectInfoUI() {
     assert.equal(exports().length, beforeMissing);
     const broken = await showInfo("r2");
     assert.match(broken.textContent!, /组件库文件不存在/);
+    assert.doesNotMatch(broken.textContent!, /导出工程/);
     await act(async () => root.render(null));
     const circuit: any = {
       name: "main",

@@ -57,6 +57,7 @@ pub(super) fn ready(dir: &Path, product: &Value) -> bool {
     let jar = "native/Logisim-ITA.jar";
     if members[jar]["sha256"] != id
         || !check(jar, true)
+        || !check(super::peripherals::LIBRARY, true)
         || !check(&format!("native/classes/{id}.jar"), true)
         || !check(&format!("native/classes/{id}.catalog.xml"), true)
     {

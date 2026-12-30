@@ -1,6 +1,10 @@
 //! Freeze an editable source package from one revision. File SDK and desktop
 //! share dependency selection, path rewriting and asset validation here.
+pub mod guide;
 pub mod images;
+mod ita;
+pub use ita::Companion;
+use vibe_logisim_runtime::Launcher;
 mod verification;
 use crate::{err, invalid};
 use images::Image;
@@ -313,9 +317,63 @@ impl Package {
     }
 }
 
+pub struct Delivery {
+    pub package: Package,
+    pub archive: Archive,
+    pub logisim: Option<Companion>,
+    pub opening_hint: String,
+}
+
+impl Package {
+    /// All optional files are derived from this frozen revision. Never reopen
+    /// the user's sources or load their libraries during the conversion.
+    pub async fn deliver(
+        mut self,
+        launcher: &Launcher,
+        always_include_guide: bool,
+    ) -> Result<Delivery> {
+        let info = guide::Guide::inspect(&self);
+        let library = if let Some(feature) = info.library_feature {
+            Some(Err(format!(
+                "电路库中含{feature}，目前仅能转换主电路中的外设"
+            )))
+        } else if info.needs_copy() {
+            Some(
+                launcher
+                    .peripherals_jar()
+                    .await
+                    .map_err(|_| "缺少适用于原版的外设库".to_string()),
+            )
+        } else {
+            None
+        };
+        tokio::task::spawn_blocking(move || {
+            let logisim = library.map(|lib| self.companion(lib));
+            let opening_hint = if always_include_guide || logisim.is_some() {
+                self.add_guide(&info, logisim.as_ref())?
+            } else {
+                String::new()
+            };
+            let archive = self.archive()?;
+            Ok(Delivery {
+                package: self,
+                archive,
+                logisim,
+                opening_hint,
+            })
+        })
+        .await
+        .map_err(|_| "未能检查工程包，请重试")?
+    }
+}
+
 /// Publish a new ZIP only. Recheck both the source and the entire dependency
 /// snapshot after assembling and writing the temporary file.
-pub(super) fn export(file: &crate::Project, req: &Value) -> crate::Result<Value> {
+pub(super) async fn export(
+    file: &crate::Project,
+    req: &Value,
+    launcher: &Launcher,
+) -> crate::Result<Value> {
     let storage = file.storage.as_ref().ok_or_else(crate::host_owned)?;
     let target = Path::new(crate::text(req, "path")?);
     if !target.is_absolute()
@@ -327,10 +385,18 @@ pub(super) fn export(file: &crate::Project, req: &Value) -> crate::Result<Value>
     }
     let parent = target.parent().ok_or_else(|| invalid("请选择 ZIP 文件"))?;
     let package = Package::new(&file.doc, &storage.images).map_err(|e| err("EXPORT", e))?;
-    let Archive {
-        bytes,
-        verification,
-    } = package.archive().map_err(|e| err("EXPORT", e))?;
+    let Delivery {
+        package,
+        logisim,
+        archive: Archive {
+            bytes,
+            verification,
+        },
+        ..
+    } = package
+        .deliver(launcher, false)
+        .await
+        .map_err(|e| err("EXPORT", e))?;
     let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(|e| err("EXPORT", e))?;
     staged
         .write_all(&bytes)
@@ -346,6 +412,6 @@ pub(super) fn export(file: &crate::Project, req: &Value) -> crate::Result<Value>
             _ => err("EXPORT", e),
         })?;
     Ok(
-        json!({"verification":verification,"entry":package.main,"bytes":bytes.len(),"sourceRevision":file.doc.revision(),"artifactSha256":digest(&package.entries[&package.main])}),
+        json!({"logisim":logisim,"verification":verification,"entry":package.main,"bytes":bytes.len(),"sourceRevision":file.doc.revision(),"artifactSha256":digest(&package.entries[&package.main])}),
     )
 }

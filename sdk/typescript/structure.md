@@ -160,7 +160,7 @@ const cell = await part.extract("Invert", {
 
 ## 保存和重开
 
-独立工程支持 `await project.undo()`、`await project.redo()`、`await project.source()`。`await project.save()` 保存到来源，已有文件的另存目标必须是同目录新文件。`await project.export("design.zip")` 将当前设计和依赖打包到新文件。若来源或依赖被其他程序修改，先打开最新版本核对，再决定怎样处理草稿。保存后请重新 `Project.open`，检查端口、换输入运行并确认原功能仍在。
+独立工程支持 `await project.undo()`、`await project.redo()`、`await project.source()`。`await project.save()` 保存到来源，已有文件的另存目标必须是同目录新文件。`await project.export("design.zip")` 将当前设计和依赖打包到新文件。回执的 `logisim` 在没有交互元件时为 `null`，否则返回原版副本入口或不能转换的原因。请保留副本所在的整个目录，[详见交付说明](../python/export.md)。若来源或依赖被其他程序修改，先打开最新版本核对，再决定怎样处理草稿。保存后请重新 `Project.open`，检查端口、换输入运行并确认原功能仍在。
 
 ## 在草稿中调整已有工程
 

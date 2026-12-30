@@ -38,6 +38,35 @@ export async function verifyRelocatedExport(
   await writeFile(path.join(source, "parts/assets/key.png"), png);
   await writeFile(path.join(source, "parts/control.circ"), leaf);
   await writeFile(path.join(source, "notes.txt"), "unrelated");
+  // The same device can be converted as the root, but must not be
+  // advertised as an interactive copy when it lives inside a library.
+  const standalone = await post({
+    op: "open",
+    path: path.join(source, "parts/control.circ"),
+  });
+  const subset = await post({
+    op: "projectExport",
+    id: standalone.id,
+    revision: standalone.revision,
+  });
+  assert.equal(subset.logisim?.status, "included");
+  assert.equal(subset.verification.trial, "completed");
+  const copy = unzipSync(Buffer.from(subset.data, "base64"));
+  assert(
+    Buffer.from(copy[subset.entry]).toString().includes("buttonDefinition"),
+  );
+  const converted = Buffer.from(copy[subset.logisim.entry]).toString();
+  assert(
+    converted.includes("VibeButton") &&
+      converted.includes(png.toString("base64")),
+  );
+  assert(copy["logisim/libraries/vibe-peripherals.jar"]);
+  await post({
+    op: "close",
+    id: standalone.id,
+    revision: standalone.revision,
+    discard: false,
+  });
   let file = path.join(source, "board.circ");
   await writeFile(file, board);
   let doc = await post({ op: "open", path: file });
@@ -48,7 +77,10 @@ export async function verifyRelocatedExport(
       revision: doc.revision,
     });
     assert.equal(result.verification.trial, "externalLibraries");
+    assert.equal(result.logisim?.status, "unavailable");
+    assert.match(result.logisim.reason, /电路库/);
     const payload = unzipSync(Buffer.from(result.data, "base64"));
+    assert(!Object.keys(payload).some((file) => file.startsWith("logisim/")));
     assert.equal(payload["project/notes.txt"], undefined);
     assert(png.equals(payload["project/libraries/assets/key.png"]));
     const manifest = JSON.parse(
