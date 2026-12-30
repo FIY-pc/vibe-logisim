@@ -367,7 +367,7 @@ export async function verifyChatAttachments() {
       }),
     );
     await settle();
-    assert.match(String(errors.at(-1)), /工程内的文件可以引用路径/);
+    assert.match(String(errors.at(-1)), /其他文件可从工程中引用/);
     assert.doesNotMatch(String(errors.at(-1)), /导出/);
     assert.deepEqual(materialReads, ["/outside/extra.txt"]);
     assert.equal(
@@ -393,15 +393,13 @@ export async function verifyChatAttachments() {
     assert.equal(latest.text, path);
     assert.equal(latest.folderId, folder.id);
     assert.equal(latest.hasImage, false);
-    assert(
-      container.querySelector('[aria-label="取消引用 slides.PPTX · 路径"]'),
-    );
+    assert(container.querySelector('[aria-label="取消引用 slides.PPTX"]'));
     const [codex] = await quotedMaterials({
       id: "in-project",
       files: { folderId: folder.id, paths: [path] },
     });
     assert.equal(codex.text, folder.path + "/" + path);
-    assert.equal(codex.label, "slides.PPTX · 路径");
+    assert.equal(codex.label, "slides.PPTX");
     assert.deepEqual(
       calls
         .slice(fileCalls)
@@ -416,9 +414,7 @@ export async function verifyChatAttachments() {
         .click(),
     );
     await settle();
-    assert(
-      container.querySelector('[aria-label="取消引用 课件 1.pptx · 路径"]'),
-    );
+    assert(container.querySelector('[aria-label="取消引用 课件 1.pptx"]'));
     assert.equal(Array.from(refs.values()).at(-1).text, "课件 1.pptx");
     assert.deepEqual(materialReads, ["/outside/extra.txt"]);
     const [only] = await quotedMaterials({

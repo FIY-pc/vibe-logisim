@@ -35,7 +35,7 @@ export function pathReference(path: string) {
   const label = path.split(/[\\/]/).at(-1) || path;
   const text = displayPath(path);
   return {
-    label: label + " · 路径",
+    label,
     text: /[\p{Cc}\p{Zl}\p{Zp}]/u.test(text) ? JSON.stringify(text) : text,
   };
 }

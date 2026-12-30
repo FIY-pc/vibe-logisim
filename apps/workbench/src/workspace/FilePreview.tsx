@@ -408,7 +408,7 @@ export function FilePreview(props: Props) {
           {props.onQuotePath && props.canQuote && (
             <Button variant="soft" onClick={props.onQuotePath}>
               <Quote size={15} />
-              引用文件路径
+              引用到助手
             </Button>
           )}
           {desktop() && props.file.location && (

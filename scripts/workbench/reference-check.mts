@@ -244,7 +244,7 @@ async function verifyWorkerReferences(directory: string) {
       kind: "material",
       folderId: "fixture",
       path: "资料/deck.pptx",
-      label: "deck.pptx · 路径",
+      label: "deck.pptx",
       text: "资料/deck.pptx",
     };
     const all = [...inputs, projectFile];

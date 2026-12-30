@@ -21,7 +21,7 @@ import type {
 import { DialogFrame, DialogBody } from "../shared/Dialog";
 import { useWorkbench } from "../app/provider";
 import { attachmentTypes, temporaryFile } from "./quotation";
-import { fileReference } from "../workspace/fileReference";
+import { fileReference, pathReference } from "../workspace/fileReference";
 import { readLinkedFile } from "../workspace/reader/sources";
 
 const EMPTY_MESSAGES: Message[] = [];
@@ -597,6 +597,12 @@ function ReferencePreview({
   reference: StoredReference;
   onClose: () => void;
 }) {
+  const fileLocation =
+    reference.folderId &&
+    reference.path &&
+    reference.pathVersion === undefined &&
+    !reference.revision &&
+    reference.text === pathReference(reference.path).text;
   return (
     <DialogFrame
       title={[reference.label, referenceLocation(reference, [reference])]
@@ -611,7 +617,9 @@ function ReferencePreview({
     >
       <DialogBody>
         {reference.kind === "material" && (
-          <p className="muted">引用时保存的内容</p>
+          <p className="muted">
+            {fileLocation ? "工程中的文件位置" : "引用时保存的内容"}
+          </p>
         )}
         {reference.image && <img src={reference.image} alt={reference.label} />}
         {reference.text && <pre>{reference.text}</pre>}

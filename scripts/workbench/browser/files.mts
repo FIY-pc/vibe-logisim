@@ -167,11 +167,22 @@ export async function verifyFiles(page: Page, folder: string) {
     assert.match(await unavailable.innerText(), /暂不支持在工作台内预览此文件/);
     assert.doesNotMatch(await unavailable.innerText(), /2 MB|PDF/);
     assert.deepEqual(reads, []);
-    await unavailable.getByRole("button", { name: "引用文件路径" }).click();
+    await unavailable.getByRole("button", { name: "引用到助手" }).click();
     const remove = page.getByRole("button", {
-      name: /取消引用 slides\.pptx · 路径/,
+      name: "取消引用 slides.pptx",
+      exact: true,
     });
     await remove.waitFor();
+    await page
+      .locator('[aria-label="待发送引用"]')
+      .getByRole("button", { name: "slides.pptx", exact: true })
+      .click();
+    const detail = page.locator(".reference-preview");
+    await detail.waitFor();
+    assert.match(await detail.innerText(), /工程中的文件位置/);
+    assert.equal(await detail.locator("pre").innerText(), "slides.pptx");
+    await key("Escape");
+    await detail.waitFor({ state: "hidden" });
     assert.deepEqual(reads, ["folderFilePath"]);
     await remove.click();
     await remove.waitFor({ state: "hidden" });
