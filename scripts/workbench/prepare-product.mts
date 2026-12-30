@@ -161,7 +161,7 @@ async function copyFrontendNotices(destination: string) {
     }
     for (const dependency of Object.keys(info.dependencies || {}))
       await visit(dependency, packageRoot);
-    // Viewer packages also ship runtime peers (fonts, icons, canvas export).
+    // Include peer dependencies resolved from each installed package.
     for (const peer of Object.keys(info.peerDependencies || {}))
       await visit(
         peer,

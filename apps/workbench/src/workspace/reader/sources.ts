@@ -2,6 +2,7 @@ import type { StoreApi } from "zustand/vanilla";
 import { command } from "../../shared/transport";
 import type { ReferenceRead } from "../../../../../sdk/typescript/index.ts";
 import type { FilesState } from "../filesStore";
+import { rejectUnsupportedMaterial } from "../materialPreview";
 import { readerKey, type PreviewFile } from "./types";
 
 interface Link {
@@ -16,6 +17,7 @@ export async function readLinkedFile(
   link: Link,
   read: ReferenceRead = "content",
 ) {
+  if (read === "content") rejectUnsupportedMaterial(link.path);
   const result = await command<PreviewFile & Required<Link>>({
     op: "folderResolve",
     folder_id: link.folderId,

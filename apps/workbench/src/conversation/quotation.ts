@@ -3,9 +3,10 @@ import type { ObservationRecord } from "../../../../sdk/typescript/index.ts";
 import type { CanvasReference } from "../editor/canvasReference";
 import type { Quotation, ReferenceInput } from "./references";
 import { fileReference, pdfText } from "../workspace/fileReference";
+import { rejectUnsupportedMaterial } from "../workspace/materialPreview";
 
 export const attachmentTypes =
-  "image/png,image/jpeg,image/webp,text/*,.pdf,.pptx,.circ";
+  "image/png,image/jpeg,image/webp,text/*,.pdf,.circ";
 export interface Material {
   id: string;
   label: string;
@@ -98,23 +99,19 @@ export async function material(input: ReferenceInput): Promise<Material> {
 
 export async function temporaryFile(file: File): Promise<ReferenceInput> {
   const label = file.name || "截图.png";
+  rejectUnsupportedMaterial(label);
   if (file.size > 8 * 1024 * 1024)
     throw new Error("附件超过 8 MB，请只引用需要的部分。");
   const base = { kind: "material", label, path: "" } as const;
   if (/^image\/(png|jpeg|webp)$/.test(file.type))
     return { ...base, image: await dataUrl(file) };
-  if (/\.(pdf|pptx)$/i.test(label)) {
+  if (/\.pdf$/i.test(label)) {
     const data = (await dataUrl(file)).split(",")[1];
-    if (/\.pptx$/i.test(label)) {
-      const { presentationText } =
-        await import("../workspace/reader/presentationText");
-      return { ...base, text: await presentationText(data) };
-    }
     return { ...base, text: await pdfText(data) };
   }
   const bytes = await file.arrayBuffer();
   if (new Uint8Array(bytes).includes(0))
-    throw new Error("无法读取这份附件，请引用文本或图片。");
+    throw new Error("无法读取这份附件，请引用文本、PDF 或图片。");
   try {
     return {
       ...base,

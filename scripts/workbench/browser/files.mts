@@ -2,7 +2,6 @@ import { writeMeter, verifyArtwork } from "./peripherals.mts";
 import assert from "node:assert/strict";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { Presentation } from "ooxml-core/pptx";
 import type { Locator, Page, Request } from "playwright";
 
 export async function verifyFiles(page: Page, folder: string) {
@@ -18,19 +17,10 @@ export async function verifyFiles(page: Page, folder: string) {
   await writeFile(file("notes.circ"), notes);
   await writeFile(file("broken.circ"), invalid);
   await writeFile(file("guide.txt"), "original text");
-  const deck = await Presentation.create();
-  try {
-    deck.addSlide("Blank").addText("Sum = A XOR B", {
-      x: 40,
-      y: 40,
-      width: 600,
-      height: 60,
-      fontSize: 28,
-    });
-    await writeFile(file("slides.pptx"), Buffer.from(await deck.save()));
-  } finally {
-    deck.dispose();
-  }
+  await writeFile(file("sum.txt"), "Sum = A XOR B");
+  const archive = Buffer.alloc(2 * 1024 * 1024 + 1);
+  archive.write("PK\x03\x04");
+  await writeFile(file("slides.pptx"), archive);
   const sheet = await page.context().newPage();
   try {
     await sheet.setContent("<h1>Carry = A AND B</h1>");
@@ -163,6 +153,25 @@ export async function verifyFiles(page: Page, folder: string) {
     "Reader follows project rename, reloads changed content explicitly and rejects an external replacement",
   );
   await open("board.circ");
+  const reads: string[] = [];
+  const track = (request: Request) => {
+    if (!request.url().endsWith("/api/command")) return;
+    const { path, op } = request.postDataJSON();
+    if (path === "slides.pptx") reads.push(op);
+  };
+  page.on("request", track);
+  try {
+    await entry("slides.pptx").click();
+    const unavailable = page.locator(".reader-unavailable");
+    await unavailable.waitFor();
+    assert.match(await unavailable.innerText(), /导出为 PDF/);
+    assert.doesNotMatch(await unavailable.innerText(), /2 MB/);
+    assert.deepEqual(reads, []);
+    assert.deepEqual(await readFile(file("slides.pptx")), archive);
+  } finally {
+    page.off("request", track);
+  }
+  await open("board.circ");
   await verifyReadingLayout(page, entry);
 }
 
@@ -173,7 +182,9 @@ async function verifyReadingLayout(
   const wide = page.viewportSize()!;
   const toolbar = page.locator(".workbench-tools");
   const canvas = page.locator('.canvas[data-circuit="Part"]');
-  const slide = page.getByRole("region", { name: "幻灯片画布" });
+  const sum = page
+    .locator(".material-text pre")
+    .filter({ hasText: "Sum = A XOR B" });
   const resource = (name: string) =>
     page.getByRole("tab", { name, exact: true });
   await resource("电路").click();
@@ -230,17 +241,17 @@ async function verifyReadingLayout(
     "The PDF heading should be painted on the page",
   );
   assert(await toolbar.isHidden());
-  await entry("slides.pptx").click();
-  await slide.getByText("Sum = A XOR B", { exact: true }).waitFor();
+  await entry("sum.txt").click();
+  await sum.waitFor();
   assert(await toolbar.isHidden(), "Reading alone hides circuit tools");
   assert(await canvas.isHidden());
   await documents.getByRole("tab", { name: "Part", exact: true }).click();
   await canvas.waitFor();
-  assert(await slide.isHidden());
+  assert(await sum.isHidden());
   assert.equal((await canvas.boundingBox())!.y, top);
 
   await page.getByRole("button", { name: "并排查看电路与资料" }).click();
-  await slide.waitFor();
+  await sum.waitFor();
   const bar = (locator: Locator) =>
     locator.evaluate((node) => {
       const { top, bottom, width } = node.getBoundingClientRect();
@@ -257,7 +268,7 @@ async function verifyReadingLayout(
       await page.locator("#workspace-projects").waitFor({ state: "hidden" });
     }
     const drawing = (await canvas.boundingBox())!;
-    const reader = (await slide.boundingBox())!;
+    const reader = (await sum.boundingBox())!;
     assert(drawing.width > 0 && reader.width > 0);
     assert(drawing.x + drawing.width <= reader.x + 1);
     assert(reader.x + reader.width <= size.width + 1);
@@ -290,14 +301,14 @@ async function verifyReadingLayout(
         .getByRole("button", { name: "框选引用", disabled: false })
         .waitFor();
       assert.equal((await canvas.boundingBox())!.y, top);
-      await chooseMaterial("slides.pptx");
-      await slide.waitFor();
+      await chooseMaterial("sum.txt");
+      await sum.waitFor();
       assert.equal((await canvas.boundingBox())!.y, top);
     }
   }
   await page.setViewportSize(wide);
   console.log(
-    "PDF and slide tabs preserve the active subcircuit and keep its canvas in place",
+    "PDF and text tabs preserve the active subcircuit and keep its canvas in place",
   );
 }
 

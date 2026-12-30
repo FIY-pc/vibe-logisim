@@ -2,6 +2,13 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { desktop } from "../shared/transport";
 import { nativeDropPoint } from "../workspace/useFileDragHover";
+import { rejectUnsupportedMaterial } from "../workspace/materialPreview";
+
+async function readTemporaryFile(path: string) {
+  rejectUnsupportedMaterial(path);
+  const bytes = await invoke<ArrayBuffer>("read_chat_material", { path });
+  return new File([bytes], path.split(/[\\/]/).at(-1) || "附件");
+}
 
 /** Tauri receives native file drops before the DOM. Feed its images into the
  * same assistant-ui attachment adapter as clipboard and picker files. */
@@ -38,12 +45,9 @@ export function useImageDrop(
           for (const path of payload.paths) {
             if (!/\.(png|jpe?g|webp)$/i.test(path)) {
               if (attach)
-                void invoke<ArrayBuffer>("read_chat_material", { path })
-                  .then(async (bytes) => {
-                    if (!disposed)
-                      await attach(
-                        new File([bytes], path.split(/[\\/]/).at(-1) || "附件"),
-                      );
+                void readTemporaryFile(path)
+                  .then((file) => {
+                    if (!disposed) return attach(file);
                   })
                   .catch((e) => {
                     if (!disposed) latest.current.onError(e);

@@ -230,6 +230,8 @@ async function verifyWorkerReferences(directory: string) {
       canvas.toDataURL("image/jpeg"),
       canvas.toDataURL("image/webp"),
     ];
+    // Existing page captures retain their text, image and path independently
+    // of the source formats currently supported by the project reader.
     const inputs = Array.from({ length: 12 }, (_, i) => ({
       kind: "material",
       path: i % 2 ? "slides.PPTX" : "notes.pdf",

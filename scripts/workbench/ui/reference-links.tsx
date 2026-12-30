@@ -9,7 +9,6 @@ import {
   useConversationReferences,
 } from "../../../apps/workbench/src/conversation/conversationReferences";
 import { Workbench } from "./workbench";
-import { PPTX_MIME } from "../../../apps/workbench/src/workspace/materialPreview";
 export async function verifyReferenceLinks() {
   const node = document.createElement("div");
   document.body.append(node);
@@ -70,12 +69,12 @@ export async function verifyReferenceLinks() {
           })
         : {
             folderId: folder.id,
-            ...(request.path === "slides.PPTX"
+            ...(request.path === "notes.PDF"
               ? {
-                  path: "renamed/slides.PPTX",
-                  data: "cHJlc2VudGF0aW9u",
-                  mime: PPTX_MIME,
-                  revision: "slides-v1",
+                  path: "renamed/notes.PDF",
+                  data: "JVBERi0xLjc=",
+                  mime: "application/pdf",
+                  revision: "notes-v1",
                 }
               : {
                   path: "renamed/notes.txt",
@@ -294,23 +293,30 @@ export async function verifyReferenceLinks() {
       "Host-generated links use their own durable path version",
     );
     await act(async () =>
-      follow!("workspace://slides.PPTX?pathVersion=7&page=3", context),
+      follow!("workspace://notes.PDF?pathVersion=7&page=3", context),
     );
     assert.deepEqual(calls.at(-1), {
       op: "folderResolve",
       folder_id: folder.id,
-      path: "slides.PPTX",
+      path: "notes.PDF",
       path_version: 7,
       read: "content",
     });
-    assert.equal(previews.at(-1).path, "renamed/slides.PPTX");
-    assert.equal(previews.at(-1).mime, PPTX_MIME);
+    assert.equal(previews.at(-1).path, "renamed/notes.PDF");
+    assert.equal(previews.at(-1).mime, "application/pdf");
     assert.equal(
       previews.at(-1).page,
       3,
-      "Follow the referenced slide after resolving a moved file",
+      "Follow the referenced PDF page after resolving a moved file",
     );
     const count = previews.length;
+    const before = calls.length;
+    await act(async () =>
+      follow!("workspace://slides.PPTX?pathVersion=7&page=3", context),
+    );
+    assert.match(String(errors.pop()), /导出为 PDF/);
+    assert.equal(calls.length, before);
+    assert.equal(previews.length, count);
     delayed = true;
     await act(async () => follow!("notes.txt", context));
     await render(

@@ -55,9 +55,12 @@ export async function verifyChatAttachments() {
   });
   globals.__desktop = true;
   globals.__subscribe = () => () => {};
-  globals.__nativeInvoke = async (name: string) => {
-    if (name === "read_chat_material")
+  const materialReads: string[] = [];
+  globals.__nativeInvoke = async (name: string, args: { path: string }) => {
+    if (name === "read_chat_material") {
+      materialReads.push(args.path);
       return new TextEncoder().encode("temporary text").buffer;
+    }
     if (name === "read_chat_image")
       return { name: "native.png", mime: "image/png", data: png };
   };
@@ -331,6 +334,25 @@ export async function verifyChatAttachments() {
       }),
     );
     await settle();
+    assert(container.querySelector('[aria-label="取消引用 extra.txt"]'));
+    const before = refs.size;
+    await act(async () =>
+      globals.__fileDropHandler({
+        payload: {
+          type: "drop",
+          paths: ["/outside/slides.pptx"],
+          position: { x: 10, y: 10 },
+        },
+      }),
+    );
+    await settle();
+    assert.match(String(errors.at(-1)), /导出为 PDF/);
+    assert.deepEqual(materialReads, ["/outside/extra.txt"]);
+    assert.equal(
+      refs.size,
+      before,
+      "A binary drop cannot stage a text attachment",
+    );
     assert(container.querySelector('[aria-label="取消引用 extra.txt"]'));
     assert(!calls.some((call) => call.op === "folderImportPrepare"));
     console.log(
