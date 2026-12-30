@@ -12,17 +12,19 @@ export function CompatibilityNotice({
   circuit,
   symbols,
 }: {
-  issue: CompatibilityIssue;
+  issue?: CompatibilityIssue;
   doc: Document;
   circuit: Circuit;
   symbols: Symbols;
 }) {
   const [open, setOpen] = useState(false);
+  const legacy = symbols.requiredRuntime === "2.15";
   const { count, kinds } = useMemo(() => {
     const kinds = new Map<string, number>();
     let count = 0;
     for (const component of circuit.components) {
-      if (symbols.get(component)?.picture !== null) continue;
+      const entry = symbols.get(component);
+      if (entry?.picture !== null) continue;
       const label = componentLabel(doc, component);
       kinds.set(label, (kinds.get(label) ?? 0) + 1);
       count++;
@@ -38,8 +40,9 @@ export function CompatibilityNotice({
         data-compatibility-warning=""
       >
         <span>
-          {issue === "incomplete" ? "兼容包不可用。" : ""}此电路有 {count}{" "}
-          个元件无法显示，需用原版 Logisim 检查。
+          {legacy
+            ? `有 ${count} 个元件需要 Logisim 2.15 才能显示。`
+            : `${issue === "incomplete" ? "兼容包不可用。" : ""}此电路有 ${count} 个元件无法显示，需用原版 Logisim 检查。`}
         </span>
         <Button color="gray" variant="ghost" onClick={() => setOpen(true)}>
           如何打开
@@ -47,15 +50,29 @@ export function CompatibilityNotice({
       </div>
       {open && (
         <DialogFrame
-          title="用原版 Logisim 打开"
+          title={legacy ? "使用 Logisim 2.15" : "用原版 Logisim 打开"}
           maxWidth="450px"
           onClose={() => setOpen(false)}
         >
           <DialogBody>
-            <p>
-              红色虚线框内的元件仍在工程里。可以用完整版重新打开，检查接线和仿真结果。
-            </p>
-            {issue !== "unavailable" && (
+            {legacy ? (
+              <>
+                <p>
+                  红色虚线框内的元件仍在工程里。2.15 和 2.16
+                  的部分引脚和触发方式不同，请用原版 Logisim 2.15 打开此文件。
+                </p>
+                <p>
+                  要在工作台中使用，请将环境变量{" "}
+                  <code>VIBE_LOGISIM_LEGACY_JAR</code> 设为可信的 2.15
+                  运行文件的完整路径，再重启应用。
+                </p>
+              </>
+            ) : (
+              <p>
+                红色虚线框内的元件仍在工程里。可以用完整版重新打开，检查接线和仿真结果。
+              </p>
+            )}
+            {issue && issue !== "unavailable" && (
               <>
                 <strong>为便携版加装兼容包</strong>
                 {issue === "incomplete" && (

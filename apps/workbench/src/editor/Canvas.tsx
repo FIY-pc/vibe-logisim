@@ -31,8 +31,6 @@ import {
 } from "./mouseLayout";
 import { MouseHint, drawMouse, PadFace } from "./MousePad";
 import { mouseGhost, mouseSymbol, mouseConnections } from "./mouseSymbol";
-import { CanvasDisplay } from "../peripherals/Display";
-import { displayBounds, isPictureDevice } from "../peripherals/picture";
 import {
   useEffect,
   useLayoutEffect,
@@ -329,9 +327,8 @@ export function Canvas({
     onRelease,
   });
   const displays = useMemo(
-    () =>
-      circuit.components.filter((p) => isDisplay(p) || isPictureDevice(doc, p)),
-    [doc, circuit],
+    () => circuit.components.filter(isDisplay),
+    [circuit],
   );
   const pads = useMemo(
     () =>
@@ -375,16 +372,6 @@ export function Canvas({
           symbols.get(component) ??
           (kept?.kind === kind ? kept.entry : undefined) ??
           symbols.latest(component);
-        if (entry?.picture && isPictureDevice(doc, component)) {
-          const picture = {
-            ...entry.picture,
-            fixed: true,
-            bounds: displayBounds,
-            ink: displayBounds,
-            ops: [],
-          };
-          return { ...entry, picture };
-        }
         if (entry) next.set(component.id, { kind, entry });
         return entry;
       },
@@ -785,7 +772,7 @@ export function Canvas({
       const whole = wholeCircuit
         ? [...circuit.components, ...circuit.wires].map((item) => item.id)
         : undefined;
-      const copy = snapshot(doc, circuit, scene, whole ?? selectedParts);
+      const copy = snapshot(circuit, scene, whole ?? selectedParts);
       if (copy) return capture(copy.bounds, undefined, whole);
     };
     return () => {
@@ -841,12 +828,7 @@ export function Canvas({
       (part) => {
         const mouse = copied.byId.get(part.id);
         if (mouse) return mouseSymbol(mouse, part);
-        if (
-          isDisplay(part) ||
-          isPictureDevice(doc, part) ||
-          buttonData(doc, part)
-        )
-          return null;
+        if (isDisplay(part) || buttonData(doc, part)) return null;
         return symbols.get(part);
       },
       new Set(),
@@ -1783,7 +1765,7 @@ export function Canvas({
           target &&
           ids.length === 1 &&
           (!e.shiftKey || corner)
-            ? displays.find((c) => c.id === target && isDisplay(c))
+            ? displays.find((c) => c.id === target)
             : undefined;
         const screen = display && screenDrag(display, corner ?? undefined);
         const group =
@@ -2070,7 +2052,7 @@ export function Canvas({
                     y: p.location.y + overlay.delta.y,
                   }
                 : p.location;
-            return isDisplay(p) ? (
+            return (
               <Screen
                 key={p.id}
                 doc={doc}
@@ -2087,8 +2069,6 @@ export function Canvas({
                     : undefined
                 }
               />
-            ) : (
-              <CanvasDisplay key={p.id} part={p} at={at} />
             );
           })}
         {!editingScreen && standalone}
@@ -2201,11 +2181,6 @@ export function Canvas({
             {preview.components.filter(isDisplay).map((p) => (
               <Screen key={p.id} doc={doc} part={p} at={p.location} preview />
             ))}
-            {preview.components
-              .filter((p) => isPictureDevice(doc, p))
-              .map((p) => (
-                <CanvasDisplay key={p.id} part={p} at={p.location} />
-              ))}
           </g>
         )}
         {overlay && overlay.lines.length > 0 && (
@@ -2480,7 +2455,7 @@ export function Canvas({
   );
   return (
     <>
-      {compatibilityIssue && symbols.ready && (
+      {(compatibilityIssue || symbols.requiredRuntime) && symbols.ready && (
         <CompatibilityNotice
           issue={compatibilityIssue}
           doc={doc}

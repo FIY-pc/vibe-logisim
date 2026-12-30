@@ -1,5 +1,6 @@
 /** Real Rust -> Java document, simulation and folder paths against the native host; no model service. */
 import assert from "node:assert/strict";
+import { legacySource, verifyLegacyReader } from "./runtime-scenarios.mts";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import {
@@ -17,7 +18,6 @@ import { once } from "node:events";
 import { eventStream } from "./event-stream.mts";
 import { verifySimulation } from "./simulation-scenarios.mts";
 import { verifyEditing } from "./editing-scenarios.mts";
-import { verifyDisplayExport } from "./display-scenarios.mts";
 import { verifyRelocatedExport } from "./export-scenarios.mts";
 import { verifyLogic } from "./logic-scenarios.mts";
 import { verifySimulationPaint } from "./paint-scenarios.mts";
@@ -121,15 +121,45 @@ async function post(request: any) {
 async function command(request: any) {
   return documentOf(await post(request));
 }
+// Older projects may carry picture metadata on an ordinary two-row matrix.
+// Preserve the drawing and both row inputs without substituting a library.
+async function verifyPictureMatrix() {
+  const xml = `<project source="2.16.2.2.jar" version="1.0">
+      <lib name="5" desc="#I/O"/><main name="main"/><circuit name="main">
+      <comp lib="5" name="DotMatrix" loc="(150,220)">
+        <a name="inputtype" val="row"/><a name="matrixrows" val="2"/><a name="matrixcols" val="4"/>
+        <a name="vibePicture" val='{"version":1,"label":"Picture","size":40,"image":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC","x":{"offset":60,"step":-1},"y":{"offset":90,"step":2}}'/>
+      </comp></circuit></project>`;
+  const { id, revision } = await post({
+    op: "import",
+    name: "matrix.circ",
+    xml,
+  });
+  const view = await post({ op: "observe", id, revision, circuit: "main" });
+  const matrix = view.focus.components[0];
+  assert.equal(matrix.factoryClass, "com.cburch.logisim.std.io.DotMatrix");
+  assert.deepEqual(
+    matrix.ends.map(
+      ({
+        location,
+        width,
+      }: {
+        location: { x: number; y: number };
+        width: number;
+      }) => [location.x, location.y, width],
+    ),
+    [
+      [150, 220, 4],
+      [150, 230, 4],
+    ],
+  );
+  assert.equal((await post({ op: "source", id, revision })).xml, xml);
+  await post({ op: "close", id, revision, discard: true });
+}
+
 // A custom runtime can require compilation. Only omit the prebuilt bridge
 // in a disposable copy, never move files out of a live installation.
 async function verifySourceBridge(resources: string, xml: string) {
-  await verifyDisplayExport(
-    post,
-    path.join(state, "display"),
-    resources,
-    false,
-  );
   await stop();
   const copy = path.join(state, "source-check");
   const classes = path.join(resources, "native/classes");
@@ -140,98 +170,88 @@ async function verifySourceBridge(resources: string, xml: string) {
     });
   }
   assert(!existsSync(path.join(copy, "native/classes")));
-  await rm(path.join(copy, "native/vibe-display.jar"));
   const { artifacts } = JSON.parse(
     await readFile(path.join(copy, "config/runtime-lock.json"), "utf8"),
   );
   await start(copy);
-  for (const [version, key, file] of [
-    ["2.15.0.2.exe", "logisim-2.15", "logisim-ita-cn-20200118.exe"],
-    ["2.16.2.2.jar", "logisim.jar", "Logisim-ITA.jar"],
-  ]) {
-    // Exercise the shipped adapter directly, independently of the rebuild below.
-    // The queue check is deterministic even on a heavily loaded runner.
-    const bin = (name: string) =>
-      path.join(
-        copy,
-        "runtimes/java/bin",
-        process.platform === "win32" ? name + ".exe" : name,
-      );
-    const cp = [
-      path.join(classes, artifacts[key].sha256 + ".jar"),
-      path.join(copy, "native", file),
-    ].join(path.delimiter);
-    const dest = path.join(state, key);
-    await mkdir(dest);
-    const opts = { cwd: dest, timeout: 30_000, windowsHide: true };
-    execFileSync(
-      bin("javac"),
-      [
-        "-encoding",
-        "UTF-8",
-        "-cp",
-        cp,
-        "-d",
-        dest,
-        path.join(import.meta.dirname, "ExperimentStateCheck.java"),
-      ],
-      opts,
+  const version = "2.16.2.2.jar";
+  const key = "logisim.jar";
+  // Exercise the shipped adapter directly, independently of the rebuild below.
+  // The queue check is deterministic even on a heavily loaded runner.
+  const bin = (name: string) =>
+    path.join(
+      copy,
+      "runtimes/java/bin",
+      process.platform === "win32" ? name + ".exe" : name,
     );
-    execFileSync(
-      bin("java"),
-      [
-        "-Djava.awt.headless=true",
-        "-Duser.home=" + dest,
-        "-cp",
-        dest + path.delimiter + cp,
-        "com.cburch.logisim.file.ExperimentStateCheck",
-        version,
-      ],
-      opts,
+  const classpath = [
+    path.join(classes, artifacts[key].sha256 + ".jar"),
+    path.join(copy, "native", "Logisim-ITA.jar"),
+  ].join(path.delimiter);
+  const dest = path.join(state, key);
+  await mkdir(dest);
+  const opts = { cwd: dest, timeout: 30_000, windowsHide: true };
+  execFileSync(
+    bin("javac"),
+    [
+      "-encoding",
+      "UTF-8",
+      "-cp",
+      classpath,
+      "-d",
+      dest,
+      path.join(import.meta.dirname, "ExperimentStateCheck.java"),
+    ],
+    opts,
+  );
+  execFileSync(
+    bin("java"),
+    [
+      "-Djava.awt.headless=true",
+      "-Duser.home=" + dest,
+      "-cp",
+      dest + path.delimiter + classpath,
+      "com.cburch.logisim.file.ExperimentStateCheck",
+      version,
+    ],
+    opts,
+  );
+  const { id, revision } = await command({
+    op: "import",
+    name: "check-" + version + ".circ",
+    xml: xml.replace(/<project[^>]*?source="[^"]*"/, (tag) =>
+      tag.replace(/source="[^"]*"/, 'source="' + version + '"'),
+    ),
+  });
+  const request = {
+    op: "simulate",
+    id,
+    revision,
+    circuit: "main",
+    vectors: [
+      { inputs: { input: 0 }, expected: { output: 1 } },
+      { inputs: { input: 1 }, expected: { output: 0 } },
+    ],
+  };
+  for (const engine of ["compatibility", "auto"]) {
+    const result = await command({ ...request, engine });
+    assert.equal(result.runtime.runtimeJarSha256, artifacts[key].sha256);
+    assert.equal(
+      result.engine,
+      engine === "auto" ? "rust" : "compatibility",
+      result.fallbackReason,
     );
-    const { id, revision } = await command({
-      op: "import",
-      name: "check-" + version + ".circ",
-      xml: xml.replace(/<project[^>]*?source="[^"]*"/, (tag) =>
-        tag.replace(/source="[^"]*"/, 'source="' + version + '"'),
-      ),
-    });
-    const request = {
-      op: "simulate",
-      id,
-      revision,
-      circuit: "main",
-      vectors: [
-        { inputs: { input: 0 }, expected: { output: 1 } },
-        { inputs: { input: 1 }, expected: { output: 0 } },
-      ],
-    };
-    for (const engine of ["compatibility", "auto"]) {
-      const result = await command({ ...request, engine });
-      assert.equal(result.runtime.runtimeJarSha256, artifacts[key].sha256);
-      assert.equal(
-        result.engine,
-        engine === "auto" ? "rust" : "compatibility",
-        result.fallbackReason,
-      );
-      assert.equal(result.passed, 2);
-    }
+    assert.equal(result.passed, 2);
   }
   const builds = await readdir(path.join(state, "java"));
   assert.equal(
     builds.filter((name) =>
       existsSync(path.join(state, "java", name, "complete")),
     ).length,
-    2,
-  );
-  await verifyDisplayExport(
-    post,
-    path.join(state, "display-source"),
-    resources,
-    true,
+    1,
   );
   console.log(
-    "Verified both bridge rebuilds, calculations and relocated display exports with prebuilt and freshly compiled Java 8 classes.",
+    "Verified the bundled bridge and rebuilt classes against the same inverter.",
   );
 }
 try {
@@ -548,27 +568,12 @@ try {
     });
     assert.deepEqual(undone.change.widthErrors, { main: [] });
   }
-  // Files saved by 2.15 builds load on the bundled 2.15 runtime. A relocated
-  // product must serve both runtimes from its precompiled bridge classes.
+  await verifyPictureMatrix();
   const legacyPath = path.join(state, "legacy-2.15.circ");
-  await writeFile(
-    legacyPath,
-    '<project source="2.15.0.2.exe" version="1.0"><lib desc="#Wiring" name="0"/><lib desc="#Memory" name="1"/><main name="main"/><options/><mappings/><toolbar/><circuit name="main"><comp lib="1" name="D Flip-Flop" loc="(300,100)"><a name="trigger" val="high"/></comp></circuit></project>',
-  );
+  await writeFile(legacyPath, legacySource);
   const legacy = await command({ op: "open", path: legacyPath });
-  assert(
-    (
-      await command({
-        op: "observe",
-        id: legacy.id,
-        revision: legacy.revision,
-        circuit: "main",
-      })
-    ).focus.components.some(
-      (c: any) => c.factoryName === "D Flip-Flop" && c.storage === "delay",
-    ),
-    "2.15 flip-flop missing or not read as storage",
-  );
+  await verifyLegacyReader(command, legacy);
+  assert.equal(await readFile(legacyPath, "utf8"), legacySource);
   if (process.env.VIBE_WORKBENCH_RESOURCES)
     assert(
       ![state, path.join(state, "verification")].some((dir) =>

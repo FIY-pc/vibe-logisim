@@ -20,10 +20,7 @@ type Item =
   | { id: string; kind: "wire"; from: Point; to: Point };
 
 type Value =
-  | ({ id: string } & Pick<
-      LiveComponent,
-      "ports" | "input" | "display" | "axes"
-    >)
+  | ({ id: string } & Pick<LiveComponent, "ports" | "input" | "display">)
   | { id: string; bits: string };
 
 interface Stamp {
@@ -181,8 +178,8 @@ export function canvasReference(
     });
     const live = readings?.components[id];
     if (live) {
-      const { ports, input, display, axes } = live;
-      values.push({ id, ports, input, display, axes });
+      const { ports, input, display } = live;
+      values.push({ id, ports, input, display });
     }
   }
   for (const { id, from, to } of circuit.wires) {

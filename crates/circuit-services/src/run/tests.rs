@@ -2,7 +2,7 @@ use super::*;
 
 fn circuit(body: &str) -> Document {
     let xml = format!(
-        r##"<project source="2.15.0.2" version="1.0">
+        r##"<project source="2.16.2.2" version="1.0">
         <lib name="w" desc="#Wiring"/><lib name="m" desc="#Memory"/>
         <lib name="g" desc="#Gates"/><lib name="i" desc="#I/O"/><lib name="a" desc="#Arithmetic"/>
         <main name="main"/><circuit name="main">{body}</circuit></project>"##

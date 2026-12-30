@@ -1,4 +1,3 @@
-import { isPicture } from "./picture";
 import type { Component, Point } from "../shared/types";
 import { images } from "./profile";
 import { canPress } from "./parts";
@@ -20,31 +19,19 @@ export interface Picture {
 }
 export interface Layout {
   hidden?: string[];
-  widths?: Record<string, number>;
   /** Legacy view-only artwork is preserved until the owner moves it. */
   picture?: Picture;
   positions: Record<string, Point>;
 }
 
-export const itemWidth = (p: Component, layout?: Layout) =>
-  p.attributes.vibeMouse
-    ? 100
-    : isPicture(p)
-      ? (layout?.widths?.[p.id] ?? 100)
-      : 48;
-export const itemHeight = (p: Component, layout?: Layout) =>
-  p.attributes.vibeMouse
-    ? 218
-    : isPicture(p)
-      ? Math.round(itemWidth(p, layout) * 1.8 + 46)
-      : 94;
+export const itemWidth = (p: Component) => (p.attributes.vibeMouse ? 100 : 48);
+export const itemHeight = (p: Component) => (p.attributes.vibeMouse ? 218 : 94);
 export function arrange(parts: Component[], previous?: Layout): Layout {
   const positions: Layout["positions"] = {};
   const items = parts
     .slice()
     .sort(
       (a, b) =>
-        Number(isPicture(b)) - Number(isPicture(a)) ||
         Number(canPress(a)) - Number(canPress(b)) ||
         a.location.y - b.location.y ||
         a.location.x - b.location.x,
@@ -55,8 +42,8 @@ export function arrange(parts: Component[], previous?: Layout): Layout {
     ...items.filter((p) => previous?.positions[p.id]),
     ...items.filter((p) => !previous?.positions[p.id]),
   ]) {
-    const width = itemWidth(p, previous),
-      height = itemHeight(p, previous);
+    const width = itemWidth(p),
+      height = itemHeight(p);
     const rect = ({ x, y }: Point) => {
       const left = (x * (100 - width)) / 100;
       return { left, top: y, right: left + width, bottom: y + height };
@@ -95,11 +82,6 @@ export function movedLayout(layout: Layout, ids: Map<string, string>): Layout {
   return {
     ...layout,
     hidden: layout.hidden?.map((id) => ids.get(id) ?? id),
-    widths:
-      layout.widths &&
-      Object.fromEntries(
-        Object.entries(layout.widths).map(([id, w]) => [ids.get(id) ?? id, w]),
-      ),
     picture: layout.picture && {
       ...layout.picture,
       x: {
@@ -140,15 +122,6 @@ export function cleanLayout(raw: Layout, ids: string[]): Layout {
   const display: Layout = { positions };
   if (raw.hidden?.length)
     display.hidden = [...new Set(raw.hidden.filter((id) => ids.includes(id)))];
-  if (raw.widths) {
-    const widths: Record<string, number> = {};
-    for (const [id, n] of Object.entries(raw.widths)) {
-      if (!ids.includes(id)) continue;
-      if (!valid(n, 48, 100)) throw Error("作品显示比例无效。");
-      widths[id] = n;
-    }
-    if (Object.keys(widths).length) display.widths = widths;
-  }
   const picture = raw.picture;
   if (!picture) return display;
   const axis = ({ signal, offset, step }: Axis) => {

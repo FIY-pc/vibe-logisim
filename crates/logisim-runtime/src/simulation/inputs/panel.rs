@@ -40,7 +40,6 @@ impl Inputs {
                         return Ok(None);
                     }
                     let pin = PeripheralPin {
-                        axes: None,
                         input: true,
                         bits: None,
                     };

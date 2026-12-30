@@ -1,6 +1,7 @@
 /** Read the native memory model, including unsaved revisions and releases
- * of a three-state address bus. Test both installed document runtimes. */
+ * of a three-state address bus. Test the installed document runtimes. */
 import assert from "node:assert/strict";
+import { installedSources } from "./runtime-scenarios.mts";
 import { readFile } from "node:fs/promises";
 import type { DocumentView } from "../../sdk/typescript/index.ts";
 import type { Transport } from "./simulation-client.mts";
@@ -30,7 +31,7 @@ export async function verifyRom(
   command: Transport,
   open: (name: string, xml: string) => Promise<DocumentView>,
 ) {
-  for (const version of ["2.15.0.2.exe", "2.16.2.2.jar"]) {
+  for (const version of await installedSources(command)) {
     const project = (body: string) =>
       `<project source="${version}" version="1.0"><lib name="0" desc="#Wiring"/><lib name="1" desc="#Gates"/><lib name="2" desc="#Memory"/><main name="main"/><circuit name="main">${body}${output}</circuit></project>`;
     const xml = project(address + rom() + pin(210, 340, "CS", 1));

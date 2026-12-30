@@ -9,7 +9,7 @@ use crate::{
         logic::pin_names,
         mouse,
         movement::Move,
-        picture, project_info,
+        project_info,
         verification::{ButtonEvent, CheckEngine, InputEvent, TestVector, TracePlan, TraceWatch},
     },
     value,
@@ -504,9 +504,6 @@ pub enum DocumentRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         artwork: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
-        native_display: Option<bool>,
     },
     ProjectExportTarget {
         path: PathBuf,
@@ -962,7 +959,6 @@ impl Host {
                 }
                 let cap = take_button(source, library.as_deref(), &name, &mut attributes)?;
                 let mouse = mouse::take(source, library.as_deref(), &name, &mut attributes)?;
-                let extra = picture::take(source, library.as_deref(), &name, &mut attributes)?;
                 let _template = timing::span("edit.template");
                 let template = self
                     .native
@@ -983,9 +979,6 @@ impl Host {
                 }
                 if let Some(raw) = cap {
                     attributes.insert(button::KEY.into(), raw);
-                }
-                if let Some(raw) = extra {
-                    attributes.insert(picture::KEY.into(), raw);
                 }
                 Ok((
                     Edit::Place {
@@ -1008,7 +1001,6 @@ impl Host {
                 let (palette, lib) = builtin_palette(doc, circuit, library)?;
                 let snapshot = palette.snapshot();
                 let cap = take_button(&snapshot, Some(&lib), &name, &mut attributes)?;
-                let extra = picture::take(&snapshot, Some(&lib), &name, &mut attributes)?;
                 let _template = timing::span("edit.template");
                 let template = self
                     .native
@@ -1026,9 +1018,6 @@ impl Host {
                 let (name, mut attributes) = placed_values(&template)?;
                 if let Some(raw) = cap {
                     attributes.insert(button::KEY.into(), raw);
-                }
-                if let Some(raw) = extra {
-                    attributes.insert(picture::KEY.into(), raw);
                 }
                 Ok((
                     Edit::PlaceBuiltin {
@@ -1091,37 +1080,7 @@ impl Host {
                         None,
                     ));
                 }
-                let (revision, extra) = if let Some(raw) = values.remove(picture::KEY) {
-                    let (revision, view) = self.revision_circuit(id, revision, circuit).await?;
-                    let mut part = view
-                        .and_then(|c| c.components.into_iter().find(|c| c.id == component_id))
-                        .ok_or("图片显示器已不存在")?;
-                    if !part.attributes.contains_key(picture::KEY)
-                        || values.keys().any(|k| k != "matrixcols")
-                    {
-                        return Err("图片显示器的元件类型或端口已变化".into());
-                    }
-                    part.attributes.insert(picture::KEY.into(), raw);
-                    let extra = picture::take(
-                        &revision,
-                        part.library.as_deref(),
-                        &part.name,
-                        &mut part.attributes,
-                    )?
-                    .ok_or("图片显示器缺少属性")?;
-                    if values.is_empty() {
-                        return Ok((
-                            Edit::Attributes {
-                                id: component_id,
-                                values: BTreeMap::from([(picture::KEY.into(), extra)]),
-                            },
-                            None,
-                        ));
-                    }
-                    (revision, Some(extra))
-                } else {
-                    (self.revision_at(id, revision).await?, None)
-                };
+                let revision = self.revision_at(id, revision).await?;
                 let _properties = timing::span("edit.properties");
                 let checked = self
                     .native
@@ -1129,11 +1088,8 @@ impl Host {
                     .await
                     .properties(&revision, circuit, &component_id, values, false)
                     .await?;
-                let mut values =
+                let values =
                     component_attributes(serialized_component(&checked)?).ok_or("元件属性缺失")?;
-                if let Some(raw) = extra {
-                    values.insert(picture::KEY.into(), raw);
-                }
                 Ok((
                     Edit::Attributes {
                         id: component_id,
@@ -1848,7 +1804,6 @@ impl Host {
                 expected_libraries,
                 panel,
                 artwork,
-                native_display,
             } => {
                 self.project_export(
                     &id,
@@ -1859,7 +1814,6 @@ impl Host {
                         expected_libraries: expected_libraries.as_deref(),
                         panel: panel.as_deref(),
                         artwork: artwork.as_deref(),
-                        native_display: native_display.unwrap_or(false),
                     },
                 )
                 .await

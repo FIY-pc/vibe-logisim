@@ -71,17 +71,11 @@ impl Native {
     }
 
     pub(crate) fn pinned_runtime(&mut self, revision: &Revision) -> Result<String> {
-        let (runtime, _) = self
+        let (runtime, kind) = self
             .facts()
             .runtime_for_version(revision.source_version().as_deref())?;
         let hash = self.files.get(&runtime, false)?.digest.clone();
-        let lock: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../config/runtime-lock.json"))
-                .map_err(|_| "无法核对运行时")?;
-        if !["logisim.jar", "logisim-2.15"]
-            .iter()
-            .any(|name| lock["artifacts"][*name]["sha256"] == hash)
-        {
+        if kind.sha256() != hash {
             return Err("自定义运行时需要原版仿真".into());
         }
         Ok(hash)

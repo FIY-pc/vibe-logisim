@@ -1,13 +1,10 @@
-import { isPicture, pictureTitle } from "./picture";
 import { libraryDescriptor, componentLabel } from "../editor/componentLabels";
 import type { Component, Document } from "../shared/types";
 
 export function isInstrument(doc: Document, c: Component) {
   switch (libraryDescriptor(doc, c.library)) {
     case "#I/O":
-      return (
-        isPicture(c) || ["Button", "LED", "Hex Digit Display"].includes(c.name)
-      );
+      return ["Button", "LED", "Hex Digit Display"].includes(c.name);
     case "#Wiring":
       return c.name === "Pin" || c.name === "Probe";
     case "#Memory":
@@ -25,7 +22,6 @@ export function canPress(c: Component) {
 
 export function nameOf(doc: Document, c: Component) {
   return (
-    pictureTitle(c) ||
     c.attributes.label ||
     (c.name === "Counter"
       ? "计数器 Q"

@@ -16,13 +16,14 @@
 | zerocopy、zerocopy-derive | logisim-plugin-api 依赖，MIT | `third-party/zerocopy/LICENSE` |
 | wasmi、wasmi_core、wasmi_collections、wasmi_ir、wasmparser、libm、spin | 仿真依赖，前五项使用 Apache-2.0，后两项使用 MIT | `third-party/logisim-sim-dependencies/LICENSE` |
 | Logisim-ITA 2.16.2.2                      | 电路加载、绘制与仿真，GPL-3.0                                 | `native/Logisim-ITA.jar` 与 `third-party/logisim/source.tar.gz` |
-| HUST 2020 版 Logisim（2.15.0.2）          | 加载与仿真由 2.15 版保存的电路，原样附带                      | `native/logisim-ita-cn-20200118.exe`                            |
 
 上表中的路径相对于应用的 `workbench` 资源目录。Windows 便携包将其放在 `resources/workbench`；安装程序使用系统应用资源目录。第三方 Node 依赖的版本和许可证信息分别列于 `third-party/node/packages.json` 与 `third-party/frontend/packages.json`。
 
 Logisim 对应源码来自 [v2.16.2.2 标签](https://github.com/Logisim-Ita/Logisim/tree/v2.16.2.2)，完整版与兼容包保留该归档的源码、构建脚本和许可证，仅移除 `Compiled/Logisim-ITA.jar` 和 `Compiled/Logisim-ITA.exe` 两个上游构建产物。`config/runtime-lock.json` 记录原始下载摘要，包内清单记录实际随附的归档摘要。
 
-HUST 2020 版运行文件按发布方原样附带、不作修改，由 Java 作为 jar 加载，只用于 `source` 为 2.15.x 的文件；发布方没有随它提供对应源码。上面的 2.16.2.2 源归档不包含这份 2.15 中文构建的源码。如权利人提出要求，会移除并改为由用户自行放置该文件。用户可以通过 `VIBE_LOGISIM_JAR` 指定其他支持的运行文件；该文件及其外部组件库遵循各自许可，不自动进入分发包。桥接代码（随包提供源码，位于 `native/src`）包含三个取自 Logisim-ITA 2.16.2.2（GPL-3.0）的类。`com.cburch.logisim.circuit.WireRepair` 改进了载入时查找导线分割点的方法，结果与原版相同。`com.cburch.logisim.tools.move.SearchNode` 允许移动元件时在负坐标区域搜索接线路径。`com.cburch.logisim.tools.move.AvoidanceMap` 修正了负坐标区域的元件避让范围。桥接类在类路径上排在运行文件之前，载入时替代两个运行文件里的同名类。运行文件本身不作修改。
+应用不附带 Logisim 2.15。需要该版本的用户可以通过 `VIBE_LOGISIM_LEGACY_JAR` 指定已有的运行文件。`VIBE_LOGISIM_JAR` 也能识别已知的 2.15.0.2 中文构建。自备运行文件及外部组件库遵循各自许可，不自动进入应用分发包。
+
+桥接代码（随包提供源码，位于 `native/src`）包含三个取自 Logisim-ITA 2.16.2.2（GPL-3.0）的类。`com.cburch.logisim.circuit.WireRepair` 改进了载入时查找导线分割点的方法，结果与原版相同。`com.cburch.logisim.tools.move.SearchNode` 允许移动元件时在负坐标区域搜索接线路径。`com.cburch.logisim.tools.move.AvoidanceMap` 修正了负坐标区域的元件避让范围。桥接类在类路径上排在运行文件之前，载入时替代运行文件里的同名类。运行文件本身不作修改。
 
 Windows 的 Java 启动程序附加 UTF-8 进程代码页声明，以支持非 ASCII 安装路径。此修改会使原签名失效；具体改动记录随 Java 运行时提供。Windows WebView2 与 Linux WebKitGTK 使用操作系统提供的 WebView，不包含在便携包内。
 

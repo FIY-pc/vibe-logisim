@@ -18,13 +18,10 @@ def main():
     target = Path(os.environ.get("CARGO_TARGET_DIR", root / "target"))
     name = "vibe-sdk.exe" if os.name == "nt" else "vibe-sdk"
     binary = target / ("release" if args.release else "debug") / name
-    resources = {
-        "Logisim-ITA.jar": "VIBE_LOGISIM_JAR",
-        "logisim-ita-cn-20200118.exe": "VIBE_LOGISIM_LEGACY_JAR",
-    }
-    runtimes = {n: Path(os.environ.get(key, root / ".workbench-cache" / n))
-                for n, key in resources.items()}
-    for source in (binary, *runtimes.values()):
+    # Only copy the bundled 2.16 runtime. User-supplied runtimes stay in
+    # place and the installed SDK resolves them when it starts.
+    runtime = root / ".workbench-cache" / "Logisim-ITA.jar"
+    for source in (binary, runtime):
         if not source.is_file():
             parser.error(f"Missing {source}. Run npm run setup and build vibe-circuit-sdk first.")
     dest = args.destination.absolute()
@@ -45,8 +42,7 @@ def main():
             to = native / "src" / file.relative_to(source)
             to.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(file, to)
-    for filename, source in runtimes.items():
-        shutil.copy2(source, native / filename)
+    shutil.copy2(runtime, native / runtime.name)
     for file in ("screenLayout.ts", "studio/definition.ts", "studio/formula.ts", "studio/text.ts"):
         to = native.parent / "display" / file
         to.parent.mkdir(parents=True, exist_ok=True)

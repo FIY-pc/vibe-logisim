@@ -148,6 +148,9 @@ impl Library {
                 match part {
                     Ok(p) => Ok(p.symbol()),
                     Err(error) if self.compatibility => Err(error),
+                    Err(error) if self.legacy => {
+                        Ok(json!({"error":error, "requiredRuntime":"2.15"}))
+                    }
                     Err(error) => Ok(json!({"error":error})),
                 }
             })

@@ -76,6 +76,11 @@ export async function verifyDocumentLoadError() {
         return new Promise((_, reject) => {
           failLate = reject;
         });
+      if (request.revision === "legacy")
+        return {
+          symbols: [{ error: "unsupported", requiredRuntime: "2.15" }],
+          widthErrors: [],
+        };
       if (request.revision === "broken")
         throw new HostError({
           code: "UNKNOWN",
@@ -96,8 +101,23 @@ export async function verifyDocumentLoadError() {
     await act(async () => root.render(<App />));
     await settle();
     assert.equal(errorBar(), null);
+    const legacy = reloaded("r1", "legacy", 110);
+    legacy.circuits[0].components[0].name = "D Flip-Flop";
+    await act(async () => emit({ topic: "change", data: legacy }));
+    await settle();
+    const notice = container.querySelector("[data-compatibility-warning]");
+    assert.match(notice?.textContent ?? "", /Logisim 2\.15/);
+    await act(async () => notice!.querySelector("button")!.click());
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    assert.match(dialog.textContent ?? "", /VIBE_LOGISIM_LEGACY_JAR/);
+    assert.doesNotMatch(dialog.textContent ?? "", /重新安装应用/);
     await act(async () =>
-      emit({ topic: "change", data: reloaded("r1", "broken", 120) }),
+      Array.from(dialog.querySelectorAll("button"))
+        .find((button) => button.textContent === "知道了")!
+        .click(),
+    );
+    await act(async () =>
+      emit({ topic: "change", data: reloaded("legacy", "broken", 120) }),
     );
     await settle();
     assert.ok(symbols.includes("broken"));
@@ -107,6 +127,7 @@ export async function verifyDocumentLoadError() {
     );
     await settle();
     assert.ok(symbols.includes("fixed"));
+    assert.equal(container.querySelector("[data-compatibility-warning]"), null);
     assert.equal(
       errorBar(),
       null,

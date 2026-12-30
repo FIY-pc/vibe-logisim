@@ -1,5 +1,4 @@
 import type { MouseGroup } from "./mouse";
-import { isPicture } from "./picture";
 import { useRef, useState } from "react";
 import { Button, TextField } from "../design/ui";
 import { Select } from "../shared/Select";
@@ -148,32 +147,28 @@ export function Setup({
                             )
                             ? mouseCaption(p.id)
                             : mouseName(p.id)
-                          : isPicture(p)
-                            ? caption(p)
-                            : p.attributes.label &&
-                                labels.get(p.attributes.label) === 1
-                              ? p.attributes.label
-                              : (componentLabels[p.name] ?? p.name) +
-                                " · (" +
-                                p.location.x +
-                                ", " +
-                                p.location.y +
-                                ")"}
+                          : p.attributes.label &&
+                              labels.get(p.attributes.label) === 1
+                            ? p.attributes.label
+                            : (componentLabels[p.name] ?? p.name) +
+                              " · (" +
+                              p.location.x +
+                              ", " +
+                              p.location.y +
+                              ")"}
                       </span>
                       <small>
                         {mice.has(p.id)
                           ? "五键"
-                          : isPicture(p)
-                            ? "X / Y"
-                            : p.name === "Probe"
-                              ? "自动"
-                              : p.name === "Counter"
-                                ? "Q"
-                                : p.name === "Button"
-                                  ? "点按"
-                                  : (p.name === "Hex Digit Display"
-                                      ? 4
-                                      : p.attributes.width || 1) + " 位"}
+                          : p.name === "Probe"
+                            ? "自动"
+                            : p.name === "Counter"
+                              ? "Q"
+                              : p.name === "Button"
+                                ? "点按"
+                                : (p.name === "Hex Digit Display"
+                                    ? 4
+                                    : p.attributes.width || 1) + " 位"}
                       </small>
                     </label>
                   ))}

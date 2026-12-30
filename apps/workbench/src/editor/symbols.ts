@@ -48,11 +48,12 @@ export interface SymbolEntry {
   /** Null when the runtime could not draw this kind; `error` says why. */
   picture: SymbolPicture | null;
   error: string;
+  requiredRuntime?: "2.15";
   /** The circuit a subcircuit's picture was drawn from. */
   definition: Circuit | null;
 }
 interface Reply {
-  symbols: ({ error: string } | SymbolPicture)[];
+  symbols: ({ error: string; requiredRuntime?: "2.15" } | SymbolPicture)[];
   widthErrors: [number, number][];
 }
 
@@ -78,6 +79,7 @@ export function recordWidthErrors(
   }
 }
 
+// Keep embedded image data in the file, out of the native dot matrix symbol request.
 const editorAttribute = (part: string) =>
   part === "DotMatrix"
     ? "vibePicture"
@@ -181,6 +183,8 @@ export interface Symbols {
   latest(key: SymbolKey | Component): SymbolEntry | undefined;
   /** Whether every kind the circuit uses has been answered at least once. */
   ready: boolean;
+  /** An unavailable reader for this circuit, even in a complete installation. */
+  requiredRuntime?: "2.15";
   /** The points of wires whose widths conflict; until a circuit's are
    * known, the ones last known for its name. */
   widthErrors: Set<string>;
@@ -264,6 +268,7 @@ export function useSymbols(
               : {
                   picture: null,
                   error: answer?.error || "无法绘制此元件",
+                  requiredRuntime: answer?.requiredRuntime,
                   definition: definitions[i],
                 },
           );
@@ -289,13 +294,16 @@ export function useSymbols(
       });
     // `extraIds` stands for `extra`; answers re-run this through `version`.
   }, [cache, doc, circuit, extraIds, version]);
+  let requiredRuntime: Symbols["requiredRuntime"];
   const ready = circuit.components.every((component) => {
     if (isDisplay(component) || buttonData(doc, component)) return true;
+    const entry = get(component);
+    if (entry) {
+      requiredRuntime ??= entry.requiredRuntime;
+      return true;
+    }
     const id = symbolId(component);
-    return (
-      Boolean(get(component)) ||
-      (!cache.pending.has(id) && cache.failed.get(id) === doc.revision)
-    );
+    return !cache.pending.has(id) && cache.failed.get(id) === doc.revision;
   });
   const known = conflicts.get(circuit);
   const last = useRef<{ name: string; points: Set<string> } | null>(null);
@@ -304,6 +312,7 @@ export function useSymbols(
     get,
     latest: (key) => cache.entries.get(symbolId(key)),
     ready,
+    requiredRuntime,
     widthErrors:
       known ??
       (last.current?.name === circuit.name ? last.current.points : none),

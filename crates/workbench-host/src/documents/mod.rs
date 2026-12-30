@@ -9,7 +9,6 @@ pub(crate) mod interfaces;
 pub(crate) mod logic;
 pub(crate) mod mouse;
 pub(crate) mod movement;
-pub(crate) mod picture;
 pub(crate) mod project_info;
 pub(crate) mod verification;
 pub use files::{SourceChange, WorkspaceChange};

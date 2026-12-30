@@ -1,4 +1,4 @@
-/** Install only the public, checksum-pinned compatibility runtimes for development. */
+/** Install only the public, checksum-pinned compatibility runtime for development. */
 import { mkdir, readFile, writeFile, rename, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -10,11 +10,9 @@ const directory = path.join(root, ".workbench-cache");
 await mkdir(directory, { recursive: true });
 const hash = (bytes: Uint8Array) =>
   createHash("sha256").update(bytes).digest("hex");
-for (const [artifact, file] of [
-  ["logisim.jar", "Logisim-ITA.jar"],
-  ["logisim-2.15", "logisim-ita-cn-20200118.exe"],
-]) {
-  const spec = lock.artifacts[artifact];
+async function install() {
+  const file = "Logisim-ITA.jar";
+  const spec = lock.artifacts["logisim.jar"];
   const target = path.join(directory, file);
   let present: Buffer | null = null;
   try {
@@ -27,7 +25,7 @@ for (const [artifact, file] of [
       throw new Error(
         `Cached ${file} does not match runtime-lock.json; retained for inspection`,
       );
-    continue;
+    return;
   }
   console.log(`Downloading ${spec.version}…`);
   const response = await fetch(spec.url, {
@@ -46,6 +44,7 @@ for (const [artifact, file] of [
     await rm(temp, { force: true });
   }
 }
+await install();
 console.log(
-  "Logisim compatibility runtimes ready. Development requires Node 24.15+ on the 24.x line, the pinned Rust toolchain, and JDK 17+.",
+  "Logisim-ITA 2.16 ready. Development requires Node 24.15+ on the 24.x line, the pinned Rust toolchain, and JDK 17+.",
 );

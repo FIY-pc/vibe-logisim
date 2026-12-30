@@ -14,7 +14,9 @@ npm run setup
 npm run desktop
 ```
 
-`setup` downloads the checksum-pinned Logisim-ITA runtime into `.workbench-cache`. Set `VIBE_LOGISIM_JAR` to an absolute path to use another supported runtime. The Java bridge cache is keyed by the runtime and source digests.
+`setup` downloads only the checksum-pinned Logisim-ITA 2.16 runtime into `.workbench-cache`. Set `VIBE_LOGISIM_JAR` to an absolute path to use another supported runtime. The Java bridge cache is keyed by the runtime and source digests.
+
+For original-engine support on files saved by 2.15, set `VIBE_LOGISIM_LEGACY_JAR` to the absolute path of a trusted Logisim 2.15 runtime before starting the application or SDK. Keep the original filename and extension. The general `VIBE_LOGISIM_JAR` setting also recognizes the 2.15.0.2 Chinese build by its checksum and reserves it for 2.15 files. Existing development caches keep working. The bundled compiler builds the bridge locally on first use. No package downloads or redistributes the legacy runtime. Run `npm run test:native` and `npm run test:compatibility` with the optional reader for both versions, or without it to test the missing-reader path.
 
 For browser development, run `npm run dev` and open `http://127.0.0.1:5173`. This starts Vite and the Rust HTTP development host. Desktop uses Tauri IPC directly; the HTTP host is a development tool and binds only to loopback. File pickers require the desktop.
 

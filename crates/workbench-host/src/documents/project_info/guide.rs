@@ -1,6 +1,6 @@
 //! Describe the files we are handing over. Finding a known extension says
 //! nothing about whether a third-party library runs on another machine.
-use super::{Element, Package, Result, SourcePackage, display};
+use super::{Element, Package, Result, SourcePackage};
 use std::collections::BTreeSet;
 use vibe_circuit_document::{button, display as canvas, mouse};
 use xmltree::XMLNode;
@@ -15,8 +15,15 @@ enum Feature {
 
 #[derive(Default)]
 pub(super) struct Guide {
-    pub(super) pictures: BTreeSet<String>,
     features: BTreeSet<Feature>,
+}
+
+fn libraries<'a>(root: &'a Element, desc: &'a str) -> impl Iterator<Item = &'a String> {
+    root.children
+        .iter()
+        .filter_map(XMLNode::as_element)
+        .filter(move |n| n.name == "lib" && n.attributes.get("desc").is_some_and(|d| d == desc))
+        .filter_map(|n| n.attributes.get("name"))
 }
 
 impl Guide {
@@ -25,7 +32,7 @@ impl Guide {
         for (name, bytes) in &source.entries {
             if name.to_ascii_lowercase().ends_with(".circ") {
                 match Element::parse(bytes.as_slice()) {
-                    Ok(root) => guide.inspect_circuit(name, &root),
+                    Ok(root) => guide.inspect_circuit(&root),
                     Err(_) => {
                         guide.features.insert(Feature::Unchecked);
                     }
@@ -37,9 +44,9 @@ impl Guide {
 
     // A library ID is local to one .circ. A tool with the same name from a
     // different library need not implement any of the workbench attributes.
-    pub(super) fn inspect_circuit(&mut self, file: &str, root: &Element) {
-        let io = display::libraries(root, "#I/O").cloned().collect();
-        let wiring: BTreeSet<_> = display::libraries(root, "#Wiring").collect();
+    pub(super) fn inspect_circuit(&mut self, root: &Element) {
+        let io: BTreeSet<_> = libraries(root, "#I/O").collect();
+        let wiring: BTreeSet<_> = libraries(root, "#Wiring").collect();
         for part in root
             .children
             .iter()
@@ -58,9 +65,7 @@ impl Guide {
             let Some(name) = part.attributes.get("name") else {
                 continue;
             };
-            if display::is_display(&io, part) {
-                self.pictures.insert(file.to_owned());
-            } else if lib.is_none()
+            if lib.is_none()
                 && name.starts_with("VibeDisplay_")
                 && (has(canvas::KEY) || has(canvas::LEGACY_KEY))
             {
@@ -89,12 +94,7 @@ impl Guide {
 }
 
 impl Package {
-    // Only the old picture display has a native adapter. Check the actual
-    // second entry after compilation (or the user's decision to skip it).
     pub(super) fn add_guide(&mut self) -> Result<String> {
-        let native = self.main.replacen("project/", "logisim/", 1);
-        let copy = self.entries.contains_key(&native);
-        let pictures = !self.guide.pictures.is_empty();
         let external = self.libraries.iter().any(|lib| lib["kind"] == "jar");
         let layout = ["view", "panel"].iter().any(|kind| {
             self.entries
@@ -114,15 +114,7 @@ impl Package {
             guide.push_str("作品设置仅在 Vibe Logisim 中可用，请保留电路旁的设置文件。\n");
         }
         guide.push_str("\n用原版 Logisim-ITA 打开\n");
-        if copy {
-            guide.push_str(&format!("  {native}\n"));
-            guide.push_str("此副本仅适配图片显示器，请保留随附的 libraries 文件夹。\n两份电路的修改不会同步。\n");
-        } else {
-            guide.push_str("若原版支持本工程的元件和组件库，可打开同一文件。\n");
-        }
-        if pictures && !copy {
-            guide.push_str("本包未生成图片显示器的原版副本，原版只能看到点阵。\n");
-        }
+        guide.push_str("若原版支持本工程的元件和组件库，可打开同一文件。\n");
         for message in self.guide.limitations() {
             guide.push_str("- ");
             guide.push_str(message);
@@ -139,18 +131,13 @@ impl Package {
                 Feature::Unchecked => None,
             })
             .collect();
-        if pictures && !copy {
-            needs.push("图片显示器");
-        }
         if layout {
             needs.push("作品设置");
         }
-        if !needs.is_empty() || pictures {
+        if !needs.is_empty() {
             guide.push_str("请勿用原版覆盖 project/ 中的电路，以免丢失设置。\n");
         }
-        let mut hint = if copy {
-            "请用 Vibe Logisim 打开 project/。原版副本 logisim/ 仅适配图片显示器。".into()
-        } else if !needs.is_empty() {
+        let mut hint = if !needs.is_empty() {
             format!(
                 "请用 Vibe Logisim 打开 project/，保留{}。",
                 needs.join("、")
@@ -189,7 +176,7 @@ mod tests {
             <comp lib="2" name="Button"><a name="buttonDefinition"/></comp>
             <comp lib="2" name="Pin"><a name="vibeMouse"/></comp>
             </circuit></project>"##;
-        guide.inspect_circuit("main.circ", &Element::parse(parts.as_bytes()).unwrap());
+        guide.inspect_circuit(&Element::parse(parts.as_bytes()).unwrap());
         assert!(guide.limitations().is_empty());
         let different_ids = parts
             .replace(
@@ -197,10 +184,7 @@ mod tests {
                 "name=\"2\" desc=\"#I/O\"",
             )
             .replace("lib=\"2\" name=\"Pin\"", "lib=\"5\" name=\"Pin\"");
-        guide.inspect_circuit(
-            "other.circ",
-            &Element::parse(different_ids.as_bytes()).unwrap(),
-        );
+        guide.inspect_circuit(&Element::parse(different_ids.as_bytes()).unwrap());
         let hints = guide.limitations().join("");
         assert!(hints.contains("键位") && hints.contains("普通引脚"));
         assert!(!hints.contains("自定义面板"));
@@ -226,38 +210,5 @@ mod tests {
             assert!(guide.contains("自定义面板") && !guide.contains("图片显示器"));
             assert_eq!(package.entries["project/panel.circ"], xml.as_bytes());
         }
-    }
-
-    #[test]
-    fn picture_copy_is_not_a_second_editable_workbench_entrypoint() {
-        let xml = br##"<project source="2.7.1" version="1.0"><lib name="9" desc="#I/O"/>
-          <main name="main"/><circuit name="main">
-          <comp lib="9" name="DotMatrix" loc="(0,0)"><a name="vibePicture" val="{}"/></comp>
-          <comp lib="9" name="Button" loc="(40,40)"><a name="buttonDefinition"
-          val='{"version":1,"width":80,"height":40,"radius":0,"color":"#ffffff","label":""}'/></comp>
-          </circuit></project>"##;
-        let doc = Document::from_bytes("CON.circ".into(), None, xml.to_vec(), false).unwrap();
-        let mut package = Package::new(&doc, &Pending::default()).unwrap();
-        // Simulate the two entries produced by the optional Java compiler.
-        package
-            .add_entry("logisim/_CON.circ".into(), Vec::new())
-            .unwrap();
-        package
-            .add_entry("logisim/libraries/vibe-display.jar".into(), Vec::new())
-            .unwrap();
-        package
-            .add_entry("project/_CON.circ.view.json".into(), Vec::new())
-            .unwrap();
-        let hint = package.add_guide().unwrap();
-        let guide = std::str::from_utf8(&package.entries["README.txt"]).unwrap();
-        for text in [&hint[..], guide] {
-            for expected in ["project/", "logisim/", "图片显示器"] {
-                assert!(text.contains(expected), "{text}");
-            }
-            assert!(!text.contains("外部 JAR") && !text.contains("点阵"));
-        }
-        assert!(guide.contains("project/_CON.circ") && guide.contains("logisim/_CON.circ"));
-        assert!(guide.contains("修改不会同步"));
-        assert!(guide.contains("键位") && guide.contains("作品设置"));
     }
 }

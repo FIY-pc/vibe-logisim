@@ -2,6 +2,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from compatibility_readers import readers
 from vibelogisim import Project, SDKError
 
 SHAPES = [
@@ -13,7 +14,7 @@ SHAPES = [
 class SymbolTests(unittest.TestCase):
     def test_define_before_placement_preserve_parent_later(self):
         with TemporaryDirectory() as root:
-            for source in ("2.15.0.2", "2.16.2.2"):
+            for source in readers("2.15.0.2", "2.16.2.2"):
                 path = Path(root) / "device.circ"
                 path.write_text(f"""<project source="{source}" version="1.0">
                     <lib desc="#Wiring" name="0"/><!-- unmoved -->

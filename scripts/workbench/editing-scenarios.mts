@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { installedSources } from "./runtime-scenarios.mts";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -67,7 +68,11 @@ export async function verifyEditing(command: Command, stream: Stream) {
     );
   };
   // A move crosses both axes. The original wire must still carry each change.
-  for (const version of ["2.15.0.2", "2.16.2.2"]) {
+  for (const version of await installedSources(
+    command,
+    "2.16.2.2",
+    "2.15.0.2",
+  )) {
     const body =
       pin("a", 100, 100) +
       pin("out", 300, 100, true) +
@@ -411,7 +416,8 @@ export async function measureEditing(
 ) {
   const folder = await mkdtemp(path.join(tmpdir(), "vibe-latency-"));
   const file = path.join(folder, "course-size.circ");
-  await writeFile(file, courseSizeProject().xml);
+  const sources = await installedSources(command);
+  await writeFile(file, courseSizeProject({ source: sources.at(-1) }).xml);
   const timed = async (request: any) => {
     const start = performance.now();
     const result = await command(request);

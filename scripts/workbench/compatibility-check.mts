@@ -1,5 +1,10 @@
 /** Synthetic compatibility workloads; no course files, credentials or model calls. */
 import assert from "node:assert/strict";
+import {
+  installedSources,
+  legacySource,
+  verifyLegacyReader,
+} from "./runtime-scenarios.mts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import {
@@ -246,25 +251,9 @@ try {
       revision: repeated.revision,
     });
   }
-  // Files saved by 2.15 builds run on the bundled 2.15 runtime, which accepts
-  // level-triggered flip-flops that ITA 2.16 rejects.
-  const legacy = await open(
-    "legacy-2.15.circ",
-    '<project source="2.15.0.2.exe" version="1.0"><lib desc="#Wiring" name="0"/><lib desc="#Memory" name="1"/><main name="main"/><options/><mappings/><toolbar/><circuit name="main"><comp lib="1" name="D Flip-Flop" loc="(300,100)"><a name="trigger" val="high"/></comp></circuit></project>',
-  );
-  const legacyObserved = await command({ op: "observe", ...scope(legacy) });
-  assert(
-    legacyObserved.focus.components.some(
-      (c: any) => c.factoryName === "D Flip-Flop",
-    ),
-    "2.15 flip-flop missing",
-  );
-  const legacyInfo = await command({
-    op: "projectInfo",
-    id: legacy.id,
-    revision: legacy.revision,
-  });
-  assert.match(String(legacyInfo.runtimeVersion), /^2\.15\./);
+  const legacy = await open("legacy-2.15.circ", legacySource);
+  await verifyLegacyReader(command, legacy);
+  assert.equal(await readFile(legacy.path, "utf8"), legacySource);
   assert.equal(
     (await command({ op: "observe", ...scope(local) })).focus.components.some(
       (c: any) => c.factoryName === "inverter",
@@ -375,7 +364,7 @@ try {
     wire(500, 40, 500, 200),
     "</circuit>",
   ].join("");
-  for (const source of ["2.7.1", "2.15.0.2.exe"]) {
+  for (const source of await installedSources(command, "2.7.1")) {
     const doc = await open(
       `junctions-${source}.circ`,
       project(junctions).replace('source="2.7.1"', `source="${source}"`),

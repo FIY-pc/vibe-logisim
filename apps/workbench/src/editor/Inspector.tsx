@@ -4,8 +4,6 @@ import { isDisplay } from "../display/device";
 import { DisplayInspector } from "../display/canvas/Screen";
 import { mouseGroups } from "../peripherals/mouse";
 import { MouseInspector } from "../peripherals/MouseInspector";
-import { isPictureDevice } from "../peripherals/picture";
-import { PictureInspector } from "../peripherals/PictureInspector";
 import { Button, IconButton } from "../design/ui";
 import { Eye } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -91,12 +89,6 @@ export function Inspector(props: Props) {
         <DisplayInspector
           key={JSON.stringify([doc.id, circuit.name, selected.id])}
           part={selected}
-        />
-      ) : selected && isPictureDevice(doc, selected) ? (
-        <PictureInspector
-          key={JSON.stringify([doc.id, circuit.name, selected.id])}
-          part={selected}
-          edit={props.edit}
         />
       ) : selected ? (
         <SelectedInspector

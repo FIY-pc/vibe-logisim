@@ -219,7 +219,7 @@ test("device state belongs to an occurrence, with independent input and replay",
   const file = join(folder, "panel.circ");
   await writeFile(
     file,
-    `<project source="2.15.0.2" version="1.0">
+    `<project source="2.16.2.2.jar" version="1.0">
     <lib name="0" desc="#Wiring"/><lib name="5" desc="#I/O"/><lib name="4" desc="#Memory"/>
     <main name="main"/><circuit name="main">
     <comp name="cell" loc="(200,100)"/><comp name="cell" loc="(200,160)"/>

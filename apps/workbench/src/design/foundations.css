@@ -1,10 +1,8 @@
-/* All styles enter here. Domain styles never depend on JS import order. */
+/* Shared styles enter here. Optional features join the same named layers. */
 @layer reset, theme, layout, controls;
 @import "./reset.css" layer(reset);
 @import "@radix-ui/themes/styles.css" layer(theme);
 @import "../style.css" layer(layout);
-@import "../classroom/Classroom.css" layer(layout);
-@import "../classroom/Assessment.css" layer(layout);
 @import "../conversation/ChatReferences.css" layer(layout);
 @import "../conversation/ContextUsageRing.css" layer(layout);
 @import "../shared/command.css" layer(layout);

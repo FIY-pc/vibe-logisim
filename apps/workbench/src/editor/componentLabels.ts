@@ -195,12 +195,6 @@ export function componentLabel(doc: Document, component: Component) {
   if (isDisplay(component)) return CUSTOM_PANEL_LABEL;
   const { library, name } = component;
   const descriptor = libraryDescriptor(doc, library);
-  if (
-    descriptor === "#I/O" &&
-    name === "DotMatrix" &&
-    component.attributes?.vibePicture
-  )
-    return "图片显示器";
   if (builtinName(descriptor) && Object.hasOwn(componentLabels, name))
     return componentLabels[name];
   return name + externalSuffix(library, descriptor);

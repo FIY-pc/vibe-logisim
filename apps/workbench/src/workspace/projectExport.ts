@@ -1,7 +1,6 @@
 import type { Document } from "../shared/types";
 import type { NoticesState } from "../shared/notices";
 import { command, desktop } from "../shared/transport";
-import { HostError } from "../shared/host-error";
 import {
   isDevice,
   portableArtwork,
@@ -17,7 +16,6 @@ export interface Info {
   dirty: boolean;
   circuits: number;
   builtInLibraries: number;
-  hasPictureDisplays: boolean;
   originalLimitations: string[];
   libraryRevision: string | null;
   libraries: {
@@ -29,7 +27,6 @@ export interface Info {
   issues: string[];
   exportable: boolean;
   runtimeAvailable: boolean;
-  pictureExportAvailable: boolean;
   runtimeVersion: string | null;
   sourceStatus: { state: string };
 }
@@ -114,8 +111,7 @@ export async function exportProject(
     ...(panel && { panel }),
   };
 
-  async function write(native: boolean): Promise<boolean> {
-    try {
+  const proceed = async () => {
       const result = await command<{
         data?: string;
         name: string;
@@ -123,10 +119,7 @@ export async function exportProject(
         verification: {
           trial: "completed" | "externalLibraries" | "unavailable";
         };
-      }>({
-        ...request,
-        ...(native && { native_display: true }),
-      });
+      }>(request);
       if (result.data) download(result.data, result.name);
       const done = result.data ? "已开始下载工程包" : "工程包已导出";
       const status = incomplete ? done + "，未能读取完整的作品设置" : done;
@@ -137,34 +130,7 @@ export async function exportProject(
       }[result.verification.trial];
       notices.setNotice(status + "。" + check + "。" + result.openingHint);
       return true;
-    } catch (error) {
-      if (
-        native &&
-        error instanceof HostError &&
-        error.context === "pictureCopy"
-      )
-        return offerVibeOnly();
-      throw error;
-    }
-  }
-
-  function offerVibeOnly(): false {
-    notices.setDecision({
-      title: "无法生成图片显示器的原版副本",
-      message:
-        "仍可用 Vibe Logisim 打开并编辑。原版 Logisim-ITA 只能显示点阵，覆盖保存会丢失图片。" +
-        info.originalLimitations.join(""),
-      actions: [
-        { label: "仅导出 Vibe 工程", primary: true, run: () => write(false) },
-      ],
-    });
-    return false;
-  }
-
-  const proceed = async () =>
-    info.hasPictureDisplays && !info.pictureExportAvailable
-      ? offerVibeOnly()
-      : write(info.hasPictureDisplays);
+  };
   if (target?.revision) {
     notices.setDecision({
       title: "替换已有工程包？",

@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+from compatibility_readers import readers
 from vibelogisim import Project, SDKError
 
 
@@ -29,7 +30,7 @@ class ExtractTests(unittest.TestCase):
         return failed.exception.code
 
     def test_permuted_bus_two_instances_and_reopen(self):
-        for version in ("2.15.0.2", "2.16.2.2"):
+        for version in readers("2.15.0.2", "2.16.2.2"):
             with self.subTest(version=version), TemporaryDirectory() as tmp:
                 path = Path(tmp) / "pair.circ"
                 path.write_text(f"""<project source="{version}" version="1.0">
@@ -183,7 +184,7 @@ class ExtractTests(unittest.TestCase):
 03 01 04 01 05 09 02 06
 </a>
             </comp>"""
-            path.write_text(f"""<project source="2.15.0.2" version="1.0">
+            path.write_text(f"""<project source="2.16.2.2" version="1.0">
                 <lib desc="#Wiring" name="0"/><lib desc="#Memory" name="4"/>
                 <main name="main"/><circuit name="main">{raw}</circuit></project>""",
                             encoding="utf-8")

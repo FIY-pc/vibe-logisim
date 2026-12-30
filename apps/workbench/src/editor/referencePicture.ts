@@ -52,15 +52,15 @@ function devices(
   svg.style.setProperty("--accent", "#2262bc");
   svg.style.setProperty("--selection-fill", "transparent");
   for (const el of parent.querySelectorAll<SVGGElement>(
-    ":scope > [data-display],:scope > [data-picture-device],:scope > [data-keycap],:scope > [data-mouse]",
+    ":scope > [data-display],:scope > [data-keycap],:scope > [data-mouse]",
   )) {
-    const { display, pictureDevice, keycap, mouse } = el.dataset;
-    const id = display ?? pictureDevice ?? keycap ?? mouse;
+    const { display, keycap, mouse } = el.dataset;
+    const id = display ?? keycap ?? mouse;
     const bounds = id && frame.scene?.bounds.get(id);
     if (!bounds || !overlap(bounds, crop)) continue;
     // The display layer can update separately from the raster. If its
     // sample changed, do not present a composite as the recorded frame.
-    if (display || pictureDevice) {
+    if (display) {
       const current = painted.source?.read(frame.live);
       if (current?.components[id] !== painted.readings?.components[id])
         throw new Error("画面已更新");

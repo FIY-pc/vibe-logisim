@@ -4,10 +4,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+from compatibility_readers import installed
 from vibelogisim import Failure, Project, SDKError, Sequence, Vectors
 
 
-def register(*, source="2.15.0.2", external=False, delay=1):
+def register(*, source="2.16.2.2", external=False, delay=1):
     def pin(y, label, width=1):
         return f'''<comp lib="0" name="Pin" loc="(70,{y})">
           <a name="tristate" val="false"/><a name="width" val="{width}"/>
@@ -114,7 +115,9 @@ class SequenceTests(unittest.TestCase):
     def test_external_clock_and_same_slot_order_are_evidence(self):
         events = [(0, "C", 0), (1, "D", 9), (1, "C", 1)]
         for source, engine in (("2.15.0.2", "rust"), ("2.15.0.2", "compatibility"),
-                               ("2.16.1.4", "compatibility")):
+                               ("2.16.1.4", "rust"), ("2.16.1.4", "compatibility")):
+            if not installed(source):
+                continue
             with self.subTest(source=source, engine=engine), self.project(source=source, external=True) as doc:
                 spec = Sequence(plan([0, 9, 9], events, C=1))
                 other = Sequence(plan([0, 9, 9], events[::-1], C=1))

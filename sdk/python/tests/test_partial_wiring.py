@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+from compatibility_readers import readers
 from vibelogisim import Project, SDKError
 
 
@@ -49,7 +50,7 @@ class PartialWiringTests(unittest.TestCase):
             {pin(500, 400, "Direct")}{pin(500, 400, "Wide", 2, output=True)}
             <comp lib="0" name="Probe" loc="(500,300)"/>
             <wire from="(440,220)" to="(510,220)"/>'''
-        for version in ("2.15.0.2", "2.16.2.2"):
+        for version in readers("2.15.0.2", "2.16.2.2"):
             with self.subTest(version=version):
                 self.write(f'''
                     {pin(80, 60, "A")}{pin(300, 60, "Tap", output=True)}
@@ -171,7 +172,7 @@ class PartialWiringTests(unittest.TestCase):
             <wire from="(100,260)" to="(160,260)"/>
             <comp name="Tunnel" lib="0" loc="(120,160)">
                 <a name="width" val="2"/><a name="label" val="Odd"/>
-                <a name="facing" val="east"/></comp>''', "2.15.0.2")
+                <a name="facing" val="east"/></comp>''', "2.16.2.2")
         with Project.open(self.path) as p, p.edit() as d:
             c = d.main
             s = c.one("Splitter")
@@ -228,7 +229,7 @@ class PartialWiringTests(unittest.TestCase):
             {pin(330, 80, "Y", output=True)}{pin(330, 180, "Free", output=True)}
             <wire from="(80,80)" to="(330,80)"/>
             <wire from="(80,180)" to="(190,180)"/>
-            <wire from="(190,180)" to="(190,80)"/>''', "2.15.0.2")
+            <wire from="(190,180)" to="(190,80)"/>''', "2.16.2.2")
         with Project.open(self.path) as p, p.edit() as d:
             with p.simulate(engine="compatibility") as run:
                 self.assertEqual(run.set(A=1, B=1).bits("Y"), "1")

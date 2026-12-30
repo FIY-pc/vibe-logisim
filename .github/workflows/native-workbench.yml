@@ -58,6 +58,7 @@ jobs:
       - run: npm run test:diagnostics
       - run: npm run test:classroom
       - run: npm run test:ui
+      - run: npm run test:ui:classroom
 
   integration:
     runs-on: ubuntu-latest
@@ -102,6 +103,7 @@ jobs:
           npm run test:runtime
           npm run test:classroom
           npm run test:ui
+          npm run test:ui:classroom
           npm run build
       - name: Verify file editing and programmable simulation
         run: |

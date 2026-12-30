@@ -55,17 +55,7 @@ export async function verifyProjectInfoUI() {
         circuits: 2,
         builtInLibraries: 1,
         libraryRevision: "checked-libraries",
-        originalLimitations: ["picture-only", "standard"].includes(
-          request.revision,
-        )
-          ? []
-          : ["自定义面板只保留接线，看不到画面。"],
-        hasPictureDisplays: [
-          "with-meter",
-          "no-compiler",
-          "picture-only",
-        ].includes(request.revision),
-        pictureExportAvailable: request.revision === "with-meter",
+        originalLimitations: request.revision === "standard" ? [] : ["自定义面板只保留接线，看不到画面。"],
         libraries: [
           {
             name: "library.circ",
@@ -87,9 +77,7 @@ export async function verifyProjectInfoUI() {
         saved: true,
         name: "fixture.zip",
         verification: { trial: "externalLibraries" },
-        openingHint: request.native_display
-          ? "原版副本 logisim/ 仅适配图片显示器。"
-          : "自定义面板需用 Vibe Logisim。",
+        openingHint: "自定义面板需用 Vibe Logisim。",
       };
     }
     throw Error(`Unexpected request ${request.op}`);
@@ -138,18 +126,6 @@ export async function verifyProjectInfoUI() {
     assert.match(panel.textContent!, /自定义面板.*Vibe Logisim/);
     assert.equal(panel.querySelectorAll("li").length, 1);
 
-    const picture = await showInfo("picture-only");
-    assert.match(
-      picture.textContent!,
-      /用原版打开此文件时，图片显示器只显示点阵/,
-    );
-    assert.doesNotMatch(picture.textContent!, /自定义面板/);
-    const mixed = await showInfo("with-meter", withPanel);
-    const items = mixed.querySelectorAll(notice + " li");
-    assert.equal(items.length, 2);
-    assert.match(items[0].textContent!, /图片显示器.*覆盖保存会丢失图片/);
-    assert.match(items[1].textContent!, /自定义面板/);
-
     const standard = await showInfo("standard", [
       ...doc.circuits,
       { name: carrier.name },
@@ -185,7 +161,6 @@ export async function verifyProjectInfoUI() {
     assert(
       !(
         "panel" in exported ||
-        "native_display" in exported ||
         "artwork" in exported
       ),
     );
@@ -211,8 +186,6 @@ export async function verifyProjectInfoUI() {
       ],
     };
     await start(meter);
-    assert.match(notices.getState().notice, /原版副本.*仅适配图片显示器/);
-    assert.equal(exports().at(-1).native_display, true);
     assert(
       !("panel" in exports().at(-1)),
       "An adjacent profile with a matching name alone is not an active display",
@@ -242,42 +215,8 @@ export async function verifyProjectInfoUI() {
       JSON.parse(included.artwork).views.main.layout.positions,
       binding.layout.positions,
     );
-    assert.equal(included.native_display, true);
     assert.equal(notices.getState().decision, null);
 
-    const previous = exports().length;
-    await start({ ...meter, revision: "no-compiler" });
-    assert.match(
-      notices.getState().decision!.message,
-      /只能显示点阵.*自定义面板/,
-    );
-    assert.equal(
-      exports().length,
-      previous,
-      "An incomplete native copy requires a decision",
-    );
-    await answer("仅导出 Vibe 工程");
-    assert.doesNotMatch(notices.getState().notice, /原版副本/);
-    assert(!("native_display" in exports().at(-1)));
-
-    target = "replace-this";
-    failure = new HostError({
-      code: "UNKNOWN",
-      message: "picture compile failed",
-      context: "pictureCopy",
-      retryable: false,
-    });
-    await start(meter);
-    await answer("替换文件");
-    assert.equal(exports().at(-1).native_display, true);
-    failure = undefined;
-    await answer("仅导出 Vibe 工程");
-    const fallback = exports().at(-1);
-    assert.equal(fallback.expected_revision, "replace-this");
-    assert.equal(fallback.expected_libraries, "checked-libraries");
-    assert.equal(fallback.panel, included.panel);
-    assert.equal(fallback.artwork, included.artwork);
-    assert(!("native_display" in fallback));
     target = null;
     failure = new HostError({
       code: "UNKNOWN",

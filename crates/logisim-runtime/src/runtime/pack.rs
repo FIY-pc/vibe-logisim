@@ -1,6 +1,5 @@
 //! Optional compatibility resources live in one directory under the installed
 //! application. Never search projects, working directories or user profiles.
-use super::{LEGACY_RUNTIME, display::DISPLAY};
 use serde_json::Value;
 use std::{fs, path::Path};
 use vibe_circuit_document::digest;
@@ -32,11 +31,6 @@ pub(super) fn ready(dir: &Path, product: &Value) -> bool {
         return false;
     }
     let members = &manifest["members"];
-    let Some(lock) =
-        serde_json::from_str::<Value>(include_str!("../../../../config/runtime-lock.json")).ok()
-    else {
-        return false;
-    };
     // The pack is installed as application code. Its manifest detects mixed
     // or incomplete installations, not authenticity. Only read fixed names
     // and the JAR hashes pinned in this binary, never a manifest path.
@@ -59,21 +53,14 @@ pub(super) fn ready(dir: &Path, product: &Value) -> bool {
             || (meta.len() <= 16 * 1024 * 1024
                 && fs::read(path).is_ok_and(|bytes| member["sha256"] == digest(&bytes)))
     };
-    for (artifact, file) in [
-        ("logisim.jar", "Logisim-ITA.jar"),
-        ("logisim-2.15", LEGACY_RUNTIME),
-    ] {
-        let Some(id) = lock["artifacts"][artifact]["sha256"].as_str() else {
-            return false;
-        };
-        let jar = format!("native/{file}");
-        if members[&jar]["sha256"] != id
-            || !check(&jar, true)
-            || !check(&format!("native/classes/{id}.jar"), true)
-            || !check(&format!("native/classes/{id}.catalog.xml"), true)
-        {
-            return false;
-        }
+    let id = super::RuntimeKind::Current.sha256();
+    let jar = "native/Logisim-ITA.jar";
+    if members[jar]["sha256"] != id
+        || !check(jar, true)
+        || !check(&format!("native/classes/{id}.jar"), true)
+        || !check(&format!("native/classes/{id}.catalog.xml"), true)
+    {
+        return false;
     }
     let (java, libs) = if cfg!(windows) {
         (
@@ -96,8 +83,7 @@ pub(super) fn ready(dir: &Path, product: &Value) -> bool {
         }
     }
     // Avoid reading the entire Java module image on every Rust-only start.
-    check(DISPLAY, true)
-        && check(&format!("runtimes/java/{java}"), true)
+    check(&format!("runtimes/java/{java}"), true)
         && libs
             .into_iter()
             .chain(["lib/modules", "legal/java.base/LICENSE"])

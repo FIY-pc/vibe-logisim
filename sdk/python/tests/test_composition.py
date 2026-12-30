@@ -154,8 +154,7 @@ class CompositionTests(unittest.TestCase):
                     self.assertEqual(i, s.set(In=i).read("Out"))
 
     def test_shared_definition_then_change_one_site(self):
-        # A 2.15 file permits an independent check with both engines.
-        self.path.write_text("""<project source="2.15.0.2" version="1.0">
+        self.path.write_text("""<project source="2.16.2.2" version="1.0">
             <lib desc="#Wiring" name="0"/><lib desc="#Memory" name="4"/>
             <main name="main"/><circuit name="main"/></project>""", encoding="utf-8")
         with Project.open(self.path) as p, p.edit() as d:

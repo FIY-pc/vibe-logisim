@@ -5,7 +5,7 @@ use vibe_circuit_document::{Document, EMPTY_CIRCUIT, Edit};
 use vibe_circuit_services::Workspace;
 
 fn example() -> String {
-    EMPTY_CIRCUIT.replace("2.7.1", "2.15.0.2").replace(
+    EMPTY_CIRCUIT.replace("2.7.1", "2.16.2.2").replace(
         "</circuit>",
         r#"<comp lib="0" name="Pin" loc="(80,100)"><a name="tristate" val="false"/></comp>
         <comp lib="0" name="Pin" loc="(160,100)"><a name="output" val="true"/></comp>

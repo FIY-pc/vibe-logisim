@@ -1,5 +1,4 @@
 import { isDisplay } from "../display/device";
-import { isPicture, pictureTitle } from "./picture";
 import { cleanLayout, movedLayout, type Layout } from "./viewLayout";
 import { uniqueParts, isInstrument } from "./parts";
 import type { Component, Document, Edit } from "../shared/types";
@@ -50,14 +49,7 @@ export function isDevice(doc: Document, part: Component) {
 
 export function caption(part: Component) {
   const { x, y } = part.location;
-  return (
-    (pictureTitle(part) || part.attributes.label || part.name) +
-    " · (" +
-    x +
-    ", " +
-    y +
-    ")"
-  );
+  return (part.attributes.label || part.name) + " · (" + x + ", " + y + ")";
 }
 
 // A missing entry can be restored from disk. A null entry is a tombstone:
@@ -235,10 +227,7 @@ function afterGesture(
                     "active",
                     "radix",
                     "bg",
-                  ].includes(k) ||
-                  (isPicture(prev) &&
-                    isPicture(next) &&
-                    (k === "vibePicture" || k === "matrixcols")),
+                  ].includes(k),
             ),
         )
       );
@@ -374,18 +363,16 @@ export function portableArtwork(doc: Document, source?: Source) {
 // Read a saved view while the host can still verify its *original* revision.
 // This is not a connection: no simulator or input permission is requested.
 // For ordinary circuits keep the current lazy loading path.
-export function preparePictureEdit(doc: Document, edit: Edit) {
+export function prepareMouseEdit(doc: Document, edit: Edit) {
   if (!doc.path || doc.dirty || edited.has(doc) || records.has(doc)) return;
   const adding = (edit.kind === "batch" ? edit.edits : [edit]).some(
     (e) =>
       (e.kind === "place" || e.kind === "placeBuiltin") &&
-      (e.attributes.vibePicture || e.attributes.vibeMouse),
+      e.attributes.vibeMouse,
   );
   if (
     adding ||
-    doc.circuits.some((c) =>
-      c.components.some((p) => isPicture(p) || p.attributes.vibeMouse),
-    )
+    doc.circuits.some((c) => c.components.some((p) => p.attributes.vibeMouse))
   )
     return prepareCopy(doc);
 }
@@ -442,8 +429,4 @@ export async function saveArtwork(doc: Document) {
       store(doc, root, { ...item, stamp: source.stamp, artworkKey: key });
   }
   return key;
-}
-
-export function legacyPicture(doc: Document, root: string) {
-  return records.get(doc)?.get(root)?.binding.layout?.picture;
 }

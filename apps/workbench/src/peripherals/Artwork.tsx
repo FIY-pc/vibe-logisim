@@ -7,16 +7,12 @@ import {
   Redo2,
   Grid2X2,
   EyeOff,
-  Maximize2,
-  Minimize2,
 } from "lucide-react";
 import { IconButton, Button } from "../design/ui";
 import type { Component, Document, Point } from "../shared/types";
 import type { Peripheral } from "../../../../sdk/typescript/index.ts";
 import { canPress, nameOf } from "./parts";
 import { LegacyPicture } from "./PictureView";
-import { Display } from "./Display";
-import { pictureData, isPictureDevice } from "./picture";
 import { caption } from "./binding";
 import {
   arrange,
@@ -82,29 +78,8 @@ export function Artwork({
   const visible = parts.filter((p) => !layout.hidden?.includes(p.id));
   const height = Math.max(
     110,
-    ...visible.map(
-      (p) => layout.positions[p.id].y + itemHeight(p, layout) + 10,
-    ),
+    ...visible.map((p) => layout.positions[p.id].y + itemHeight(p) + 10),
   );
-  function resize(part: Component, width: number) {
-    const id = part.id;
-    const next = { ...layout, widths: { ...layout.widths, [id]: width } };
-    if (width === 100) {
-      // Push only the rows that would be covered by the enlarged display.
-      const start = layout.positions[id].y;
-      const rest = Object.entries(layout.positions).filter(
-        ([k, at]) => k !== id && at.y >= start,
-      );
-      const top = Math.min(...rest.map(([, p]) => p.y));
-      const shift = start + itemHeight(part, next) + 10 - top;
-      if (shift > 0) {
-        next.positions = { ...layout.positions };
-        for (const [k, at] of rest)
-          next.positions[k] = { ...at, y: clamp(at.y + shift, 4096) };
-      }
-    }
-    update(next);
-  }
   return (
     <>
       <div className="panel-row studio-tools">
@@ -204,8 +179,7 @@ export function Artwork({
               (p.name === "Pin" && !canPress(p) && bits?.length === 1);
             const on = bits === (attrs.active === "false" ? "0" : "1");
             const pin = p.name === "Pin";
-            const image = isPictureDevice(doc, p),
-              width = itemWidth(p, layout);
+            const width = itemWidth(p);
             const trackFraction = (100 - width) / 100;
             return (
               <div
@@ -215,7 +189,7 @@ export function Artwork({
                   left: x * trackFraction + "%",
                   top: y,
                   width: width + "%",
-                  height: itemHeight(p, layout),
+                  height: itemHeight(p),
                 }}
                 data-projection={id}
                 data-selected={selected.includes(id) || undefined}
@@ -312,20 +286,6 @@ export function Artwork({
                       {mouse.active ? "停用鼠标" : "启用鼠标"}
                     </button>
                   )}
-                  {editing && image && (
-                    <button
-                      type="button"
-                      aria-label={(width === 100 ? "缩小 " : "放大 ") + name}
-                      data-tip="调整投影大小"
-                      onClick={() => resize(p, width === 100 ? 48 : 100)}
-                    >
-                      {width === 100 ? (
-                        <Minimize2 size={14} />
-                      ) : (
-                        <Maximize2 size={14} />
-                      )}
-                    </button>
-                  )}
                   {editing && (
                     <button
                       type="button"
@@ -355,22 +315,8 @@ export function Artwork({
                   <MouseSurface
                     control={mouse}
                     panel={panel}
-                    image={image ? p : undefined}
                     editing={editing}
                   />
-                ) : image ? (
-                  <button
-                    type="button"
-                    className="image-projection"
-                    aria-label={"编辑元件 " + name}
-                    data-tip="定位并编辑图片显示器"
-                    onClick={() => locate(id)}
-                  >
-                    <Display
-                      data={pictureData(p)}
-                      axes={panel.pins[id]?.axes}
-                    />
-                  </button>
                 ) : canPress(p) ? (
                   <div className="studio-action">
                     <Button

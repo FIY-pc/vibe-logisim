@@ -12,7 +12,7 @@ def register_file():
             <a name="label" val="{name}"/><a name="width" val="{width}"/>
             <a name="tristate" val="false"/></comp>'''
 
-    return f'''<project source="2.15.0.2" version="1.0">
+    return f'''<project source="2.16.2.2" version="1.0">
         <lib desc="#Wiring" name="0"/><lib desc="#Memory" name="4"/>
         <main name="main"/><circuit name="main">
         <comp lib="0" name="Clock" loc="(150,140)"/>

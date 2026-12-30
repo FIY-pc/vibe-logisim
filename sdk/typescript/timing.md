@@ -44,7 +44,7 @@ try {
 - `sim.sample` 和 `sim.read(name)` 同步读取已完成的稳定样本。请先等待发出的命令完成。未知位和错误位在 `sample.bits(name)` 中保留为 x 和 e，`read` 此时抛 `UNKNOWN`。未观察的名称会抛 `NOT_FOUND`。端口上出现新值后，用 [`await sim.received(screen)`](#检查显示器的刷新条件) 核对显示器最近接收的内容，用 [`await sim.memory(chip, offset, count)`](#按实例和地址检查-ram) 核对芯片中的字。
 - 默认用引脚标签和按钮键名或标签绑定。也可用 `await c.simulate({ drives: { in: c.pin("A") }, observe: { out: await c.one("NOT Gate").out } })` 指定别名。入口 `c` 是电路定义，观察内部实例时从该入口经元件的 `.inside` 进入。传入空对象会关闭对应的自动绑定。
 - `Vectors` 从独立初态检查每组输入。输入组合不可重复，必须覆盖全部输入，每行须指定至少一个预期输出。个别行缺少端口或位宽不符时，其他有效行仍可实测。`report.failed` 只列实测不符，未测的行看 `report.unavailable`。改图后重新执行，在旧报告上调用 `before.compare(after)`，可分别读取 `fixed`、`regressed`、`kept`、`stillFailed` 和 `incomparable`。
-- 独立实验默认使用 `engine: "auto"`。启动时只检查本次电路及其引用的子电路，未引用的草稿页可以保留。支持的 2.7.1、2.15 和 2.16 电路优先使用 Rust。遇到需要原版的元件或采样时序时，完整版会尝试匹配版本的 Java 兼容引擎。同一次独立实验不会中途切换引擎。可指定 `"rust"` 或 `"compatibility"`，并查看 `sim.engine` 或报告的实际引擎。重判旧记录不会启动实验。
+- 独立实验默认使用 `engine: "auto"`。启动时只检查本次电路及其引用的子电路，未引用的草稿页可以保留。支持的 2.7.1、2.15 和 2.16 电路优先使用 Rust。遇到需要原版的元件或采样时序时，完整版会尝试匹配版本的 Java 兼容引擎。安装包只附带 Logisim-ITA 2.16。若 2.15 工程需要原版引擎，请在启动 SDK 前将环境变量 `VIBE_LOGISIM_LEGACY_JAR` 设为可信的 2.15 运行文件的完整路径。同一次独立实验不会中途切换引擎。可指定 `"rust"` 或 `"compatibility"`，并查看 `sim.engine` 或报告的实际引擎。重判旧记录不会启动实验。
 
 ## 沿用自己的表格
 

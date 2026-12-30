@@ -1,6 +1,6 @@
 import { ActionRow, Button, TextArea, TextField, Heading } from "../design/ui";
 import { Table, Tabs } from "@radix-ui/themes";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   GraduationCap,
   RefreshCw,
@@ -12,7 +12,7 @@ import {
 import Markdown from "react-markdown";
 import { DialogFrame } from "../shared/Dialog";
 import { Select } from "../shared/Select";
-import { useView } from "../app/hooks";
+import { useSettings, useView } from "../app/hooks";
 import {
   classroomRequest,
   serverAddress,
@@ -30,6 +30,7 @@ import type {
   AnalysisReport,
   AnalysisPreview,
 } from "../../../../packages/classroom/src/types";
+import "./layout.css";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const time = (value: string) => new Date(value).toLocaleString();
@@ -47,7 +48,12 @@ function savedSession(): ClassroomSession | null {
 }
 
 /** Keep the session and sharing alive independently of the menu's lifetime. */
-export function useClassroom() {
+export default function ClassroomSettings({
+  children,
+}: {
+  children: (section: ReactNode) => ReactNode;
+}) {
+  const setSettingsOpen = useSettings((s) => s.setOpen);
   const [open, setOpen] = useState(false),
     [session, setSession] = useState<ClassroomSession | null>(savedSession);
   const { doc } = useView();
@@ -58,19 +64,38 @@ export function useClassroom() {
     if (next) localStorage.setItem(sessionKey, JSON.stringify(next));
     else localStorage.removeItem(sessionKey);
   };
-  return {
-    show: () => setOpen(true),
-    status: sharing.status,
-    sharing: Boolean(sharing.binding),
-    dialog: open ? (
-      <ClassroomDialog
-        session={session}
-        onSession={changeSession}
-        sharing={sharing}
-        onClose={() => setOpen(false)}
-      />
-    ) : null,
-  };
+  return (
+    <>
+      {children(
+        <section>
+          <h3>课堂</h3>
+          <div>
+            <Button
+              color="gray"
+              variant="soft"
+              aria-label="课堂管理"
+              title={sharing.status || undefined}
+              onClick={() => {
+                setSettingsOpen(false);
+                setOpen(true);
+              }}
+            >
+              课堂管理…
+            </Button>
+            {sharing.binding && <span>自动同步</span>}
+          </div>
+        </section>,
+      )}
+      {open && (
+        <ClassroomDialog
+          session={session}
+          onSession={changeSession}
+          sharing={sharing}
+          onClose={() => setOpen(false)}
+        />
+      )}
+    </>
+  );
 }
 
 function ClassroomDialog({

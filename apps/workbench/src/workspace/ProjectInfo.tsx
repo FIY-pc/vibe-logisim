@@ -67,8 +67,7 @@ export function ProjectInfo({
               <dt>内置组件库</dt>
               <dd>{info.builtInLibraries}</dd>
             </dl>
-            {(info.originalLimitations.length > 0 ||
-              info.hasPictureDisplays) && (
+            {info.originalLimitations.length > 0 && (
               <section
                 className="project-compatibility"
                 aria-label="原版兼容性"
@@ -78,11 +77,6 @@ export function ProjectInfo({
                   原版 Logisim 兼容性提示
                 </Heading>
                 <ul>
-                  {info.hasPictureDisplays && (
-                    <li>
-                      用原版打开此文件时，图片显示器只显示点阵，覆盖保存会丢失图片。
-                    </li>
-                  )}
                   {info.originalLimitations.map((item) => (
                     <li key={item}>{item}</li>
                   ))}
