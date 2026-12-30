@@ -17,6 +17,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createWriteStream, createReadStream } from "node:fs";
 import path from "node:path";
+import { zipSync } from "fflate";
 import { copyPackageNotices } from "./package-notices.mts";
 import { bundlePython, verifyPythonBundle } from "./bundle-python.mts";
 import {
@@ -189,6 +190,53 @@ async function unpackArchive(name: string, archive: string) {
   await run(tar, ["-xf", archive, "--strip-components=1", "-C", dir]);
 }
 
+// Both ITA versions consume the same passive display. The image and its
+// coordinate mapping are circuit attributes, never Java or project source.
+async function buildDisplay(
+  jdk: string,
+  unpack: string,
+  jar: string,
+  legacyJar: string,
+) {
+  const files: Record<string, Uint8Array> = {
+    "META-INF/MANIFEST.MF": Buffer.from(
+      "Manifest-Version: 1.0\r\nLibrary-Class: vibe.display.PictureLibrary\r\n\r\n",
+    ),
+  };
+  for (const [index, runtime] of [jar, legacyJar].entries()) {
+    const classes = path.join(unpack, "display", String(index));
+    await run(path.join(jdk, "bin", executable("javac")), [
+      "-proc:none",
+      "--release",
+      "8",
+      "-encoding",
+      "UTF-8",
+      "-cp",
+      runtime,
+      "-d",
+      classes,
+      path.join(
+        root,
+        "crates/logisim-runtime/java/extensions/PictureLibrary.java",
+      ),
+    ]);
+    for (const name of [
+      "vibe/display/PictureLibrary.class",
+      "vibe/display/PictureLibrary$Display.class",
+    ]) {
+      const bytes = await readFile(path.join(classes, name));
+      if (bytes.readUInt16BE(6) !== 52 || (index && !bytes.equals(files[name])))
+        throw new Error(
+          "The two runtimes require different Java 8 display classes",
+        );
+      files[name] = bytes;
+    }
+  }
+  const output = path.join(stage, "native/vibe-display.jar");
+  await writeFile(output, zipSync(files, { mtime: new Date(2000, 0, 1) }));
+  return digest(output);
+}
+
 async function addCompatibility(unpack: string, runtime: string) {
   const [java, jar, legacyJar, source] = await Promise.all([
     acquire(
@@ -213,6 +261,10 @@ async function addCompatibility(unpack: string, runtime: string) {
     "--strip-debug",
     "--no-header-files",
     "--no-man-pages",
+    // The languages declared by the two ITA runtimes (legacy cn maps to zh).
+    "--include-locales=de,el,en,es,fr,it,pt,ru,zh",
+    "--exclude-files",
+    "**/ct.sym",
     "--compress",
     // With the pinned JDK 21, sharing strings leaves the outer installer
     // more redundancy than individually zipped classes. Recheck on JDK updates.
@@ -220,6 +272,12 @@ async function addCompatibility(unpack: string, runtime: string) {
     "--output",
     path.join(runtime, "java"),
   ]);
+  // The JDK 21 locale filter also removes this retained module's notices.
+  await cp(
+    path.join(jdk, "legal/jdk.localedata"),
+    path.join(runtime, "java/legal/jdk.localedata"),
+    { recursive: true, dereference: true },
+  );
   const native = path.join(stage, "native");
   if (windows) await patchWindowsJava(path.join(runtime, "java"));
   await cp(jar, path.join(native, "Logisim-ITA.jar"));
@@ -285,6 +343,7 @@ async function addCompatibility(unpack: string, runtime: string) {
     jar,
     path.join(stage, bundledSource),
   ]);
+  return buildDisplay(jdk, unpack, jar, legacyJar);
 }
 
 async function prepareProduct() {
@@ -305,7 +364,9 @@ async function prepareProduct() {
     path.join(unpack, "node/LICENSE"),
     path.join(runtime, "node/LICENSE"),
   );
-  if (!standalone) await addCompatibility(unpack, runtime);
+  const displayJarSha256 = standalone
+    ? undefined
+    : await addCompatibility(unpack, runtime);
   for (const component of [
     "logisim-rs",
     "zerocopy",
@@ -344,6 +405,7 @@ async function prepareProduct() {
             }
           : {
               builtinEditor: true,
+              displayJarSha256,
               java: lock.targets[target].artifacts.java.version,
               logisim: lock.artifacts["logisim.jar"],
               logisimLegacy: lock.artifacts["logisim-2.15"],

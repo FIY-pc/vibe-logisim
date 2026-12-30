@@ -71,7 +71,11 @@ npm run test:desktop -- --standalone --compatibility-pack
 
 ## 资源与状态
 
-Windows 和 Linux 的固定 Temurin 21 用 `jlink --compress 1` 共享常量字符串，避免逐项 ZIP 压缩后再对整包压缩。这样能减小下载文件，展开后的 `lib/modules` 会更大。该参数已被 JDK 标为弃用，升级 JDK 时须复测运行时、安装包与展开占用。macOS 继续用 `zip-6`。保留编译器、`ct.sym`、两版运行文件和桥接源码。
+Windows 和 Linux 的固定 Temurin 21 用 `jlink --compress 1` 共享常量字符串，避免逐项 ZIP 压缩后再对整包压缩。这样能减小下载文件，展开后的 `lib/modules` 会更大。该参数已被 JDK 标为弃用，升级 JDK 时须复测运行时、安装包与展开占用。macOS 继续用 `zip-6`。
+
+完整版和兼容包保留 Java 的 15 个模块、两版运行文件、编译器与桥接源码。JDK 地区数据覆盖原版声明的中文、英语、德语、希腊语、西班牙语、法语、意大利语、葡萄牙语和俄语，并保留原有许可文件。其他地区的日期、数字或名称可能使用回退格式。编译器不附带历史 API 签名库 `ct.sym`，自行调用 `javac --release 8` 的插件需要完整 JDK。
+
+旧版图片显示器的 Java 8 扩展在打包时分别对两版 Logisim 编译并核对，作为 `native/vibe-display.jar` 随包提供。导出时校验扩展摘要，图片和坐标仍从当前草稿生成。开发环境和自定义运行时按实际 Logisim 编译扩展。精确电路观察仍只接受已知的原版运行文件摘要。轻量便携版需先加装兼容包才能导出带图片扩展的原版副本。
 
 Java 桥接以 JAR 分发，避免“完整运行时摘要 + Java 包目录”让 Windows 自带解压器报 `0x80010135`。Windows 打包会检查内部文件路径不超过 140 字符，为解压位置预留空间；便携版仍建议放在较短目录（例如 `D:\Vibe`）。运行时也兼容旧版解压类目录。
 

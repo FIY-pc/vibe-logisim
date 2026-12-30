@@ -138,6 +138,9 @@ fn convert(root: &mut Element, nested: bool) -> Result<()> {
 }
 
 async fn jar(launcher: &vibe_logisim_runtime::Launcher) -> Result<Vec<u8>> {
+    if let Some(bytes) = launcher.precompiled_display()? {
+        return Ok(bytes);
+    }
     let scratch = tempfile::tempdir().map_err(|_| "无法准备图片扩展目录")?;
     launcher.compile_display(scratch.path()).await?;
     let mut out = ZipWriter::new(Cursor::new(Vec::new()));

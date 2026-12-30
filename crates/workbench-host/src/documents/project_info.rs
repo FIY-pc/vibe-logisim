@@ -115,7 +115,7 @@ impl Host {
             "hasPictureDisplays": pictures,
             "originalLimitations": package.guide.limitations(),
             "libraryRevision": library_revision,
-            "pictureExportAvailable": pictures && runtime_available && native.launcher().has_display_compiler(),
+            "pictureExportAvailable": pictures && runtime_available && native.launcher().can_export_display(),
             "builtInLibraries": view.libraries.iter().filter(|l| l.descriptor.starts_with('#')).count(),
             "libraries": package.libraries,
             "issues": package.issues,

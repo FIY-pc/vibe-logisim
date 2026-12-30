@@ -17,6 +17,7 @@ import { once } from "node:events";
 import { eventStream } from "./event-stream.mts";
 import { verifySimulation } from "./simulation-scenarios.mts";
 import { verifyEditing } from "./editing-scenarios.mts";
+import { verifyDisplayExport } from "./display-scenarios.mts";
 import { verifyLogic } from "./logic-scenarios.mts";
 import { verifySimulationPaint } from "./paint-scenarios.mts";
 import { sameRun, simulationClient } from "./simulation-client.mts";
@@ -122,6 +123,12 @@ async function command(request: any) {
 // A custom runtime can require compilation. Only omit the prebuilt bridge
 // in a disposable copy, never move files out of a live installation.
 async function verifySourceBridge(resources: string, xml: string) {
+  await verifyDisplayExport(
+    post,
+    path.join(state, "display"),
+    resources,
+    false,
+  );
   await stop();
   const copy = path.join(state, "source-check");
   const classes = path.join(resources, "native/classes");
@@ -132,6 +139,7 @@ async function verifySourceBridge(resources: string, xml: string) {
     });
   }
   assert(!existsSync(path.join(copy, "native/classes")));
+  await rm(path.join(copy, "native/vibe-display.jar"));
   const { artifacts } = JSON.parse(
     await readFile(path.join(copy, "config/runtime-lock.json"), "utf8"),
   );
@@ -215,8 +223,14 @@ async function verifySourceBridge(resources: string, xml: string) {
     ).length,
     2,
   );
+  await verifyDisplayExport(
+    post,
+    path.join(state, "display-source"),
+    resources,
+    true,
+  );
   console.log(
-    "Verified both bridge rebuilds and calculations with the packaged compiler and sources.",
+    "Verified both bridge rebuilds, calculations and relocated display exports with prebuilt and freshly compiled Java 8 classes.",
   );
 }
 try {

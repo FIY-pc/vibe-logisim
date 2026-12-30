@@ -199,6 +199,10 @@ try {
     await rename(legacy, legacy + ".disabled");
     await launch("incomplete", "rust");
     await rename(legacy + ".disabled", legacy);
+    const display = path.join(dir, "native/vibe-display.jar");
+    await rename(display, display + ".disabled");
+    await launch("missing-display", "rust");
+    await rename(display + ".disabled", display);
     await launch("repaired", "compatibility");
     await rename(dir, path.join(directory, "removed"));
     await launch("removed", "rust");
