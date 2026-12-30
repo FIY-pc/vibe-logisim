@@ -103,7 +103,11 @@ impl Host {
             }
         };
         let native = self.native.lock().await;
-        let runtime_available = native.runtime().is_ok();
+        let version = doc.snapshot().source_version();
+        let runtime_available = native
+            .facts()
+            .runtime_for_version(version.as_deref())
+            .is_ok();
         let pictures = !package.guide.pictures.is_empty();
         Ok(json!({
             "documentId": id,
@@ -115,7 +119,7 @@ impl Host {
             "hasPictureDisplays": pictures,
             "originalLimitations": package.guide.limitations(),
             "libraryRevision": library_revision,
-            "pictureExportAvailable": pictures && runtime_available && native.launcher().can_export_display(),
+            "pictureExportAvailable": pictures && runtime_available && native.launcher().can_export_display(version.as_deref()),
             "builtInLibraries": view.libraries.iter().filter(|l| l.descriptor.starts_with('#')).count(),
             "libraries": package.libraries,
             "issues": package.issues,
@@ -155,8 +159,11 @@ impl Host {
                 return Err(package.issues.join("\n").into());
             }
             let launcher = self.native.lock().await.launcher().clone();
+            // The entry document selects one reader for its entire dependency
+            // graph, even if the only display is in a different-version library.
+            let version = doc.snapshot().source_version();
             package
-                .include_displays(&launcher)
+                .include_displays(&launcher, version.as_deref())
                 .await
                 .map_err(|error| error.with_context(json!("pictureCopy")))?;
         }
@@ -249,6 +256,77 @@ mod tests {
         let name = filename(&format!("{}.jar", "库".repeat(100)), "library.jar");
         assert!(name.len() < 180);
         assert!(name.ends_with(".jar"));
+    }
+    #[tokio::test]
+    async fn display_in_a_newer_library_uses_the_entry_documents_reader() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::create_dir(root.join("native")).unwrap();
+        std::fs::write(
+            root.join("native")
+                .join(vibe_logisim_runtime::LEGACY_RUNTIME),
+            b"legacy",
+        )
+        .unwrap();
+        std::fs::write(root.join("native/vibe-display.jar"), b"extension").unwrap();
+        std::fs::write(
+            root.join("product.json"),
+            json!({
+                "schema":1, "builtinEditor":true,
+                "logisimLegacy":{"sha256":digest(b"legacy")},
+                "displayJarSha256":digest(b"extension")
+            })
+            .to_string(),
+        )
+        .unwrap();
+        // Only 2.15 is installed. It loads the 2.16 library in the same process.
+        let source = root.join("board.circ");
+        std::fs::write(
+            &source,
+            r##"<project source="2.15.0.2.exe" version="1.0">
+          <lib name="1" desc="file#screen.circ"/><main name="main"/>
+          <circuit name="main"><comp lib="1" name="screen" loc="(120,80)"/></circuit>
+        </project>"##,
+        )
+        .unwrap();
+        std::fs::write(root.join("screen.circ"), r##"<project source="2.16.2.2.jar" version="1.0">
+          <lib name="5" desc="#I/O"/><main name="screen"/><circuit name="screen">
+          <comp lib="5" name="DotMatrix" loc="(80,80)">
+            <a name="matrixcols" val="4"/><a name="inputtype" val="row"/><a name="matrixrows" val="2"/>
+            <a name="vibePicture" val='{"version":1,"label":"Dot","x":{"offset":24,"step":1},"y":{"offset":20,"step":3},"size":40}'/>
+          </comp></circuit></project>"##).unwrap();
+        let host = Host::new(root.into(), root.join("state"), None).unwrap();
+        let doc = host
+            .dispatch(crate::DocumentRequest::Open { path: source })
+            .await
+            .unwrap();
+        let id = doc["id"].as_str().unwrap();
+        let rev = doc["revision"].as_str().unwrap();
+        let info = host.project_info(id, rev).await.unwrap();
+        assert_eq!(info["runtimeAvailable"], true);
+        assert_eq!(info["pictureExportAvailable"], true);
+        let result = host
+            .project_export(
+                id,
+                rev,
+                None,
+                None,
+                Extras {
+                    native_display: true,
+                    ..Extras::default()
+                },
+            )
+            .await
+            .unwrap();
+        let bytes = B64.decode(result["data"].as_str().unwrap()).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut nested = String::new();
+        zip.by_name("logisim/libraries/1-screen.circ")
+            .unwrap()
+            .read_to_string(&mut nested)
+            .unwrap();
+        assert!(nested.contains("jar#vibe-display.jar#vibe.display.PictureLibrary"));
+        host.shutdown().await;
     }
     #[test]
     fn archive_is_portable_and_freezes_draft_and_nested_dependencies() {
