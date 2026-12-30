@@ -1,0 +1,24 @@
+name: 功能建议 / Feature Request
+description: 提议新功能、交互改进，或希望高速仿真引擎支持某类元件/场景
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你遇到的场景或痛点 / Use Case & Problem
+      description: 你正在做什么电路或任务？目前哪一步不够顺手，或者哪个元件/电路导致回退到了原版引擎？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的效果 / Proposed Behavior
+      description: 你希望工作台怎么表现？如果有参考工具、截图或最小示例电路，欢迎附上。
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: 补充信息 / Additional Context（可选）
+      description: 操作系统、常用 Logisim 版本或相关工程特征

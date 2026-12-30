@@ -1,77 +1,66 @@
+<div align="center">
+
 # Vibe Logisim
 
-**和 AI 一起搭电路、跑仿真、找问题。**
+**现代化的 Logisim 工作台：高速仿真、资料阅读与 AI 协作一体化。**
 
-一个数字电路工作台：画图、仿真、看资料、和 AI 对话都在同一个窗口里。你可以自己画，也可以把需求说给 AI，让它实现电路、解释原理、排查错误，改完后可以查看改动记录。成果是普通的 `.circ` 文件，Logisim-ITA 2.16 和 HUST 2020 版的电路都能直接打开。
+标准元件电路与原版 Logisim（Logisim-ITA 2.16）直接互通。
 
-[下载最新版](https://github.com/FIY-pc/vibe-logisim/releases/latest) · [安装说明](#安装) · [Python 与 TypeScript 开发库](sdk/README.md) · [反馈问题](https://github.com/FIY-pc/vibe-logisim/issues/new/choose)
+[English](README.en.md) · [下载最新版](https://github.com/FIY-pc/vibe-logisim/releases/latest) · [性能基准](benchmarks/README.md) · [更新说明](docs/releases/v26.12.1.md)
 
-[![电路图面示例：按阶段组织的数据通路与控制逻辑](docs/images/circuit-example.png)](docs/images/circuit-example.png)
+<p>
+  <a href="docs/images/ai-workflow-demo.gif"><img src="docs/images/ai-workflow-demo.gif" width="49%" alt="AI 读任务书 PDF 搭建 16 位 CPU 与打砖块延时演示" /></a>
+  <a href="docs/images/fast-sim-demo.gif"><img src="docs/images/fast-sim-demo.gif" width="49%" alt="16 位自研 CPU 实跑 ~16,350 tick/s 交互画布演示" /></a>
+</p>
 
-- **用自然语言搭电路。** 「搭一个一位全加器，验证真值表，解释进位怎么产生」，AI 直接改在画布上。
-- **边跑边查。** 切输入、推时钟、追踪信号来源；选中一块电路让 AI 解释连接或找错。
-- **资料就在手边。** 把需求文档、组件库放进工程文件夹，PDF、PPT、图片在工作台里看，直接引用进对话。
+</div>
 
-## 安装
+## 你能用它做什么
 
-到 [Releases](https://github.com/FIY-pc/vibe-logisim/releases/latest) 下载对应系统的包。包里已带 Java 和 Node.js，不用另装。
+- **高速仿真引擎**：基于 [Slew](https://github.com/Zebraine/Slew) 自动加速，无缝兼容原版电路，让复杂 CPU 与大型电路流畅运行。
+- **现代 Logisim 工作台**：支持主电路与子电路并排对照、波形追踪，以及拖入 CSV / Excel 真值表一键生成组合逻辑。
+- **可交互硬件作品**：画布内置自定义面板、键盘绑定按钮与鼠标操作区，直接把电路做成可游玩、可演示的交互作品。
+- **看得懂电路的 AI 助手**：选中电路或直接引用工程里的 PDF / PPTX / 图片，即可让 AI 搭电路、讲原理或按实时信号查错；改动可对比并一键撤销，支持 ChatGPT、自定义 API 与本机 Codex。
 
-| 系统 | 下载 | 打开 |
+## 仿真性能
+
+内置高速引擎与原版 Logisim-ITA 2.16.2.2 的纯仿真耗时中位数对比（[复现方法](benchmarks/README.md)）：
+
+| 场景 | 平台 | 原版引擎 | 内置高速引擎 | 对比 |
+| --- | --- | ---: | ---: | --- |
+| 16 位单周期 CPU（197,893 拍，纯仿真） | Windows x64 | 30.06 s | **2.48 s** | **12.1×** |
+| 64 行直接映射 Cache（412,575 拍，纯仿真） | Windows x64 | 40.78 s | **2.93 s** | **13.9×** |
+| 16 位单周期 CPU（197,893 拍，纯仿真） | Linux x64 | 22.28 s | **1.48 s** | **15.1×** |
+| 64 行直接映射 Cache（412,575 拍，纯仿真） | Linux x64 | 30.44 s | **2.02 s** | **15.1×** |
+
+## 下载安装
+
+前往 [Releases](https://github.com/FIY-pc/vibe-logisim/releases/latest) 下载对应系统的版本，无需另装 Java 等运行环境。
+
+| 平台 | 推荐下载 | 启动方式 |
 | --- | --- | --- |
-| Windows 10/11 x64 | `…-win32-x64-setup.exe` | 安装后从开始菜单打开 |
-| Windows 便携版 | `…-win32-x64.zip` | 解压，运行 `start.cmd`（需要 WebView2） |
-| Linux x64 | `…-linux-x64.deb` 或 `…-linux-x64.tar.gz` | 安装 deb，或解压后运行 `start.sh`（需要 GTK3、WebKitGTK 4.1） |
-| macOS 13.5+（Apple Silicon） | `…-darwin-arm64.dmg` 或 `…-darwin-arm64.zip` | 把 `Vibe Logisim.app` 放入「应用程序」 |
-| macOS 13.5+（Intel） | `…-darwin-x64.dmg` 或 `…-darwin-x64.zip` | 把 `Vibe Logisim.app` 放入「应用程序」 |
+| **Windows 10/11 (x64)** | `…-win32-x64-setup.exe`（安装版）<br>`…-win32-x64.zip`（便携版） | 安装后从开始菜单打开；便携版解压后运行 `start.cmd`（需 WebView2） |
+| **Linux (x64)** | `…-linux-x64.deb` / `…-linux-x64.tar.gz` | 安装 `.deb`，或解压后运行 `./start.sh`（需 GTK 3、WebKitGTK 4.1） |
+| **macOS 13.5+ (Apple Silicon)** | `…-darwin-arm64.dmg` / `.zip` | 将 `Vibe Logisim.app` 拖入「应用程序」（预览版，未公证） |
+| **macOS 13.5+ (Intel)** | `…-darwin-x64.dmg` / `.zip` | 将 `Vibe Logisim.app` 拖入「应用程序」（预览版，未公证） |
 
-macOS 包目前作为预览提供，使用开发签名，尚未完成 Developer ID 签名和 Apple 公证；首次打开可能受到系统安全限制。
+> macOS 目前为预览包，使用开发签名且尚未完成 Apple 公证，首次打开时可能需要在系统安全设置中允许运行。
 
-新建或打开电路后就能画图和仿真。点右上角「助手」可以接着用本机已登录的 Codex，也可以在「助手设置」里登录 ChatGPT 或添加自己的 API 服务。
+## 快速上手
 
-## 常见问题
-
-- **怎么保留原件？** 单独打开电路时，保存后才会写回文件。打开工程文件夹时，AI 可以直接修改其中的文件。首次尝试建议使用完整的工程副本。
-- **提示缺少组件库？** 保留工程的目录结构和依赖文件，确认引用的组件库也在副本中。
-- **助手连不上？** 在「助手 → 助手设置」查看 Codex 登录状态，或检查自定义服务的接口地址和模型名称。反馈问题时请隐去密钥、个人信息和工程内容。
-
-## 在已有的 Codex 会话中用电路
-
-在「助手 → 助手设置 → [Codex](plugins/codex/README.md)」里允许 Codex 查看和编辑已打开的电路。回到原来的 Codex 对话，输入 `@` 选择 Vibe Logisim，或在 CLI 里用 `$vibe-logisim`。需要本机有 Python 3.10 或更高版本。
-
-Codex 可以查看选区、编辑未保存的电路和运行实验。改动进入正常撤销记录并沿用工作台的保存设置。客户端仍可能要求批准运行脚本。用完后可在同一处断开连接。
-
-## 在画布旁对话
-
-点「助手」顶部的对话标题，找回这份工程里的对话和草稿。来自 Codex 的对话标有「Codex」。想接着聊其他话题，点「从 Codex 打开对话…」。如果已输入关键词，点「在 Codex 中查找」即可带着关键词继续找。也可以把 Codex 对话链接粘贴到空白消息框。
-
-- 本机已登录且可用的 Codex 会自动出现在「助手设置」中，名称下方显示电路访问状态。打开对话不会授予电路访问权。发送消息时，服务会收到请求和工具返回的内容，请只使用允许共享的资料。
-- 标题栏的配置名表示这段对话用哪个账号或服务。点它打开「助手设置」，在「新对话使用」下点选一行，勾号标明新对话使用的配置。切换会带上新对话里还没发出的纯文字，已有对话和带附件的草稿仍使用原配置。打开历史不会改变新对话的选择。
-- 通过「添加配置」登录另一个 ChatGPT 账号或添加 API。已有选择时，新增配置后点选它才会切换。点账号或接口右侧的「⋯」进行管理。Codex 名称下方的开关单独控制电路访问。
-- 要另起话题，点「新建对话」。选择 Codex 后，第一次发送时才会在 Codex 创建对话，使用本机 Codex 的配置和额度。
-- 点输入框左下角的模型名和深度。点刻度或拖动可调深度，点展开后的模型名可搜索其他模型。不同模型支持的档位可能不同。∞ 表示持续处理长任务。
-- 工作区保持打开时，新建的 Codex 对话会沿用你上次选过且仍可用的模型和深度。找回旧对话时沿用该对话的设置。
-- 工作台创建的 Codex 对话在本轮和待发消息处理完后可以调设置，下次发送时生效。模型名旁显示 ↗ 时，显示的是上次记录的设置，点它回到 Codex 调整，工作台保留草稿。
-- 点「讲解选区」可以把选中的元件附到问题里，发送前可移除。未授予电路访问权时，工作台会为这次提问附图。需要让 Codex 直接改电路时，在「助手 → 助手设置 → Codex」里开启访问。
-- 打开单个电路时，Codex 新对话使用独立工作目录。新电路首次保存为新文件后，重开该文件、找回原对话，仍可沿用这个目录。打开工程文件夹时，Codex 在该目录工作，读写磁盘文件遵循 Codex 的权限设置。
-- 从工作台发出的消息一经 Codex 接收（包括排队），本机会记住这段对话与当前工程的关联。只打开看看可以在本次工作期间切回去。关闭工程后，临时打开的对话和未发出的 Codex 草稿不会保留在工作台。
-- 关联按工程文件夹或单独打开的文件分别保存，不写入电路。另存为新文件后，接着发送才会在新文件里记住它。旧版中使用过的对话、仅在外部用过的对话，以及本机 Codex 不支持按指定对话查询时，仍可从 Codex 手动查找。
-- 按 Enter 或点 ↑ 发送，Shift+Enter 换行。工作台正在处理回答时，正文逐段显示，发送按钮变为停止。输入下一句后，同一按钮可以把消息排入队列。在输入框按 Esc 可停止当前回答并保留草稿。
-- 停止回答会保留排队的消息。输入框为空时，点 ▶「继续发送」从第一条待发消息接着处理。待发消息可以逐条撤回，纯文字可以编辑。
-- 工作台处理的请求可以在这里回应许可提示。停止后，尚未写入 Codex 历史的文字可能消失。由其他窗口处理时，这里会定期更新已保存的消息。点「Codex ↗」回到桌面端，正在处理的回答会先完成。
-
-需要本机安装支持相应功能的 Codex CLI。工作台只会在原工作区接手由它创建的对话。其他对话可能要等在 Codex 打开后才会处理消息。如果消息一直排队，可在队列旁点「打开 Codex」回到原对话，无需重发。桌面端自己暂存的消息可能不会列在工作台。
-
-## 用 Python 操作电路
-
-在便携版目录运行 `./vibelogisim inspect board.circ` 可查看入口、引脚和库声明。Windows 用 `.\vibelogisim.cmd`。有 Python 3.10+ 时，运行 `./vibelogisim run --example repair outputs.circ` 试试从磁盘接手电路、改接一条支路、核对四组输入再保存重开。输出路径请用新文件名。
-
-[本地开发库与示例](sdk/python/README.md)支持复用子电路、检查接线和运行独立实验。使用 [Project.attach](sdk/python/desktop.md) 可以试改未保存的电路、复测并一次提交。临时分享还可选择单独的一次性邀请。
-
-[TypeScript 开发库](sdk/typescript/README.md)可供独立程序和工作台前端使用，提供文档编辑、连通检查、仿真和事件订阅。
+1. **打开或新建电路**：打开单个 `.circ` 文件（手动保存），或打开整个工程文件夹（可同时浏览其中的文档与组件库）。
+2. **开始画图与仿真**：
+   - 把左侧「电路」列表中的子电路拖到画布右边缘，即可**并排查看**主图与子电路的实时信号。
+   - 在「电路 → 生成组合逻辑… → 真值表」中，可直接粘贴或拖入 CSV / Excel，预览验证后再应用到画布。
+3. <a id="在画布旁对话"></a>**接入 AI 助手（可选）**：点击右上角「助手」，按你的习惯任选一种方式：
+   - **自定义 API / ChatGPT 登录**：打开「助手设置」，选择自定义接口或 ChatGPT 登录。
+   - **本机 Codex**：已登录的 Codex（桌面版或 CLI）会自动出现，可直接新建或在侧栏接续已有对话；如需在外部 Codex 桌面端通过 `@Vibe Logisim`（或 CLI 中 `$vibe-logisim`）查看选区和编辑电路，在「助手设置 → Codex」中开启电路访问即可（详见 [Codex 集成指南](plugins/codex/README.md)）。
 
 ## 参与开发
 
-Rust、Tauri 2、React 19、TypeScript。装好 Node.js 24（24.15.0 及以上）、rustup、JDK 17+ 和 [Tauri 平台依赖](https://v2.tauri.app/start/prerequisites/)，然后：
+技术栈：Rust、Tauri 2、React 19、TypeScript。
+
+准备好 Node.js 24（24.15.0+）、rustup、JDK 17+ 和 [Tauri 平台依赖](https://v2.tauri.app/start/prerequisites/) 后运行：
 
 ```sh
 npm ci
@@ -79,8 +68,13 @@ npm run setup
 npm run desktop
 ```
 
-从 [开发说明](docs/development.md) 开始；[架构](docs/architecture.md)、[分发构建](docs/distribution.md)、[课堂服务](docs/classroom.md) 在 docs/。
+进一步了解：[开发说明](docs/development.md) · [系统架构](docs/architecture.md) · [打包与分发](docs/distribution.md) · [Python / TypeScript SDK](sdk/README.md)
+
+## 致谢
+
+- [Slew](https://github.com/Zebraine/Slew)（原 `logisim-rs`，本工程集成其 MIT 许可的 `1d9f3dc` 版本）：提供内置高速仿真引擎与组合逻辑综合的核心底座（`logisim-core`、`logisim-sim`）。
+- [Logisim-ITA](https://github.com/Logisim-Ita/Logisim)（GPL-3.0）：提供原版电路格式、兼容仿真与元件库生态。
 
 ## 许可
 
-[GPL-3.0](LICENSE)。安装包内第三方组件的许可见 [THIRD_PARTY.md](THIRD_PARTY.md)。
+[GPL-3.0](LICENSE)。安装包内第三方组件的许可声明见 [THIRD_PARTY.md](THIRD_PARTY.md)。

@@ -1,5 +1,8 @@
 blank_issues_enabled: true
 contact_links:
-  - name: 常见问题
-    url: https://github.com/FIY-pc/vibe-logisim#常见问题
-    about: 如何保留原件、检查组件库和排查 AI 连接问题
+  - name: 快速上手 (中文)
+    url: https://github.com/FIY-pc/vibe-logisim#快速上手
+    about: 安装、画图仿真与 AI 助手配置说明
+  - name: Quick Start (English)
+    url: https://github.com/FIY-pc/vibe-logisim/blob/main/README.en.md#quick-start
+    about: Installation, simulation, and AI assistant setup in English

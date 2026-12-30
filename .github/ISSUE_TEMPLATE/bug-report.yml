@@ -1,55 +1,79 @@
-name: 问题反馈
-description: 崩溃、报错、AI 连接失败、电路操作或 AI 改图不对
-title: "[问题] "
+name: 问题反馈 / Bug Report
+description: 崩溃、报错、仿真结果或速度异常、外设显示问题、AI 助手或 SDK 故障
+title: "[Bug] "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        issue 是公开的，任何人都能看到。应用里右上角「…」→「反馈问题…」可以生成诊断包和摘要：诊断包不含 API 密钥、对话内容和电路，路径里的用户名和工作区位置已经替换。发之前看一眼预览，文件名里可能有你的姓名或学号。
+        Issue 是公开的，所有人可见。提交前请确认截图、日志和文件名中不含 API 密钥、个人姓名、学号或敏感工程内容。
+
+        可在应用右上角 **设置（⚙）→ 关于 → 反馈问题…** 生成诊断摘要与诊断包（已自动脱敏路径与密钥）。
   - type: input
     id: version
     attributes:
-      label: 版本
-      description: 「…」菜单最下面「关于 Vibe Logisim」后面的版本号
-      placeholder: 0.3.3
+      label: 版本 / Version
+      description: 右上角「设置（⚙）→ 关于」中显示的版本号
+      placeholder: 26.12.1
     validations:
       required: true
   - type: input
     id: os
     attributes:
-      label: 系统
-      placeholder: Windows 11 x64
+      label: 操作系统 / OS
+      placeholder: Windows 11 x64 / Ubuntu 24.04 x64 / macOS 15 arm64
     validations:
       required: true
-  - type: input
-    id: connection
+  - type: dropdown
+    id: area
     attributes:
-      label: AI 连接方式
-      description: 自定义接口（中转站、DeepSeek 等，写上模型名）/ 未连接
+      label: 涉及模块 / Area
+      options:
+        - 仿真与高速引擎 / Simulation & Fast Engine
+        - 画布编辑、外设与显示器 / Canvas, Peripherals & Display
+        - AI 助手与 Codex 集成 / AI Assistant & Codex
+        - Python / TypeScript SDK & CLI
+        - 安装、启动与文件管理 / Install, Startup & Files
+        - 其他 / Other
+    validations:
+      required: true
+  - type: dropdown
+    id: engine
+    attributes:
+      label: 仿真引擎 / Simulation Engine（如与仿真相关）
+      description: 顶栏仿真胶囊中显示的引擎状态
+      options:
+        - 不涉及 / N/A
+        - 高速引擎 / Fast Engine
+        - 原版引擎（自动回退或手动选择）/ Legacy Engine
+        - 不确定 / Not sure
+  - type: dropdown
+    id: assistant
+    attributes:
+      label: AI 接入方式 / AI Setup（如与助手相关）
+      options:
+        - 未使用 AI / Not using AI
+        - 本机 Codex / Local Codex
+        - ChatGPT 登录 / ChatGPT Sign-in
+        - 自定义 API（请在下方补充服务/模型类型）/ Custom API
   - type: textarea
     id: steps
     attributes:
-      label: 复现步骤
-      description: 做了什么、在哪个电路上、对 AI 说了什么
+      label: 复现步骤 / Steps to Reproduce
+      description: 尽量写清你打开了什么类型的电路、做了哪些操作
       placeholder: |
-        1. 打开文件夹……
-        2. 让 AI……
+        1. 打开电路或工程文件夹……
+        2. 执行操作……
     validations:
       required: true
   - type: textarea
     id: expected
     attributes:
-      label: 期望与实际
-      description: 本来应该怎样，实际发生了什么（报错原文、截图）
+      label: 期望与实际结果 / Expected vs Actual
+      description: 本来应该怎样，实际发生了什么（可附报错原文）
   - type: textarea
     id: summary
     attributes:
-      label: 诊断摘要
-      description: 反馈对话框里点「复制摘要」或「打开 GitHub 反馈页」后，直接粘贴到这里
+      label: 诊断摘要与附件 / Diagnostics & Attachments（可选）
+      description: 可直接粘贴「反馈问题…」生成的诊断摘要，或拖入截图、最小复现 .circ 文件
       render: text
-  - type: textarea
-    id: attachments
-    attributes:
-      label: 诊断包与截图
-      description: 把「保存诊断包…」得到的 zip 和截图拖到这里
