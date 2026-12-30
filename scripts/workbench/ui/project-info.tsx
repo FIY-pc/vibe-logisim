@@ -16,6 +16,7 @@ export async function verifyProjectInfoUI() {
   const calls: any[] = [];
   let missing = false;
   let target: string | null = "target-version";
+  let trial = "externalLibraries";
   let failure: HostError | undefined;
   const notices = createNoticesStore();
   const start = (current: typeof doc) =>
@@ -28,7 +29,7 @@ export async function verifyProjectInfoUI() {
   const exports = () => calls.filter((c) => c.op === "projectExport");
   const includedHint =
     "用原版 Logisim-ITA 2.16 打开 logisim/ 中的副本，请保留整个文件夹。继续编辑请用 project/。";
-  const reason = "自定义面板不在主电路中";
+  const reason = "自定义面板需设为「实时」才生成原版副本";
   const unavailableHint = `未生成原版副本：${reason}。请用 Vibe Logisim 打开 project/ 中的电路。`;
   const plainHint = "请发送完整 ZIP，解压后打开 project/ 中的电路。";
   const source = {
@@ -82,9 +83,9 @@ export async function verifyProjectInfoUI() {
     if (request.op === "projectExport") {
       if (failure) throw failure;
       const zip = {
-        saved: true,
+        ...(request.path ? { saved: true } : { data: "UEs=" }),
         name: "fixture.zip",
-        verification: { trial: "completed" },
+        verification: { trial },
       };
       if (request.revision === "included")
         return {
@@ -98,14 +99,7 @@ export async function verifyProjectInfoUI() {
           logisim: { status: "unavailable", reason },
           openingHint: unavailableHint,
         };
-      if (request.revision === "standard")
-        return { ...zip, logisim: null, openingHint: plainHint };
-      return {
-        ...zip,
-        logisim: null,
-        verification: { trial: "externalLibraries" },
-        openingHint: "自定义面板需用 Vibe Logisim。",
-      };
+      return { ...zip, logisim: null, openingHint: plainHint };
     }
     throw Error(`Unexpected request ${request.op}`);
   };
@@ -183,10 +177,7 @@ export async function verifyProjectInfoUI() {
     await start(doc);
     assert.equal(exports().length, 0);
     await answer("替换文件");
-    assert.equal(
-      notices.getState().notice,
-      "工程包已导出。已核对解压文件（含外部库，未自动试跑）。自定义面板需用 Vibe Logisim。",
-    );
+    assert.equal(notices.getState().notice, "工程包已导出。");
     const exported = exports()[0];
     assert.equal(exported.id, "doc-a");
     assert.equal(exported.revision, "r1");
@@ -195,23 +186,42 @@ export async function verifyProjectInfoUI() {
     assert(!("panel" in exported || "artwork" in exported));
 
     target = null;
-    await start({ ...doc, revision: "included" });
-    assert.equal(
-      notices.getState().notice,
-      "工程包已导出。已解压核对并试跑主电路。" + includedHint,
-    );
-    await start({ ...doc, revision: "unavailable" });
-    assert.equal(
-      notices.getState().notice,
-      "可编辑工程已导出。已解压核对并试跑主电路。" + unavailableHint,
-    );
+    const review = "，但主电路未完成自检，建议先打开复核";
+    const cases = [
+      ["standard", "completed", ""],
+      ["included", "completed", "（含原版 Logisim 可运行副本）"],
+      ["unavailable", "completed", `（仅含 Vibe Logisim 版，${reason}）`],
+      ["standard", "unavailable", review],
+      ["included", "unavailable", "（含原版 Logisim 副本）" + review],
+      ["included", "externalLibraries", "（含原版 Logisim 副本）"],
+    ] as const;
+    const anchor = window.HTMLAnchorElement.prototype;
+    const originalClick = anchor.click;
+    const downloads: string[] = [];
+    anchor.click = function () {
+      downloads.push(this.download);
+    };
+    try {
+      for (const desktop of [true, false]) {
+        g.__desktop = desktop;
+        const done = desktop ? "工程包已导出" : "已开始下载工程包";
+        for (const [revision, result, detail] of cases) {
+          trial = result;
+          await start({ ...doc, revision });
+          assert.equal(notices.getState().notice, done + detail + "。");
+        }
+        assert.deepEqual(
+          downloads,
+          desktop ? [] : cases.map(() => "fixture.zip"),
+        );
+      }
+    } finally {
+      anchor.click = originalClick;
+      g.__desktop = true;
+      trial = "completed";
+    }
     assert.equal(notices.getState().decision, null);
     assert.equal(notices.getState().error, "");
-    await start({ ...doc, revision: "standard" });
-    assert.equal(
-      notices.getState().notice,
-      "工程包已导出。已解压核对并试跑主电路。" + plainHint,
-    );
 
     const meter = {
       ...doc,
@@ -245,6 +255,13 @@ export async function verifyProjectInfoUI() {
     await start({ ...meter });
     assert(!("artwork" in exports().at(-1)));
     assert.match(notices.getState().notice, /未能读取完整的作品设置/);
+    trial = "unavailable";
+    await start({ ...meter, revision: "unavailable" });
+    assert.match(
+      notices.getState().notice,
+      /仅含 Vibe Logisim 版.*实时.*作品设置.*自检.*复核。$/,
+    );
+    trial = "completed";
     source.artwork = undefined;
     const binding = {
       display: "d",

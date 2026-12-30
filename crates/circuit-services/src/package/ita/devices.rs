@@ -67,7 +67,7 @@ impl Devices<'_> {
     fn panel(&mut self, index: usize, part: &Component, raw: &str) -> Result<Option<String>> {
         let panel = display::Display::of(part).ok_or(PANEL)?;
         if panel.trigger.is_some() {
-            return Err("自定义面板的更新方式需设为「实时」".into());
+            return Err("自定义面板需设为「实时」才生成原版副本".into());
         }
         let mut spec: Value = serde_json::from_str(raw).map_err(|_| PANEL)?;
         for layer in spec["layers"].as_array().ok_or(PANEL)? {

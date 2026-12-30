@@ -77,6 +77,38 @@ function download(data: string, name: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+interface ExportResult {
+  data?: string;
+  name: string;
+  logisim:
+    | { status: "included"; entry: string }
+    | { status: "unavailable"; reason: string }
+    | null;
+  verification: { trial: "completed" | "externalLibraries" | "unavailable" };
+}
+
+function exportNotice(
+  { data, logisim, verification }: ExportResult,
+  incomplete = false,
+) {
+  let message = data ? "已开始下载工程包" : "工程包已导出";
+  if (logisim?.status === "included") {
+    message +=
+      verification.trial === "completed"
+        ? "（含原版 Logisim 可运行副本）"
+        : "（含原版 Logisim 副本）";
+  } else if (logisim?.status === "unavailable") {
+    message += `（仅含 Vibe Logisim 版，${logisim.reason}）`;
+  }
+
+  const warnings = [];
+  if (incomplete) warnings.push("未能读取完整的作品设置");
+  if (verification.trial === "unavailable")
+    warnings.push("主电路未完成自检，建议先打开复核");
+  if (warnings.length) message += "，但" + warnings.join("，");
+  return message + "。";
+}
+
 export async function exportProject(
   doc: Document,
   notices: Pick<NoticesState, "setDecision" | "setNotice">,
@@ -112,29 +144,9 @@ export async function exportProject(
   };
 
   const proceed = async () => {
-    const result = await command<{
-      data?: string;
-      name: string;
-      openingHint: string;
-      logisim:
-        | { status: "included"; entry: string }
-        | { status: "unavailable"; reason: string }
-        | null;
-      verification: {
-        trial: "completed" | "externalLibraries" | "unavailable";
-      };
-    }>(request);
+    const result = await command<ExportResult>(request);
     if (result.data) download(result.data, result.name);
-    const content =
-      result.logisim?.status === "unavailable" ? "可编辑工程" : "工程包";
-    const done = result.data ? `已开始下载${content}` : `${content}已导出`;
-    const status = incomplete ? done + "，未能读取完整的作品设置" : done;
-    const check = {
-      completed: "已解压核对并试跑主电路",
-      externalLibraries: "已核对解压文件（含外部库，未自动试跑）",
-      unavailable: "已核对解压文件，但主电路未能完成试跑，请打开复核",
-    }[result.verification.trial];
-    notices.setNotice(status + "。" + check + "。" + result.openingHint);
+    notices.setNotice(exportNotice(result, incomplete));
     return true;
   };
   if (target?.revision) {
