@@ -230,6 +230,8 @@ async function verifyWorkerReferences(directory: string) {
       canvas.toDataURL("image/jpeg"),
       canvas.toDataURL("image/webp"),
     ];
+    // Existing page captures retain their text, image and path independently
+    // of the source formats currently supported by the project reader.
     const inputs = Array.from({ length: 12 }, (_, i) => ({
       kind: "material",
       path: i % 2 ? "slides.PPTX" : "notes.pdf",
@@ -238,16 +240,24 @@ async function verifyWorkerReferences(directory: string) {
       text: `Reference evidence ${i + 1}`,
       image: images[i % images.length],
     }));
+    const projectFile = {
+      kind: "material",
+      folderId: "fixture",
+      path: "资料/deck.pptx",
+      label: "deck.pptx",
+      text: "资料/deck.pptx",
+    };
+    const all = [...inputs, projectFile];
     const staged = await call("stageReferences", {
       documentId: "document",
-      references: inputs,
+      references: all,
     });
-    assert.equal(staged.length, 12);
+    assert.equal(staged.length, all.length);
     const ids = staged.map((item: any) => item.id);
     const resolved = await call("readReferences", { ids });
     assert.deepEqual(
       resolved.map((item: any) => item.text),
-      inputs.map((item) => item.text),
+      all.map((item) => item.text),
     );
     await call("ask", {
       question: "",
@@ -281,11 +291,11 @@ async function verifyWorkerReferences(directory: string) {
     );
     assert.deepEqual(
       context.references.map((item: any) => item.text),
-      inputs.map((item) => item.text),
+      all.map((item) => item.text),
     );
     assert.deepEqual(
       context.references.map((item: any) => [item.path, item.page]),
-      inputs.map((item) => [item.path, item.page]),
+      all.map((item) => [item.path, "page" in item ? item.page : undefined]),
     );
     assert.deepEqual(
       content
@@ -293,11 +303,16 @@ async function verifyWorkerReferences(directory: string) {
         .map((part: any) => part.image_url.url),
       inputs.map((item) => item.image),
     );
+    const last = context.references.at(-1);
+    assert.equal(last.folderId, "fixture");
+    assert.equal(last.text, projectFile.path);
+    assert.equal(last.hasImage, false);
+    assert.equal(last.revision, undefined);
     const history = await call("history");
     assert.equal(
       history.messages.find((message: any) => message.type === "user").context
         .references.length,
-      12,
+      all.length,
     );
     const summaries = await call("conversations");
     assert(summaries.conversations[0].title.startsWith(inputs[0].label));

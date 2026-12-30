@@ -1,7 +1,6 @@
 import { Button, IconButton } from "../design/ui";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { desktop } from "../shared/transport";
-import { PPTX_MIME } from "./materialPreview";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -22,11 +21,11 @@ import {
   type PreviewFile,
 } from "./reader/types";
 export type { PreviewFile } from "./reader/types";
-const PresentationReader = lazy(() => import("./reader/PresentationReader"));
 
 interface Props {
   file: PreviewFile;
   onQuote(reference: ReferenceInput): void;
+  onQuotePath?(): void;
   onError(error: unknown): void;
   onActivate?(): void;
   canQuote: boolean;
@@ -405,36 +404,32 @@ export function FilePreview(props: Props) {
       <div className="reader-unavailable">
         <FileQuestion size={32} />
         <p>{props.file.unavailable}</p>
-        {desktop() && props.file.location && (
-          <Button
-            variant="ghost"
-            color="gray"
-            onClick={() =>
-              void import("@tauri-apps/plugin-opener")
-                .then(({ revealItemInDir }) =>
-                  revealItemInDir(props.file.location!),
-                )
-                .catch(props.onError)
-            }
-          >
-            在文件管理器中显示
-          </Button>
-        )}
+        <div className="reader-file-actions">
+          {props.onQuotePath && props.canQuote && (
+            <Button variant="soft" onClick={props.onQuotePath}>
+              <Quote size={15} />
+              引用到助手
+            </Button>
+          )}
+          {desktop() && props.file.location && (
+            <Button
+              variant="ghost"
+              color="gray"
+              onClick={() =>
+                void import("@tauri-apps/plugin-opener")
+                  .then(({ revealItemInDir }) =>
+                    revealItemInDir(props.file.location!),
+                  )
+                  .catch(props.onError)
+              }
+            >
+              在文件管理器中显示
+            </Button>
+          )}
+        </div>
       </div>
     );
   if (props.file.mime === "application/pdf") return <PdfReader {...props} />;
-  if (props.file.mime === PPTX_MIME)
-    return (
-      <Suspense
-        fallback={
-          <div className="reader-unavailable" role="status">
-            正在加载演示文稿…
-          </div>
-        }
-      >
-        <PresentationReader {...props} />
-      </Suspense>
-    );
   if (props.file.mime?.startsWith("image/")) return <ImageReader {...props} />;
   return <TextReader {...props} />;
 }

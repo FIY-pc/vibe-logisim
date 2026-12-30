@@ -45,7 +45,7 @@ pub(super) fn file_key(file: &fs::File) -> Result<String> {
 fn under(path: &str, parent: &str) -> bool {
     path == parent || path.starts_with(&(parent.to_owned() + "/"))
 }
-fn relative_path(folder: &Folder, path: &Path) -> Result<String> {
+pub(crate) fn relative_path(folder: &Folder, path: &Path) -> Result<String> {
     Ok(path
         .strip_prefix(&folder.path)
         .map_err(|e| e.to_string())?

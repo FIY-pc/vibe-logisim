@@ -10,5 +10,8 @@ export type Quotation = {
   documentId?: string;
 } & (
   | { references: ReferenceInput[]; files?: never }
-  | { files: { folderId: string; paths: string[] }; references?: never }
+  | {
+      files: { folderId: string; paths: string[]; pathOnly?: boolean };
+      references?: never;
+    }
 );

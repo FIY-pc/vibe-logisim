@@ -24,7 +24,9 @@ import {
   type Material,
 } from "../conversation/quotation";
 import type { Quotation } from "../conversation/references";
-import { useImageDrop } from "../conversation/useImageDrop";
+import { desktop } from "../shared/transport";
+import { pathReference } from "../workspace/fileReference";
+import { useNativeAttachments } from "../conversation/useNativeAttachments";
 
 export function useMaterials(
   thread: Projection,
@@ -90,14 +92,17 @@ export function useMaterials(
     take(quote.id);
     void stage(() => quotedMaterials(quote));
   }, [quote?.id, submitting]);
-  const addFile = (file: File) =>
-    stage(async () => [await material(await temporaryFile(file))]);
-  const hovering = useImageDrop(
+  const addFile = (file: File | string) =>
+    stage(async () => [
+      typeof file === "string"
+        ? { id: crypto.randomUUID(), ...pathReference(file) }
+        : await material(await temporaryFile(file)),
+    ]);
+  const { hovering, choose } = useNativeAttachments(
     visible && !submitting,
     addFile,
     error,
     scope + ":" + link,
-    addFile,
   );
   function attach(prompt?: string, whole = false) {
     if (submitting || thread.attaching) return;
@@ -280,7 +285,7 @@ export function useMaterials(
         disabled={submitting}
         aria-label="添加附件"
         data-tip="添加附件"
-        onClick={() => fileInput.current?.click()}
+        onClick={desktop() ? choose : () => fileInput.current?.click()}
       >
         <Paperclip size={16} />
       </IconButton>

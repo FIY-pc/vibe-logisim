@@ -4,6 +4,12 @@ import { createRoot } from "./themed-root";
 import { Workbench } from "./workbench";
 import { useWorkbench } from "../../../apps/workbench/src/app/provider";
 import { Chat } from "../../../apps/workbench/src/conversation/Chat";
+import { quotedMaterials } from "../../../apps/workbench/src/conversation/quotation";
+import {
+  fileReference,
+  pathReference,
+  projectRelativePath,
+} from "../../../apps/workbench/src/workspace/fileReference";
 import { Files } from "../../../apps/workbench/src/workspace/Files";
 
 export async function verifyChatAttachments() {
@@ -55,9 +61,14 @@ export async function verifyChatAttachments() {
   });
   globals.__desktop = true;
   globals.__subscribe = () => () => {};
-  globals.__nativeInvoke = async (name: string) => {
-    if (name === "read_chat_material")
+  const materialReads: string[] = [];
+  globals.__nativeInvoke = async (name: string, args: { path: string }) => {
+    if (name === "pick_chat_files") return [folder.path + "/课件 1.pptx"];
+    if (name === "chat_file_path") return args.path;
+    if (name === "read_chat_material") {
+      materialReads.push(args.path);
       return new TextEncoder().encode("temporary text").buffer;
+    }
     if (name === "read_chat_image")
       return { name: "native.png", mime: "image/png", data: png };
   };
@@ -79,8 +90,21 @@ export async function verifyChatAttachments() {
           { name: "notes.txt", path: "notes.txt", directory: false, size: 4 },
         ],
       };
-    if (request.op === "folderRead")
+    if (request.op === "folderFilePath") {
+      assert.equal(request.folder_id, folder.id);
+      return {
+        folderId: folder.id,
+        path: request.path,
+        location: folder.path + "/" + request.path,
+      };
+    }
+    if (request.op === "folderRead") {
+      if (request.path === "unknown.bin")
+        throw new Error("文件不是 UTF-8 文本");
+      if (request.path === "large") throw new Error("文件超过 2 MB，无法预览");
+      if (request.path === "gone") throw new Error("文件不存在");
       return { text: "file evidence", revision: "r1" };
+    }
     if (request.method === "conversations") return { conversations: [] };
     if (request.method === "stageReferences")
       return request.args.references.map((input: any) => {
@@ -332,6 +356,89 @@ export async function verifyChatAttachments() {
     );
     await settle();
     assert(container.querySelector('[aria-label="取消引用 extra.txt"]'));
+    const before = refs.size;
+    await act(async () =>
+      globals.__fileDropHandler({
+        payload: {
+          type: "drop",
+          paths: ["/outside/slides.pptx"],
+          position: { x: 10, y: 10 },
+        },
+      }),
+    );
+    await settle();
+    assert.match(String(errors.at(-1)), /其他文件可从工程中引用/);
+    assert.doesNotMatch(String(errors.at(-1)), /导出/);
+    assert.deepEqual(materialReads, ["/outside/extra.txt"]);
+    assert.equal(
+      refs.size,
+      before,
+      "A binary drop cannot stage a text attachment",
+    );
+    assert(container.querySelector('[aria-label="取消引用 extra.txt"]'));
+    const path = "资料/slides.PPTX";
+    const fileCalls = calls.length;
+    await act(async () =>
+      globals.__fileDropHandler({
+        payload: {
+          type: "drop",
+          paths: [folder.path + "/" + path],
+          position: { x: 10, y: 10 },
+        },
+      }),
+    );
+    await settle();
+    const latest = Array.from(refs.values()).at(-1);
+    assert.equal(latest.path, path);
+    assert.equal(latest.text, path);
+    assert.equal(latest.folderId, folder.id);
+    assert.equal(latest.hasImage, false);
+    assert(container.querySelector('[aria-label="取消引用 slides.PPTX"]'));
+    const [codex] = await quotedMaterials({
+      id: "in-project",
+      files: { folderId: folder.id, paths: [path] },
+    });
+    assert.equal(codex.text, folder.path + "/" + path);
+    assert.equal(codex.label, "slides.PPTX");
+    assert.deepEqual(
+      calls
+        .slice(fileCalls)
+        .filter((c) => c.path === path)
+        .map((c) => c.op),
+      ["folderFilePath", "folderFilePath"],
+    );
+    assert.deepEqual(materialReads, ["/outside/extra.txt"]);
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="添加附件"]')!
+        .click(),
+    );
+    await settle();
+    assert(container.querySelector('[aria-label="取消引用 课件 1.pptx"]'));
+    assert.equal(Array.from(refs.values()).at(-1).text, "课件 1.pptx");
+    assert.deepEqual(materialReads, ["/outside/extra.txt"]);
+    const [only] = await quotedMaterials({
+      id: "path-only",
+      files: { folderId: folder.id, paths: ["notes.txt"], pathOnly: true },
+    });
+    assert.equal(only.text, folder.path + "/notes.txt");
+    for (const item of ["unknown.bin", "large"]) {
+      const input = await fileReference(folder.id, item);
+      assert(input.kind === "material" && input.text === item);
+    }
+    await assert.rejects(fileReference(folder.id, "gone"), /文件不存在/);
+    assert.equal(
+      projectRelativePath(folder.path, folder.path + "-other/notes.txt"),
+      null,
+    );
+    assert.equal(
+      projectRelativePath("\\\\?\\C:\\项目", "c:\\项目\\资料\\notes.pptx"),
+      "资料/notes.pptx",
+    );
+    assert.equal(
+      pathReference("\\\\?\\UNC\\server\\share\\a.ppt").text,
+      "\\\\server\\share\\a.ppt",
+    );
     assert(!calls.some((call) => call.op === "folderImportPrepare"));
     console.log(
       "PASS: file-tree copy becomes a chat reference; screenshot and native image drop share attachments, image-only sends recover on failure and survive history reload without project writes",

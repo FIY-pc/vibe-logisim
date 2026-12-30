@@ -9,8 +9,13 @@ import {
   ComposerPrimitive,
 } from "@assistant-ui/react";
 import { useWorkbench } from "../app/provider";
-import { describeSelection, selectionPrompt } from "./quotation";
-import { useImageDrop } from "./useImageDrop";
+import {
+  describeSelection,
+  selectionPrompt,
+  temporaryAttachmentHint,
+} from "./quotation";
+import { projectRelativePath } from "../workspace/fileReference";
+import { useNativeAttachments } from "./useNativeAttachments";
 import {
   ArrowUp,
   ChevronDown,
@@ -542,12 +547,20 @@ export function Chat({
     composerInput.current?.focus();
   };
   const workbench = useWorkbench();
-  const nativeImageDrop = useImageDrop(
+  const nativeFiles = useNativeAttachments(
     visible && ready,
-    references.addImage,
+    (file) => {
+      if (typeof file !== "string")
+        return file.type.startsWith("image/")
+          ? references.addImage(file)
+          : references.addTemporary(file);
+      // Built-in tools can only rely on the project, never the user's home.
+      const path = folder && projectRelativePath(folder.path, file);
+      if (!folder || !path) throw new Error(temporaryAttachmentHint);
+      references.addFiles(folder.id, [path]);
+    },
     onError,
     draftKey + ":" + doc?.id,
-    references.addTemporary,
   );
   useEffect(() => {
     const clearTextCopy = (event: Event) => {
@@ -1364,7 +1377,7 @@ export function Chat({
                 if (canConfigureToSend) chooseService();
               }}
               data-reference-drop={
-                referenceDrop || nativeImageDrop || undefined
+                referenceDrop || nativeFiles.hovering || undefined
               }
             >
               {references.composer}
@@ -1536,15 +1549,27 @@ export function Chat({
                       附上选区
                     </Button>
                   )}
-                <ComposerPrimitive.AddAttachment asChild>
+                {desktop() ? (
                   <IconButton
                     type="button"
+                    disabled={!ready}
                     aria-label="添加附件"
                     data-tip="添加附件"
+                    onClick={nativeFiles.choose}
                   >
                     <Paperclip size={16} />
                   </IconButton>
-                </ComposerPrimitive.AddAttachment>
+                ) : (
+                  <ComposerPrimitive.AddAttachment asChild>
+                    <IconButton
+                      type="button"
+                      aria-label="添加附件"
+                      data-tip="添加附件"
+                    >
+                      <Paperclip size={16} />
+                    </IconButton>
+                  </ComposerPrimitive.AddAttachment>
+                )}
                 {preparing || needsService ? (
                   <IconButton
                     type="button"

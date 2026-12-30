@@ -48,7 +48,6 @@ fn preview_mime(path: &str) -> Option<&'static str> {
         .to_ascii_lowercase();
     Some(match extension.as_str() {
         "pdf" => "application/pdf",
-        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",
@@ -61,6 +60,11 @@ fn with_content(mut result: Value, bytes: Vec<u8>, mime: Option<&str>) -> Result
         result["data"] = json!(B64.encode(bytes));
         result["mime"] = json!(mime);
     } else {
+        // Match attachment and file-history handling. A binary archive can
+        // contain valid UTF-8 sequences and still be unsuitable as plain text.
+        if bytes.contains(&0) {
+            return Err("文件不是 UTF-8 文本".into());
+        }
         result["text"] = json!(String::from_utf8(bytes).map_err(|_| "文件不是 UTF-8 文本")?);
     }
     Ok(result)
@@ -84,6 +88,12 @@ pub enum FolderRequest {
     },
     FolderList {
         #[serde(default)]
+        path: String,
+    },
+    /// Resolve a user-selected file for a path-only quotation. This is not
+    /// a snapshot or a versioned reader link and never reads the file body.
+    FolderFilePath {
+        folder_id: String,
         path: String,
     },
     FolderRead {
@@ -185,6 +195,7 @@ impl FolderRequest {
         "folderOpen",
         "folderClose",
         "folderList",
+        "folderFilePath",
         "folderRead",
         "folderPreview",
         "folderResolve",
@@ -206,6 +217,7 @@ impl FolderRequest {
             Self::FolderOpen { .. }
             | Self::FolderRecent
             | Self::FolderForget { .. }
+            | Self::FolderFilePath { .. }
             | Self::FolderPreview { .. }
             | Self::FolderResolve { .. } => Meta::new(Read).stage(Stage::Files),
             Self::FolderClose { .. } => Meta::new(Write).stage(Stage::Files),
@@ -344,6 +356,20 @@ impl Host {
                     ReferenceRead::Content => with_content(result, bytes, mime),
                 }
             }
+            FolderRequest::FolderFilePath { folder_id, path } => {
+                let guard = self.folder.lock().await;
+                let folder = guard
+                    .as_ref()
+                    .filter(|f| f.id == folder_id)
+                    .ok_or("工程文件夹已改变，请重新选择文件")?;
+                folder.verified_identity()?;
+                let location = folder.resolve(&path, true)?;
+                if !std::fs::metadata(&location)?.is_file() {
+                    return Err("请选择普通文件".into());
+                }
+                let relative = file_references::relative_path(folder, &location)?;
+                Ok(json!({"folderId":folder.id, "path":relative, "location":location}))
+            }
             FolderRequest::FolderRead { path, folder_id } => {
                 let guard = self.folder.lock().await;
                 let folder = guard.as_ref().ok_or("请先打开工程文件夹")?;
@@ -477,16 +503,54 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn presentation_preview_preserves_bytes_revisions_and_file_boundaries() {
+    async fn path_quotations_require_a_live_regular_project_file_but_no_preview() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("project");
+        std::fs::create_dir_all(project.join("资料")).unwrap();
+        let host = Host::new(temp.path().into(), temp.path().join("state"), None).unwrap();
+        let folder_id = open_folder(&host, &project).await;
+        let name = "资料/first draft.PPTX";
+        let file = project.join(name);
+        std::fs::File::create(&file)
+            .unwrap()
+            .set_len(25 * 1024 * 1024)
+            .unwrap();
+        let quote = |id: &str, path: &str| FolderRequest::FolderFilePath {
+            folder_id: id.into(),
+            path: path.into(),
+        };
+        let result = host.dispatch(quote(&folder_id, name)).await.unwrap();
+        assert_eq!(
+            result,
+            json!({"folderId":folder_id, "path":name, "location":file.canonicalize().unwrap()})
+        );
+        assert!(host.dispatch(quote("different", name)).await.is_err());
+        for path in ["资料", "missing", "../outside"] {
+            assert!(host.dispatch(quote(&folder_id, path)).await.is_err());
+        }
+        #[cfg(unix)]
+        {
+            let outside = temp.path().join("outside");
+            std::fs::write(&outside, b"not in project").unwrap();
+            std::os::unix::fs::symlink(outside, project.join("alias")).unwrap();
+            assert!(host.dispatch(quote(&folder_id, "alias")).await.is_err());
+        }
+        std::fs::rename(&project, temp.path().join("moved")).unwrap();
+        std::fs::create_dir_all(project.join("资料")).unwrap();
+        std::fs::write(&file, b"same path, different project").unwrap();
+        assert!(host.dispatch(quote(&folder_id, name)).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn pdf_preview_preserves_bytes_revisions_and_file_boundaries() {
         let temp = tempfile::tempdir().unwrap();
         let project = temp.path().join("project");
         std::fs::create_dir(&project).unwrap();
         let host = Host::new(temp.path().into(), temp.path().join("state"), None).unwrap();
         let folder_id = open_folder(&host, &project).await;
-        let path = project.join("slides.PPTX");
-        // Deliberately malformed binary: like PDF/image previews, the host transports
-        // the source unchanged and leaves format/load errors to the client renderer.
-        let original = b"PK\x03\x04\x00\xffsynthetic presentation";
+        let path = project.join("notes.PDF");
+        // The host transports opaque bytes. The renderer validates the format.
+        let original = b"%PDF-1.7\n\x00\xff";
         std::fs::write(&path, original).unwrap();
         let preview = |path: &str| FolderRequest::FolderPreview {
             path: path.into(),
@@ -497,50 +561,44 @@ mod tests {
             .await
             .unwrap();
         assert!(listed["entries"].as_array().unwrap().iter().any(|entry| {
-            entry["path"] == "slides.PPTX"
+            entry["path"] == "notes.PDF"
                 && entry["directory"] == false
                 && entry["size"] == original.len()
         }));
-        let first = host.dispatch(preview("slides.PPTX")).await.unwrap();
-        assert_eq!(
-            first["mime"],
-            "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-        );
+        let first = host.dispatch(preview("notes.PDF")).await.unwrap();
+        assert_eq!(first["mime"], "application/pdf");
         assert_eq!(
             B64.decode(first["data"].as_str().unwrap()).unwrap(),
             original
         );
         assert_eq!(first["revision"], vibe_circuit_document::digest(original));
         assert_eq!(first["folderId"], folder_id);
-        assert_eq!(first["path"], "slides.PPTX");
-        assert_eq!(first["relativePath"], "slides.PPTX");
+        assert_eq!(first["path"], "notes.PDF");
+        assert_eq!(first["relativePath"], "notes.PDF");
         let version = first["pathVersion"].as_u64().unwrap() as u32;
         assert_eq!(
             first["url"],
-            format!("workspace://slides.PPTX?pathVersion={version}")
+            format!("workspace://notes.PDF?pathVersion={version}")
         );
         assert_eq!(std::fs::read(&path).unwrap(), original);
 
         // An in-place change keeps the file identity but gets a new content revision.
-        let changed = b"PK\x03\x04\x00\xfesynthetic presentation";
+        let changed = b"%PDF-1.7\n\x00\xfe";
         std::fs::write(&path, changed).unwrap();
-        let next = host.dispatch(preview("slides.PPTX")).await.unwrap();
+        let next = host.dispatch(preview("notes.PDF")).await.unwrap();
         assert_eq!(B64.decode(next["data"].as_str().unwrap()).unwrap(), changed);
         assert_eq!(next["revision"], vibe_circuit_document::digest(changed));
         assert_ne!(next["revision"], first["revision"]);
         let resolve = || FolderRequest::FolderResolve {
             folder_id: folder_id.clone(),
-            path: "slides.PPTX".into(),
+            path: "notes.PDF".into(),
             path_version: Some(version),
             read: None,
         };
-        assert_eq!(
-            host.dispatch(resolve()).await.unwrap()["path"],
-            "slides.PPTX"
-        );
+        assert_eq!(host.dispatch(resolve()).await.unwrap()["path"], "notes.PDF");
         let bound = |read| FolderRequest::FolderResolve {
             folder_id: folder_id.clone(),
-            path: "slides.PPTX".into(),
+            path: "notes.PDF".into(),
             path_version: Some(version),
             read: Some(read),
         };
@@ -553,7 +611,7 @@ mod tests {
         assert_eq!(checked["data"], next["data"]);
         assert_eq!(checked["mime"], first["mime"]);
         // A replacement at the same path must not take over an earlier reference.
-        std::fs::rename(&path, project.join("original.PPTX")).unwrap();
+        std::fs::rename(&path, project.join("original.PDF")).unwrap();
         std::fs::write(&path, original).unwrap();
         assert!(
             host.dispatch(resolve())
@@ -564,18 +622,18 @@ mod tests {
         );
 
         assert!(host.dispatch(bound(ReferenceRead::Content)).await.is_err());
-        let oversized = std::fs::File::create(project.join("large.pptx")).unwrap();
+        let oversized = std::fs::File::create(project.join("large.pdf")).unwrap();
         oversized.set_len(24 * 1024 * 1024 + 1).unwrap();
-        std::fs::create_dir(project.join("directory.pptx")).unwrap();
-        std::fs::write(temp.path().join("outside.pptx"), original).unwrap();
+        std::fs::create_dir(project.join("directory.pdf")).unwrap();
+        std::fs::write(temp.path().join("outside.pdf"), original).unwrap();
         for (request, message) in [
-            (preview("large.pptx"), "文件超过 24 MB"),
-            (preview("directory.pptx"), "请选择普通文件"),
-            (preview("../outside.pptx"), "路径不在当前工程内"),
+            (preview("large.pdf"), "文件超过 24 MB"),
+            (preview("directory.pdf"), "请选择普通文件"),
+            (preview("../outside.pdf"), "路径不在当前工程内"),
             (preview("slides.ppt"), "不支持这个文件的预览"),
             (
                 FolderRequest::FolderPreview {
-                    path: "slides.PPTX".into(),
+                    path: "notes.PDF".into(),
                     folder_id: Some("other".into()),
                 },
                 "工程文件夹已改变",
@@ -584,19 +642,86 @@ mod tests {
             let error = host.dispatch(request).await.unwrap_err().to_string();
             assert!(error.contains(message), "{error}");
         }
-        assert!(host.dispatch(preview("missing.pptx")).await.is_err());
+        assert!(host.dispatch(preview("missing.pdf")).await.is_err());
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(temp.path().join("outside.pptx"), project.join("link.pptx"))
+            std::os::unix::fs::symlink(temp.path().join("outside.pdf"), project.join("link.pdf"))
                 .unwrap();
             assert!(
-                host.dispatch(preview("link.pptx"))
+                host.dispatch(preview("link.pdf"))
                     .await
                     .unwrap_err()
                     .to_string()
                     .contains("链接指向当前工程之外")
             );
         }
+    }
+
+    #[tokio::test]
+    async fn unsupported_archive_stays_in_project_without_a_binary_or_text_preview() {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let host = Host::new(temp.path().into(), temp.path().join("state"), None).unwrap();
+        let folder_id = open_folder(&host, &project).await;
+        let name = "slides.PPTX";
+        let bytes = b"PK\x03\x04\x00\x00";
+        std::fs::write(project.join(name), bytes).unwrap();
+
+        // A previous version bound a quotation to this file.
+        let folder = vibe_circuit_document::Folder::open(&project).unwrap();
+        let (_, old) = file_references::References::open(&host.state, &folder)
+            .unwrap()
+            .read(&folder, name, 24 * 1024 * 1024, None)
+            .unwrap();
+        let linked = |read| FolderRequest::FolderResolve {
+            folder_id: folder_id.clone(),
+            path: name.into(),
+            path_version: Some(old["pathVersion"].as_u64().unwrap() as u32),
+            read: Some(read),
+        };
+        let status = host
+            .dispatch(linked(ReferenceRead::Revision))
+            .await
+            .unwrap();
+        assert_eq!(status["fileId"], old["fileId"]);
+        assert_eq!(status["revision"], old["revision"]);
+        let preview = FolderRequest::FolderPreview {
+            folder_id: Some(folder_id.clone()),
+            path: name.into(),
+        };
+        assert!(
+            host.dispatch(preview)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("不支持这个文件的预览")
+        );
+        let text = FolderRequest::FolderRead {
+            folder_id: Some(folder_id.clone()),
+            path: name.into(),
+        };
+        for request in [text, linked(ReferenceRead::Content)] {
+            assert!(
+                host.dispatch(request)
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("UTF-8")
+            );
+        }
+        let list = host
+            .dispatch(FolderRequest::FolderList { path: "".into() })
+            .await
+            .unwrap();
+        assert!(
+            list["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["path"] == name)
+        );
+        assert_eq!(std::fs::read(project.join(name)).unwrap(), bytes);
     }
 
     #[tokio::test]

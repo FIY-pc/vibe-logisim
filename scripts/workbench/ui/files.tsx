@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { act } from "react";
 import { createRoot } from "./themed-root";
 import { Files } from "../../../apps/workbench/src/workspace/Files";
-import { PPTX_MIME } from "../../../apps/workbench/src/workspace/materialPreview";
 import { clickMenuItem, openMenu } from "./workbench";
 
 export async function verifyFilesUI() {
@@ -30,6 +29,7 @@ export async function verifyFilesUI() {
     "": [
       entry("dir", true),
       entry("main.circ"),
+      entry("notes.PDF"),
       entry("slides.PPTX"),
       entry("readme.txt"),
     ],
@@ -128,10 +128,10 @@ export async function verifyFilesUI() {
       return {
         path: request.path,
         folderId: folder.id,
-        revision: "slides-v1",
+        revision: "notes-v1",
         pathVersion: 7,
-        mime: PPTX_MIME,
-        data: "cHJlc2VudGF0aW9u",
+        mime: "application/pdf",
+        data: "JVBERi0xLjc=",
       };
     if (request.op === "folderRead")
       return {
@@ -626,15 +626,25 @@ export async function verifyFilesUI() {
     assert.equal(previews.at(-1).revision, "immutable-digest");
     assert.equal(previews.at(-1).path, "readme.txt");
     assert.equal(previews.at(-1).folderId, folder.id);
-    await act(async () => row("slides.PPTX").click());
+    await act(async () => row("notes.PDF").click());
     assert.deepEqual(calls.at(-1), {
       op: "folderPreview",
       folder_id: folder.id,
-      path: "slides.PPTX",
+      path: "notes.PDF",
     });
-    assert.equal(previews.at(-1).mime, PPTX_MIME);
-    assert.equal(previews.at(-1).data, "cHJlc2VudGF0aW9u");
+    assert.equal(previews.at(-1).mime, "application/pdf");
+    assert.equal(previews.at(-1).data, "JVBERi0xLjc=");
     assert.equal(previews.at(-1).pathVersion, 7);
+    const before = calls.length;
+    await act(async () => row("slides.PPTX").click());
+    assert.equal(
+      calls.length,
+      before,
+      "Never request a binary archive as text",
+    );
+    assert.equal(previews.at(-1).location, folder.path + "/slides.PPTX");
+    assert.match(previews.at(-1).unavailable, /暂不支持在工作台内预览此文件/);
+    assert.equal(previews.at(-1).data, undefined);
     await openMenu("文件夹操作", node);
     await clickMenuItem("文件改动…");
     await click("修改dir/new.circ");

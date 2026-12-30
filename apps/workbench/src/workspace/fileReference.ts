@@ -1,18 +1,81 @@
 import { command } from "../shared/transport";
 import { openPdf, pageText } from "./pdf";
 import type { ReferenceInput } from "../conversation/references";
-import { PPTX_MIME, usesFolderPreview } from "./materialPreview";
+import {
+  binaryFile,
+  previewFailure,
+  usesFolderPreview,
+} from "./materialPreview";
 
 interface Read {
   revision?: string;
   pathVersion?: number;
 }
 
-/** A project file as a conversation reference: its text, or the image itself. */
+// A path names a live file, not a frozen copy of its contents. Built-in
+// tools run in the project. An existing Codex thread may use a different cwd.
+const displayPath = (path: string) =>
+  path.replace(/^\\\\\?\\UNC\\/, "\\\\").replace(/^\\\\\?\\/, "");
+
+// A native drop can use a different drive-letter spelling. The host
+// independently resolves the relative path inside the original directory.
+export function projectRelativePath(root: string, path: string) {
+  const windows = root.includes("\\");
+  const normalize = (s: string) =>
+    windows ? displayPath(s).replaceAll("\\", "/") : s;
+  const prefix = normalize(root).replace(/\/$/, "") + "/";
+  const file = normalize(path);
+  const matches = windows
+    ? file.toLowerCase().startsWith(prefix.toLowerCase())
+    : file.startsWith(prefix);
+  return matches ? file.slice(prefix.length) : null;
+}
+
+export function pathReference(path: string) {
+  const label = path.split(/[\\/]/).at(-1) || path;
+  const text = displayPath(path);
+  return {
+    label,
+    text: /[\p{Cc}\p{Zl}\p{Zp}]/u.test(text) ? JSON.stringify(text) : text,
+  };
+}
+
 export async function fileReference(
   folderId: string,
   path: string,
-  inline = false,
+  destination: "project" | "codex" = "project",
+  pathOnly = false,
+): Promise<ReferenceInput> {
+  if (!pathOnly && !binaryFile(path)) {
+    try {
+      return await fileContent(folderId, path, destination === "codex");
+    } catch (error) {
+      if (!previewFailure(error)) throw error;
+    }
+  }
+  const file = await command<{
+    folderId: string;
+    path: string;
+    location: string;
+  }>({
+    op: "folderFilePath",
+    folder_id: folderId,
+    path,
+  });
+  if (file.folderId !== folderId || !file.path || !file.location)
+    throw new Error("无法确认文件位置，请重新选择。");
+  return {
+    kind: "material",
+    folderId,
+    path: file.path,
+    ...pathReference(destination === "codex" ? file.location : file.path),
+  };
+}
+
+async function fileContent(
+  folderId: string,
+  path: string,
+  inline: boolean,
 ): Promise<ReferenceInput> {
   const label = path.split("/").at(-1) || path;
   const base = { kind: "material", label, path, folderId } as const;
@@ -23,10 +86,6 @@ export async function fileReference(
       path,
     });
     const read = { revision: file.revision, pathVersion: file.pathVersion };
-    if (file.mime === PPTX_MIME) {
-      const { presentationText } = await import("./reader/presentationText");
-      return { ...base, ...read, text: await presentationText(file.data) };
-    }
     if (file.mime !== "application/pdf")
       return {
         ...base,

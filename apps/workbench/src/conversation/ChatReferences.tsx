@@ -21,7 +21,7 @@ import type {
 import { DialogFrame, DialogBody } from "../shared/Dialog";
 import { useWorkbench } from "../app/provider";
 import { attachmentTypes, temporaryFile } from "./quotation";
-import { fileReference } from "../workspace/fileReference";
+import { fileReference, pathReference } from "../workspace/fileReference";
 import { readLinkedFile } from "../workspace/reader/sources";
 
 const EMPTY_MESSAGES: Message[] = [];
@@ -296,7 +296,7 @@ export function useChatReferences({
     const unsubscribe = composer.subscribe(update);
     const offError = composer.unstable_on("attachmentAddError", (event) => {
       if (event.reason !== "adapter-error")
-        onError(new Error("只支持 PNG、JPEG 和 WebP 图片"));
+        onError(new Error("请添加文本、PDF 或 PNG、JPEG、WebP 图片。"));
     });
     return () => {
       unsubscribe();
@@ -330,7 +330,14 @@ export function useChatReferences({
       }
       if (quote.files) {
         for (const path of quote.files.paths)
-          inputs.push(await fileReference(quote.files.folderId, path));
+          inputs.push(
+            await fileReference(
+              quote.files.folderId,
+              path,
+              "project",
+              quote.files.pathOnly,
+            ),
+          );
       }
       const added = await runtime<ReferenceSummary[]>("stageReferences", {
         documentId: quote.documentId,
@@ -412,7 +419,7 @@ export function useChatReferences({
               .setNotice("资料已更新，已打开当前文件；引用仍保留当时内容。");
           return;
         } catch {
-          /* A removed source remains readable as the saved quotation. */
+          /* Removed or unsupported sources still have their saved quotation. */
         }
       }
       if (current() && liveKey.current === capturedKey) setPreview(ref);
@@ -590,6 +597,12 @@ function ReferencePreview({
   reference: StoredReference;
   onClose: () => void;
 }) {
+  const fileLocation =
+    reference.folderId &&
+    reference.path &&
+    reference.pathVersion === undefined &&
+    !reference.revision &&
+    reference.text === pathReference(reference.path).text;
   return (
     <DialogFrame
       title={[reference.label, referenceLocation(reference, [reference])]
@@ -604,7 +617,9 @@ function ReferencePreview({
     >
       <DialogBody>
         {reference.kind === "material" && (
-          <p className="muted">引用时保存的内容</p>
+          <p className="muted">
+            {fileLocation ? "工程中的文件位置" : "引用时保存的内容"}
+          </p>
         )}
         {reference.image && <img src={reference.image} alt={reference.label} />}
         {reference.text && <pre>{reference.text}</pre>}

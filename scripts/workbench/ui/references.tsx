@@ -5,7 +5,6 @@ import { Chat } from "../../../apps/workbench/src/conversation/Chat";
 import { useChatReferences } from "../../../apps/workbench/src/conversation/ChatReferences";
 import { Workbench } from "./workbench";
 import { useWorkbench } from "../../../apps/workbench/src/app/provider";
-import { PPTX_MIME } from "../../../apps/workbench/src/workspace/materialPreview";
 export async function verifyReferencesUI() {
   const container = document.createElement("div");
   document.body.append(container);
@@ -305,84 +304,110 @@ export async function verifyReferencesUI() {
     );
     assert.equal(api.references.length, 14);
     assert.deepEqual(errors, []);
-    const slide = {
-      id: "slide-reference",
+    const pdf = {
+      id: "pdf-reference",
       kind: "material",
-      label: "slides.PPTX",
-      path: "slides.PPTX",
-      folderId: "slides-folder",
+      label: "notes.PDF",
+      path: "notes.PDF",
+      folderId: "notes-folder",
       pathVersion: 12,
-      revision: "slides-v1",
+      revision: "notes-v1",
       page: 3,
       hasImage: true,
     };
     const previewCalls: any[] = [];
-    let revision = slide.revision;
+    let revision = pdf.revision;
     (globalThis as any).__command = async (request: any) => {
-      if (request.method === "readReferences") return [slide];
+      if (request.method === "readReferences") return [pdf];
       assert.equal(request.op, "folderResolve");
       previewCalls.push(request);
       return {
-        path: "slides-renamed.PPTX",
+        path: "notes-renamed.PDF",
         pathVersion: 19,
-        folderId: slide.folderId,
+        folderId: pdf.folderId,
         revision,
-        mime: PPTX_MIME,
-        data: "cHJlc2VudGF0aW9u",
+        mime: "application/pdf",
+        data: "JVBERi0xLjc=",
       };
     };
-    localStorage.setItem("references-pptx:references", JSON.stringify([slide]));
-    await act(async () => root.render(<Fixture draftKey="references-pptx" />));
+    localStorage.setItem("references-pdf:references", JSON.stringify([pdf]));
+    await act(async () => root.render(<Fixture draftKey="references-pdf" />));
     await act(async () =>
       workbench!.stores.files.getState().setFolder({
-        id: slide.folderId,
+        id: pdf.folderId,
         path: "/fixture",
         name: "fixture",
       }),
     );
-    const openSlide = () =>
+    const openChip = () =>
       act(async () => {
         const chip =
           container.querySelector<HTMLButtonElement>("button[data-tip]");
         assert(chip);
         chip.click();
       });
-    await openSlide();
+    await openChip();
     assert.deepEqual(previewCalls.at(-1), {
       op: "folderResolve",
-      folder_id: slide.folderId,
-      path: slide.path,
+      folder_id: pdf.folderId,
+      path: pdf.path,
       path_version: 12,
       read: "content",
     });
     assert.equal(workbench!.stores.files.getState().preview?.page, 3);
     assert.equal(
       workbench!.stores.files.getState().preview?.name,
-      "slides-renamed.PPTX",
+      "notes-renamed.PDF",
     );
     assert.equal(workbench!.stores.files.getState().preview?.pathVersion, 19);
-    assert.equal(workbench!.stores.files.getState().preview?.mime, PPTX_MIME);
-    revision = "slides-v2";
-    await openSlide();
+    assert.equal(
+      workbench!.stores.files.getState().preview?.mime,
+      "application/pdf",
+    );
+    revision = "notes-v2";
+    await openChip();
     assert.equal(
       workbench!.stores.files.getState().preview?.page,
       undefined,
-      "A changed presentation must not reuse the quoted slide location",
+      "A changed PDF must not reuse the quoted page location",
     );
     await act(async () => workbench!.stores.files.getState().setPreview(null));
+    // Older conversations carry a page snapshot even when the source
+    // format no longer has a reader. Keep the existing attachment ID.
+    const legacy = {
+      ...pdf,
+      id: "legacy-page",
+      path: "slides.PPTX",
+      label: "slides.PPTX",
+    };
+    const image =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9XkAAAAASUVORK5CYII=";
+    const before = previewCalls.length;
     (globalThis as any).__command = async (request: any) => {
       if (request.method === "readReferences")
-        return [{ ...slide, text: "original notes" }];
-      assert.equal(request.op, "folderResolve");
-      throw Error("replaced");
+        return [{ ...legacy, text: "original notes", image }];
+      previewCalls.push(request);
+      throw Error("Unexpected source read");
     };
-    await openSlide();
-    assert.equal(workbench!.stores.files.getState().preview, null);
-    assert(
-      document
-        .querySelector(".reference-preview")
-        ?.textContent?.includes("original notes"),
+    localStorage.setItem(
+      "references-legacy:references",
+      JSON.stringify([legacy]),
     );
+    await act(async () =>
+      root.render(<Fixture draftKey="references-legacy" />),
+    );
+    await openChip();
+    assert.equal(
+      previewCalls.length,
+      before,
+      "Saved pages open without reading the unsupported source",
+    );
+    assert.equal(workbench!.stores.files.getState().preview, null);
+    const saved = document.querySelector(".reference-preview")!;
+    assert.match(saved.textContent!, /slides\.PPTX · 第 3 页/);
+    assert.equal(saved.querySelector("pre")?.textContent, "original notes");
+    assert.equal(saved.querySelector("img")?.getAttribute("src"), image);
+    assert.deepEqual(api.references, [legacy]);
     assert.deepEqual(errors, []);
     console.log(
       "PASS: 12-file reference intake, draft-scoped late failures, retry/cancel, and snapshot ACK preservation",
@@ -394,7 +419,8 @@ export async function verifyReferencesUI() {
     localStorage.removeItem("references-A:references");
     localStorage.removeItem("references-B:references");
     localStorage.removeItem("references-regions:references");
-    localStorage.removeItem("references-pptx:references");
+    localStorage.removeItem("references-pdf:references");
+    localStorage.removeItem("references-legacy:references");
   }
   await verifyDocumentReferenceBinding();
 }
