@@ -49,6 +49,7 @@ export async function verifyChatAttachments() {
   let clipboard = "",
     rejectSend: ((reason: unknown) => void) | undefined;
   let failNext = false;
+  let vision: boolean | undefined;
   const state = () => ({
     eventCursor: 0,
     available: true,
@@ -57,6 +58,7 @@ export async function verifyChatAttachments() {
     messages,
     conversationId: "attachments-conversation",
     model: "fixture",
+    vision,
     services: [{ id: "fixture" }],
   });
   globals.__desktop = true;
@@ -182,6 +184,19 @@ export async function verifyChatAttachments() {
     container.querySelector<HTMLTextAreaElement>('[aria-label="消息"]')!;
   const send = () =>
     container.querySelector<HTMLButtonElement>('[aria-label="发送"]')!;
+  const enter = async (target = input(), options: KeyboardEventInit = {}) => {
+    await act(async () => {
+      target.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+          ...options,
+        }),
+      );
+    });
+    await settle();
+  };
   const paste = async (text: string, files: File[] = []) => {
     const event = new Event("paste", { bubbles: true, cancelable: true });
     Object.defineProperty(event, "clipboardData", {
@@ -345,6 +360,76 @@ export async function verifyChatAttachments() {
       "Removing the last attachment restores continue",
     );
     assert.equal(container.querySelector('[aria-label="发送"]'), null);
+
+    // Restoring just the image enables a new question, not a continuation.
+    const asks = () => calls.filter((call) => call.method === "ask");
+    const beforeImage = asks().length;
+    vision = false;
+    await render(3);
+    await settle();
+    assert(await paste("", [screenshot]));
+    const imageId = Array.from(refs.keys()).at(-1);
+    assert.equal(send().disabled, true);
+    await act(async () => send().click());
+    await enter();
+    assert.equal(
+      asks().length,
+      beforeImage,
+      "An unsupported image stays in the draft",
+    );
+    vision = true;
+    await render(4);
+    await settle();
+    assert.equal(send().disabled, false);
+    for (const key of [
+      { shiftKey: true },
+      { isComposing: true },
+      { keyCode: 229 },
+    ])
+      await enter(input(), key);
+    assert.equal(
+      asks().length,
+      beforeImage,
+      "Newlines and IME commits never send",
+    );
+    await enter();
+    assert.equal(
+      asks().length,
+      beforeImage + 1,
+      "Enter sends an image-only draft once",
+    );
+    const imageAsk = asks().at(-1).args;
+    assert.deepEqual(imageAsk.references, [imageId]);
+    assert.equal(imageAsk.question, "");
+    assert.equal(imageAsk.continueTurnId, undefined);
+    const sent = messages.at(-1);
+    assert.equal(
+      container.querySelector('[aria-label="取消引用 screenshot.png"]'),
+      null,
+    );
+    await render(5);
+    await settle();
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>(
+          `[data-segment="${sent.id}"] [aria-label="改写后追问"]`,
+        )!
+        .click(),
+    );
+    const followUp = document.querySelector<HTMLTextAreaElement>(
+      '[aria-label="追问内容"]',
+    )!;
+    assert.equal(followUp.value, "");
+    await enter(followUp);
+    assert.equal(
+      asks().length,
+      beforeImage + 2,
+      "An image-only follow-up accepts Enter too",
+    );
+    const request = asks().at(-1);
+    assert.equal(request.args.followUpMessageId, sent.id);
+    assert.deepEqual(request.args.references, [imageId]);
+
     await act(async () =>
       globals.__fileDropHandler({
         payload: {

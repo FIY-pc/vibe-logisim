@@ -103,7 +103,7 @@ export function FollowUpDialog({
             if (isComposing(e.nativeEvent)) return;
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
-              if (text.trim()) void submit();
+              void submit();
             }
           }}
         />
