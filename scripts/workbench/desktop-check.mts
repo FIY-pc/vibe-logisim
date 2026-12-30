@@ -29,7 +29,13 @@ export async function cleanupDesktop(
 ) {
   try {
     await retryWindowsFileOperation(() =>
-      rm(directory, { recursive: true, force: true }),
+      // A WebKit helper can still write cache entries as the window closes.
+      // Retry transient ENOTEMPTY without hiding persistent cleanup failures.
+      rm(directory, {
+        recursive: true,
+        force: true,
+        maxRetries: process.platform === "win32" ? 0 : 3,
+      }),
     );
   } catch (error) {
     if (priorFailure === undefined) throw error;
