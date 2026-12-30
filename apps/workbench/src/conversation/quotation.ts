@@ -103,7 +103,7 @@ export async function material(input: ReferenceInput): Promise<Material> {
 }
 
 export const temporaryAttachmentHint =
-  "临时附件支持文本、PDF 和图片。工程内的文件可以引用路径。";
+  "临时附件支持文本、PDF 和图片。其他文件可从工程中引用。";
 
 export async function temporaryFile(file: File): Promise<ReferenceInput> {
   const label = file.name || "截图.png";

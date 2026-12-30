@@ -1084,9 +1084,7 @@ export async function verifyProjection(
     };
     await pastePicture();
     await click('[aria-label="添加附件"]');
-    assert(
-      view.querySelector('[aria-label="取消引用 资料 slides.PPTX · 路径"]'),
-    );
+    assert(view.querySelector('[aria-label="取消引用 资料 slides.PPTX"]'));
     assert(!calls.some((c) => c.name === "read_chat_material"));
     fail = true;
     await enter();
@@ -1099,9 +1097,7 @@ export async function verifyProjection(
       "data:image/png;base64,iVBORw0KGgo=",
     ]);
     assert(queued().at(-1)?.text.includes("/outside/资料 slides.PPTX"));
-    assert(
-      !view.querySelector('[aria-label="取消引用 资料 slides.PPTX · 路径"]'),
-    );
+    assert(!view.querySelector('[aria-label="取消引用 资料 slides.PPTX"]'));
     assert(!view.querySelector('[aria-label="取消引用 图.png"]'));
     // An attachment alone makes a draft worth keeping and exposes New.
     await fresh();
