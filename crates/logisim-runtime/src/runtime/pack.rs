@@ -1,6 +1,6 @@
 //! Optional compatibility resources live in one directory under the installed
 //! application. Never search projects, working directories or user profiles.
-use super::LEGACY_RUNTIME;
+use super::{LEGACY_RUNTIME, display::DISPLAY};
 use serde_json::Value;
 use std::{fs, path::Path};
 use vibe_circuit_document::digest;
@@ -96,7 +96,8 @@ pub(super) fn ready(dir: &Path, product: &Value) -> bool {
         }
     }
     // Avoid reading the entire Java module image on every Rust-only start.
-    check(&format!("runtimes/java/{java}"), true)
+    check(DISPLAY, true)
+        && check(&format!("runtimes/java/{java}"), true)
         && libs
             .into_iter()
             .chain(["lib/modules", "legal/java.base/LICENSE"])

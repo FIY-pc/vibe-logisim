@@ -1,5 +1,5 @@
-import { spawn } from "node:child_process";
-import { cp, mkdtemp, rm, stat } from "node:fs/promises";
+import { execFileSync, spawn } from "node:child_process";
+import { cp, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -19,7 +19,44 @@ export async function verifyJavaRuntime(directory: string, label: string) {
         `lib/server/libjvm.${process.platform === "darwin" ? "dylib" : "so"}`,
         "lib/modules",
       ];
-  required.push(windows ? "bin/javac.exe" : "bin/javac", "lib/ct.sym");
+  required.push(windows ? "bin/javac.exe" : "bin/javac");
+  for (const notice of [
+    "ADDITIONAL_LICENSE_INFO",
+    "ASSEMBLY_EXCEPTION",
+    "LICENSE",
+    "cldr.md",
+    "thaidict.md",
+  ])
+    required.push("legal/jdk.localedata/" + notice);
+  const release = await readFile(path.join(directory, "release"), "utf8");
+  const modules = release.match(/^MODULES="([^"]+)"/m)?.[1].split(" ") ?? [];
+  for (const name of [
+    "java.base",
+    "java.compiler",
+    "java.datatransfer",
+    "java.desktop",
+    "java.logging",
+    "java.prefs",
+    "java.sql",
+    "java.transaction.xa",
+    "java.xml",
+    "jdk.charsets",
+    "jdk.compiler",
+    "jdk.internal.opt",
+    "jdk.localedata",
+    "jdk.unsupported",
+    "jdk.zipfs",
+  ]) {
+    if (!modules.includes(name))
+      throw new Error(`${label}: missing Java module ${name}`);
+  }
+  const historical = await stat(path.join(directory, "lib/ct.sym")).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    },
+  );
+  if (historical) throw new Error(`${label}: unexpected Java API archive`);
   for (const file of required) {
     if (!(await stat(path.join(directory, file))).isFile())
       throw new Error(`${label}: missing runtime member ${file}`);
@@ -76,6 +113,30 @@ export async function verifyJavaRelocation(directory: string) {
     const relocated = path.join(temporary, "runtime");
     await cp(directory, relocated, { recursive: true, dereference: true });
     await verifyJavaRuntime(relocated, "runtime relocated to Unicode path");
+    const bin = (executable: string) =>
+      path.join(
+        relocated,
+        "bin",
+        executable + (process.platform === "win32" ? ".exe" : ""),
+      );
+    const options = { cwd: temporary, windowsHide: true, timeout: 30_000 };
+    execFileSync(
+      bin("javac"),
+      [
+        "-proc:none",
+        "-encoding",
+        "UTF-8",
+        "-d",
+        temporary,
+        path.join(import.meta.dirname, "RuntimeFeaturesCheck.java"),
+      ],
+      options,
+    );
+    execFileSync(
+      bin("java"),
+      ["-cp", temporary, "RuntimeFeaturesCheck"],
+      options,
+    );
   } finally {
     await rm(temporary, { force: true, recursive: true });
   }

@@ -1,6 +1,11 @@
 /** Launch the actual desktop from its archive, outside the checkout. */
 import assert from "node:assert/strict";
-import { packageCache, releaseStem, standalone } from "./package-layout.mts";
+import {
+  packageCache,
+  portableExtension,
+  releaseStem,
+  standalone,
+} from "./package-layout.mts";
 import {
   mkdtemp,
   mkdir,
@@ -75,10 +80,7 @@ const directory = await mkdtemp(
 );
 let failure: unknown;
 try {
-  const archive = path.join(
-    packageCache,
-    `${base}.${windows || mac ? "zip" : "tar.gz"}`,
-  );
+  const archive = path.join(packageCache, `${base}.${portableExtension}`);
   const installer = async () => {
     return path.join(
       packageCache,
@@ -199,6 +201,10 @@ try {
     await rename(legacy, legacy + ".disabled");
     await launch("incomplete", "rust");
     await rename(legacy + ".disabled", legacy);
+    const display = path.join(dir, "native/vibe-display.jar");
+    await rename(display, display + ".disabled");
+    await launch("missing-display", "rust");
+    await rename(display + ".disabled", display);
     await launch("repaired", "compatibility");
     await rename(dir, path.join(directory, "removed"));
     await launch("removed", "rust");

@@ -1,6 +1,7 @@
 //! Runtime resolution and the Java launch plumbing shared by every native
 //! process. Facts are file checks and copies that never wait for a process;
 //! the launcher compiles the bridge once per runtime and builds commands.
+mod display;
 mod pack;
 
 use crate::{Result, process::java_path};
@@ -382,54 +383,6 @@ impl Launcher {
         let hash = lock["artifacts"][artifact]["sha256"].as_str()?.to_owned();
         let classes = root.join("native/classes").join(format!("{hash}.jar"));
         classes.is_file().then_some((runtime, classes, hash))
-    }
-
-    /// Check for the bundled compiler or the development JDK without
-    /// starting any processes when the file information dialog opens.
-    pub fn has_display_compiler(&self) -> bool {
-        let javac = self.java_executable("javac");
-        if javac.is_absolute() {
-            return javac.is_file();
-        }
-        std::env::var_os("PATH")
-            .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(&javac).is_file()))
-    }
-
-    /// Build only the standalone display, never project code or the editor
-    /// bridge. The caller owns an empty scratch directory for this export.
-    pub async fn compile_display(&self, scratch: &Path) -> Result<()> {
-        let source = scratch.join("PictureLibrary.java");
-        std::fs::write(
-            &source,
-            include_bytes!("../java/extensions/PictureLibrary.java"),
-        )
-        .map_err(|e| e.to_string())?;
-        let mut compiler = Command::new(self.java_executable("javac"));
-        compiler
-            .args([
-                "-J-Xmx256m",
-                "-proc:none",
-                "--release",
-                "8",
-                "-encoding",
-                "UTF-8",
-                "-cp",
-            ])
-            .arg(java_path(&self.facts().runtime()?))
-            .arg("-d")
-            .arg(java_path(scratch))
-            .arg(java_path(&source))
-            .kill_on_drop(true);
-        #[cfg(windows)]
-        compiler.creation_flags(CREATE_NO_WINDOW);
-        let output = tokio::time::timeout(Duration::from_secs(45), compiler.output())
-            .await
-            .map_err(|_| "图片扩展编译超时")?
-            .map_err(|e| format!("无法启动图片扩展编译器：{e}"))?;
-        if !output.status.success() {
-            return Err("无法编译图片扩展，请检查 Java 编译器和 Logisim 运行时。".into());
-        }
-        Ok(())
     }
 
     pub(super) fn java_executable(&self, name: &str) -> PathBuf {

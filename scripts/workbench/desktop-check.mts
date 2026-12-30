@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { verifyPythonInstallation } from "./verify-python.mts";
@@ -28,7 +29,13 @@ export async function cleanupDesktop(
 ) {
   try {
     await retryWindowsFileOperation(() =>
-      rm(directory, { recursive: true, force: true }),
+      // A WebKit helper can still write cache entries as the window closes.
+      // Retry transient ENOTEMPTY without hiding persistent cleanup failures.
+      rm(directory, {
+        recursive: true,
+        force: true,
+        maxRetries: process.platform === "win32" ? 0 : 3,
+      }),
     );
   } catch (error) {
     if (priorFailure === undefined) throw error;
@@ -144,6 +151,36 @@ export async function run(
   });
 }
 
+// Inspect the files resolved by the installed application. A successful
+// simulation alone does not exercise the additional display library.
+async function checkCompatibilityFiles(resources: string) {
+  const product = JSON.parse(
+    await readFile(path.join(resources, "product.json"), "utf8"),
+  );
+  const display = "native/vibe-display.jar";
+  const source = "third-party/logisim/source.tar.gz";
+  const folder = product.standalone
+    ? path.join(resources, "compatibility")
+    : resources;
+  const files = product.standalone
+    ? JSON.parse(
+        await readFile(path.join(folder, "compatibility.json"), "utf8"),
+      ).members
+    : {
+        [display]: { sha256: product.displayJarSha256 },
+        [source]: product.source,
+      };
+  for (const name of [display, source]) {
+    const bytes = await readFile(path.join(folder, name));
+    assert(bytes.length > 0, `Empty installed file: ${name}`);
+    assert.equal(
+      createHash("sha256").update(bytes).digest("hex"),
+      files[name]?.sha256,
+      `Installed file differs from its manifest: ${name}`,
+    );
+  }
+}
+
 export async function checkDesktop(options: {
   binary: string;
   state: string;
@@ -221,6 +258,7 @@ export async function checkDesktop(options: {
       "import",
       "simulation",
       "runtime",
+      "shutdown",
       "complete",
     ].includes(report.stage || "")
       ? report.stage
@@ -231,6 +269,12 @@ export async function checkDesktop(options: {
   assert(!report.error, `Installed desktop ${artifact.stage}: ${report.error}`);
   if (failure) throw failure;
   assert.equal(report.schema, 1);
+  if (!options.legacyBaseline)
+    assert.equal(
+      report.stage,
+      "complete",
+      "Installed desktop did not finish shutdown",
+    );
   assert.equal(
     report.frontend,
     true,
@@ -286,6 +330,12 @@ export async function checkDesktop(options: {
   const restarted =
     options.previous?.version === report.version &&
     options.previous.simulationEngine === options.expectedEngine;
+  if (
+    !options.legacyBaseline &&
+    !restarted &&
+    options.expectedEngine === "compatibility"
+  )
+    await checkCompatibilityFiles(report.resources);
   const python =
     options.legacyBaseline || restarted
       ? undefined

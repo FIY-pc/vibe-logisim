@@ -37,6 +37,7 @@ try {
   Object.assign(env, { PATH: path.join(directory, "no-system-runtimes") });
   for (const key of [
     "VIBE_LOGISIM_JAR",
+    "VIBE_LOGISIM_LEGACY_JAR",
     "VIBE_LOGISIM_AGENT_ROOT",
     "VIBE_LOGISIM_NODE",
     "NODE_PATH",

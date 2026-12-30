@@ -1,6 +1,6 @@
 # 分发构建
 
-Windows x64 提供当前用户 NSIS 安装程序与便携 zip；Linux x64 提供 Debian 安装包与便携 tar.gz；macOS Apple Silicon / Intel 提供 DMG 和包含 `.app` 的 ZIP。默认包包含 Node.js、裁剪 Java、Logisim-ITA、已编译桥接和内置 AI 运行时。人工编辑和仿真不需要模型服务。
+Windows x64 提供当前用户 NSIS 安装程序与便携 ZIP。Linux x64 提供 Debian 安装包与便携 tar.xz。macOS Apple Silicon / Intel 提供 DMG 和包含 `.app` 的 ZIP。默认包包含 Node.js、裁剪 Java、Logisim-ITA、已编译桥接和内置 AI 运行时。人工编辑和仿真不需要模型服务。
 
 ## 构建与产物
 
@@ -13,6 +13,8 @@ npm run test:product
 npm run test:desktop
 ```
 
+打包原版兼容资源时，构建机还需 Python 3.8 或更高版本（Windows 的 `python` 或其他系统的 `python3`），仅使用标准库整理源码归档。使用桌面应用无需安装 Python。
+
 构建脚本下载并校验锁定输入，使用 `jlink` 裁剪 Java，编译桥接，打包 TypeScript 运行时并构建 Tauri。构建只复制明确的产品资源，不包含账户、会话、个人工程或开发机配置。`config/runtime-lock.json` 固定 Java 和 Logisim；`scripts/workbench/runtime-lock.json` 固定 Node.js。
 
 | 平台    | `.workbench-cache/release/` 中的产物      | 启动                       |
@@ -20,13 +22,19 @@ npm run test:desktop
 | Windows | `vibe-logisim-<版本>-win32-x64-setup.exe` | 安装后从开始菜单打开       |
 | Windows | `vibe-logisim-<版本>-win32-x64.zip`       | 解压后运行 `start.cmd`     |
 | Linux   | `vibe-logisim-<版本>-linux-x64.deb`       | 通过系统包管理器安装后打开 |
-| Linux   | `vibe-logisim-<版本>-linux-x64.tar.gz`    | 解压后运行 `./start.sh`    |
+| Linux   | `vibe-logisim-<版本>-linux-x64.tar.xz`    | 解压后运行 `./start.sh`    |
 | macOS Apple Silicon | `vibe-logisim-<版本>-darwin-arm64.dmg` / `.zip` | 拖入“应用程序”后打开 `.app` |
 | macOS Intel | `vibe-logisim-<版本>-darwin-x64.dmg` / `.zip` | 拖入“应用程序”后打开 `.app` |
 
 每个平台另生成 `SHA256SUMS-<平台>.txt`。Tauri 原始安装包保存在 `target/release/bundle/`；本地桌面检查使用 `.workbench-cache/Vibe-Logisim-<平台>` 及同名归档。
 
-Windows 安装程序可安装 WebView2；便携包需要系统已安装 WebView2。Windows 10 1903 及以后支持包内 Java 使用的 UTF-8 进程代码页。Linux CI 在 Ubuntu 24.04 上构建，目标系统需要 GTK 3、WebKitGTK 4.1 和兼容 glibc。Linux AI 命令隔离需要 systemd 用户会话。
+Windows 安装程序使用 NSIS 固实 LZMA 压缩，字典为 32 MiB，便携包保持 ZIP。机房离线安装或使用 Windows 便携包时，系统需已安装 Microsoft Edge WebView2。联网安装时，安装程序仍可补装缺少的 WebView2。Windows 10 1903 及以后支持包内 Java 使用的 UTF-8 进程代码页。
+
+Linux CI 在 Ubuntu 24.04 上构建，目标系统需要 GTK 3、WebKitGTK 4.1 和兼容 glibc。Linux AI 命令隔离需要 systemd 用户会话。
+
+Linux 构建便携包使用 GNU tar 与 xz（Ubuntu 的 `xz-utils`）。Debian 包由 Tauri 直接压缩为 `control.tar.xz` 和 `data.tar.xz`。CI 在启动应用前校验两份产物的 SHA-256、实际压缩格式以及便携归档与发布副本的一致性。
+
+从对应版本的发布页下载 Linux 包和 `SHA256SUMS`，核对文件名与摘要。系统依赖已装好时可离线用包管理器安装或升级 `.deb`。便携版请先关闭旧程序，再用 `tar -xf 归档文件名` 解压到新目录，从 `Vibe-Logisim-linux-x64/` 运行 `./start.sh`。这个命令也适用于旧版 `.tar.gz` 和单独分发的 Linux 兼容包。兼容包的解压位置见下文。
 
 macOS 目标为 13.5 及以上（与内置 Node.js 24 的最低系统版本一致），使用系统 WKWebView，按架构分别构建，不能只交叉编译外壳后混用另一架构的 Node/Java。Temurin 的 `Contents/Home` 被裁剪为独立运行时；包内 Mach-O（Node、Java、原生扩展）先签名，Tauri 再签名整个 `.app`。默认使用 ad-hoc 本地签名，适用于开发预览，不等于 Developer ID 签名或 Apple 公证。从网络下载的预览包可能需要在“系统设置 → 隐私与安全性”中批准打开。
 
@@ -69,7 +77,11 @@ npm run test:desktop -- --standalone --compatibility-pack
 
 ## 资源与状态
 
-Windows 和 Linux 的固定 Temurin 21 用 `jlink --compress 1` 共享常量字符串，避免逐项 ZIP 压缩后再对整包压缩。这样能减小下载文件，展开后的 `lib/modules` 会更大。该参数已被 JDK 标为弃用，升级 JDK 时须复测运行时、安装包与展开占用。macOS 继续用 `zip-6`。保留编译器、`ct.sym`、两版运行文件和桥接源码。
+Windows 和 Linux 的固定 Temurin 21 用 `jlink --compress 1` 共享常量字符串，避免逐项 ZIP 压缩后再对整包压缩。这样能减小下载文件，展开后的 `lib/modules` 会更大。该参数已被 JDK 标为弃用，升级 JDK 时须复测运行时、安装包与展开占用。macOS 继续用 `zip-6`。
+
+完整版和兼容包保留 Java 的 15 个模块、两版运行文件、编译器与桥接源码。JDK 地区数据覆盖原版声明的中文、英语、德语、希腊语、西班牙语、法语、意大利语、葡萄牙语和俄语，并保留原有许可文件。其他地区的日期、数字或名称可能使用回退格式。编译器不附带历史 API 签名库 `ct.sym`，自行调用 `javac --release 8` 的插件需要完整 JDK。
+
+旧版图片显示器的 Java 8 扩展在打包时分别对两版 Logisim 编译并核对，作为 `native/vibe-display.jar` 随包提供。导出时校验扩展摘要，图片和坐标仍从当前草稿生成。开发环境和自定义运行时按实际 Logisim 编译扩展。精确电路观察仍只接受已知的原版运行文件摘要。轻量便携版需先加装兼容包才能导出带图片扩展的原版副本。
 
 Java 桥接以 JAR 分发，避免“完整运行时摘要 + Java 包目录”让 Windows 自带解压器报 `0x80010135`。Windows 打包会检查内部文件路径不超过 140 字符，为解压位置预留空间；便携版仍建议放在较短目录（例如 `D:\Vibe`）。运行时也兼容旧版解压类目录。
 

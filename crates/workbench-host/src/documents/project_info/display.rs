@@ -137,9 +137,12 @@ fn convert(root: &mut Element, nested: bool) -> Result<()> {
     Ok(())
 }
 
-async fn jar(launcher: &vibe_logisim_runtime::Launcher) -> Result<Vec<u8>> {
+async fn jar(launcher: &vibe_logisim_runtime::Launcher, version: Option<&str>) -> Result<Vec<u8>> {
+    if let Some(bytes) = launcher.precompiled_display(version)? {
+        return Ok(bytes);
+    }
     let scratch = tempfile::tempdir().map_err(|_| "无法准备图片扩展目录")?;
-    launcher.compile_display(scratch.path()).await?;
+    launcher.compile_display(version, scratch.path()).await?;
     let mut out = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default();
     out.start_file("META-INF/MANIFEST.MF", options)
@@ -163,11 +166,15 @@ impl Package {
     pub(super) async fn include_displays(
         &mut self,
         launcher: &vibe_logisim_runtime::Launcher,
+        version: Option<&str>,
     ) -> Result<()> {
         if self.guide.pictures.is_empty() {
             return Err("工程中没有图片显示器".into());
         }
-        self.add_entry(format!("logisim/libraries/{JAR}"), jar(launcher).await?)?;
+        self.add_entry(
+            format!("logisim/libraries/{JAR}"),
+            jar(launcher, version).await?,
+        )?;
         let files = self
             .entries
             .keys()

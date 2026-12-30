@@ -10,6 +10,8 @@ export const packageCache = standalone
   ? path.join(workspaceCache, "standalone")
   : workspaceCache;
 export const downloads = path.join(workspaceCache, "downloads");
+export const portableExtension =
+  process.platform === "linux" ? "tar.xz" : "zip";
 
 export function releaseStem(version: string, target: string) {
   return `vibe-logisim-${version}-${target}${standalone ? "-standalone" : ""}`;

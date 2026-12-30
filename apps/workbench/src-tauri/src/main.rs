@@ -176,8 +176,18 @@ fn main() {
         .expect("Failed to start Vibe Logisim")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                let check = app.state::<Option<installation_check::Check>>();
+                if check.inner().is_some() {
+                    eprintln!("[desktop-check] stopping host");
+                }
                 let host = app.state::<Host>().inner().clone();
                 tauri::async_runtime::block_on(host.shutdown());
+                if let Some(check) = check.inner() {
+                    eprintln!("[desktop-check] host stopped");
+                    if check.after_shutdown().is_err() {
+                        eprintln!("[desktop-check] could not finalize report");
+                    }
+                }
             }
         });
 }
