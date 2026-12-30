@@ -6,7 +6,7 @@
 
 Standard-component circuits are directly compatible with original Logisim (Logisim-ITA 2.16).
 
-[中文](README.md) · [Download Latest](https://github.com/FIY-pc/vibe-logisim/releases/latest) · [Benchmarks](benchmarks/README.md) · [Release Notes](docs/releases/v26.12.1.en.md)
+[中文](README.md) · [Download Latest](https://github.com/FIY-pc/vibe-logisim/releases/latest) · [Benchmarks](benchmarks/README.md) · [Release Notes](docs/releases/v26.12.2.en.md)
 
 <p>
   <a href="docs/images/ai-workflow-demo.gif"><img src="docs/images/ai-workflow-demo.gif" width="49%" alt="AI building a 16-bit CPU and playable breakout from a PDF spec" /></a>
@@ -20,7 +20,7 @@ Standard-component circuits are directly compatible with original Logisim (Logis
 - **Fast Simulation Engine**: Powered by [Slew](https://github.com/Zebraine/Slew) with automatic acceleration and full legacy fallback—smooth enough for full CPUs and large circuits.
 - **Modern Logisim Workbench**: Side-by-side subcircuit panes, live waveform tracing, and drag-and-drop CSV/Excel truth-table synthesis.
 - **Interactive Circuit Projects**: Built-in Custom Panels, keyboard-bound buttons, and mouse input regions turn circuits directly into playable, presentable projects.
-- **Circuit-Aware AI Assistant**: Select a circuit region or quote PDFs, slides, and images from your project to build logic, explain wiring, or debug live signals, with diffable one-click undo. Works with ChatGPT, custom APIs, and local Codex.
+- **Circuit-Aware AI Assistant**: Select a circuit region or reference PDFs, images, and other project files to build logic, explain wiring, or debug live signals, with diffable one-click undo. Works with ChatGPT, custom APIs, and local Codex.
 
 ## Simulation Performance
 
@@ -39,8 +39,8 @@ Download the package for your OS from [Releases](https://github.com/FIY-pc/vibe-
 
 | Platform | Download | How to Run |
 | --- | --- | --- |
-| **Windows 10/11 (x64)** | `…-win32-x64-setup.exe` (Installer)<br>`…-win32-x64.zip` (Portable) | Launch from Start Menu; for portable, extract and run `start.cmd` (requires WebView2) |
-| **Linux (x64)** | `…-linux-x64.deb` / `…-linux-x64.tar.gz` | Install `.deb`, or extract and run `./start.sh` (requires GTK 3 and WebKitGTK 4.1) |
+| **Windows 10/11 (x64)** | `…-win32-x64-setup.exe` (Installer)<br>`…-win32-x64.zip` (Portable) | Launch from Start Menu (offline install requires WebView2 pre-installed); for portable, extract and run `start.cmd` |
+| **Linux (x64)** | `…-linux-x64.deb` / `…-linux-x64.tar.xz` | Install `.deb`, or extract and run `./start.sh` (requires GTK 3 and WebKitGTK 4.1) |
 | **macOS 13.5+ (Apple Silicon)** | `…-darwin-arm64.dmg` / `.zip` | Drag `Vibe Logisim.app` to Applications (preview build, not notarized) |
 | **macOS 13.5+ (Intel)** | `…-darwin-x64.dmg` / `.zip` | Drag `Vibe Logisim.app` to Applications (preview build, not notarized) |
 

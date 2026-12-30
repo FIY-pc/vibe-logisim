@@ -6,7 +6,7 @@
 
 标准元件电路与原版 Logisim（Logisim-ITA 2.16）直接互通。
 
-[English](README.en.md) · [下载最新版](https://github.com/FIY-pc/vibe-logisim/releases/latest) · [性能基准](benchmarks/README.md) · [更新说明](docs/releases/v26.12.1.md)
+[English](README.en.md) · [下载最新版](https://github.com/FIY-pc/vibe-logisim/releases/latest) · [性能基准](benchmarks/README.md) · [更新说明](docs/releases/v26.12.2.md)
 
 <p>
   <a href="docs/images/ai-workflow-demo.gif"><img src="docs/images/ai-workflow-demo.gif" width="49%" alt="AI 读任务书 PDF 搭建 16 位 CPU 与打砖块延时演示" /></a>
@@ -20,7 +20,7 @@
 - **高速仿真引擎**：基于 [Slew](https://github.com/Zebraine/Slew) 自动加速，无缝兼容原版电路，让复杂 CPU 与大型电路流畅运行。
 - **现代 Logisim 工作台**：支持主电路与子电路并排对照、波形追踪，以及拖入 CSV / Excel 真值表一键生成组合逻辑。
 - **可交互硬件作品**：画布内置自定义面板、键盘绑定按钮与鼠标操作区，直接把电路做成可游玩、可演示的交互作品。
-- **看得懂电路的 AI 助手**：选中电路或直接引用工程里的 PDF / PPTX / 图片，即可让 AI 搭电路、讲原理或按实时信号查错；改动可对比并一键撤销，支持 ChatGPT、自定义 API 与本机 Codex。
+- **看得懂电路的 AI 助手**：选中电路或直接引用工程里的 PDF、图片与其他文件，即可让 AI 搭电路、讲原理或按实时信号查错；改动可对比并一键撤销，支持 ChatGPT、自定义 API 与本机 Codex。
 
 ## 仿真性能
 
@@ -39,8 +39,8 @@
 
 | 平台 | 推荐下载 | 启动方式 |
 | --- | --- | --- |
-| **Windows 10/11 (x64)** | `…-win32-x64-setup.exe`（安装版）<br>`…-win32-x64.zip`（便携版） | 安装后从开始菜单打开；便携版解压后运行 `start.cmd`（需 WebView2） |
-| **Linux (x64)** | `…-linux-x64.deb` / `…-linux-x64.tar.gz` | 安装 `.deb`，或解压后运行 `./start.sh`（需 GTK 3、WebKitGTK 4.1） |
+| **Windows 10/11 (x64)** | `…-win32-x64-setup.exe`（安装版）<br>`…-win32-x64.zip`（便携版） | 安装后从开始菜单打开（离线安装需已有 WebView2）；便携版解压后运行 `start.cmd` |
+| **Linux (x64)** | `…-linux-x64.deb` / `…-linux-x64.tar.xz` | 安装 `.deb`，或解压后运行 `./start.sh`（需 GTK 3、WebKitGTK 4.1） |
 | **macOS 13.5+ (Apple Silicon)** | `…-darwin-arm64.dmg` / `.zip` | 将 `Vibe Logisim.app` 拖入「应用程序」（预览版，未公证） |
 | **macOS 13.5+ (Intel)** | `…-darwin-x64.dmg` / `.zip` | 将 `Vibe Logisim.app` 拖入「应用程序」（预览版，未公证） |
 
