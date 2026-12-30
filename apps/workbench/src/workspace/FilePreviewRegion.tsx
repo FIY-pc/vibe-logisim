@@ -3,6 +3,7 @@ import { FilePreview, type PreviewFile } from "./FilePreview";
 import { useDocuments, useFiles } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 import { readerKey } from "./reader/types";
+import { previewFailure } from "./materialPreview";
 import { Button } from "../design/ui";
 import type { ReferenceInput } from "../conversation/references";
 
@@ -40,6 +41,27 @@ export const FilePreviewRegion = memo(function FilePreviewRegion() {
   );
   const preview = useFiles((state) => state.preview);
   if (!preview) return null;
+  const showComposer = () => {
+    stores.shell.getState().setRight("chat");
+    stores.shell.getState().setSide("review", true);
+  };
+  const quotePath = () => {
+    const { path, folderId } = preview;
+    if (
+      !path ||
+      !documentId ||
+      !folderId ||
+      stores.files.getState().folder?.id !== folderId
+    )
+      return;
+    stores.conversation.getState().queueQuotation({
+      folderId,
+      id: crypto.randomUUID(),
+      documentId,
+      files: { folderId, paths: [path], pathOnly: true },
+    });
+    showComposer();
+  };
   const quote = async (reference: ReferenceInput) => {
     if (!documentId) {
       stores.notices.getState().onError(new Error("打开电路后可以引用资料"));
@@ -73,8 +95,7 @@ export const FilePreviewRegion = memo(function FilePreviewRegion() {
       documentId,
       references: [reference],
     });
-    stores.shell.getState().setRight("chat");
-    stores.shell.getState().setSide("review", true);
+    showComposer();
   };
   return (
     <section className="document-reader" aria-label="资料阅读器">
@@ -90,6 +111,13 @@ export const FilePreviewRegion = memo(function FilePreviewRegion() {
         onError={stores.notices.getState().onError}
         onActivate={() => stores.files.getState().setEditorFocus("material")}
         onQuote={quote}
+        onQuotePath={
+          preview.folderId &&
+          preview.path &&
+          previewFailure(preview.unavailable)
+            ? quotePath
+            : undefined
+        }
       />
     </section>
   );

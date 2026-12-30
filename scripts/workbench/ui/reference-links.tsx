@@ -314,7 +314,7 @@ export async function verifyReferenceLinks() {
     await act(async () =>
       follow!("workspace://slides.PPTX?pathVersion=7&page=3", context),
     );
-    assert.match(String(errors.pop()), /导出为 PDF/);
+    assert.match(String(errors.pop()), /暂不支持在工作台内预览此文件/);
     assert.equal(calls.length, before);
     assert.equal(previews.length, count);
     delayed = true;

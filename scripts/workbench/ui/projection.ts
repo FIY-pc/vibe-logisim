@@ -196,6 +196,7 @@ export async function verifyProjection(
     name: string,
     args: {
       scope?: string;
+      path?: string;
       link?: string;
       query?: string;
       text?: string;
@@ -209,6 +210,8 @@ export async function verifyProjection(
     },
   ) => {
     calls.push({ name, ...args });
+    if (name === "pick_chat_files") return ["/outside/资料 slides.PPTX"];
+    if (name === "chat_file_path") return args.path;
     if (name === "codex_availability") return availability;
     if (name === "codex_models")
       return {
@@ -1080,6 +1083,11 @@ export async function verifyProjection(
       assert(view.querySelector('[aria-label="取消引用 图.png"]'));
     };
     await pastePicture();
+    await click('[aria-label="添加附件"]');
+    assert(
+      view.querySelector('[aria-label="取消引用 资料 slides.PPTX · 路径"]'),
+    );
+    assert(!calls.some((c) => c.name === "read_chat_material"));
     fail = true;
     await enter();
     assert.equal(remote().value, "看这张图");
@@ -1090,6 +1098,10 @@ export async function verifyProjection(
     assert.deepEqual(queued().at(-1)?.images, [
       "data:image/png;base64,iVBORw0KGgo=",
     ]);
+    assert(queued().at(-1)?.text.includes("/outside/资料 slides.PPTX"));
+    assert(
+      !view.querySelector('[aria-label="取消引用 资料 slides.PPTX · 路径"]'),
+    );
     assert(!view.querySelector('[aria-label="取消引用 图.png"]'));
     // An attachment alone makes a draft worth keeping and exposes New.
     await fresh();

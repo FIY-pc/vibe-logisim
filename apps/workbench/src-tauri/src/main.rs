@@ -161,6 +161,8 @@ fn main() {
             external::external_apply,
             cases::save_cases,
             chat_image::read_chat_image,
+            table_drop::pick_chat_files,
+            table_drop::chat_file_path,
             table_drop::read_chat_material,
             table_drop::read_display_drop,
             table_drop::read_table_drop,

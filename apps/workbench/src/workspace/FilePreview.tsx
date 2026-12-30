@@ -25,6 +25,7 @@ export type { PreviewFile } from "./reader/types";
 interface Props {
   file: PreviewFile;
   onQuote(reference: ReferenceInput): void;
+  onQuotePath?(): void;
   onError(error: unknown): void;
   onActivate?(): void;
   canQuote: boolean;
@@ -403,21 +404,29 @@ export function FilePreview(props: Props) {
       <div className="reader-unavailable">
         <FileQuestion size={32} />
         <p>{props.file.unavailable}</p>
-        {desktop() && props.file.location && (
-          <Button
-            variant="ghost"
-            color="gray"
-            onClick={() =>
-              void import("@tauri-apps/plugin-opener")
-                .then(({ revealItemInDir }) =>
-                  revealItemInDir(props.file.location!),
-                )
-                .catch(props.onError)
-            }
-          >
-            在文件管理器中显示
-          </Button>
-        )}
+        <div className="reader-file-actions">
+          {props.onQuotePath && props.canQuote && (
+            <Button variant="soft" onClick={props.onQuotePath}>
+              <Quote size={15} />
+              引用文件路径
+            </Button>
+          )}
+          {desktop() && props.file.location && (
+            <Button
+              variant="ghost"
+              color="gray"
+              onClick={() =>
+                void import("@tauri-apps/plugin-opener")
+                  .then(({ revealItemInDir }) =>
+                    revealItemInDir(props.file.location!),
+                  )
+                  .catch(props.onError)
+              }
+            >
+              在文件管理器中显示
+            </Button>
+          )}
+        </div>
       </div>
     );
   if (props.file.mime === "application/pdf") return <PdfReader {...props} />;

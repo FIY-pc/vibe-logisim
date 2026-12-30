@@ -1796,6 +1796,10 @@ type FolderRequest = {
     "op": "folderList";
     path: string;
 } | {
+    "op": "folderFilePath";
+    folder_id: string;
+    path: string;
+} | {
     "op": "folderRead";
     path: string;
     folder_id?: string;
