@@ -4704,7 +4704,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vibe-circuit-document"
-version = "26.12.1"
+version = "26.12.2"
 dependencies = [
  "crc32fast",
  "hex",
@@ -4726,7 +4726,7 @@ dependencies = [
 
 [[package]]
 name = "vibe-circuit-sdk"
-version = "26.12.1"
+version = "26.12.2"
 dependencies = [
  "hex",
  "serde",
@@ -4740,7 +4740,7 @@ dependencies = [
 
 [[package]]
 name = "vibe-circuit-services"
-version = "26.12.1"
+version = "26.12.2"
 dependencies = [
  "base64 0.23.1",
  "image",
@@ -4757,7 +4757,7 @@ dependencies = [
 
 [[package]]
 name = "vibe-logisim-app"
-version = "26.12.1"
+version = "26.12.2"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -4777,7 +4777,7 @@ dependencies = [
 
 [[package]]
 name = "vibe-logisim-runtime"
-version = "26.12.1"
+version = "26.12.2"
 dependencies = [
  "base64 0.23.1",
  "logisim-core",
@@ -4795,7 +4795,7 @@ dependencies = [
 
 [[package]]
 name = "vibe-workbench-host"
-version = "26.12.1"
+version = "26.12.2"
 dependencies = [
  "axum",
  "base64 0.23.1",
