@@ -1,6 +1,11 @@
 /** Launch the actual desktop from its archive, outside the checkout. */
 import assert from "node:assert/strict";
-import { packageCache, releaseStem, standalone } from "./package-layout.mts";
+import {
+  packageCache,
+  portableExtension,
+  releaseStem,
+  standalone,
+} from "./package-layout.mts";
 import {
   mkdtemp,
   mkdir,
@@ -75,10 +80,7 @@ const directory = await mkdtemp(
 );
 let failure: unknown;
 try {
-  const archive = path.join(
-    packageCache,
-    `${base}.${windows || mac ? "zip" : "tar.gz"}`,
-  );
+  const archive = path.join(packageCache, `${base}.${portableExtension}`);
   const installer = async () => {
     return path.join(
       packageCache,

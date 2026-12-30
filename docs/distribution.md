@@ -1,6 +1,6 @@
 # 分发构建
 
-Windows x64 提供当前用户 NSIS 安装程序与便携 zip；Linux x64 提供 Debian 安装包与便携 tar.gz；macOS Apple Silicon / Intel 提供 DMG 和包含 `.app` 的 ZIP。默认包包含 Node.js、裁剪 Java、Logisim-ITA、已编译桥接和内置 AI 运行时。人工编辑和仿真不需要模型服务。
+Windows x64 提供当前用户 NSIS 安装程序与便携 ZIP。Linux x64 提供 Debian 安装包与便携 tar.xz。macOS Apple Silicon / Intel 提供 DMG 和包含 `.app` 的 ZIP。默认包包含 Node.js、裁剪 Java、Logisim-ITA、已编译桥接和内置 AI 运行时。人工编辑和仿真不需要模型服务。
 
 ## 构建与产物
 
@@ -22,13 +22,19 @@ npm run test:desktop
 | Windows | `vibe-logisim-<版本>-win32-x64-setup.exe` | 安装后从开始菜单打开       |
 | Windows | `vibe-logisim-<版本>-win32-x64.zip`       | 解压后运行 `start.cmd`     |
 | Linux   | `vibe-logisim-<版本>-linux-x64.deb`       | 通过系统包管理器安装后打开 |
-| Linux   | `vibe-logisim-<版本>-linux-x64.tar.gz`    | 解压后运行 `./start.sh`    |
+| Linux   | `vibe-logisim-<版本>-linux-x64.tar.xz`    | 解压后运行 `./start.sh`    |
 | macOS Apple Silicon | `vibe-logisim-<版本>-darwin-arm64.dmg` / `.zip` | 拖入“应用程序”后打开 `.app` |
 | macOS Intel | `vibe-logisim-<版本>-darwin-x64.dmg` / `.zip` | 拖入“应用程序”后打开 `.app` |
 
 每个平台另生成 `SHA256SUMS-<平台>.txt`。Tauri 原始安装包保存在 `target/release/bundle/`；本地桌面检查使用 `.workbench-cache/Vibe-Logisim-<平台>` 及同名归档。
 
-Windows 安装程序使用 NSIS 固实 LZMA 压缩，字典为 32 MiB，便携包保持 ZIP。机房离线安装或使用 Windows 便携包时，系统需已安装 Microsoft Edge WebView2。联网安装时，安装程序仍可补装缺少的 WebView2。Windows 10 1903 及以后支持包内 Java 使用的 UTF-8 进程代码页。Linux CI 在 Ubuntu 24.04 上构建，目标系统需要 GTK 3、WebKitGTK 4.1 和兼容 glibc。Linux AI 命令隔离需要 systemd 用户会话。
+Windows 安装程序使用 NSIS 固实 LZMA 压缩，字典为 32 MiB，便携包保持 ZIP。机房离线安装或使用 Windows 便携包时，系统需已安装 Microsoft Edge WebView2。联网安装时，安装程序仍可补装缺少的 WebView2。Windows 10 1903 及以后支持包内 Java 使用的 UTF-8 进程代码页。
+
+Linux CI 在 Ubuntu 24.04 上构建，目标系统需要 GTK 3、WebKitGTK 4.1 和兼容 glibc。Linux AI 命令隔离需要 systemd 用户会话。
+
+Linux 构建便携包使用 GNU tar 与 xz（Ubuntu 的 `xz-utils`）。Debian 包由 Tauri 直接压缩为 `control.tar.xz` 和 `data.tar.xz`。CI 在启动应用前校验两份产物的 SHA-256、实际压缩格式以及便携归档与发布副本的一致性。
+
+从对应版本的发布页下载 Linux 包和 `SHA256SUMS`，核对文件名与摘要。系统依赖已装好时可离线用包管理器安装或升级 `.deb`。便携版请先关闭旧程序，再用 `tar -xf 归档文件名` 解压到新目录，从 `Vibe-Logisim-linux-x64/` 运行 `./start.sh`。这个命令也适用于旧版 `.tar.gz` 和单独分发的 Linux 兼容包。兼容包的解压位置见下文。
 
 macOS 目标为 13.5 及以上（与内置 Node.js 24 的最低系统版本一致），使用系统 WKWebView，按架构分别构建，不能只交叉编译外壳后混用另一架构的 Node/Java。Temurin 的 `Contents/Home` 被裁剪为独立运行时；包内 Mach-O（Node、Java、原生扩展）先签名，Tauri 再签名整个 `.app`。默认使用 ad-hoc 本地签名，适用于开发预览，不等于 Developer ID 签名或 Apple 公证。从网络下载的预览包可能需要在“系统设置 → 隐私与安全性”中批准打开。
 

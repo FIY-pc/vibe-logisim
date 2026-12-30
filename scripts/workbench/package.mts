@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import {
   packageCache as cache,
+  portableExtension,
   releaseStem,
   standalone,
 } from "./package-layout.mts";
@@ -116,6 +117,7 @@ await writeFile(
         shortDescription: "Digital circuit editor and simulation workspace",
         linux: {
           deb: {
+            compression: { type: "xz", level: 6 },
             depends: [
               "libwebkit2gtk-4.1-0",
               "libgtk-3-0",
@@ -159,6 +161,7 @@ const runtimeNote = standalone
   ? "Node.js and the built-in circuit engine are included. To add original Logisim support, close the app and extract the matching compatibility pack into resources/workbench before restarting."
   : "Node.js and Java are included.";
 const portable = path.join(cache, `Vibe-Logisim-${target}`);
+const portableArchive = `${portable}.${portableExtension}`;
 if (mac) {
   await verifySDKs(
     path.join(
@@ -175,7 +178,7 @@ if (mac) {
     "--sequesterRsrc",
     "--keepParent",
     path.join(root, "target/release/bundle/macos", `${productName}.app`),
-    portable + ".zip",
+    portableArchive,
   ]);
 } else {
   await rm(portable, { recursive: true, force: true });
@@ -248,7 +251,7 @@ if (mac) {
     await run(tar, [
       "-a",
       "-cf",
-      path.join(cache, `Vibe-Logisim-${target}.zip`),
+      portableArchive,
       "-C",
       cache,
       path.basename(portable),
@@ -259,9 +262,11 @@ if (mac) {
       '#!/bin/sh\nset -eu\napp_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nexport VIBE_WORKBENCH_RESOURCES="$app_dir/resources/workbench"\nexec "$app_dir/vibe-logisim" "$@"\n',
     );
     await chmod(path.join(portable, "start.sh"), 0o755);
+    // Keep xz memory and block layout independent of the runner's core count.
     await run(tar, [
-      "-czf",
-      path.join(cache, `Vibe-Logisim-${target}.tar.gz`),
+      "--use-compress-program=xz -6 -T1",
+      "-cf",
+      portableArchive,
       "-C",
       cache,
       path.basename(portable),
@@ -272,12 +277,8 @@ if (mac) {
 const release = path.join(cache, "release");
 await rm(release, { recursive: true, force: true });
 await mkdir(release, { recursive: true });
-const extension = windows || mac ? "zip" : "tar.gz";
-const archive = `${stem}.${extension}`;
-await cp(
-  path.join(cache, `Vibe-Logisim-${target}.${extension}`),
-  path.join(release, archive),
-);
+const archive = `${stem}.${portableExtension}`;
+await cp(portableArchive, path.join(release, archive));
 const installers = path.join(
   root,
   "target/release/bundle",
