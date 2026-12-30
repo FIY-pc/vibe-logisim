@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 use tauri::{
@@ -17,6 +17,7 @@ use vibe_workbench_host::{DocumentRequest, Host, Request};
 pub struct Check {
     report: PathBuf,
     ready: Arc<Notify>,
+    completed: Arc<OnceLock<Vec<u8>>>,
     frontend_error: Arc<Mutex<Option<String>>>,
 }
 impl Check {
@@ -36,8 +37,28 @@ impl Check {
         Ok(Some(Self {
             report,
             ready: Arc::new(Notify::new()),
+            completed: Arc::default(),
             frontend_error: Arc::new(Mutex::new(None)),
         }))
+    }
+
+    // Check the same shutdown path as an ordinary desktop exit. Leave a useful
+    // progress report if the event loop or the host fails to stop.
+    fn before_exit(&self, mut report: Value) -> std::io::Result<()> {
+        if report["stage"] == "complete" {
+            self.completed
+                .set(serde_json::to_vec_pretty(&report)?)
+                .map_err(|_| std::io::Error::other("Duplicate installation report"))?;
+            report["stage"] = json!("shutdown");
+        }
+        std::fs::write(&self.report, serde_json::to_vec_pretty(&report)?)
+    }
+
+    pub fn after_shutdown(&self) -> std::io::Result<()> {
+        if let Some(bytes) = self.completed.get() {
+            std::fs::write(&self.report, bytes)?;
+        }
+        Ok(())
     }
 }
 
@@ -245,8 +266,8 @@ pub fn start(app: tauri::AppHandle, host: Host, root: PathBuf, check: Check) {
         report["schema"] = json!(1);
         report["resources"] = json!(root);
         report["version"] = json!(app.package_info().version.to_string());
-        let written = std::fs::write(&check.report, serde_json::to_vec_pretty(&report).unwrap());
-        host.shutdown().await;
+        let written = check.before_exit(report);
+        eprintln!("[desktop-check] requesting exit");
         app.exit(if written.is_ok() { code } else { 1 });
     });
 }

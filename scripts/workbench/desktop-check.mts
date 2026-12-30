@@ -258,6 +258,7 @@ export async function checkDesktop(options: {
       "import",
       "simulation",
       "runtime",
+      "shutdown",
       "complete",
     ].includes(report.stage || "")
       ? report.stage
@@ -268,6 +269,12 @@ export async function checkDesktop(options: {
   assert(!report.error, `Installed desktop ${artifact.stage}: ${report.error}`);
   if (failure) throw failure;
   assert.equal(report.schema, 1);
+  if (!options.legacyBaseline)
+    assert.equal(
+      report.stage,
+      "complete",
+      "Installed desktop did not finish shutdown",
+    );
   assert.equal(
     report.frontend,
     true,
