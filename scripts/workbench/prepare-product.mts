@@ -46,6 +46,7 @@ const executable = (name: string) => name + (windows ? ".exe" : "");
 
 await mkdir(cache, { recursive: true });
 const output = path.join(cache, "product");
+const bundledSource = "third-party/logisim/source.tar.gz";
 const compatibilityOnly = process.argv.includes("--compatibility-only");
 if (compatibilityOnly && standalone) throw new Error("Choose one package type");
 const work = await mkdtemp(path.join(cache, "product-stage-"));
@@ -275,7 +276,15 @@ async function addCompatibility(unpack: string, runtime: string) {
     );
   }
   await mkdir(path.join(stage, "third-party/logisim"), { recursive: true });
-  await cp(source, path.join(stage, "third-party/logisim/source.tar.gz"));
+  await run(windows ? "python" : "python3", [
+    "-I",
+    "-B",
+    "-S",
+    "scripts/workbench/bundle-logisim-source.py",
+    source,
+    jar,
+    path.join(stage, bundledSource),
+  ]);
 }
 
 async function prepareProduct() {
@@ -338,7 +347,11 @@ async function prepareProduct() {
               java: lock.targets[target].artifacts.java.version,
               logisim: lock.artifacts["logisim.jar"],
               logisimLegacy: lock.artifacts["logisim-2.15"],
-              source: lock.artifacts["logisim-source.tar.gz"],
+              source: {
+                path: bundledSource,
+                sha256: await digest(path.join(stage, bundledSource)),
+                upstream: lock.artifacts["logisim-source.tar.gz"],
+              },
             }),
       },
       null,

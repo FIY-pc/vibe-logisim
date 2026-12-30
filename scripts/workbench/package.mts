@@ -104,6 +104,8 @@ await writeFile(
         windows: {
           nsis: {
             installMode: "currentUser",
+            compression: "lzma",
+            installerHooks: path.join(import.meta.dirname, "installer.nsh"),
             languages: ["SimpChinese", "English"],
             displayLanguageSelector: false,
           },
@@ -296,8 +298,9 @@ await cp(
 const sums: string[] = [];
 for (const name of [archive, installer].sort()) {
   const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path.join(release, name)))
-    hash.update(chunk);
+  const stream = createReadStream(path.join(release, name));
+  for await (const chunk of stream) hash.update(chunk);
+  console.log(`${name}: ${stream.bytesRead} bytes`);
   sums.push(`${hash.digest("hex")}  ${name}`);
 }
 await writeFile(
