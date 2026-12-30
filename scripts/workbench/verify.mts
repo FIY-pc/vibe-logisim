@@ -18,6 +18,7 @@ import { eventStream } from "./event-stream.mts";
 import { verifySimulation } from "./simulation-scenarios.mts";
 import { verifyEditing } from "./editing-scenarios.mts";
 import { verifyDisplayExport } from "./display-scenarios.mts";
+import { verifyRelocatedExport } from "./export-scenarios.mts";
 import { verifyLogic } from "./logic-scenarios.mts";
 import { verifySimulationPaint } from "./paint-scenarios.mts";
 import { sameRun, simulationClient } from "./simulation-client.mts";
@@ -589,6 +590,14 @@ try {
   await verifyToolDiscovery(post);
   await verifyTraceClocks(post);
   await verifyLogic(post);
+  await verifyRelocatedExport(
+    post,
+    async () => {
+      await stop();
+      await start();
+    },
+    path.join(state, "relocated"),
+  );
   if (process.env.VIBE_VERIFY_CWD && process.env.VIBE_WORKBENCH_RESOURCES)
     await verifySourceBridge(process.env.VIBE_WORKBENCH_RESOURCES, saved);
   console.log(

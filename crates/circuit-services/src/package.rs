@@ -1,8 +1,10 @@
 //! Freeze an editable source package from one revision. File SDK and desktop
 //! share dependency selection, path rewriting and asset validation here.
 pub mod images;
+mod verification;
 use crate::{err, invalid};
 use images::Image;
+pub use verification::{Archive, Trial, Verification};
 use vibe_circuit_document::{FileStamp, library_file_path};
 type Result<T> = std::result::Result<T, String>;
 use serde_json::{Value, json};
@@ -24,6 +26,7 @@ pub struct Package {
     next: usize,
     depth: usize,
     pub main: String,
+    revision: String,
 }
 pub fn filename(name: &str, fallback: &str) -> String {
     let name = name.rsplit(['/', '\\']).next().unwrap_or(fallback);
@@ -100,6 +103,7 @@ impl Package {
             next: 0,
             depth: 0,
             main: main.clone(),
+            revision: doc.revision(),
         };
         if let Some(path) = &doc.path {
             package.known.insert(path.clone(), main.clone());
@@ -109,21 +113,6 @@ impl Package {
         if let Err(error) = package.include_images(doc, pending, &main) {
             package.issues.push(error.to_string());
         }
-        package.add_json(
-            "project-version.json".into(),
-            &json!({
-                "schemaVersion":1,
-                "sourceRevision":doc.revision(),
-                "entry":main,
-                "artifactSha256":digest(&package.entries[&main]),
-                "evidence":{
-                    "revision":doc.revision(),
-                    "scope":"sourceRevision",
-                    "exportedContentVerified":false,
-                    "observationCount":0
-                }
-            }),
-        )?;
         Ok(package)
     }
 
@@ -159,10 +148,6 @@ impl Package {
             self.add_entry(name, image.bytes.to_vec())?;
         }
         Ok(())
-    }
-    fn add_json(&mut self, name: String, value: &impl serde::Serialize) -> Result<()> {
-        let bytes = serde_json::to_vec_pretty(value).map_err(|_| "无法保存工程记录")?;
-        self.add_entry(name, bytes)
     }
     pub fn add_entry(&mut self, name: String, bytes: Vec<u8>) -> Result<()> {
         if bytes.len() as u64 > FILE_LIMIT {
@@ -305,22 +290,26 @@ impl Package {
         };
         Ok((format!("{kind}#{reference}{suffix}"), info))
     }
-    pub fn archive(&self) -> Result<Vec<u8>> {
+    pub fn archive(&self) -> Result<Archive> {
         if !self.issues.is_empty() {
             return Err(self.issues.join("\n"));
         }
+        let record = self.record()?;
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
         let options = SimpleFileOptions::default()
             .compression_method(CompressionMethod::Deflated)
             .unix_permissions(0o644);
-        for (name, bytes) in &self.entries {
+        for (name, bytes) in self.contents(&record) {
             zip.start_file(name, options)
                 .map_err(|_| "无法创建工程包")?;
             zip.write_all(bytes).map_err(|_| "无法写入工程包")?;
         }
-        zip.finish()
-            .map(|cursor| cursor.into_inner())
-            .map_err(|_| "无法完成工程包".into())
+        let bytes = zip.finish().map_err(|_| "无法完成工程包")?.into_inner();
+        let verification = self.verify(&bytes, &record)?;
+        Ok(Archive {
+            bytes,
+            verification,
+        })
     }
 }
 
@@ -338,7 +327,10 @@ pub(super) fn export(file: &crate::Project, req: &Value) -> crate::Result<Value>
     }
     let parent = target.parent().ok_or_else(|| invalid("请选择 ZIP 文件"))?;
     let package = Package::new(&file.doc, &storage.images).map_err(|e| err("EXPORT", e))?;
-    let bytes = package.archive().map_err(|e| err("EXPORT", e))?;
+    let Archive {
+        bytes,
+        verification,
+    } = package.archive().map_err(|e| err("EXPORT", e))?;
     let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(|e| err("EXPORT", e))?;
     staged
         .write_all(&bytes)
@@ -354,6 +346,6 @@ pub(super) fn export(file: &crate::Project, req: &Value) -> crate::Result<Value>
             _ => err("EXPORT", e),
         })?;
     Ok(
-        json!({"entry":package.main,"bytes":bytes.len(),"sourceRevision":file.doc.revision(),"artifactSha256":digest(&package.entries[&package.main])}),
+        json!({"verification":verification,"entry":package.main,"bytes":bytes.len(),"sourceRevision":file.doc.revision(),"artifactSha256":digest(&package.entries[&package.main])}),
     )
 }

@@ -120,6 +120,9 @@ export async function exportProject(
         data?: string;
         name: string;
         openingHint: string;
+        verification: {
+          trial: "completed" | "externalLibraries" | "unavailable";
+        };
       }>({
         ...request,
         ...(native && { native_display: true }),
@@ -127,7 +130,12 @@ export async function exportProject(
       if (result.data) download(result.data, result.name);
       const done = result.data ? "已开始下载工程包" : "工程包已导出";
       const status = incomplete ? done + "，未能读取完整的作品设置" : done;
-      notices.setNotice(status + "。" + result.openingHint);
+      const check = {
+        completed: "已解压核对并试跑主电路",
+        externalLibraries: "已核对解压文件（含外部库，未自动试跑）",
+        unavailable: "已核对解压文件，但主电路未能完成试跑，请打开复核",
+      }[result.verification.trial];
+      notices.setNotice(status + "。" + check + "。" + result.openingHint);
       return true;
     } catch (error) {
       if (

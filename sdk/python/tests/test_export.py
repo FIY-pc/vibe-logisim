@@ -59,11 +59,16 @@ class PortableExport(unittest.TestCase):
         with ZipFile(self.target) as archive:
             files = set(archive.namelist())
             self.assertEqual(len(files), 6)
+            self.assertEqual(receipt["verification"], {"files": 5, "trial": "externalLibraries"})
             self.assertFalse(any("unrelated" in path or "observations/" in path for path in files))
             for path in files:
                 self.assertNotIn(str(self.root), archive.read(path).decode())
             metadata = json.loads(archive.read("project-version.json"))
             self.assertNotIn("documentId", metadata)
+            self.assertEqual(metadata["files"], {
+                key: hashlib.sha256(archive.read(key)).hexdigest()
+                for key in files if key != "project-version.json"
+            })
             entry = receipt["entry"]
             frozen = archive.read(entry)
             self.assertEqual(metadata["artifactSha256"], hashlib.sha256(frozen).hexdigest())
