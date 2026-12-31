@@ -80,6 +80,19 @@ jobs:
           problem-matcher: true
       - run: rustup show
         if: matrix.suite != 'workbench'
+      - name: Use a lean development profile for Linux checks
+        if: matrix.suite != 'workbench'
+        run: |
+          # Skip expensive dependency optimization and debug symbols on
+          # ephemeral runners. Desktop builds use their own release profile.
+          mkdir -p .cargo
+          cat >> .cargo/config.toml <<'TOML'
+          [profile.dev]
+          debug = 0
+          incremental = false
+          [profile.dev.package."*"]
+          opt-level = 0
+          TOML
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: matrix.suite != 'workbench'
         with:
