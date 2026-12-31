@@ -53,7 +53,7 @@ python3 benchmarks/stability.py benchmarks/results/local
 
 ### 在 Windows 上复测主线便携包
 
-在 Actions 中手动运行 [Windows package benchmarks](../.github/workflows/windows-benchmarks.yml)，填入当前 `main` 提交成功的 Workbench 推送构建编号（地址中 `/actions/runs/` 后的数字）。选择含 Windows 包且尚未过期的构建。工作流检查提交和文件摘要，解压便携 ZIP，使用包内的程序、SDK 和 Java 做 CPU 与 Cache 的 6 对对照，前后各做一次同引擎短测。
+在 Actions 中选择当前 `main` 分支，先手动运行 [Workbench](../.github/workflows/native-workbench.yml)。成功后手动运行 [Windows package benchmarks](../.github/workflows/windows-benchmarks.yml)，填入这次 Workbench 手动构建的编号（地址中 `/actions/runs/` 后的数字）。选择含 Windows 包且尚未过期的构建。工作流检查提交和文件摘要，解压便携 ZIP，使用包内的程序、SDK 和 Java 做 CPU 与 Cache 的 6 对对照，前后各做一次同引擎短测。
 
 下载 `measurements-win32-x64`，解压后在相同版本的仓库里把 `measurements/paired` 目录交给 `report.py` 和 `stability.py` 复核。`measurements/before` 和 `measurements/after` 供 `stability.py` 读取。托管 Windows 运行器的数据只代表这次机器上的无界面性能。
 
