@@ -1429,11 +1429,13 @@ export function Chat({
                   unstable_focusOnRunStart={false}
                   unstable_focusOnThreadSwitched={false}
                   onKeyDown={(event) => {
+                    // While running the editor would insert a newline. Once
+                    // idle, let the form check both text and attachments.
                     if (
+                      busy &&
                       event.key === "Enter" &&
                       !event.shiftKey &&
-                      !isComposing(event.nativeEvent) &&
-                      (busy || !event.currentTarget.value.trim())
+                      !isComposing(event.nativeEvent)
                     ) {
                       event.preventDefault();
                     }
