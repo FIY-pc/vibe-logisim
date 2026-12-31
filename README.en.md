@@ -6,7 +6,7 @@
 
 Standard-component circuits are directly compatible with original Logisim (Logisim-ITA 2.16).
 
-[中文](README.md) · [Download Latest](https://github.com/FIY-pc/vibe-logisim/releases/latest) · [Benchmarks](benchmarks/README.md) · [Release Notes](docs/releases/v26.12.2.en.md)
+[中文](README.md) · [Download Latest](https://github.com/FIY-pc/vibe-logisim/releases/latest) · [Benchmarks](benchmarks/README.md) · [Release Notes](docs/releases/v27.1.1.en.md)
 
 <p>
   <a href="docs/images/ai-workflow-demo.gif"><img src="docs/images/ai-workflow-demo.gif" width="49%" alt="AI building a 16-bit CPU and playable breakout from a PDF spec" /></a>
@@ -19,7 +19,7 @@ Standard-component circuits are directly compatible with original Logisim (Logis
 
 - **Fast Simulation Engine**: Powered by [Slew](https://github.com/Zebraine/Slew) with automatic acceleration and full legacy fallback—smooth enough for full CPUs and large circuits.
 - **Modern Logisim Workbench**: Side-by-side subcircuit panes, live waveform tracing, and drag-and-drop CSV/Excel truth-table synthesis.
-- **Interactive Circuit Projects**: Built-in Custom Panels, keyboard-bound buttons, and mouse input regions turn circuits directly into playable, presentable projects.
+- **Interactive Circuit Projects**: Built-in Custom Panels, keyboard-bound buttons, and mouse input regions—with one-click export to standalone original Logisim-ITA 2.16 packages.
 - **Circuit-Aware AI Assistant**: Select a circuit region or reference PDFs, images, and other project files to build logic, explain wiring, or debug live signals, with diffable one-click undo. Works with ChatGPT, custom APIs, and local Codex.
 
 ## Simulation Performance
