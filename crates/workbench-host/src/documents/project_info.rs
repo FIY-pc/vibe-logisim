@@ -13,7 +13,7 @@ use std::{
 };
 use vibe_circuit_document::{Document, digest};
 pub(crate) use vibe_circuit_services::package::filename;
-use vibe_circuit_services::package::{PACKAGE_LIMIT, Package as SourcePackage};
+use vibe_circuit_services::package::{Archive, PACKAGE_LIMIT, Package as SourcePackage};
 use vibe_logisim_runtime::LibrarySnapshot;
 use xmltree::Element;
 use zip::{ZipWriter, write::SimpleFileOptions};
@@ -192,7 +192,19 @@ impl Host {
             package.add_entry(name, raw.as_bytes().to_vec())?;
         }
         let opening_hint = package.add_guide()?;
-        let bytes = package.archive()?;
+        // Unpack and exercise a fresh copy without holding any workspace or
+        // simulator locks. Revalidate the source after verification completes.
+        let (
+            package,
+            Archive {
+                bytes,
+                verification,
+            },
+        ) = tokio::task::spawn_blocking(move || {
+            package.archive().map(|archive| (package, archive))
+        })
+        .await
+        .map_err(|_| "未能检查工程包，请重试")??;
         // Bind publication to the exact draft reviewed when export was requested.
         let workspace = self.workspace.lock().await;
         let current = workspace.get(id)?;
@@ -215,7 +227,7 @@ impl Host {
         );
         let Some(path) = path else {
             return Ok(
-                json!({"name":name,"data":B64.encode(bytes),"entry":package.main,"openingHint":opening_hint}),
+                json!({"name":name,"data":B64.encode(bytes),"entry":package.main,"openingHint":opening_hint,"verification":verification}),
             );
         };
         if path
@@ -235,7 +247,7 @@ impl Host {
         }
         crate::app::exports::save_archive(&path, &bytes, expected_revision)?;
         Ok(
-            json!({"saved":true,"name":name,"bytes":bytes.len(),"entry":package.main,"openingHint":opening_hint}),
+            json!({"saved":true,"name":name,"bytes":bytes.len(),"entry":package.main,"openingHint":opening_hint,"verification":verification}),
         )
     }
 }
@@ -351,7 +363,7 @@ mod tests {
         let guide = std::str::from_utf8(&package.entries["README.txt"]).unwrap();
         assert!(guide.contains("外部 JAR") && guide.contains("project/a.circ"));
         assert!(!guide.contains("logisim/") && !guide.contains("自定义面板"));
-        let bytes = package.archive().unwrap();
+        let bytes = package.archive().unwrap().bytes;
         let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
         let mut root = String::new();
         archive
@@ -715,7 +727,7 @@ mod tests {
         )
         .unwrap();
         let package = Package::new(&doc, &Pending::default()).unwrap();
-        let archive = package.archive().unwrap();
+        let archive = package.archive().unwrap().bytes;
         let extracted = temp.path().join("elsewhere");
         zip::ZipArchive::new(Cursor::new(archive))
             .unwrap()

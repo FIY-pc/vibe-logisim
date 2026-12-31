@@ -151,25 +151,47 @@ async fn compile(
     root: String,
     original: Option<(Vec<u8>, String)>,
 ) -> Result<Arc<Evaluation>> {
-    tokio::task::spawn_blocking(move || {
-        let (netlist, hash) = if let Some((bytes, digest)) = original {
-            let ids = source.circuits().map_err(|e| e.to_string())?;
-            (checked_netlist(&bytes, ids, &digest)?, Some(digest))
-        } else {
-            let design = crate::builtin::Library::simulation(&source, &root)?;
-            (model::Netlist::builtin(&design)?, None)
-        };
-        let plan = projection::compile(netlist.expand(&root)?, projection::Mode::Isolated)?;
-        Ok(Arc::new(Evaluation {
-            plan,
-            runtime: Runtime {
-                runtime_version: netlist.runtime_version,
-                runtime_jar_sha256: hash,
-            },
-        }))
-    })
-    .await
-    .map_err(|_| "加速器编译失败")?
+    tokio::task::spawn_blocking(move || compile_model(source, root, original))
+        .await
+        .map_err(|_| "加速器编译失败")?
+}
+
+/// Exercise a fresh, isolated model without resolving a runtime, Java code or
+/// any external libraries. This is a startup check, not a functional verdict.
+pub fn trial_start(source: Revision, root: String) -> Result<()> {
+    if source
+        .libraries()
+        .iter()
+        .any(|(_, desc)| !desc.starts_with('#'))
+    {
+        return Err("外部组件库不自动试运行".into());
+    }
+    let model = compile_model(source, root, None)?;
+    let inputs = model.plan.inputs.keys().map(|id| (id.clone(), 0)).collect();
+    model.trace(2, &inputs, &[], &[], None)?;
+    Ok(())
+}
+
+fn compile_model(
+    source: Revision,
+    root: String,
+    original: Option<(Vec<u8>, String)>,
+) -> Result<Arc<Evaluation>> {
+    let (netlist, hash) = if let Some((bytes, digest)) = original {
+        let ids = source.circuits().map_err(|e| e.to_string())?;
+        (checked_netlist(&bytes, ids, &digest)?, Some(digest))
+    } else {
+        let design = crate::builtin::Library::simulation(&source, &root)?;
+        (model::Netlist::builtin(&design)?, None)
+    };
+    let plan = projection::compile(netlist.expand(&root)?, projection::Mode::Isolated)?;
+    Ok(Arc::new(Evaluation {
+        plan,
+        runtime: Runtime {
+            runtime_version: netlist.runtime_version,
+            runtime_jar_sha256: hash,
+        },
+    }))
 }
 
 fn checked_netlist(

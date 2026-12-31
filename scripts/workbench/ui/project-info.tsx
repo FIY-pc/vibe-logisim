@@ -86,6 +86,7 @@ export async function verifyProjectInfoUI() {
       return {
         saved: true,
         name: "fixture.zip",
+        verification: { trial: "externalLibraries" },
         openingHint: request.native_display
           ? "原版副本 logisim/ 仅适配图片显示器。"
           : "自定义面板需用 Vibe Logisim。",
@@ -174,7 +175,7 @@ export async function verifyProjectInfoUI() {
     await answer("替换文件");
     assert.equal(
       notices.getState().notice,
-      "工程包已导出。自定义面板需用 Vibe Logisim。",
+      "工程包已导出。已核对解压文件（含外部库，未自动试跑）。自定义面板需用 Vibe Logisim。",
     );
     const exported = exports()[0];
     assert.equal(exported.id, "doc-a");

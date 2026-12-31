@@ -2143,7 +2143,8 @@ Attach to one authorized open document, including unsaved edits. Use a persisten
 
 Write a new ZIP of the current design and its dependencies without switching the
 project path. Returns the entry name, byte count, source revision and artifact
-digest.
+digest, unpacked file count and startup trial status. A completed startup trial
+exercises only the editable main circuit, without external libraries.
 
 ```ts
 export(path: string): Promise<{
@@ -2151,6 +2152,10 @@ export(path: string): Promise<{
     bytes: number;
     sourceRevision: string;
     artifactSha256: string;
+    verification: {
+        files: number;
+        trial: "completed" | "externalLibraries" | "unavailable";
+    };
 }>;
 ```
 
