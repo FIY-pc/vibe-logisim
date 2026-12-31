@@ -1,9 +1,11 @@
 //! Describe the files we are handing over. Finding a known extension says
 //! nothing about whether a third-party library runs on another machine.
-use super::{Element, Package, Result, SourcePackage};
+use super::{Companion, Package, Result};
 use std::collections::BTreeSet;
 use vibe_circuit_document::{button, display as canvas, mouse};
-use xmltree::XMLNode;
+use xmltree::{Element, XMLNode};
+
+const ITA_CONTROLS: &str = "请用手形工具点击画布，再操作键盘或鼠标。\n外设在子电路里时，请在运行中的父电路上用手形工具双击子电路中央，进入要操作的实例。键鼠只控制当前画布。\n";
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Feature {
@@ -13,9 +15,21 @@ enum Feature {
     Unchecked,
 }
 
+impl Feature {
+    fn label(&self) -> Option<&'static str> {
+        match self {
+            Self::Screen => Some("自定义面板"),
+            Self::Button => Some("按钮外观和键位"),
+            Self::Mouse => Some("鼠标输入"),
+            Self::Unchecked => None,
+        }
+    }
+}
+
 #[derive(Default)]
-pub(super) struct Guide {
+pub struct Guide {
     features: BTreeSet<Feature>,
+    pub(super) library_feature: Option<&'static str>,
 }
 
 fn libraries<'a>(root: &'a Element, desc: &'a str) -> impl Iterator<Item = &'a String> {
@@ -27,12 +41,19 @@ fn libraries<'a>(root: &'a Element, desc: &'a str) -> impl Iterator<Item = &'a S
 }
 
 impl Guide {
-    pub(super) fn inspect(source: &SourcePackage) -> Self {
+    pub fn inspect(source: &Package) -> Self {
         let mut guide = Self::default();
         for (name, bytes) in &source.entries {
             if name.to_ascii_lowercase().ends_with(".circ") {
                 match Element::parse(bytes.as_slice()) {
-                    Ok(root) => guide.inspect_circuit(&root),
+                    Ok(root) => {
+                        let mut sheet = Self::default();
+                        sheet.inspect_circuit(&root);
+                        if name != &source.main && guide.library_feature.is_none() {
+                            guide.library_feature = sheet.features.iter().find_map(Feature::label);
+                        }
+                        guide.features.extend(sheet.features);
+                    }
                     Err(_) => {
                         guide.features.insert(Feature::Unchecked);
                     }
@@ -80,7 +101,13 @@ impl Guide {
         }
     }
 
-    pub(super) fn limitations(&self) -> Vec<&'static str> {
+    pub(super) fn needs_copy(&self) -> bool {
+        self.features
+            .iter()
+            .any(|f| !matches!(f, Feature::Unchecked))
+    }
+
+    pub fn limitations(&self) -> Vec<&'static str> {
         self.features
             .iter()
             .map(|item| match item {
@@ -94,7 +121,27 @@ impl Guide {
 }
 
 impl Package {
-    pub(super) fn add_guide(&mut self) -> Result<String> {
+    pub(super) fn add_logisim_guide(&mut self, adjusted_refresh: bool) -> Result<()> {
+        let mut guide = format!(
+            "请完整解压，用 Logisim-ITA 2.16 打开根目录中的 {}。\n请保留旁边的 libraries 文件夹。仅打开来源可信的工程，其中的 Java 组件库会在本机运行。\n",
+            self.main
+        );
+        if self.libraries.iter().any(|lib| lib["kind"] == "jar") {
+            guide
+                .push_str("除随附的外设库外，工程还使用了第三方 JAR，请确认运行环境支持这些库。\n");
+        }
+        guide.push_str(ITA_CONTROLS);
+        guide.push_str("另存时请选择同一目录。\n");
+        if adjusted_refresh {
+            guide.push_str("此版本中的自定义面板实时刷新，不再等待更新信号。\n");
+        }
+        self.add_entry(
+            "libraries/README.txt".into(),
+            guide.replace('\n', "\r\n").into_bytes(),
+        )
+    }
+
+    pub fn add_guide(&mut self, info: &Guide, copy: Option<&Companion>) -> Result<String> {
         let external = self.libraries.iter().any(|lib| lib["kind"] == "jar");
         let layout = ["view", "panel"].iter().any(|kind| {
             self.entries
@@ -114,35 +161,44 @@ impl Package {
             guide.push_str("作品设置仅在 Vibe Logisim 中可用，请保留电路旁的设置文件。\n");
         }
         guide.push_str("\n用原版 Logisim-ITA 打开\n");
-        guide.push_str("若原版支持本工程的元件和组件库，可打开同一文件。\n");
-        for message in self.guide.limitations() {
+        if let Some(Companion::Included { entry }) = copy {
+            guide.push_str(&format!("  {entry}\n"));
+            guide.push_str("请用 Logisim-ITA 2.16 打开此版本。它使用随附的 Java 元件库，请仅打开来源可信的工程。\n");
+            guide.push_str("请保留整个 logisim/ 文件夹，包括 libraries/。另存时请选择同一目录。\n");
+            guide.push_str(ITA_CONTROLS);
+            guide.push_str("两份电路的修改不会同步。\n");
+            guide.push_str("\n如果直接用原版打开 project/ 中的电路\n");
+        } else if let Some(Companion::Unavailable { reason }) = copy {
+            guide.push_str(&format!(
+                "未生成原版可运行版本：{reason}。请用 Vibe Logisim 打开 project/ 中的电路。\n"
+            ));
+        } else if info.needs_copy() {
+            guide.push_str("本工程为 Vibe Logisim 版。直接用原版打开会影响以下交互功能。\n");
+        } else {
+            guide.push_str("若原版支持本工程的元件和组件库，可打开同一文件。\n");
+        }
+        for message in info.limitations() {
             guide.push_str("- ");
             guide.push_str(message);
             guide.push('\n');
         }
-        let mut needs: Vec<_> = self
-            .guide
-            .features
-            .iter()
-            .filter_map(|feature| match feature {
-                Feature::Screen => Some("自定义面板"),
-                Feature::Button => Some("按钮外观和键位"),
-                Feature::Mouse => Some("鼠标输入"),
-                Feature::Unchecked => None,
-            })
-            .collect();
+        let mut needs: Vec<_> = info.features.iter().filter_map(Feature::label).collect();
         if layout {
             needs.push("作品设置");
         }
         if !needs.is_empty() {
             guide.push_str("请勿用原版覆盖 project/ 中的电路，以免丢失设置。\n");
         }
-        let mut hint = if !needs.is_empty() {
+        let mut hint = if let Some(Companion::Included { .. }) = copy {
+            "用原版 Logisim-ITA 2.16 打开 logisim/ 中的电路，请保留整个文件夹。继续编辑请用 project/。".into()
+        } else if let Some(Companion::Unavailable { reason }) = copy {
+            format!("未生成原版可运行版本：{reason}。请用 Vibe Logisim 打开 project/ 中的电路。")
+        } else if !needs.is_empty() {
             format!(
                 "请用 Vibe Logisim 打开 project/，保留{}。",
                 needs.join("、")
             )
-        } else if self.guide.features.contains(&Feature::Unchecked) {
+        } else if info.features.contains(&Feature::Unchecked) {
             "部分电路未能检查，原版请先用副本试开。".into()
         } else {
             "请发送完整 ZIP，解压后打开 project/ 中的电路。".into()
@@ -160,7 +216,7 @@ impl Package {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Document, Pending};
+    use super::super::Document;
     use super::*;
 
     #[test]
@@ -203,8 +259,8 @@ mod tests {
             let doc =
                 Document::from_bytes("panel.circ".into(), None, xml.as_bytes().to_vec(), false)
                     .unwrap();
-            let mut package = Package::new(&doc, &Pending::default()).unwrap();
-            let hint = package.add_guide().unwrap();
+            let mut package = Package::new(&doc, &Default::default()).unwrap();
+            let hint = package.add_guide(&Guide::inspect(&package), None).unwrap();
             let guide = std::str::from_utf8(&package.entries["README.txt"]).unwrap();
             assert!(hint.contains("自定义面板"));
             assert!(guide.contains("自定义面板") && !guide.contains("图片显示器"));

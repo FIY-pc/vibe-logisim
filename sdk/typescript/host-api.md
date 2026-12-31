@@ -1546,12 +1546,20 @@ type DocumentRequest = {
     expected: string | null;
     artwork: string;
 } | {
+    "op": "projectExportPreview";
+    id: string;
+    revision: string;
+    panel?: string;
+    artwork?: string;
+} | {
     "op": "projectExport";
     id: string;
     revision: string;
     path?: string;
     expected_revision?: string;
     expected_libraries?: string;
+    expected_package?: string;
+    target?: "logisim" | "vibe";
     panel?: string;
     artwork?: string;
 } | {

@@ -1,6 +1,13 @@
 /** Exercise the installed SDK from a disposable directory, without a developer PATH. */
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { verifyPythonBundle } from "./bundle-python.mts";
@@ -91,6 +98,84 @@ async function inspectPortable(
     throw new Error("The installed CLI did not inspect the requested circuit");
 }
 
+async function verifyPeripheralExport(
+  resources: string,
+  python: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  run: typeof import("./desktop-check.mts").run,
+) {
+  const sender = path.join(cwd, "制作 甲");
+  const recipient = path.join(cwd, "接收 乙");
+  await mkdir(sender);
+  await run(
+    python,
+    [
+      ...isolated,
+      "-X",
+      "utf8",
+      path.join(resources, "sdk/python/vibe.py"),
+      "run",
+      path.join(import.meta.dirname, "peripheral_project.py"),
+      recipient,
+    ],
+    { cwd: sender, env },
+  );
+  await rm(sender, { recursive: true, maxRetries: 3 });
+  const library = await readFile(
+    path.join(recipient, "logisim/libraries/vibe-peripherals.jar"),
+  );
+  if (
+    !library.equals(
+      await readFile(path.join(resources, "native/vibe-peripherals.jar")),
+    )
+  )
+    throw new Error(
+      "Exported peripheral library differs from the installed one",
+    );
+
+  const java = path.join(resources, "runtimes/java/bin");
+  const jar = path.join(resources, "native/Logisim-ITA.jar");
+  const classes = path.join(cwd, "classes");
+  const options = { cwd: recipient, env };
+  await mkdir(classes);
+  await run(
+    path.join(java, windows ? "javac.exe" : "javac"),
+    [
+      "-proc:none",
+      "-source",
+      "8",
+      "-target",
+      "8",
+      "-Xlint:-options",
+      "-encoding",
+      "UTF-8",
+      "-cp",
+      jar,
+      "-d",
+      classes,
+      path.resolve(
+        import.meta.dirname,
+        "../../crates/logisim-runtime/java/tests/PeripheralExportTest.java",
+      ),
+    ],
+    options,
+  );
+  // ITA must load the extension from the moved .circ, never the classpath.
+  await run(
+    path.join(java, windows ? "java.exe" : "java"),
+    [
+      "-Djava.awt.headless=true",
+      `-Duser.home=${recipient}`,
+      "-cp",
+      [jar, classes].join(path.delimiter),
+      "PeripheralExportTest",
+      "logisim/main.circ",
+    ],
+    options,
+  );
+}
+
 export async function verifyPythonInstallation(
   options: {
     resources: string;
@@ -177,7 +262,7 @@ export async function verifyPythonInstallation(
     const manifest = JSON.parse(
       await readFile(path.join(options.resources, "product.json"), "utf8"),
     );
-    if (!manifest.standalone)
+    if (!manifest.standalone) {
       await run(
         python,
         [
@@ -189,6 +274,8 @@ export async function verifyPythonInstallation(
         ],
         { cwd, env },
       );
+      await verifyPeripheralExport(options.resources, python, cwd, env, run);
+    }
     await verifyPythonBundle(options.resources);
     return "peripherals";
   } finally {

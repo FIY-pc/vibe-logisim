@@ -158,6 +158,7 @@ async function checkCompatibilityFiles(resources: string) {
   );
   const runtime = "native/Logisim-ITA.jar";
   const source = "third-party/logisim/source.tar.gz";
+  const peripherals = "native/vibe-peripherals.jar";
   const folder = product.standalone
     ? path.join(resources, "compatibility")
     : resources;
@@ -168,8 +169,9 @@ async function checkCompatibilityFiles(resources: string) {
     : {
         [runtime]: product.logisim,
         [source]: product.source,
+        [peripherals]: { sha256: product.peripheralsJarSha256 },
       };
-  for (const name of [runtime, source]) {
+  for (const name of [runtime, source, peripherals]) {
     const bytes = await readFile(path.join(folder, name));
     assert(bytes.length > 0, `Empty installed file: ${name}`);
     assert.equal(

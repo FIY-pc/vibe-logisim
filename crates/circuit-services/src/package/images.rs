@@ -145,42 +145,47 @@ fn collect(doc: &Document, exporting: bool) -> Result<BTreeSet<String>> {
                 check_path(path.as_str().ok_or("自定义面板图片缺少路径")?)?;
             }
         }
-        let layers = definition["layers"]
-            .as_array()
-            .ok_or("自定义面板图层无效")?;
-        let mut add = |key: &str| -> Result<()> {
+        for key in referenced_keys(&definition)? {
             let path = definition["assets"]
                 .get(key)
                 .and_then(Value::as_str)
                 .ok_or_else(|| format!("自定义面板图片缺少路径 · {key}"))?;
             paths.insert(path.to_owned());
-            Ok(())
+        }
+    }
+    Ok(paths)
+}
+
+pub(super) fn referenced_keys(definition: &Value) -> Result<BTreeSet<&str>> {
+    let layers = definition["layers"]
+        .as_array()
+        .ok_or("自定义面板图层无效")?;
+    let mut keys = BTreeSet::new();
+    for layer in layers {
+        let children = if layer["kind"] == "group" {
+            layer["children"]
+                .as_array()
+                .ok_or("组合内缺少画面对象")?
+                .as_slice()
+        } else {
+            std::slice::from_ref(layer)
         };
-        for layer in layers {
-            let children = if layer["kind"] == "group" {
-                layer["children"]
-                    .as_array()
-                    .ok_or("组合内缺少画面对象")?
-                    .as_slice()
-            } else {
-                std::slice::from_ref(layer)
-            };
-            for part in children.iter().filter(|part| part["kind"] == "image") {
-                match &part["source"] {
-                    Value::String(key) => add(key)?,
-                    source => {
-                        for key in source["frames"].as_object().ok_or("缺少图号列表")?.values()
-                        {
-                            if !key.is_null() {
-                                add(key.as_str().ok_or("图片引用无效")?)?;
-                            }
+        for part in children.iter().filter(|part| part["kind"] == "image") {
+            match &part["source"] {
+                Value::String(key) => {
+                    keys.insert(key.as_str());
+                }
+                source => {
+                    for key in source["frames"].as_object().ok_or("缺少图号列表")?.values() {
+                        if !key.is_null() {
+                            keys.insert(key.as_str().ok_or("图片引用无效")?);
                         }
                     }
                 }
             }
         }
     }
-    Ok(paths)
+    Ok(keys)
 }
 
 /// Read only an authorized, validated display or button asset.

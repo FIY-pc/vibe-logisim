@@ -76,12 +76,17 @@ export function ProjectInfo({
                   <InfoIcon size={16} aria-hidden="true" />
                   原版 Logisim 兼容性提示
                 </Heading>
+                <p>用原版直接打开当前文件会有以下限制。</p>
                 <ul>
                   {info.originalLimitations.map((item) => (
                     <li key={item}>{item}</li>
                   ))}
                 </ul>
-                <p>要保留这些设置，请用 Vibe Logisim 编辑和保存。</p>
+                <p>
+                  要保留这些设置，请用 Vibe Logisim 编辑和保存。
+                  {info.exportable &&
+                    "如需用原版运行，请在「文件 → 导出工程」中选择「原版 Logisim（2.16）」。"}
+                </p>
               </section>
             )}
             {info.libraries.length > 0 && (

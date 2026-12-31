@@ -2158,6 +2158,9 @@ Write a new ZIP of the current design and its dependencies without switching the
 project path. Returns the entry name, byte count, source revision and artifact
 digest, unpacked file count and startup trial status. A completed startup trial
 exercises only the editable main circuit, without external libraries.
+The logisim field identifies a separate ITA 2.16 copy for supported
+interactive components, describes why it was omitted, or is null when
+those components are absent. Keep the entire folder with the copy.
 
 ```ts
 export(path: string): Promise<{
@@ -2165,6 +2168,13 @@ export(path: string): Promise<{
     bytes: number;
     sourceRevision: string;
     artifactSha256: string;
+    logisim: {
+        status: "included";
+        entry: string;
+    } | {
+        status: "unavailable";
+        reason: string;
+    } | null;
     verification: {
         files: number;
         trial: "completed" | "externalLibraries" | "unavailable";

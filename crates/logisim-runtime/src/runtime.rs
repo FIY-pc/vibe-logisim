@@ -2,6 +2,7 @@
 //! process. Facts are file checks and copies that never wait for a process;
 //! the launcher compiles the bridge once per runtime and builds commands.
 mod pack;
+mod peripherals;
 
 use crate::{Result, process::java_path};
 use serde::{Deserialize, Serialize};
@@ -299,6 +300,7 @@ struct Launch {
     facts: RuntimeFacts,
     state: PathBuf,
     classes: Mutex<BTreeMap<PathBuf, Arc<OnceCell<PathBuf>>>>,
+    peripherals: tokio::sync::Mutex<Option<(String, Vec<u8>)>>,
 }
 
 /// Starts native processes. Clones share one bridge build per runtime.
@@ -311,6 +313,7 @@ impl Launcher {
             facts,
             state,
             classes: Mutex::new(BTreeMap::new()),
+            peripherals: tokio::sync::Mutex::new(None),
         }))
     }
     pub fn facts(&self) -> &RuntimeFacts {

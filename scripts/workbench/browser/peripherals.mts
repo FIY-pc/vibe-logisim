@@ -102,7 +102,10 @@ export async function verifyArtwork(page: Page, path: string) {
   );
   const download = page.waitForEvent("download");
   await page.getByRole("menuitem", { name: "导出工程…" }).click();
+  const dialog = page.getByRole("dialog", { name: "导出工程" });
   const exported = (await request).postDataJSON();
+  assert.equal(await dialog.count(), 0);
+  assert.equal(exported.target, "vibe");
   assert.equal(exported.native_display, undefined);
   const file = await download;
   assert.equal(file.suggestedFilename(), "meter.zip");

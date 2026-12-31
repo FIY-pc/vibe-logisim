@@ -581,7 +581,7 @@ impl Workspace {
                 *doc = candidate;
                 f.view()
             }
-            "export" if draft.is_none() => package::export(f, req),
+            "export" if draft.is_none() => package::export(f, req, self.runtime.launcher()).await,
             "importImage" if draft.is_some() => {
                 let storage = f.storage.as_mut().ok_or_else(host_owned)?;
                 peripherals::import_image(&mut storage.images, req)

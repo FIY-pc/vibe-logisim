@@ -59,6 +59,7 @@ class PortableExport(unittest.TestCase):
         with ZipFile(self.target) as archive:
             files = set(archive.namelist())
             self.assertEqual(len(files), 6)
+            self.assertIsNone(receipt["logisim"])
             self.assertEqual(receipt["verification"], {"files": 5, "trial": "externalLibraries"})
             self.assertFalse(any("unrelated" in path or "observations/" in path for path in files))
             for path in files:

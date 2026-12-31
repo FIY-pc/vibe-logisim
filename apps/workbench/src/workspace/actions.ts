@@ -8,10 +8,15 @@ import { workbench, desktop, openPath, savePath } from "../shared/transport";
 import type { Document } from "../shared/types";
 import { chooseFolder, openFolderPath } from "./useFolderPicker";
 import type { Stores } from "../app/createWorkbench";
-import type { View } from "../app/view";
+import { currentView, type View } from "../app/view";
 
 import { downloadCircuit } from "./download";
-import { exportProject } from "./projectExport";
+import {
+  exportProject,
+  previewProjectExport,
+  type ExportPlan,
+  type ExportTarget,
+} from "./projectExport";
 import { requiresCopy } from "./documents";
 import { within, samePath } from "./paths";
 import { createReaderActions } from "./reader/sources";
@@ -499,8 +504,26 @@ export function createWorkspaceActions(stores: Stores) {
     beginVisit,
     openRecentProject,
     showDocument,
-    exportProject: (doc: Document) =>
-      busy(() => exportProject(doc, notices.getState())).catch(onError),
+    // Start in the menu event, never in a render effect. A plain project has
+    // no choice to make, so continue straight to the save picker or download.
+    startExport: async (doc: Document) => {
+      if (shell.getState().pending) return null;
+      return busy(async () => {
+        const plan = await previewProjectExport(doc);
+        const current = currentView(stores).doc;
+        if (
+          current?.id !== doc.id ||
+          current.revision !== doc.revision ||
+          current.path !== doc.path
+        )
+          throw Error("当前工程已变更，请重新导出。");
+        if (plan.logisim || plan.incomplete) return plan;
+        await exportProject(plan, "vibe", notices.getState());
+        return null;
+      });
+    },
+    exportProject: (plan: ExportPlan, target: ExportTarget) =>
+      busy(() => exportProject(plan, target, notices.getState())),
     newFile,
     createFile,
     openFile,

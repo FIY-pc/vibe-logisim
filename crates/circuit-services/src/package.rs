@@ -1,6 +1,10 @@
 //! Freeze an editable source package from one revision. File SDK and desktop
 //! share dependency selection, path rewriting and asset validation here.
+pub mod guide;
 pub mod images;
+mod ita;
+pub use ita::Companion;
+use vibe_logisim_runtime::Launcher;
 mod verification;
 use crate::{err, invalid};
 use images::Image;
@@ -313,9 +317,133 @@ impl Package {
     }
 }
 
+pub struct Delivery {
+    pub package: Package,
+    pub archive: Archive,
+    pub logisim: Option<Companion>,
+    pub opening_hint: String,
+}
+
+pub enum DeliveryMode {
+    /// SDK and older host clients keep their automatic companion behavior.
+    Automatic {
+        always_include_guide: bool,
+    },
+    Vibe,
+    Logisim,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(
+    tag = "status",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum LogisimPreview {
+    Available { adjusted_refresh: bool },
+    Unavailable { reason: String },
+}
+
+async fn peripheral_library(info: &guide::Guide, launcher: &Launcher) -> Option<Result<Vec<u8>>> {
+    if let Some(feature) = info.library_feature {
+        Some(Err(format!(
+            "外部电路库中含{feature}，仅支持转换同一文件内的外设"
+        )))
+    } else if info.needs_copy() {
+        Some(
+            launcher
+                .peripherals_jar()
+                .await
+                .map_err(|_| "缺少适用于原版的外设库".to_string()),
+        )
+    } else {
+        None
+    }
+}
+
+impl Package {
+    /// Bind a dialog choice to the actual draft, including pending assets and layout.
+    pub fn fingerprint(&self) -> Result<String> {
+        Ok(digest(&self.record()?))
+    }
+
+    /// Use the real conversion, including its resource and size checks, but
+    /// never compress, extract, start a simulation, or write a destination.
+    pub async fn preview_logisim(self, launcher: &Launcher) -> Result<Option<LogisimPreview>> {
+        let info = guide::Guide::inspect(&self);
+        let (source, library) = self.prepare_logisim(launcher, &info).await?;
+        let Some(library) = library else {
+            return Ok(None);
+        };
+        let check = tokio::task::spawn_blocking(move || {
+            let (package, adjusted_refresh) = source.into_logisim(library?)?;
+            package.record()?;
+            Ok(adjusted_refresh)
+        })
+        .await
+        .map_err(|_| "未能检查原版兼容性，请重试".to_string())?;
+        Ok(Some(match check {
+            Ok(adjusted_refresh) => LogisimPreview::Available { adjusted_refresh },
+            Err(reason) => LogisimPreview::Unavailable { reason },
+        }))
+    }
+
+    /// An explicit target produces exactly one version. Never publish an
+    /// editable archive in place of a failed conversion.
+    pub async fn deliver(self, launcher: &Launcher, mode: DeliveryMode) -> Result<Delivery> {
+        let info = guide::Guide::inspect(&self);
+        let (mut source, library) = if matches!(mode, DeliveryMode::Vibe) {
+            (self, None)
+        } else {
+            self.prepare_logisim(launcher, &info).await?
+        };
+        tokio::task::spawn_blocking(move || {
+            let (package, logisim, opening_hint) = match mode {
+                DeliveryMode::Logisim => {
+                    let ready = library.ok_or("当前工程没有需要转换的交互外设，请重新检查")??;
+                    let (package, _) = source.into_logisim(ready)?;
+                    let entry = package.main.clone();
+                    let hint = format!(
+                        "完整解压后用原版 Logisim-ITA 2.16 打开 {entry}，请保留 libraries 文件夹。"
+                    );
+                    (package, Some(Companion::Included { entry }), hint)
+                }
+                DeliveryMode::Vibe => {
+                    let hint = source.add_guide(&info, None)?;
+                    (source, None, hint)
+                }
+                DeliveryMode::Automatic {
+                    always_include_guide,
+                } => {
+                    let copy = library.map(|lib| source.companion(lib));
+                    let hint = if always_include_guide || copy.is_some() {
+                        source.add_guide(&info, copy.as_ref())?
+                    } else {
+                        String::new()
+                    };
+                    (source, copy, hint)
+                }
+            };
+            let archive = package.archive()?;
+            Ok(Delivery {
+                package,
+                archive,
+                logisim,
+                opening_hint,
+            })
+        })
+        .await
+        .map_err(|_| "未能检查工程包，请重试")?
+    }
+}
+
 /// Publish a new ZIP only. Recheck both the source and the entire dependency
 /// snapshot after assembling and writing the temporary file.
-pub(super) fn export(file: &crate::Project, req: &Value) -> crate::Result<Value> {
+pub(super) async fn export(
+    file: &crate::Project,
+    req: &Value,
+    launcher: &Launcher,
+) -> crate::Result<Value> {
     let storage = file.storage.as_ref().ok_or_else(crate::host_owned)?;
     let target = Path::new(crate::text(req, "path")?);
     if !target.is_absolute()
@@ -327,10 +455,23 @@ pub(super) fn export(file: &crate::Project, req: &Value) -> crate::Result<Value>
     }
     let parent = target.parent().ok_or_else(|| invalid("请选择 ZIP 文件"))?;
     let package = Package::new(&file.doc, &storage.images).map_err(|e| err("EXPORT", e))?;
-    let Archive {
-        bytes,
-        verification,
-    } = package.archive().map_err(|e| err("EXPORT", e))?;
+    let Delivery {
+        package,
+        logisim,
+        archive: Archive {
+            bytes,
+            verification,
+        },
+        ..
+    } = package
+        .deliver(
+            launcher,
+            DeliveryMode::Automatic {
+                always_include_guide: false,
+            },
+        )
+        .await
+        .map_err(|e| err("EXPORT", e))?;
     let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(|e| err("EXPORT", e))?;
     staged
         .write_all(&bytes)
@@ -346,6 +487,6 @@ pub(super) fn export(file: &crate::Project, req: &Value) -> crate::Result<Value>
             _ => err("EXPORT", e),
         })?;
     Ok(
-        json!({"verification":verification,"entry":package.main,"bytes":bytes.len(),"sourceRevision":file.doc.revision(),"artifactSha256":digest(&package.entries[&package.main])}),
+        json!({"logisim":logisim,"verification":verification,"entry":package.main,"bytes":bytes.len(),"sourceRevision":file.doc.revision(),"artifactSha256":digest(&package.entries[&package.main])}),
     )
 }

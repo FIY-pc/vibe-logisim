@@ -160,9 +160,15 @@ pub fn trial_start(source: Revision, root: String) -> Result<()> {
     {
         return Err("外部组件库不自动试运行".into());
     }
-    let model = compile_model(source, root, None)?;
-    let inputs = model.plan.inputs.keys().map(|id| (id.clone(), 0)).collect();
-    model.trace(2, &inputs, &[], &[], None)?;
+    // Use the interactive runner's electrical and timing checks. No library
+    // snapshot or external register-file adapter is needed for a clean copy.
+    let mut run = clocked::Clocked::for_run(&source, &root, None, &BTreeMap::new())
+        .map_err(|issue| issue.message)?;
+    // Construction settles even an unclocked button-driven panel.
+    if run.has_clocks() {
+        run.tick()?;
+        run.tick()?;
+    }
     Ok(())
 }
 

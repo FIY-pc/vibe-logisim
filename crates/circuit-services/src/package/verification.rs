@@ -11,8 +11,6 @@ use std::{
     path::Path,
 };
 
-const RECORD: &str = "project-version.json";
-
 pub struct Archive {
     pub bytes: Vec<u8>,
     pub verification: Verification,
@@ -74,10 +72,16 @@ impl Package {
         &'a self,
         record: &'a [u8],
     ) -> impl Iterator<Item = (&'a str, &'a [u8])> {
+        // Keep the single runnable circuit easy to find after unpacking.
+        let inventory = if self.main.contains('/') {
+            "project-version.json"
+        } else {
+            "libraries/project-version.json"
+        };
         self.entries
             .iter()
             .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
-            .chain([(RECORD, record)])
+            .chain([(inventory, record)])
     }
 
     pub(super) fn verify(&self, bytes: &[u8], record: &[u8]) -> Result<Verification> {
@@ -165,12 +169,10 @@ impl Package {
     // Never fall back to a basename or a similarly cased path, even on a
     // case-insensitive filesystem. Each copy has to stand on its own.
     fn require_file(&self, entry: &str, path: &str) -> Result<()> {
-        let (directory, _) = entry.rsplit_once('/').ok_or("工程包路径无效")?;
-        let (base, relative) = match (
-            directory.strip_suffix("/libraries"),
-            path.strip_prefix("../"),
-        ) {
-            (Some(parent), Some(child)) => (parent, child),
+        let directory = entry.rsplit_once('/').map_or("", |(parent, _)| parent);
+        let (parent, leaf) = directory.rsplit_once('/').unwrap_or(("", directory));
+        let (base, relative) = match (leaf, path.strip_prefix("../")) {
+            ("libraries", Some(child)) => (parent, child),
             _ => (directory, path),
         };
         if relative
@@ -179,7 +181,12 @@ impl Package {
         {
             return Err(format!("工程包引用超出所在目录 · {entry}"));
         }
-        if !self.entries.contains_key(&format!("{base}/{relative}")) {
+        let target = if base.is_empty() {
+            relative.to_owned()
+        } else {
+            format!("{base}/{relative}")
+        };
+        if !self.entries.contains_key(&target) {
             return Err(format!("解压后找不到引用文件 · {entry} · {path}"));
         }
         Ok(())
@@ -240,6 +247,28 @@ mod tests {
         assert_eq!(
             package.archive().unwrap().verification.trial,
             Trial::Unavailable
+        );
+    }
+
+    #[test]
+    fn a_standalone_root_resolves_only_its_own_libraries_and_back_references() {
+        let mut package = board();
+        package.entries.clear();
+        package.entries.insert("board.circ".into(), Vec::new());
+        package
+            .entries
+            .insert("libraries/part.circ".into(), Vec::new());
+        package
+            .require_file("board.circ", "libraries/part.circ")
+            .unwrap();
+        package
+            .require_file("libraries/part.circ", "../board.circ")
+            .unwrap();
+        assert!(package.require_file("board.circ", "../board.circ").is_err());
+        assert!(
+            package
+                .require_file("libraries/part.circ", "../../board.circ")
+                .is_err()
         );
     }
 

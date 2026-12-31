@@ -206,6 +206,13 @@ try {
     await rename(bridge, bridge + ".disabled");
     await launch("missing-bridge", "rust");
     await rename(bridge + ".disabled", bridge);
+    const extension = path.join(dir, "native/vibe-peripherals.jar");
+    const bytes = await readFile(extension);
+    const altered = Buffer.from(bytes);
+    altered[0] ^= 1;
+    await writeFile(extension, altered);
+    await launch("corrupt-peripherals", "rust");
+    await writeFile(extension, bytes);
     await launch("repaired", "compatibility");
     await rename(dir, path.join(directory, "removed"));
     await launch("removed", "rust");

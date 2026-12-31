@@ -393,3 +393,58 @@ fn initial_clock_is_not_a_rising_edge() {
     sim.set("c210_140", 1).unwrap();
     assert_eq!(sim.port(&[], "c230_120", 0).unwrap().number(), Some(42));
 }
+
+#[test]
+fn isolated_start_uses_the_interactive_model_without_external_libraries() {
+    use crate::evaluation::trial_start;
+    let xml = r##"<project source="2.7.1" version="1.0">
+        <lib name="w" desc="#Wiring"/><lib name="i" desc="#I/O"/>
+        <main name="main"/><circuit name="main">
+        <comp lib="i" name="Button" loc="(100,100)">
+          <a name="buttonDefinition">{"version":1,"width":100,"height":60,"label":"Go","key":"Space"}</a>
+        </comp>
+        <wire from="(100,100)" to="(200,100)"/>
+        <comp name="VibeDisplay_1" loc="(200,100)">
+          <a name="displayDefinition">{"version":1,"size":[100,60],"inputs":[{"name":"Go","width":1}],"update":"live","layers":[]}</a>
+        </comp></circuit>
+        <circuit name="VibeDisplay_1"><appear>
+          <rect fill="none" stroke="#000000" x="100" y="40" width="220" height="180"/>
+          <circ-port height="8" width="8" pin="140,80" x="96" y="96"/>
+          <circ-anchor facing="east" height="6" width="6" x="97" y="97"/>
+        </appear>
+        <comp lib="w" loc="(140,80)" name="Pin"><a name="label" val="D0"/></comp>
+        </circuit></project>"##;
+    let revision = |text: &str| {
+        Document::from_bytes("board.circ".into(), None, text.as_bytes().to_vec(), false)
+            .unwrap()
+            .snapshot()
+    };
+    let check = |text: &str| trial_start(revision(text), "main".into());
+    check(xml).unwrap();
+    let pressed = |text: &str| {
+        let mut sim = Clocked::for_run(&revision(text), "main", None, &BTreeMap::new()).unwrap();
+        sim.button(&[], "c100_100", true).unwrap();
+        let image = sim.display_image(&[], "c200_100").unwrap().unwrap();
+        image[0].as_ref().and_then(|value| value.number())
+    };
+    assert_eq!(pressed(xml), Some(1));
+    // A floating display input does not prevent startup or imply a driven signal.
+    let open = xml.replace(r#"<wire from="(100,100)" to="(200,100)"/>"#, "");
+    check(&open).unwrap();
+    assert_eq!(pressed(&open), None);
+    let clock = r#"<comp lib="w" name="Clock" loc="(320,360)"/></circuit>"#;
+    check(&xml.replacen("</circuit>", clock, 1)).unwrap();
+    assert!(check(&xml.replace("Button", "UnknownPart")).is_err());
+    let mismatch = xml.replace(
+        r#"<a name="label" val="D0"/>"#,
+        r#"<a name="width" val="2"/>"#,
+    );
+    assert!(check(&mismatch).is_err());
+    for external in ["jar#extra.jar#Parts", "file#extra.circ"] {
+        let added = format!(r#"<lib name="x" desc="{external}"/><main "#);
+        assert_eq!(
+            check(&xml.replace("<main ", &added)).unwrap_err(),
+            "外部组件库不自动试运行"
+        );
+    }
+}

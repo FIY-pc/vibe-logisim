@@ -1,6 +1,4 @@
 //! Portable source packages are frozen from the requested draft, never from a stale disk copy.
-mod guide;
-use super::images::Pending;
 use crate::{Host, Result};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use serde_json::{Value, json};
@@ -12,36 +10,43 @@ use std::{
 };
 use vibe_circuit_document::{Document, digest};
 pub(crate) use vibe_circuit_services::package::filename;
-use vibe_circuit_services::package::{Archive, PACKAGE_LIMIT, Package as SourcePackage};
+use vibe_circuit_services::package::{
+    Archive, Delivery, DeliveryMode, PACKAGE_LIMIT, Package, guide::Guide,
+};
 use vibe_logisim_runtime::LibrarySnapshot;
-use xmltree::Element;
+
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ExportTarget {
+    Logisim,
+    Vibe,
+}
+
 #[derive(Default)]
 pub(crate) struct Extras<'a> {
     pub expected_libraries: Option<&'a str>,
+    pub expected_package: Option<&'a str>,
+    pub target: Option<ExportTarget>,
     pub panel: Option<&'a str>,
     pub artwork: Option<&'a str>,
 }
 
-struct Package {
-    source: SourcePackage,
-    guide: guide::Guide,
+struct ExportSource {
+    doc: Document,
+    dependencies: LibrarySnapshot,
+    package: Package,
 }
-impl std::ops::Deref for Package {
-    type Target = SourcePackage;
-    fn deref(&self) -> &Self::Target {
-        &self.source
+
+impl ExportSource {
+    fn fingerprint(&self) -> Result<String> {
+        Ok(format!(
+            "{}:{}",
+            self.doc.instance(),
+            self.package.fingerprint()?
+        ))
     }
 }
-impl Package {
-    fn new(doc: &Document, pending: &Pending) -> Result<Self> {
-        let source = SourcePackage::new(doc, &pending.0)?;
-        let guide = guide::Guide::inspect(&source);
-        Ok(Self { source, guide })
-    }
-    fn add_entry(&mut self, name: String, bytes: Vec<u8>) -> Result<()> {
-        Ok(self.source.add_entry(name, bytes)?)
-    }
-}
+
 pub(crate) fn export_target(path: &Path) -> Result<Value> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) => {
@@ -91,11 +96,11 @@ impl Host {
         doc.check(revision).map_err(|e| e.to_string())?;
         let view = doc.view().map_err(|e| e.to_string())?;
         let dependencies = self.publication_sources(&doc);
-        let mut package = Package::new(&doc, &self.pending_images(id))?;
+        let mut package = Package::new(&doc, &self.pending_images(id).0)?;
         let library_revision = match dependencies {
             Ok(libraries) => Some(libraries.fingerprint()),
             Err(error) => {
-                package.source.issues.push(error.to_string());
+                package.issues.push(error.to_string());
                 None
             }
         };
@@ -112,7 +117,7 @@ impl Host {
             "path": view.path,
             "dirty": view.dirty,
             "circuits": view.circuits.len(),
-            "originalLimitations": package.guide.limitations(),
+            "originalLimitations": Guide::inspect(&package).limitations(),
             "libraryRevision": library_revision,
             "builtInLibraries": view.libraries.iter().filter(|l| l.descriptor.starts_with('#')).count(),
             "libraries": package.libraries,
@@ -124,14 +129,12 @@ impl Host {
             "entry": package.main,
         }))
     }
-    pub(crate) async fn project_export(
+    async fn export_source(
         &self,
         id: &str,
         revision: &str,
-        path: Option<&Path>,
-        expected_revision: Option<&str>,
-        extras: Extras<'_>,
-    ) -> Result<Value> {
+        extras: &Extras<'_>,
+    ) -> Result<ExportSource> {
         let doc = self
             .workspace
             .lock()
@@ -147,7 +150,7 @@ impl Host {
         {
             return Err("选择保存位置期间组件库已改变，请核对后重新导出".into());
         }
-        let mut package = Package::new(&doc, &self.pending_images(id))?;
+        let mut package = Package::new(&doc, &self.pending_images(id).0)?;
         if let Some(raw) = extras.artwork {
             let bytes =
                 super::artwork::encode(&doc, raw, &digest(&package.entries[&package.main]))?;
@@ -172,20 +175,73 @@ impl Host {
             // Keep the order of the user's summary fields.
             package.add_entry(name, raw.as_bytes().to_vec())?;
         }
-        let opening_hint = package.add_guide()?;
-        // Unpack and exercise a fresh copy without holding any workspace or
-        // simulator locks. Revalidate the source after verification completes.
-        let (
+        if !package.issues.is_empty() {
+            return Err(package.issues.join("\n").into());
+        }
+        Ok(ExportSource {
+            doc,
+            dependencies,
             package,
-            Archive {
+        })
+    }
+
+    pub(crate) async fn project_export_preview(
+        &self,
+        id: &str,
+        revision: &str,
+        extras: Extras<'_>,
+    ) -> Result<Value> {
+        let source = self.export_source(id, revision, &extras).await?;
+        let stamp = source.fingerprint()?;
+        let launcher = self.native.lock().await.launcher().clone();
+        let logisim = source.package.preview_logisim(&launcher).await?;
+        Ok(json!({
+            "libraryRevision":source.dependencies.fingerprint(),
+            "packageRevision":stamp,
+            "logisim":logisim,
+        }))
+    }
+
+    pub(crate) async fn project_export(
+        &self,
+        id: &str,
+        revision: &str,
+        path: Option<&Path>,
+        expected_revision: Option<&str>,
+        extras: Extras<'_>,
+    ) -> Result<Value> {
+        let source = self.export_source(id, revision, &extras).await?;
+        if let Some(expected) = extras.expected_package
+            && source.fingerprint()? != expected
+        {
+            return Err("导出内容已改变，请重新检查后导出".into());
+        }
+        let ExportSource {
+            doc,
+            dependencies,
+            package,
+        } = source;
+        let launcher = self.native.lock().await.launcher().clone();
+        let Delivery {
+            package,
+            opening_hint,
+            logisim,
+            archive: Archive {
                 bytes,
                 verification,
             },
-        ) = tokio::task::spawn_blocking(move || {
-            package.archive().map(|archive| (package, archive))
-        })
-        .await
-        .map_err(|_| "未能检查工程包，请重试")??;
+        } = package
+            .deliver(
+                &launcher,
+                match extras.target {
+                    Some(ExportTarget::Logisim) => DeliveryMode::Logisim,
+                    Some(ExportTarget::Vibe) => DeliveryMode::Vibe,
+                    None => DeliveryMode::Automatic {
+                        always_include_guide: true,
+                    },
+                },
+            )
+            .await?;
         // Bind publication to the exact draft reviewed when export was requested.
         let workspace = self.workspace.lock().await;
         let current = workspace.get(id)?;
@@ -196,8 +252,13 @@ impl Host {
         {
             return Err("导出期间工程或组件库已改变，请重新核对后导出".into());
         }
+        let suffix = if matches!(extras.target, Some(ExportTarget::Logisim)) {
+            "-Logisim"
+        } else {
+            ""
+        };
         let name = format!(
-            "{}.zip",
+            "{}{suffix}.zip",
             filename(
                 doc.view()
                     .map_err(|e| e.to_string())?
@@ -208,7 +269,7 @@ impl Host {
         );
         let Some(path) = path else {
             return Ok(
-                json!({"name":name,"data":B64.encode(bytes),"entry":package.main,"openingHint":opening_hint,"verification":verification}),
+                json!({"name":name,"data":B64.encode(bytes),"entry":package.main,"openingHint":opening_hint,"logisim":logisim,"verification":verification}),
             );
         };
         if path
@@ -228,7 +289,7 @@ impl Host {
         }
         crate::app::exports::save_archive(&path, &bytes, expected_revision)?;
         Ok(
-            json!({"saved":true,"name":name,"bytes":bytes.len(),"entry":package.main,"openingHint":opening_hint,"verification":verification}),
+            json!({"saved":true,"name":name,"bytes":bytes.len(),"entry":package.main,"openingHint":opening_hint,"logisim":logisim,"verification":verification}),
         )
     }
 }
@@ -266,10 +327,15 @@ mod tests {
         std::fs::write(&a, &source).unwrap();
         let draft = circuit(r#"<lib name="1" desc="file#b.circ"/>"#, "draft");
         let doc = Document::from_bytes("a.circ".into(), Some(a.clone()), draft, false).unwrap();
-        let mut package = Package::new(&doc, &Pending::default()).unwrap();
+        let mut package = Package::new(&doc, &Default::default()).unwrap();
         assert!(package.issues.is_empty());
         assert_eq!(package.libraries.len(), 2);
-        assert!(package.add_guide().unwrap().contains("JAR"));
+        assert!(
+            package
+                .add_guide(&Guide::inspect(&package), None)
+                .unwrap()
+                .contains("JAR")
+        );
         let guide = std::str::from_utf8(&package.entries["README.txt"]).unwrap();
         assert!(guide.contains("外部 JAR") && guide.contains("project/a.circ"));
         assert!(!guide.contains("logisim/") && !guide.contains("自定义面板"));
@@ -301,7 +367,7 @@ mod tests {
         assert_eq!(std::fs::read(&a).unwrap(), source);
         std::fs::remove_file(&jar).unwrap();
         assert!(
-            Package::new(&doc, &Pending::default())
+            Package::new(&doc, &Default::default())
                 .unwrap()
                 .archive()
                 .is_err()
@@ -637,7 +703,7 @@ mod tests {
             false,
         )
         .unwrap();
-        let package = Package::new(&doc, &Pending::default()).unwrap();
+        let package = Package::new(&doc, &Default::default()).unwrap();
         let archive = package.archive().unwrap().bytes;
         let extracted = temp.path().join("elsewhere");
         zip::ZipArchive::new(Cursor::new(archive))

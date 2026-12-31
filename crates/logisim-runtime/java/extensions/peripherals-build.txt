@@ -1,0 +1,16 @@
+Vibe Logisim peripherals for Logisim-ITA 2.16.2.2
+
+Use JDK 21 and the original Logisim-ITA.jar from
+https://github.com/Logisim-Ita/Logisim/releases/tag/v2.16.2.2
+The application provides the Logisim API and Gson at runtime.
+The library targets Java 8. Its manifest entry is
+Library-Class: vibe.peripherals.PeripheralLibrary
+
+In an empty directory containing both JARs, run these commands.
+Use the actual library filename in the first command if it was renamed.
+
+jar --extract --file vibe-peripherals.jar META-INF
+javac -proc:none --release 8 -encoding UTF-8 -cp Logisim-ITA.jar -d classes META-INF/src/Artwork.java META-INF/src/Formula.java META-INF/src/InputSurface.java META-INF/src/Inputs.java META-INF/src/Panel.java META-INF/src/PeripheralLibrary.java
+jar --create --file rebuilt.jar --manifest META-INF/MANIFEST.MF -C classes . META-INF/src META-INF/LICENSE META-INF/BUILD.txt
+
+Sources are in META-INF/src. See META-INF/LICENSE for the project license.
