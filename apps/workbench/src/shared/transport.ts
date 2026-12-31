@@ -37,11 +37,15 @@ export const workbench = createClient({
 export const command = workbench.request as <T = unknown>(
   request: Request,
 ) => Promise<T>;
-export async function openPath(): Promise<string | null> {
+export async function openPath(library = false): Promise<string | null> {
   const { open } = await import("@tauri-apps/plugin-dialog");
   const result = await open({
     multiple: false,
-    filters: [{ name: "Logisim", extensions: ["circ"] }],
+    filters: [
+      library
+        ? { name: "Logisim 元件库", extensions: ["circ", "jar"] }
+        : { name: "Logisim", extensions: ["circ"] },
+    ],
   });
   return typeof result === "string" ? result : null;
 }

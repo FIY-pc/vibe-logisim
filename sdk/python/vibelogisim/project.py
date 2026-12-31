@@ -658,6 +658,18 @@ class Draft(_Document):
         self.main._edit(kind="addLibrary", library=descriptor)
         return descriptor
 
+    def add_jar_library(
+        self, path: str | PathLike[str], class_name: str | None = None, *, trust_library: bool = False,
+    ) -> str:
+        """Load a trusted Logisim JAR in a saved standalone project. This can execute
+        Java code. Supply class_name if the manifest lacks Library-Class. Pass the
+        returned descriptor to Circuit.place() to use a component.
+        """
+        before = set(self.libraries.values())
+        self.main._edit(kind="addJarLibrary", path=os.fspath(path),
+                        trustLibrary=trust_library, **{"class": class_name})
+        return next(desc for desc in self.libraries.values() if desc not in before)
+
     def link_library(self, path: str | PathLike[str], *, trust_libraries: bool = False) -> str:
         """Link a verified .circ library relative to a saved standalone project.
 

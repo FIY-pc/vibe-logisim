@@ -48,6 +48,7 @@ test("SDK archive stays self-contained and within the portable extraction budget
     "examples/peripherals.py",
     "examples/ram.py",
     "projects.md",
+    "components.md",
     "timing.md",
     "api.md",
     "display/studio/definition.ts",

@@ -68,7 +68,7 @@ pub fn filename(name: &str, fallback: &str) -> String {
         safe
     }
 }
-fn read_library(path: &Path) -> Result<Vec<u8>> {
+pub(crate) fn read_library(path: &Path) -> Result<Vec<u8>> {
     let file = std::fs::File::open(path).map_err(|_| "无法读取组件库")?;
     let stamp = FileStamp::of(&file).map_err(|_| "无法检查组件库")?;
     let meta = file.metadata().map_err(|_| "无法检查组件库")?;

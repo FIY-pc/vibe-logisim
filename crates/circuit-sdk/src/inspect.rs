@@ -17,6 +17,7 @@ vibelogisim  ·  数字电路工作台
   open     DESIGN.circ                 在桌面打开指定电路
   check    DESIGN.circ CASES.json       核对输入输出或时序，加 --before OLD.circ 比较改动
   run      SCRIPT.py [ARGS...]         运行自己的 Python 脚本
+  components SRC --library CLASS -o JAR   离线编译自定义元件库，示例见 guide components
   live     list | inspect | render      查看和导出桌面正在编辑的电路
   connect  INVITATION [SCRIPT.py]      用窗口签发的一次性邀请连接未保存的电路
   guide                                查看本版的开发文档和可运行示例

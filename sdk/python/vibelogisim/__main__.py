@@ -237,6 +237,8 @@ def main(argv=None):
     diff.add_argument("--trust-libraries", action="store_true", help="允许加载两份工程引用的外部库，可能执行代码")
     diff.add_argument("--json", action="store_true")
     diff.set_defaults(handler=_diff)
+    from .components import add_command
+    add_command(commands)
     launch = commands.add_parser("open", help="启动桌面工作台并打开电路",
                                  description="用桌面应用打开文件。若工作台已打开，可直接在其中打开文件或通过外部连接接手。")
     launch.add_argument("file", metavar="DESIGN.circ")

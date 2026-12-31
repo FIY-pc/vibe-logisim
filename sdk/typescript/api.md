@@ -1404,6 +1404,19 @@ Create an empty local definition with a new name and return it for editing.
 
 `addCircuit(name: string): Promise<Circuit>`
 
+### Draft.addJarLibrary
+
+Load a trusted Logisim JAR in a saved standalone project. This can execute
+Java code. Set className if the manifest lacks Library-Class. Pass the
+returned descriptor to place().
+
+```ts
+addJarLibrary(path: string, { className, trustLibrary, }?: {
+    className?: string;
+    trustLibrary?: boolean;
+}): Promise<string>;
+```
+
 ### Draft.addLibrary
 
 Add a built-in library by descriptor, such as `#Memory`. `Circuit.place()` also

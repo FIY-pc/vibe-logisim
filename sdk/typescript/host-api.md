@@ -1371,6 +1371,11 @@ type DocumentRequest = {
     wires: Array<string>;
     point?: ConnectionPoint;
 } | {
+    "op": "jarInfo";
+    id: string;
+    revision: string;
+    path: string;
+} | {
     "op": "builtinCatalog";
     id: string;
     revision: string;
@@ -1669,6 +1674,12 @@ type Edit = {
 } | {
     "kind": "addCircuitLibrary";
     path: string;
+    sha256?: string;
+} | {
+    "kind": "addJarLibrary";
+    path: string;
+    class: string;
+    sha256: string;
 } | {
     "kind": "addLibrary";
     library: BuiltinLibrary;

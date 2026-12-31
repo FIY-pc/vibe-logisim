@@ -39,6 +39,7 @@ export function PinIcon({ output }: { output: boolean }) {
 
 export function ComponentPalette({
   catalog,
+  reveal,
   scope,
   onBeginSearch,
   additions,
@@ -53,6 +54,7 @@ export function ComponentPalette({
   onSelect,
 }: {
   catalog: CatalogGroup[];
+  reveal?: { id: string; done: () => void };
   scope?: string;
   onBeginSearch?: () => void;
   additions?: ReactNode;
@@ -235,11 +237,19 @@ export function ComponentPalette({
                 <div className="palette-section" role="separator" />
               )}
             <details
-              open={!!query || expanded.has(groupKey(group))}
+              open={
+                !!query ||
+                expanded.has(groupKey(group)) ||
+                group.id === reveal?.id
+              }
               onToggle={(e) => {
                 if (query) return;
                 const id = groupKey(group);
                 const open = e.currentTarget.open;
+                if (open && reveal?.id === group.id) {
+                  e.currentTarget.scrollIntoView({ block: "nearest" });
+                  reveal.done();
+                }
                 setExpanded((previous) => {
                   if (previous.has(id) === open) return previous;
                   const updated = new Set(previous);

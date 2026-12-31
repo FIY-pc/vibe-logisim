@@ -86,3 +86,22 @@ test("project links remember the selected dependency across undo and redo", asyn
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("linking a JAR requires consent before inspecting its contents", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "component-"));
+  try {
+    using p = await Project.new();
+    await p.save(join(dir, "main.circ"));
+    const d = await p.edit();
+    const start = await d.source();
+    await writeFile(join(dir, "unreadable.jar"), "invalid");
+    await assert.rejects(d.addJarLibrary("unreadable.jar"), /确认来源可信/);
+    await assert.rejects(
+      d.addJarLibrary("unreadable.jar", { trustLibrary: true }),
+      /无法读取 JAR/,
+    );
+    assert.equal(await d.source(), start);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

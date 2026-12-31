@@ -274,6 +274,16 @@ pub enum Edit {
     #[schemars(skip)]
     AddCircuitLibrary {
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        sha256: Option<String>,
+    },
+    /// A JAR explicitly approved for this file after inspecting its metadata.
+    #[schemars(skip)]
+    AddJarLibrary {
+        path: String,
+        class: String,
+        sha256: String,
     },
     AddLibrary {
         library: BuiltinLibrary,
@@ -1732,6 +1742,7 @@ fn edit_title(edit: &Edit, circuit: &str, doc: &Document) -> String {
             all => format!("{} 处修改", all.len()),
         },
         Edit::AddCircuitLibrary { .. } => "添加电路元件库".into(),
+        Edit::AddJarLibrary { .. } => "添加 JAR 元件库".into(),
         Edit::AddLibrary { library } => format!("添加元件库 {}", library.descriptor()),
         Edit::AddCircuit { .. } => "添加电路".into(),
         Edit::RenameCircuit { .. } => "重命名电路".into(),

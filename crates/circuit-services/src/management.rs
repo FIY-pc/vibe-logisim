@@ -2,8 +2,21 @@
 //! on a temporary document so even a failed batch leaves the draft untouched.
 use super::{Document, Edit, Native, Result, draft, edit, err, invalid, text};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use vibe_circuit_document::BuiltinLibrary;
+use vibe_logisim_runtime::LibrarySnapshot;
+mod jar;
+
+type Bindings = HashMap<Vec<String>, LibrarySnapshot>;
+type LoadResult<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+pub enum LibraryConsent<'a> {
+    Desktop(Option<&'a str>),
+    File(&'a Bindings),
+}
+
+pub use jar::{jar_info, jar_library};
 
 /// Select a real, usable palette entry, including for explicitly linked files.
 pub fn usable_group<'a>(palette: &'a Value, id: &str) -> Option<&'a Value> {
@@ -17,14 +30,7 @@ pub fn usable_group<'a>(palette: &'a Value, id: &str) -> Option<&'a Value> {
     })
 }
 
-pub async fn circuit_library(
-    native: &mut Native,
-    doc: &Document,
-    circuit: &str,
-    path: String,
-) -> std::result::Result<Edit, Box<dyn std::error::Error + Send + Sync>> {
-    let id = &doc.id;
-    let revision = &doc.revision();
+fn circuit_file(doc: &Document, path: String) -> LoadResult<String> {
     let source = doc
         .path
         .as_deref()
@@ -72,25 +78,93 @@ pub async fn circuit_library(
         .to_str()
         .ok_or("无法读取库路径")?
         .to_owned();
-    let edit = Edit::AddCircuitLibrary { path: path.clone() };
-    let mut preview = doc.preview(revision, circuit, edit.clone())?;
-    preview.id = format!("{id}:palette:file");
+    Ok(path)
+}
+
+pub async fn circuit_library(
+    native: &mut Native,
+    doc: &Document,
+    circuit: &str,
+    path: String,
+    consent: LibraryConsent<'_>,
+) -> LoadResult<Edit> {
+    let path = circuit_file(doc, path)?;
+    let descriptor = format!("file#{path}");
+    check_catalog(
+        native,
+        doc,
+        circuit,
+        Edit::AddCircuitLibrary { path, sha256: None },
+        &descriptor,
+        consent,
+    )
+    .await
+}
+
+async fn check_catalog(
+    native: &mut Native,
+    doc: &Document,
+    circuit: &str,
+    edit: Edit,
+    descriptor: &str,
+    consent: LibraryConsent<'_>,
+) -> LoadResult<Edit> {
+    let mut preview = doc.preview(&doc.revision(), circuit, edit.clone())?;
+    preview.id = format!("{}:palette:file", doc.id);
     let added = preview
         .view()?
         .libraries
         .into_iter()
-        .find(|lib| lib.descriptor == format!("file#{path}"))
+        .find(|lib| lib.descriptor == descriptor)
         .ok_or("无法确认元件库")?;
     let binding = super::dependencies(&preview)?;
+    // Reject stale approvals and previously bound files before asking Java
+    // for a palette. Loading a palette can already instantiate third-party code.
+    match consent {
+        LibraryConsent::File(bindings) => {
+            if bindings
+                .get(&key(&preview))
+                .is_some_and(|known| known != &binding)
+            {
+                return Err("外部库已改变，请重新打开工程或为新库使用不同文件名".into());
+            }
+        }
+        LibraryConsent::Desktop(expected) => match &edit {
+            Edit::AddJarLibrary { sha256, .. } => {
+                if expected != Some(sha256) || !binding.jar_digests().contains(sha256) {
+                    return Err("JAR 文件已改变，请重新选择并确认来源".into());
+                }
+            }
+            _ => {
+                if circuit_approval(doc, &binding)?.as_deref() != expected {
+                    return Err("电路库引用了 JAR 或内容已改变，请重新选择并确认来源".into());
+                }
+            }
+        },
+    }
     let palette = native.catalog(&preview.snapshot(), circuit).await?;
     if usable_group(&palette, &added.id).is_none() {
-        return Err("没有可放置的子电路，请检查电路库和依赖".into());
+        return Err("没有可放置的元件，请检查元件库和依赖".into());
     }
 
     if binding != super::dependencies(&preview)? {
         return Err("加载期间电路库发生变化".into());
     }
     Ok(edit)
+}
+
+// No confirmation for an ordinary circuit library. Bind the entire
+// dependency graph when a circuit would load additional Java code.
+fn circuit_approval(doc: &Document, binding: &LibrarySnapshot) -> LoadResult<Option<String>> {
+    if binding.jar_digests().is_empty() {
+        return Ok(None);
+    }
+    let current = super::dependencies(doc)?;
+    Ok(binding
+        .jar_digests()
+        .iter()
+        .any(|jar| !current.jar_digests().contains(jar))
+        .then(|| binding.fingerprint()))
 }
 
 fn builtin(desc: &str) -> Result<BuiltinLibrary> {
@@ -117,6 +191,7 @@ pub(super) async fn stage(
     doc: &Document,
     op: &str,
     req: &Value,
+    bindings: Option<&Bindings>,
 ) -> Result<(Document, Value)> {
     let circuit = text(req, "circuit")?;
     let item = &req["edit"];
@@ -143,14 +218,40 @@ pub(super) async fn stage(
             Some("addLibrary") => Some(Edit::AddLibrary {
                 library: builtin(text(item, "library")?)?,
             }),
+            Some("addJarLibrary") => {
+                if item["trustLibrary"] != true {
+                    return Err(err("LIBRARIES", "JAR 可能执行本机代码，请先确认来源可信"));
+                }
+                Some(
+                    jar_library(
+                        native,
+                        doc,
+                        circuit,
+                        text(item, "path")?,
+                        item.get("class")
+                            .filter(|v| !v.is_null())
+                            .map(|_| text(item, "class"))
+                            .transpose()?,
+                        LibraryConsent::File(bindings.ok_or_else(super::host_owned)?),
+                    )
+                    .await
+                    .map_err(|e| err("LIBRARIES", e))?,
+                )
+            }
             Some("addCircuitLibrary") => {
                 if item["trustLibraries"] != true {
                     return Err(err("LIBRARIES", "请先核实外部电路库和依赖来源"));
                 }
                 Some(
-                    circuit_library(native, doc, circuit, text(item, "path")?.to_string())
-                        .await
-                        .map_err(|e| err("LIBRARIES", e))?,
+                    circuit_library(
+                        native,
+                        doc,
+                        circuit,
+                        text(item, "path")?.to_string(),
+                        LibraryConsent::File(bindings.ok_or_else(super::host_owned)?),
+                    )
+                    .await
+                    .map_err(|e| err("LIBRARIES", e))?,
                 )
             }
             _ => None,
