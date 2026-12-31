@@ -129,7 +129,7 @@ Windows 打包时用短程序核对两个仿真引擎的结果。完整的 [Wind
 
 ## CI 与发布
 
-[Workbench 工作流](../.github/workflows/native-workbench.yml) 负责检查、打包与发布。日常检查在 Linux 上并行执行 Rust 与契约、工作台与模型运行时、SDK 与文档、原生工具四组测试，不使用付费模型。
+[Workbench 工作流](../.github/workflows/native-workbench.yml) 负责检查、打包与发布。日常检查在 Linux 上并行执行 Rust 与契约、工作台与模型运行时、TypeScript SDK 与文档、Python SDK 与工具、原生集成五组测试，不使用付费模型。
 
 | 触发方式 | 检查和产物 |
 | --- | --- |

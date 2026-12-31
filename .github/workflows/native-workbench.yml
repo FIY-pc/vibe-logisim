@@ -60,7 +60,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [rust, workbench, sdk, native]
+        suite: [rust, workbench, typescript, python, native]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -125,17 +125,22 @@ jobs:
           npm run test:classroom
           npm run test:ui
           npm run build
-      - name: Build the host and SDK for integration tests
-        if: matrix.suite == 'sdk' || matrix.suite == 'native'
-        run: |
-          cargo build --locked -p vibe-circuit-sdk
-          cargo build --locked -p vibe-workbench-host --bin vibe-workbench-host
-      - name: Check SDKs, reference documentation and examples
-        if: matrix.suite == 'sdk'
+      - name: Build the SDK for language bindings
+        if: matrix.suite == 'typescript' || matrix.suite == 'python'
+        run: cargo build --locked -p vibe-circuit-sdk
+      - name: Build the host for integration tests
+        if: matrix.suite == 'typescript' || matrix.suite == 'native'
+        run: cargo build --locked -p vibe-workbench-host --bin vibe-workbench-host
+      - name: Check TypeScript SDK, documentation and compatibility
+        if: matrix.suite == 'typescript'
         run: |
           npm run check:docs
           node --test scripts/workbench/bundle-typescript.test.mts
           npm --prefix sdk/typescript test
+          npm run test:compatibility
+      - name: Check Python SDK, plugin and benchmark tools
+        if: matrix.suite == 'python'
+        run: |
           python3 -I -B -S plugins/codex/test_install.py
           PYTHONPATH="$PWD/sdk/python" python3 -B -m unittest discover -s sdk/python/tests -v
           python3 -B -m unittest discover -s benchmarks/tests -t benchmarks
@@ -151,7 +156,6 @@ jobs:
           npm run test:interfaces
           npm run test:history
           npm run test:files
-          npm run test:compatibility
       - name: Verify bundled sidecar without workspace modules
         if: matrix.suite == 'native'
         run: |
