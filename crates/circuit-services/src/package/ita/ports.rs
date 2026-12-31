@@ -124,7 +124,7 @@ async fn inspect(
                     })
                 {
                     return Err(format!(
-                        "「{}」已连接「{name}」的鼠标引脚，转换会断开接线",
+                        "「{}」中，子电路「{name}」的鼠标输入已接线。请先断开这些连接再导出原版，或选择 Vibe Logisim 保留接线",
                         parent.name
                     ));
                 }

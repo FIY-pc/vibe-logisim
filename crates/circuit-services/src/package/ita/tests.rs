@@ -390,7 +390,7 @@ async fn nested_mouse_preserves_other_terminals_and_refuses_wired_instances() {
             .await
             .err()
             .unwrap()
-            .contains("鼠标引脚")
+            .contains("鼠标输入已接线")
     );
 
     for connection in [
@@ -405,7 +405,10 @@ async fn nested_mouse_preserves_other_terminals_and_refuses_wired_instances() {
             panic!("missed {connection}")
         };
         assert!(
-            reason.contains("main") && reason.contains("controls") && reason.contains("鼠标引脚"),
+            reason.contains("「main」")
+                && reason.contains("子电路「controls」的鼠标输入已接线")
+                && reason.contains("断开")
+                && reason.contains("Vibe Logisim 保留接线"),
             "{reason}"
         );
         let fallback = package(&driven)
