@@ -1,4 +1,4 @@
-//! Build a separate, portable ITA project from an already-frozen source tree.
+//! Build a portable ITA project from an already-frozen source tree.
 //! No user Java is compiled or loaded. The fixed library consumes data only.
 mod devices;
 #[cfg(test)]
@@ -21,7 +21,34 @@ pub enum Companion {
     Unavailable { reason: String },
 }
 
+struct Converted {
+    circuit: Vec<u8>,
+    adjusted_refresh: bool,
+}
+
 impl Package {
+    /// Consume the frozen draft only after embedding artwork. Move its libraries
+    /// to the root layout so the size limit applies to one deliverable.
+    pub(super) fn into_logisim(mut self, jar: Vec<u8>) -> Result<(Self, bool)> {
+        let converted = self.convert()?;
+        self.main = self
+            .main
+            .strip_prefix("project/")
+            .ok_or(INVALID)?
+            .to_owned();
+        let source = std::mem::take(&mut self.entries);
+        for (name, data) in source {
+            if let Some(path) = name.strip_prefix("project/libraries/") {
+                check_library(path, &data)?;
+                self.entries.insert(format!("libraries/{path}"), data);
+            }
+        }
+        self.add_entry(self.main.clone(), converted.circuit)?;
+        self.add_entry(LIBRARY.into(), jar)?;
+        self.add_logisim_guide(converted.adjusted_refresh)?;
+        Ok((self, converted.adjusted_refresh))
+    }
+
     pub(super) fn companion(&mut self, library: Result<Vec<u8>>) -> Companion {
         match library.and_then(|jar| self.add_copy(jar)) {
             Ok(entry) => Companion::Included { entry },
@@ -38,8 +65,12 @@ impl Package {
             "logisim/{}",
             self.main.strip_prefix("project/").ok_or(INVALID)?
         );
-        let circuit = self.convert()?;
-        self.add_entry(entry.clone(), circuit)?;
+        let converted = self.convert()?;
+        // Automatic SDK exports cannot ask the author to accept different timing.
+        if converted.adjusted_refresh {
+            return Err("原版仅支持实时刷新，自定义面板使用信号更新".into());
+        }
+        self.add_entry(entry.clone(), converted.circuit)?;
         self.add_entry(format!("logisim/{LIBRARY}"), jar)?;
         let libraries: Vec<_> = self
             .entries
@@ -49,24 +80,21 @@ impl Package {
             .collect();
         for name in libraries {
             let data = &self.entries[&name];
-            if name.to_ascii_lowercase().ends_with(".circ") {
-                let root = Element::parse(data.as_slice()).map_err(|_| INVALID)?;
-                check_version(&root)?;
-            }
+            check_library(&name, data)?;
             // Keep the same relative layout, including nested library assets.
             self.add_entry(name.replacen("project/", "logisim/", 1), data.clone())?;
         }
         Ok(entry)
     }
 
-    fn convert(&self) -> Result<Vec<u8>> {
+    fn convert(&self) -> Result<Converted> {
         let input = &self.entries[&self.main];
         let mut root = Element::parse(input.as_slice()).map_err(|_| INVALID)?;
         check_version(&root)?;
         let doc = Document::from_bytes(self.main.clone(), None, input.clone(), false)
             .map_err(|_| INVALID)?;
         let view = doc.view().map_err(|_| INVALID)?;
-        let mut plan = devices::plan(self, &doc, &view)?;
+        let (mut plan, adjusted_refresh) = devices::plan(self, &doc, &view)?;
         // A mouse bank is implemented with four input pins. Replacing the bank
         // also changes the symbol of this sheet if it is used as a subcircuit.
         if plan.values().any(Option::is_none)
@@ -177,8 +205,19 @@ impl Package {
         Document::from_bytes(self.main.clone(), None, bytes.clone(), false)
             .and_then(|d| d.view())
             .map_err(|_| INVALID)?;
-        Ok(bytes)
+        Ok(Converted {
+            circuit: bytes,
+            adjusted_refresh,
+        })
     }
+}
+
+fn check_library(path: &str, data: &[u8]) -> Result<()> {
+    if path.to_ascii_lowercase().ends_with(".circ") {
+        let root = Element::parse(data).map_err(|_| INVALID)?;
+        check_version(&root)?;
+    }
+    Ok(())
 }
 
 fn check_version(root: &Element) -> Result<()> {

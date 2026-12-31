@@ -17,6 +17,7 @@ import { readerKey } from "./reader/types";
 import { readingOnly } from "./filesStore";
 import { useWorkbench } from "../app/provider";
 import { ProjectExportDialog } from "./ProjectExportDialog";
+import type { ExportPlan } from "./projectExport";
 
 /** Document and project commands. */
 export function FileMenu({ onExternal }: { onExternal?: () => void }) {
@@ -44,10 +45,14 @@ export function FileMenu({ onExternal }: { onExternal?: () => void }) {
     (state) => !!state.pages.right || state.pages.left.tabs.length > 1,
   );
   const closing = reader?.name ?? doc?.name;
-  const [exporting, setExporting] = useState<string | null>(null);
+  const [exporting, setExporting] = useState<ExportPlan | null>(null);
+  const currentExport =
+    exporting &&
+    exporting.source.id === doc?.id &&
+    exporting.source.revision === doc.revision;
   useEffect(() => {
-    if (exporting && exporting !== doc?.id) setExporting(null);
-  }, [exporting, doc?.id]);
+    if (exporting && !currentExport) setExporting(null);
+  }, [exporting, currentExport]);
 
   const menu = (
     <Menu
@@ -114,7 +119,12 @@ export function FileMenu({ onExternal }: { onExternal?: () => void }) {
               {desktop() ? "另存为…" : "下载副本"}
             </MenuItem>
           )}
-          <MenuItem disabled={busy} onSelect={() => setExporting(doc.id)}>
+          <MenuItem
+            disabled={busy}
+            onSelect={() =>
+              void workspace.startExport(doc).then(setExporting, onError)
+            }
+          >
             导出工程…
           </MenuItem>
           <MenuItem
@@ -186,9 +196,9 @@ export function FileMenu({ onExternal }: { onExternal?: () => void }) {
   return (
     <>
       {menu}
-      {doc && exporting === doc.id && (
+      {doc && currentExport && (
         <ProjectExportDialog
-          key={doc.revision}
+          initialPlan={exporting}
           doc={doc}
           onExport={workspace.exportProject}
           onClose={() => setExporting(null)}

@@ -513,8 +513,8 @@ pub enum DocumentRequest {
         #[ts(optional)]
         expected_package: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
-        include_logisim: Option<bool>,
+        #[ts(optional, inline)]
+        target: Option<project_info::ExportTarget>,
         // Explicitly selected data. No local permissions are exported.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -1840,7 +1840,7 @@ impl Host {
                 expected_revision,
                 expected_libraries,
                 expected_package,
-                include_logisim,
+                target,
                 panel,
                 artwork,
             } => {
@@ -1852,7 +1852,7 @@ impl Host {
                     project_info::Extras {
                         expected_libraries: expected_libraries.as_deref(),
                         expected_package: expected_package.as_deref(),
-                        include_logisim,
+                        target,
                         panel: panel.as_deref(),
                         artwork: artwork.as_deref(),
                     },

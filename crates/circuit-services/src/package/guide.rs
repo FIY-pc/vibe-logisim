@@ -119,6 +119,25 @@ impl Guide {
 }
 
 impl Package {
+    pub(super) fn add_logisim_guide(&mut self, adjusted_refresh: bool) -> Result<()> {
+        let mut guide = format!(
+            "请完整解压，用 Logisim-ITA 2.16 打开根目录中的 {}。\n请保留旁边的 libraries 文件夹。仅打开来源可信的工程，其中的 Java 组件库会在本机运行。\n",
+            self.main
+        );
+        if self.libraries.iter().any(|lib| lib["kind"] == "jar") {
+            guide
+                .push_str("除随附的外设库外，工程还使用了第三方 JAR，请确认运行环境支持这些库。\n");
+        }
+        guide.push_str("使用手形工具，点击画布后再操作键盘或鼠标。另存时请选择同一目录。\n");
+        if adjusted_refresh {
+            guide.push_str("此版本中的自定义面板实时刷新，不再等待更新信号。\n");
+        }
+        self.add_entry(
+            "libraries/README.txt".into(),
+            guide.replace('\n', "\r\n").into_bytes(),
+        )
+    }
+
     pub fn add_guide(&mut self, info: &Guide, copy: Option<&Companion>) -> Result<String> {
         let external = self.libraries.iter().any(|lib| lib["kind"] == "jar");
         let layout = ["view", "panel"].iter().any(|kind| {
@@ -150,7 +169,7 @@ impl Package {
                 "未生成原版可运行版本：{reason}。请用 Vibe Logisim 打开 project/ 中的电路。\n"
             ));
         } else if info.needs_copy() {
-            guide.push_str("本次未附带原版可运行版本。请用 Vibe Logisim 打开 project/ 中的电路，以保留交互功能。\n");
+            guide.push_str("本工程为 Vibe Logisim 版。直接用原版打开会影响以下交互功能。\n");
         } else {
             guide.push_str("若原版支持本工程的元件和组件库，可打开同一文件。\n");
         }

@@ -54,6 +54,71 @@ fn unavailable(source: &str, expected: &str) {
 use crate::package::guide::Guide;
 
 #[test]
+fn standalone_export_keeps_trigger_wiring_and_only_changes_refresh_in_the_output() {
+    use vibe_circuit_document::{Edit, Point, display};
+
+    let mut doc = Document::new("control.circ".into());
+    let definition = json!({
+        "version":1, "size":[320,180], "update":{"onChange":"clock"},
+        "inputs":[{"name":"clock","width":1},{"name":"data","width":4}],
+        "layers":[]
+    });
+    doc.edit(
+        &doc.revision(),
+        "main",
+        Edit::Place {
+            name: "VibeDisplay_1_4".into(),
+            library: None,
+            location: Point { x: 120, y: 200 },
+            attributes: [(display::KEY.into(), definition.to_string())].into(),
+        },
+    )
+    .unwrap();
+    let make = || Package::new(&doc, &Default::default()).unwrap();
+    let before = make();
+    let (standalone, adjusted) = make().into_logisim(vec![0]).unwrap();
+    assert!(adjusted);
+    assert_eq!(standalone.main, "control.circ");
+    assert_eq!(standalone.entries.len(), 3);
+    assert!(standalone.entries.contains_key(LIBRARY));
+    assert!(
+        String::from_utf8_lossy(&standalone.entries["libraries/README.txt"]).contains("实时刷新")
+    );
+    let root = Element::parse(standalone.entries["control.circ"].as_slice()).unwrap();
+    let panel = elements(root.get_child("circuit").unwrap(), "comp")
+        .find(|e| attr(e, "name") == "VibePanel")
+        .unwrap();
+    assert_eq!(attr(panel, "loc"), "(120,200)");
+    let spec: serde_json::Value =
+        serde_json::from_str(attr(panel.get_child("a").unwrap(), "val")).unwrap();
+    assert_eq!(spec["update"], "live");
+    assert_eq!(spec["inputs"], definition["inputs"]);
+    let archive = standalone.archive().unwrap();
+    assert_eq!(archive.verification.trial, Trial::ExternalLibraries);
+    assert_eq!(before.entries, make().entries);
+    assert!(String::from_utf8_lossy(&before.entries["project/control.circ"]).contains("onChange"));
+}
+
+#[test]
+fn standalone_layout_retains_libraries_and_rejects_missing_files() {
+    let mut draft = package(&board(&button_part()));
+    let name = "project/libraries/part.circ";
+    draft
+        .add_entry(name.into(), board("").into_bytes())
+        .unwrap();
+    let (mut original, adjusted) = draft.into_logisim(vec![0]).unwrap();
+    assert!(!adjusted);
+    assert_eq!(
+        original.entries["libraries/part.circ"],
+        board("").as_bytes()
+    );
+    assert!(!original.entries.contains_key(name));
+    assert!(original.archive().is_ok());
+    original.entries.remove(LIBRARY);
+    assert!(original.archive().is_err());
+}
+
+#[test]
 fn converted_copy_keeps_the_original_draft_and_uses_an_interactive_first_tool() {
     let xml = board(&format!(
         "{}{}{}",
@@ -93,7 +158,7 @@ fn existing_tool_options_and_unrelated_controls_survive_conversion() {
         <tool lib="0" name="Edit Tool"/><tool lib="0" name="Poke Tool"><a name="custom" val="yes"/></tool>
         <tool lib="5" name="Pin"/></toolbar><main"##);
     let p = package(&xml);
-    let result = p.convert().unwrap();
+    let result = p.convert().unwrap().circuit;
     let root = Element::parse(result.as_slice()).unwrap();
     let tools = elements(root.get_child("toolbar").unwrap(), "tool").collect::<Vec<_>>();
     assert_eq!(tools.len(), 3);

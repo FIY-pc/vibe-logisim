@@ -11,14 +11,22 @@ use std::{
 use vibe_circuit_document::{Document, digest};
 pub(crate) use vibe_circuit_services::package::filename;
 use vibe_circuit_services::package::{
-    Archive, Companion, Delivery, DeliveryOptions, PACKAGE_LIMIT, Package, guide::Guide,
+    Archive, Delivery, DeliveryMode, PACKAGE_LIMIT, Package, guide::Guide,
 };
 use vibe_logisim_runtime::LibrarySnapshot;
+
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ExportTarget {
+    Logisim,
+    Vibe,
+}
+
 #[derive(Default)]
 pub(crate) struct Extras<'a> {
     pub expected_libraries: Option<&'a str>,
     pub expected_package: Option<&'a str>,
-    pub include_logisim: Option<bool>,
+    pub target: Option<ExportTarget>,
     pub panel: Option<&'a str>,
     pub artwork: Option<&'a str>,
 }
@@ -186,13 +194,7 @@ impl Host {
         let source = self.export_source(id, revision, &extras).await?;
         let stamp = source.fingerprint()?;
         let launcher = self.native.lock().await.launcher().clone();
-        let logisim = match source.package.preview_logisim(&launcher).await? {
-            None => Value::Null,
-            Some(Companion::Included { .. }) => json!({"status":"available"}),
-            Some(Companion::Unavailable { reason }) => {
-                json!({"status":"unavailable","reason":reason})
-            }
-        };
+        let logisim = source.package.preview_logisim(&launcher).await?;
         Ok(json!({
             "libraryRevision":source.dependencies.fingerprint(),
             "packageRevision":stamp,
@@ -231,9 +233,12 @@ impl Host {
         } = package
             .deliver(
                 &launcher,
-                DeliveryOptions {
-                    always_include_guide: true,
-                    include_logisim: extras.include_logisim,
+                match extras.target {
+                    Some(ExportTarget::Logisim) => DeliveryMode::Logisim,
+                    Some(ExportTarget::Vibe) => DeliveryMode::Vibe,
+                    None => DeliveryMode::Automatic {
+                        always_include_guide: true,
+                    },
                 },
             )
             .await?;
@@ -247,8 +252,13 @@ impl Host {
         {
             return Err("导出期间工程或组件库已改变，请重新核对后导出".into());
         }
+        let suffix = if matches!(extras.target, Some(ExportTarget::Logisim)) {
+            "-Logisim"
+        } else {
+            ""
+        };
         let name = format!(
-            "{}.zip",
+            "{}{suffix}.zip",
             filename(
                 doc.view()
                     .map_err(|e| e.to_string())?

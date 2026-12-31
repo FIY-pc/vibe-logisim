@@ -23,10 +23,13 @@ export async function verifyProjectInfoUI() {
   let trial = "externalLibraries";
   let failure: HostError | undefined;
   const notices = createNoticesStore();
-  const start = async (current: typeof doc, include = false) =>
+  const start = async (
+    current: typeof doc,
+    destination: "logisim" | "vibe" = "vibe",
+  ) =>
     exportProject(
       await previewProjectExport(current),
-      include,
+      destination,
       notices.getState(),
     );
   const answer = async (label: string) => {
@@ -35,11 +38,7 @@ export async function verifyProjectInfoUI() {
     if ((await action!.run()) !== false) notices.getState().setDecision(null);
   };
   const exports = () => calls.filter((c) => c.op === "projectExport");
-  const includedHint =
-    "用原版 Logisim-ITA 2.16 打开 logisim/ 中的电路，请保留整个文件夹。继续编辑请用 project/。";
-  const reason = "请将自定义面板的更新方式设为「实时」";
-  const unavailableHint = `未生成原版可运行版本：${reason}。请用 Vibe Logisim 打开 project/ 中的电路。`;
-  const plainHint = "请发送完整 ZIP，解压后打开 project/ 中的电路。";
+  const reason = "子电路「控制器」中的自定义面板无法转换";
   const source = {
     stamp: null,
     artwork: undefined as string | undefined,
@@ -92,35 +91,28 @@ export async function verifyProjectInfoUI() {
       return {
         libraryRevision: "checked-libraries",
         packageRevision: "reviewed-package",
-        logisim:
-          request.revision === "included"
-            ? { status: "available" }
-            : request.revision === "unavailable"
-              ? { status: "unavailable", reason }
-              : null,
+        logisim: ["included", "changed"].includes(request.revision)
+          ? {
+              status: "available",
+              adjustedRefresh: request.revision === "changed",
+            }
+          : request.revision === "unavailable"
+            ? { status: "unavailable", reason }
+            : null,
       };
     }
     if (request.op === "projectExportTarget") return { revision: target };
     if (request.op === "projectExport") {
       if (failure) throw failure;
-      const zip = {
+      const original = request.target === "logisim";
+      const entry = original ? "fixture.circ" : "project/fixture.circ";
+      return {
         ...(request.path ? { saved: true } : { data: "UEs=" }),
-        name: "fixture.zip",
+        name: original ? "fixture-Logisim.zip" : "fixture.zip",
+        entry,
         verification: { trial },
+        logisim: original ? { status: "included", entry } : null,
       };
-      if (request.include_logisim && request.revision === "included")
-        return {
-          ...zip,
-          logisim: { status: "included", entry: "logisim/fixture.circ" },
-          openingHint: includedHint,
-        };
-      if (request.include_logisim)
-        return {
-          ...zip,
-          logisim: { status: "unavailable", reason },
-          openingHint: unavailableHint,
-        };
-      return { ...zip, logisim: null, openingHint: plainHint };
     }
     throw Error(`Unexpected request ${request.op}`);
   };
@@ -169,7 +161,10 @@ export async function verifyProjectInfoUI() {
       panel.textContent!,
       /直接打开当前文件.*自定义面板.*Vibe Logisim/,
     );
-    assert.match(panel.textContent!, /文件 → 导出工程.*附带原版可运行版本/);
+    assert.match(
+      panel.textContent!,
+      /文件 → 导出工程.*选择.*原版 Logisim（2.16）/,
+    );
     assert.equal(panel.querySelectorAll("li").length, 1);
 
     const standard = await showInfo("standard", [
@@ -202,20 +197,19 @@ export async function verifyProjectInfoUI() {
     assert.equal(exported.expected_revision, "target-version");
     assert.equal(exported.expected_libraries, "checked-libraries");
     assert.equal(exported.expected_package, "reviewed-package");
-    assert.equal(exported.include_logisim, false);
+    assert.equal(exported.target, "vibe");
     assert(!("panel" in exported || "artwork" in exported));
 
     target = null;
-    const version = "（含原版 Logisim 可运行版本）";
-    const review = "，但主电路未完成自检，建议先打开复核";
     const cases = [
-      ["standard", false, "completed", ""],
-      ["included", true, "completed", version],
-      ["included", false, "completed", ""],
-      ["unavailable", false, "completed", ""],
-      ["standard", false, "unavailable", review],
-      ["included", true, "unavailable", review],
-      ["included", true, "externalLibraries", version],
+      ["standard", "vibe", "completed", ""],
+      ["included", "logisim", "completed", "原版 Logisim "],
+      ["changed", "logisim", "completed", "原版 Logisim "],
+      ["included", "vibe", "completed", " Vibe Logisim "],
+      ["unavailable", "vibe", "completed", " Vibe Logisim "],
+      ["standard", "vibe", "unavailable", ""],
+      ["included", "logisim", "unavailable", "原版 Logisim "],
+      ["included", "logisim", "externalLibraries", "原版 Logisim "],
     ] as const;
     const anchor = window.HTMLAnchorElement.prototype;
     const originalClick = anchor.click;
@@ -226,15 +220,27 @@ export async function verifyProjectInfoUI() {
     try {
       for (const desktop of [true, false]) {
         g.__desktop = desktop;
-        const done = desktop ? "工程包已导出" : "已开始下载工程包";
-        for (const [revision, include, result, detail] of cases) {
+        for (const [revision, destination, result, label] of cases) {
           trial = result;
-          await start({ ...doc, revision }, include);
-          assert.equal(notices.getState().notice, done + detail + "。");
+          await start({ ...doc, revision }, destination);
+          const detail =
+            result === "unavailable"
+              ? "，但主电路未完成自检，建议先打开复核"
+              : "";
+          const text =
+            desktop && !label
+              ? "工程包已导出"
+              : (desktop ? "已导出" : "已开始下载") + label + "工程包";
+          assert.equal(notices.getState().notice, text + detail + "。");
+          assert.equal(exports().at(-1).target, destination);
         }
         assert.deepEqual(
           downloads,
-          desktop ? [] : cases.map(() => "fixture.zip"),
+          desktop
+            ? []
+            : cases.map(([, kind]) =>
+                kind === "logisim" ? "fixture-Logisim.zip" : "fixture.zip",
+              ),
         );
       }
     } finally {
@@ -247,13 +253,15 @@ export async function verifyProjectInfoUI() {
 
     const showExport = async (revision: string, current = doc) => {
       let closed = false;
+      const initialPlan = await previewProjectExport({ ...current, revision });
       await act(async () =>
         root.render(
           <ProjectExportDialog
             key={revision}
             doc={{ ...current, revision }}
-            onExport={(plan, include) =>
-              exportProject(plan, include, notices.getState())
+            initialPlan={initialPlan}
+            onExport={(plan, destination) =>
+              exportProject(plan, destination, notices.getState())
             }
             onClose={() => {
               closed = true;
@@ -266,22 +274,31 @@ export async function verifyProjectInfoUI() {
         dialog.querySelector<HTMLButtonElement>(
           ".dialog-footer button:last-child",
         )!;
-      const option =
-        dialog.querySelector<HTMLButtonElement>('[role="checkbox"]');
+      const input = (value: string) =>
+        dialog.querySelector<HTMLInputElement>(
+          `input[type="radio"][value="${value}"]`,
+        )!;
       const click = (element: HTMLElement) => act(async () => element.click());
-      return { dialog, button, option, click, closed: () => closed };
+      return {
+        dialog,
+        button,
+        original: input("logisim"),
+        vibe: input("vibe"),
+        click,
+        closed: () => closed,
+      };
     };
     const count = exports().length;
-    const plain = await showExport("standard");
-    assert.equal(plain.option, null);
-    assert.match(plain.dialog.textContent!, /fixture.circ.*ZIP/);
     const live = await showExport("included");
-    assert.equal(live.option?.getAttribute("aria-checked"), "true");
+    assert(live.original.checked && !live.vibe.checked);
     assert.match(
       live.dialog.textContent!,
-      /附带原版 Logisim-ITA 2.16 可运行版本.*project\/.*logisim\//,
+      /原版 Logisim（2.16）.*Vibe Logisim/,
     );
-    assert.doesNotMatch(live.dialog.textContent!, /副本/);
+    assert.doesNotMatch(
+      live.dialog.textContent!,
+      /附带|副本|实时|project\/|logisim\//,
+    );
     const body = live.dialog.querySelector<HTMLElement>("[data-autofocus]")!;
     await act(async () => {
       for (const input of [{ repeat: true }, { isComposing: true }]) {
@@ -301,33 +318,49 @@ export async function verifyProjectInfoUI() {
     assert.equal(exports().length, count);
     g.__saveTarget = "/fixture/project.zip";
     await live.click(live.button());
-    assert(live.closed() && exports().at(-1).include_logisim);
+    assert(live.closed() && exports().at(-1).target === "logisim");
+    const changed = await showExport("changed");
+    assert(changed.original.checked && !changed.button().disabled);
+    assert.match(changed.dialog.textContent!, /实时刷新.*不影响原工程/);
+    await changed.click(changed.vibe);
+    assert(!changed.original.checked && changed.vibe.checked);
+    assert.doesNotMatch(changed.dialog.textContent!, /实时刷新/);
+    await changed.click(changed.original);
+    await changed.click(changed.button());
+    assert(changed.closed() && exports().at(-1).target === "logisim");
     const blocked = await showExport("unavailable");
-    assert.equal(blocked.option?.getAttribute("aria-checked"), "true");
+    assert(blocked.original.disabled && !blocked.vibe.disabled);
+    assert(!blocked.original.checked && !blocked.vibe.checked);
     assert(blocked.button().disabled);
-    assert.match(
-      blocked.dialog.querySelector('[role="alert"]')!.textContent!,
-      /实时.*取消勾选/,
-    );
+    assert.match(blocked.dialog.textContent!, /子电路「控制器」中的自定义面板/);
     await blocked.click(blocked.button());
     await assert.rejects(
-      start({ ...doc, revision: "unavailable" }, true),
-      /实时/,
+      start({ ...doc, revision: "unavailable" }, "logisim"),
+      /控制器/,
     );
-    assert.equal(exports().length, count + 1);
-    await blocked.click(blocked.option!);
+    assert.equal(exports().length, count + 2);
+    await blocked.click(blocked.vibe);
     assert(!blocked.button().disabled);
-    assert.doesNotMatch(blocked.dialog.textContent!, /实时|logisim\//);
     await blocked.click(blocked.button());
-    assert(blocked.closed() && exports().at(-1).include_logisim === false);
-    assert.equal(notices.getState().notice, "工程包已导出。");
-    missing = true;
+    assert(blocked.closed() && exports().at(-1).target === "vibe");
+    assert.equal(notices.getState().notice, "已导出 Vibe Logisim 工程包。");
     const retry = await showExport("included");
+    failure = new HostError({
+      code: "UNKNOWN",
+      message: "disk full",
+      retryable: false,
+    });
+    await retry.click(retry.button());
+    assert.match(retry.dialog.textContent!, /disk full.*重新检查/);
+    failure = undefined;
+    missing = true;
+    await retry.click(retry.button());
     assert.match(retry.dialog.textContent!, /missing.*重新检查/);
     missing = false;
     await retry.click(retry.button());
-    assert.match(retry.dialog.textContent!, /附带原版 Logisim-ITA/);
-    assert.equal(exports().length, count + 2);
+    assert.doesNotMatch(retry.dialog.textContent!, /重新检查/);
+    assert.equal(exports().length, count + 4);
+    assert(retry.original.checked && !retry.closed());
     await act(async () => root.render(null));
 
     const meter = {
@@ -362,10 +395,8 @@ export async function verifyProjectInfoUI() {
     await start({ ...meter });
     assert(!("artwork" in exports().at(-1)));
     const incomplete = await showExport("unavailable", meter);
-    assert.match(
-      incomplete.dialog.textContent!,
-      /实时.*未能读取完整的作品设置/,
-    );
+    await incomplete.click(incomplete.vibe);
+    assert.match(incomplete.dialog.textContent!, /未能读取完整的作品设置/);
     await act(async () => root.render(null));
     source.artwork = undefined;
     const binding = {

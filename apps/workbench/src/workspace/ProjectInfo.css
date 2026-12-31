@@ -90,18 +90,47 @@
 .project-export p {
   margin: 0;
 }
+.project-export [role="radiogroup"] {
+  margin: calc(-1 * var(--space-2));
+}
 .project-export-option {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  font-weight: var(--font-weight-medium);
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border-radius: var(--radius-3);
   cursor: pointer;
 }
-.project-export .project-export-hint {
-  margin: var(--space-2) 0 0 calc(var(--space-2) + 16px);
+.project-export-option:not([data-blocked="true"]):hover {
+  background: var(--gray-3);
+}
+.project-export-option input {
+  accent-color: var(--accent-9);
+  margin: 2px 0 0;
+  padding: 0;
+  width: 16px;
+  height: 16px;
+  cursor: inherit;
+}
+.project-export-label {
+  display: block;
+  font-weight: var(--font-weight-medium);
+  line-height: var(--line-height-2);
+}
+.project-export-hint {
+  display: block;
+  margin-top: var(--space-1);
   color: var(--muted);
   font-size: var(--font-size-1);
   line-height: var(--line-height-2);
+}
+.project-export-option[data-blocked="true"] {
+  color: var(--muted);
+  cursor: default;
+}
+.project-export-option[data-blocked="true"] .project-export-hint {
+  color: var(--amber-11);
 }
 .project-export-warning {
   display: flex;

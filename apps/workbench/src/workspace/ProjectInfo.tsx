@@ -85,7 +85,7 @@ export function ProjectInfo({
                 <p>
                   要保留这些设置，请用 Vibe Logisim 编辑和保存。
                   {info.exportable &&
-                    "如需用原版运行，请在「文件 → 导出工程」中查看能否附带原版可运行版本。"}
+                    "如需用原版运行，请在「文件 → 导出工程」中选择「原版 Logisim（2.16）」。"}
                 </p>
               </section>
             )}

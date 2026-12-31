@@ -1559,7 +1559,7 @@ type DocumentRequest = {
     expected_revision?: string;
     expected_libraries?: string;
     expected_package?: string;
-    include_logisim?: boolean;
+    target?: "logisim" | "vibe";
     panel?: string;
     artwork?: string;
 } | {

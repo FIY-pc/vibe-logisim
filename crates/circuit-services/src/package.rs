@@ -324,12 +324,24 @@ pub struct Delivery {
     pub opening_hint: String,
 }
 
-#[derive(Default)]
-pub struct DeliveryOptions {
-    pub always_include_guide: bool,
-    /// None preserves automatic inclusion for SDK and older host clients.
-    /// Some(true) is a requirement, not permission to fall back silently.
-    pub include_logisim: Option<bool>,
+pub enum DeliveryMode {
+    /// SDK and older host clients keep their automatic companion behavior.
+    Automatic {
+        always_include_guide: bool,
+    },
+    Vibe,
+    Logisim,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(
+    tag = "status",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum LogisimPreview {
+    Available { adjusted_refresh: bool },
+    Unavailable { reason: String },
 }
 
 async fn peripheral_library(info: &guide::Guide, launcher: &Launcher) -> Option<Result<Vec<u8>>> {
@@ -357,56 +369,63 @@ impl Package {
 
     /// Use the real conversion, including its resource and size checks, but
     /// never compress, extract, start a simulation, or write a destination.
-    pub async fn preview_logisim(mut self, launcher: &Launcher) -> Result<Option<Companion>> {
+    pub async fn preview_logisim(self, launcher: &Launcher) -> Result<Option<LogisimPreview>> {
         let info = guide::Guide::inspect(&self);
         let Some(library) = peripheral_library(&info, launcher).await else {
             return Ok(None);
         };
-        tokio::task::spawn_blocking(move || {
-            let copy = self.companion(library);
-            if matches!(copy, Companion::Included { .. })
-                && let Err(reason) = self
-                    .add_guide(&info, Some(&copy))
-                    .and_then(|_| self.record())
-            {
-                return Some(Companion::Unavailable { reason });
-            }
-            Some(copy)
+        let check = tokio::task::spawn_blocking(move || {
+            let (package, adjusted_refresh) = self.into_logisim(library?)?;
+            package.record()?;
+            Ok(adjusted_refresh)
         })
         .await
-        .map_err(|_| "未能检查原版兼容性，请重试".to_string())
+        .map_err(|_| "未能检查原版兼容性，请重试".to_string())?;
+        Ok(Some(match check {
+            Ok(adjusted_refresh) => LogisimPreview::Available { adjusted_refresh },
+            Err(reason) => LogisimPreview::Unavailable { reason },
+        }))
     }
 
-    /// All optional files are derived from this frozen revision. Never reopen
-    /// the user's sources or load their libraries during the conversion.
-    pub async fn deliver(
-        mut self,
-        launcher: &Launcher,
-        options: DeliveryOptions,
-    ) -> Result<Delivery> {
+    /// An explicit target produces exactly one version. Never publish an
+    /// editable archive in place of a failed conversion.
+    pub async fn deliver(mut self, launcher: &Launcher, mode: DeliveryMode) -> Result<Delivery> {
         let info = guide::Guide::inspect(&self);
-        let library = if options.include_logisim == Some(false) {
+        let library = if matches!(mode, DeliveryMode::Vibe) {
             None
         } else {
             peripheral_library(&info, launcher).await
         };
         tokio::task::spawn_blocking(move || {
-            let logisim = library.map(|lib| self.companion(lib));
-            if options.include_logisim == Some(true) {
-                match &logisim {
-                    Some(Companion::Included { .. }) => {}
-                    Some(Companion::Unavailable { reason }) => return Err(reason.clone()),
-                    None => return Err("当前工程没有需要转换的交互外设，请重新检查".into()),
+            let (package, logisim, opening_hint) = match mode {
+                DeliveryMode::Logisim => {
+                    let jar = library.ok_or("当前工程没有需要转换的交互外设，请重新检查")??;
+                    let (package, _) = self.into_logisim(jar)?;
+                    let entry = package.main.clone();
+                    let hint = format!(
+                        "完整解压后用原版 Logisim-ITA 2.16 打开 {entry}，请保留 libraries 文件夹。"
+                    );
+                    (package, Some(Companion::Included { entry }), hint)
                 }
-            }
-            let opening_hint = if options.always_include_guide || logisim.is_some() {
-                self.add_guide(&info, logisim.as_ref())?
-            } else {
-                String::new()
+                DeliveryMode::Vibe => {
+                    let hint = self.add_guide(&info, None)?;
+                    (self, None, hint)
+                }
+                DeliveryMode::Automatic {
+                    always_include_guide,
+                } => {
+                    let copy = library.map(|lib| self.companion(lib));
+                    let hint = if always_include_guide || copy.is_some() {
+                        self.add_guide(&info, copy.as_ref())?
+                    } else {
+                        String::new()
+                    };
+                    (self, copy, hint)
+                }
             };
-            let archive = self.archive()?;
+            let archive = package.archive()?;
             Ok(Delivery {
-                package: self,
+                package,
                 archive,
                 logisim,
                 opening_hint,
@@ -444,7 +463,12 @@ pub(super) async fn export(
         },
         ..
     } = package
-        .deliver(launcher, DeliveryOptions::default())
+        .deliver(
+            launcher,
+            DeliveryMode::Automatic {
+                always_include_guide: false,
+            },
+        )
         .await
         .map_err(|e| err("EXPORT", e))?;
     let mut staged = tempfile::NamedTempFile::new_in(parent).map_err(|e| err("EXPORT", e))?;

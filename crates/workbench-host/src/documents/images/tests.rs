@@ -312,11 +312,11 @@ async fn reviewed_export_never_replaces_a_required_version_with_an_editable_only
     let target = root.join("previous.zip");
     fs::write(&target, b"previous").unwrap();
     let mut save = json!({"op":"projectExport","path":target,"expected_revision":digest(b"previous"),
-        "include_logisim":true,"expected_libraries":plan["libraryRevision"],"expected_package":plan["packageRevision"]});
+        "target":"logisim","expected_libraries":plan["libraryRevision"],"expected_package":plan["packageRevision"]});
     let error = request(&host, &doc, save.clone()).await.unwrap_err();
     assert!(error.to_string().contains(reason));
     assert_eq!(fs::read(&target).unwrap(), b"previous");
-    save["include_logisim"] = json!(false);
+    save["target"] = json!("vibe");
     let saved = request(&host, &doc, save).await.unwrap();
     assert!(saved["logisim"].is_null());
     let mut archive = zip::ZipArchive::new(fs::File::open(target).unwrap()).unwrap();
@@ -332,7 +332,7 @@ async fn reviewed_export_never_replaces_a_required_version_with_an_editable_only
         .unwrap()
         .read_to_string(&mut guide)
         .unwrap();
-    assert!(guide.contains("本次未附带原版可运行版本"));
+    assert!(guide.contains("本工程为 Vibe Logisim 版"));
 }
 
 #[tokio::test]
@@ -422,7 +422,7 @@ async fn library_images_resolve_beside_their_own_circuits_and_collisions_stop_ex
         &host,
         &main,
         json!({
-            "op":"projectExport","expected_package":plan["packageRevision"],"include_logisim":false,
+            "op":"projectExport","expected_package":plan["packageRevision"],"target":"vibe",
         }),
     )
     .await

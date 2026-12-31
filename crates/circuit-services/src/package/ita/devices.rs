@@ -18,6 +18,7 @@ struct Devices<'a> {
     package: &'a Package,
     plan: Plan,
     remaining: usize,
+    adjusted_refresh: bool,
 }
 impl Devices<'_> {
     fn replace(&mut self, offset: usize, kind: &'static str, spec: &Value) -> Result<()> {
@@ -66,10 +67,13 @@ impl Devices<'_> {
 
     fn panel(&mut self, index: usize, part: &Component, raw: &str) -> Result<Option<String>> {
         let panel = display::Display::of(part).ok_or(PANEL)?;
-        if panel.trigger.is_some() {
-            return Err("请将自定义面板的更新方式设为「实时」".into());
-        }
         let mut spec: Value = serde_json::from_str(raw).map_err(|_| PANEL)?;
+        if panel.trigger.is_some() {
+            // ITA renders live. Keep the triggering input as a physical pin:
+            // removing it would move subsequent connections on the board.
+            spec["update"] = json!("live");
+            self.adjusted_refresh = true;
+        }
         for layer in spec["layers"].as_array().ok_or(PANEL)? {
             if layer["kind"] == "group" {
                 for child in layer["children"].as_array().ok_or(PANEL)? {
@@ -153,11 +157,12 @@ impl<'a> Group<'a> {
     }
 }
 
-pub(super) fn plan(package: &Package, doc: &Document, view: &DocumentView) -> Result<Plan> {
+pub(super) fn plan(package: &Package, doc: &Document, view: &DocumentView) -> Result<(Plan, bool)> {
     let mut devices = Devices {
         package,
         plan: Plan::new(),
         remaining: FILE_LIMIT as usize,
+        adjusted_refresh: false,
     };
     let mut mice = BTreeMap::new();
     let mut screens = BTreeMap::new();
@@ -168,6 +173,12 @@ pub(super) fn plan(package: &Package, doc: &Document, view: &DocumentView) -> Re
         .map(|lib| (&lib.id, lib.descriptor.as_str()))
         .collect();
     for sheet in &view.circuits {
+        let nested = |kind: &str| {
+            format!(
+                "子电路「{}」中有{kind}，目前仅支持转换主电路中的外设",
+                sheet.name
+            )
+        };
         // Like the editor, never form a mouse bank from overlapping pins.
         let mut pins = BTreeMap::new();
         for pin in sheet.components.iter().filter(|c| c.name == "Pin") {
@@ -183,7 +194,7 @@ pub(super) fn plan(package: &Package, doc: &Document, view: &DocumentView) -> Re
                 .and_then(|id| libraries.get(id).copied());
             if display::is_placement(&part.name, part.library.as_deref(), attrs) {
                 if sheet.name != view.main {
-                    return Err(NESTED.into());
+                    return Err(nested("自定义面板"));
                 }
                 if !snapshot
                     .is_display(&sheet.name, &part.id)
@@ -201,7 +212,7 @@ pub(super) fn plan(package: &Package, doc: &Document, view: &DocumentView) -> Re
                 && let Some(raw) = attrs.get(button::KEY)
             {
                 if sheet.name != view.main {
-                    return Err(NESTED.into());
+                    return Err(nested("自定义按钮"));
                 }
                 devices.button(index, raw)?;
             } else if lib == Some("#Wiring")
@@ -209,7 +220,7 @@ pub(super) fn plan(package: &Package, doc: &Document, view: &DocumentView) -> Re
                 && let Some(raw) = attrs.get(mouse::KEY)
             {
                 if sheet.name != view.main {
-                    return Err(NESTED.into());
+                    return Err(nested("鼠标输入"));
                 }
                 if pins.get(&(part.location.x, part.location.y)) != Some(&1) {
                     return Err(MOUSE.into());
@@ -236,5 +247,5 @@ pub(super) fn plan(package: &Package, doc: &Document, view: &DocumentView) -> Re
     if devices.plan.is_empty() {
         return Err(NESTED.into());
     }
-    Ok(devices.plan)
+    Ok((devices.plan, devices.adjusted_refresh))
 }
