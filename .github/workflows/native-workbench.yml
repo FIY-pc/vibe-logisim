@@ -6,11 +6,6 @@ on:
     branches: [main]
     tags: ["v*"]
   workflow_dispatch:
-    inputs:
-      full_desktop:
-        description: "Run all desktop platforms and Windows installation/upgrade checks"
-        type: boolean
-        default: true
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
@@ -25,7 +20,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.scope.outputs.matrix }}
-      migration: ${{ steps.scope.outputs.migration }}
+      desktop: ${{ steps.scope.outputs.desktop }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -37,6 +32,8 @@ jobs:
         run: node scripts/workbench/ci-scope.mts
 
   windows-regression:
+    needs: scope
+    if: needs.scope.outputs.desktop == 'true'
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -60,6 +57,10 @@ jobs:
       - run: npm run test:ui
 
   integration:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [rust, workbench, sdk, native]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -70,7 +71,7 @@ jobs:
           cache: npm
           cache-dependency-path: package-lock.json
       - name: Validate release version and notes
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: matrix.suite == 'rust' && startsWith(github.ref, 'refs/tags/v')
         run: node scripts/workbench/version.mts --check
       - uses: actions/setup-java@v6
         with:
@@ -78,7 +79,9 @@ jobs:
           java-version: "17"
           problem-matcher: true
       - run: rustup show
+        if: matrix.suite != 'workbench'
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: matrix.suite != 'workbench'
         with:
           cache-on-failure: true
       - name: Install project dependencies
@@ -91,24 +94,32 @@ jobs:
           # by default. The command sandbox needs them for its private mounts.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           systemd-run --user --wait --pipe --property=PrivateUsers=yes --property=PrivateTmp=yes /usr/bin/true
-      - name: Check document and generated contracts
+      - name: Check Rust and generated contracts
+        if: matrix.suite == 'rust'
         run: |
           cargo fmt --all --check
           cargo clippy -p vibe-circuit-document -p vibe-circuit-sdk -p vibe-circuit-services -p vibe-logisim-runtime -p vibe-workbench-host --all-targets
           npm run check:contracts
           npm run test:core
+          cargo test --locked -p vibe-circuit-sdk -p vibe-circuit-services -- --include-ignored
+          cargo test --locked -p vibe-workbench-host --lib external::tests::programs -- --include-ignored
+      - name: Check the workbench and model runtime
+        if: matrix.suite == 'workbench'
+        run: |
           npm run check
           npm run test:diagnostics
           npm run test:runtime
           npm run test:classroom
           npm run test:ui
           npm run build
-      - name: Verify file editing and programmable simulation
+      - name: Build the host and SDK for integration tests
+        if: matrix.suite == 'sdk' || matrix.suite == 'native'
         run: |
-          cargo test --locked -p vibe-circuit-sdk -p vibe-circuit-services -- --include-ignored
-          cargo test --locked -p vibe-workbench-host --lib external::tests::programs -- --include-ignored
           cargo build --locked -p vibe-circuit-sdk
           cargo build --locked -p vibe-workbench-host --bin vibe-workbench-host
+      - name: Check SDKs, reference documentation and examples
+        if: matrix.suite == 'sdk'
+        run: |
           npm run check:docs
           node --test scripts/workbench/bundle-typescript.test.mts
           npm --prefix sdk/typescript test
@@ -116,10 +127,12 @@ jobs:
           PYTHONPATH="$PWD/sdk/python" python3 -B -m unittest discover -s sdk/python/tests -v
           python3 -B -m unittest discover -s benchmarks/tests -t benchmarks
       - name: Verify classroom grading with the real Logisim runtime
+        if: matrix.suite == 'workbench'
         run: |
           node packages/classroom/scripts/build-grader.mts
           CLASSROOM_TEST_GRADER_CP="$PWD/.workbench-cache/assessment/grader-bridge.jar:$PWD/.workbench-cache/Logisim-ITA.jar" node --test packages/classroom/test/native-grader.test.mts
       - name: Verify native simulation, editing and local model transport
+        if: matrix.suite == 'native'
         run: |
           npm run test:native
           npm run test:interfaces
@@ -127,6 +140,7 @@ jobs:
           npm run test:files
           npm run test:compatibility
       - name: Verify bundled sidecar without workspace modules
+        if: matrix.suite == 'native'
         run: |
           npm run bundle:agent
           VIBE_LOGISIM_AGENT_ROOT="$PWD/.workbench-cache/agent-product" node scripts/workbench/verify.mts
@@ -138,6 +152,7 @@ jobs:
 
   desktop-package:
     needs: scope
+    if: needs.scope.outputs.desktop == 'true'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.scope.outputs.matrix) }}
@@ -212,7 +227,7 @@ jobs:
         if: runner.os == 'Windows'
         run: npm run test:windows-install
       - name: Upgrade from the published Windows v26.11.4 installer
-        if: runner.os == 'Windows' && needs.scope.outputs.migration == 'true' && !startsWith(github.ref, 'refs/tags/')
+        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/')
         run: |
           curl --fail --location --silent --show-error --retry 3 --max-time 180 \
             --output .workbench-cache/upgrade-release.exe \

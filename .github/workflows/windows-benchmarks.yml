@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       workbench_run:
-        description: "Successful Workbench run ID for the current main commit"
+        description: "Successful manual Workbench run ID for the current main commit"
         type: string
         required: true
 
@@ -34,10 +34,10 @@ jobs:
           import json, os
           with open("build.json", encoding="utf-8") as f:
               build = json.load(f)
-          expected = dict(path=".github/workflows/native-workbench.yml", event="push",
+          expected = dict(path=".github/workflows/native-workbench.yml", event="workflow_dispatch",
                           head_branch="main", head_sha=os.environ["GITHUB_SHA"], conclusion="success")
           if any(build[k] != v for k, v in expected.items()):
-              raise SystemExit("Select the successful Workbench push run for this main commit")
+              raise SystemExit("Select the successful manual Workbench run for this main commit")
           print(build["html_url"], build["head_sha"])
           PY
       - uses: actions/checkout@v7
