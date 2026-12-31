@@ -1,6 +1,5 @@
 import { mousePortsFor, type PointerValue } from "./pointer";
 import { mouseIndex, type MouseGroup } from "./mouse";
-import { isPictureDevice, pictureData } from "./picture";
 import type { MouseControl } from "./MouseSurface";
 import {
   useLayoutEffect,
@@ -375,24 +374,6 @@ function Board({ doc, root }: { doc: Document; root: string }) {
               chosen.push(g.x.id);
           }
         }
-        // Project the display together with its pointing device, including when
-        // the user adds only the input from the circuit's context menu.
-        for (const g of mice.groups) {
-          if (
-            !chosen.includes(g.x.id) ||
-            !g.data.target ||
-            g.data.target === "pad" ||
-            g.data.target === "screen"
-          )
-            continue;
-          const pictures = parts.filter(
-            (p) =>
-              isPictureDevice(doc, p) &&
-              pictureData(p)?.screenId === g.data.target,
-          );
-          if (pictures.length === 1 && !chosen.includes(pictures[0].id))
-            chosen.push(pictures[0].id);
-        }
         if (mice.expand(chosen).length > 32) {
           setEditing(true);
           problem(Error("所选端口过多，请减少同时使用的外设。"));
@@ -561,29 +542,12 @@ function Board({ doc, root }: { doc: Document; root: string }) {
   const mouseViews = new Map<string, MouseControl>();
   const unresolved: MouseGroup[] = [];
   for (const g of pads) {
-    const target = g.data.target ?? "pad";
-    if (target === "screen" && pointer === g.x) continue;
-    const pictures =
-      target === "pad"
-        ? []
-        : parts.filter(
-            (p) =>
-              isPictureDevice(doc, p) && pictureData(p)?.screenId === target,
-          );
-    const surface =
-      target === "pad"
-        ? g.x
-        : pictures.length === 1 &&
-            projected.includes(pictures[0]) &&
-            pads.filter((p) => p.data.target === target).length === 1
-          ? pictures[0]
-          : undefined;
-    if (!surface) {
-      unresolved.push(g);
+    if (g.data.target === "screen") {
+      if (pointer !== g.x) unresolved.push(g);
       continue;
     }
-    if (surface === g.x) projected.push(g.x);
-    mouseViews.set(surface.id, {
+    projected.push(g.x);
+    mouseViews.set(g.x.id, {
       group: g,
       toggle: () => toggleMouse(g.x.id),
       active: pointId === g.x.id,

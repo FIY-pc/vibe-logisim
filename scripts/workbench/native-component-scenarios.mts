@@ -1,5 +1,6 @@
 /** Native catalog, font persistence and atomic placement; synthetic circuits only. */
 import assert from "node:assert/strict";
+import { installedSources } from "./runtime-scenarios.mts";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -144,7 +145,11 @@ export async function verifyNativeComponents(command: Command) {
   try {
     const fresh = await command({ op: "new", name: "native-components.circ" });
     const freshSource = (await command({ op: "source", id: fresh.id })).xml;
-    for (const version of ["2.7.1", "2.15.0.2"]) {
+    for (const version of await installedSources(
+      command,
+      "2.7.1",
+      "2.15.0.2",
+    )) {
       await verifyBuiltinPlacement(
         command,
         directory,

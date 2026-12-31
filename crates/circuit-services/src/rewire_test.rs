@@ -28,7 +28,7 @@ fn circuit() -> Document {
     <wire from="(400,120)" to="(460,120)"/>
     "#;
     let xml = EMPTY_CIRCUIT
-        .replace("2.7.1", "2.15.0.2")
+        .replace("2.7.1", "2.16.2.2")
         .replace("</circuit>", &format!("{body}</circuit>"));
     Document::from_bytes("bus.circ".into(), None, xml.into_bytes(), true).unwrap()
 }

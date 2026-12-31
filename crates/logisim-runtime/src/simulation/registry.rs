@@ -867,7 +867,14 @@ impl SimulationRegistry {
             inputs = Some(
                 Inputs::builtin(&revision, circuit, frequency, restore)
                     .await
-                    .map_err(|error| SimError::new(Code::RuntimeUnavailable).with_message(error))?,
+                    .map_err(|error| {
+                        let message = if kind == crate::RuntimeKind::Legacy {
+                            crate::runtime::LEGACY_HELP.to_string()
+                        } else {
+                            error
+                        };
+                        SimError::new(Code::RuntimeUnavailable).with_message(message)
+                    })?,
             );
         } else if let Choice::Auto(native) = &self.1 {
             if manual {
@@ -952,6 +959,10 @@ impl SimulationRegistry {
             let io = self
                 .spawn(
                     runtime.as_deref().ok_or_else(|| {
+                        if kind == crate::RuntimeKind::Legacy {
+                            return SimError::new(Code::RuntimeUnavailable)
+                                .with_message(crate::runtime::LEGACY_HELP);
+                        }
                         SimError::new(Code::RuntimeUnavailable).with_message(format!(
                             "{}。请用包含原版 Logisim 的完整版打开。",
                             fallback_reason.as_deref().unwrap_or("当前仿真")

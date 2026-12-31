@@ -26,10 +26,8 @@ import {
   mouseIndex,
   mousePlacement,
 } from "../../../apps/workbench/src/peripherals/mouse";
-import {
-  initialPicture,
-  pictureData,
-} from "../../../apps/workbench/src/peripherals/picture";
+import { componentLabel } from "../../../apps/workbench/src/editor/componentLabels";
+import { isInstrument } from "../../../apps/workbench/src/peripherals/parts";
 import {
   snapshot,
   preparePaste,
@@ -153,7 +151,11 @@ export function verifyMouseEditor(base: Document) {
     attributes: {
       inputtype: "row",
       matrixrows: "2",
-      vibePicture: JSON.stringify({ ...initialPicture, screenId: target }),
+      vibePicture: JSON.stringify({
+        version: 1,
+        label: "old",
+        screenId: target,
+      }),
     },
   };
   const circuit = { name: "main", components: [...pins, display], wires: [] };
@@ -189,33 +191,20 @@ export function verifyMouseEditor(base: Document) {
     bottom: 220,
   });
   assert.deepEqual(index.compact(box), ["p0"]);
-  const copy = snapshot(doc, circuit, scene, [...box, "d"])!;
+  const copy = snapshot(circuit, scene, [...box, "d"])!;
   assert.deepEqual(index.compact(copy.components.map((c) => c.id)), [
     "p0",
     "d",
   ]);
   const next = preparePaste(doc, circuit, copy).components;
-  const newTarget = pictureData(next[4])?.screenId;
-  assert(newTarget && newTarget !== target);
-  assert.equal(mouseGroups(doc, next)[0].data.target, newTarget);
-  assert.notEqual(
-    pictureData(preparePaste(doc, circuit, copy).components[4])?.screenId,
-    newTarget,
-  );
-  const mouseOnly = preparePaste(
-    doc,
-    circuit,
-    snapshot(doc, circuit, scene, box)!,
-  ).components;
-  assert.equal(mouseGroups(doc, mouseOnly)[0].data.target, target);
-  const other = { ...display, id: "other", location: { x: 450, y: 200 } };
-  const ambiguous = { ...circuit, components: [...circuit.components, other] };
-  const partial = snapshot(doc, ambiguous, scene, [...box, "d"])!;
-  const pasted = preparePaste(doc, ambiguous, partial).components;
-  assert.notEqual(pictureData(pasted[4])?.screenId, target);
-  assert.equal(mouseGroups(doc, pasted)[0].data.target, target);
-  assert.equal(mouseGroups(doc, pins)[0].data.target, target);
-  assert.equal(pictureData(display)?.screenId, target);
+  // Loading and copying old files must not consume or rewrite private drawing data.
+  assert.equal(componentLabel(doc, display), "LED 点阵");
+  assert.equal(isInstrument(doc, display), false);
+  assert.equal(next[4].attributes.vibePicture, display.attributes.vibePicture);
+  assert.equal(next[0].attributes.vibeMouse, pins[0].attributes.vibeMouse);
+  assert.equal(symbolId(display), symbolId(componentKey(display)));
+  assert(!("vibePicture" in componentKey(display).attributes));
+  assert(!mouseArea(mouseGroups(doc, next)[0], next).screen);
 
   // The screen and its operation area are one link, scoped to a single circuit.
   const placement = placeDisplay(display.location, {
@@ -253,7 +242,7 @@ export function verifyMouseEditor(base: Document) {
   const together = preparePaste(
     doc,
     source,
-    snapshot(doc, source, scene, [...box, "d"])!,
+    snapshot(source, scene, [...box, "d"])!,
   ).components;
   const clonedId = displayDefinition(together[4])?.screenId;
   assert(clonedId && clonedId !== target);
@@ -264,13 +253,13 @@ export function verifyMouseEditor(base: Document) {
   const alone = preparePaste(
     doc,
     source,
-    snapshot(doc, source, scene, box)!,
+    snapshot(source, scene, box)!,
   ).components;
   assert(!mouseGroups(doc, alone)[0].data.attachment);
   const screenOnly = preparePaste(
     doc,
     source,
-    snapshot(doc, source, scene, ["d"])!,
+    snapshot(source, scene, ["d"])!,
   ).components;
   assert.equal(mouseArea(group, [screen, ...screenOnly]).screen, screen);
   assert.deepEqual(mouseGroups(doc, connected)[0].data.attachment, attachment);

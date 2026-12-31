@@ -2,6 +2,19 @@
 
 课堂服务是独立部署的 Node.js 24 服务，数据存储在 SQLite 中。学生和教师使用同一个工作台的“课堂”入口登录；原有电路编辑与仿真无需登录。服务不读取客户端磁盘。学生进入课堂后，客户端会自动同步绑定工作文件夹中的当前电路与当前 AI 对话，并持续显示同步状态。
 
+## 构建课堂客户端
+
+默认构建不含课堂入口，不读取已保存的课堂会话或自动同步课堂资料，也不会清除旧会话和工作文件夹绑定。自托管部署时，教师和学生都需要使用启用课堂的客户端。
+
+按[开发指南](development.md#启动)安装依赖后，在 PowerShell 中运行以下命令启动客户端。
+
+```powershell
+$env:VITE_CLASSROOM_ENABLED = 'true'
+npm run desktop
+```
+
+在 Linux 或 macOS 上运行 `VITE_CLASSROOM_ENABLED=true npm run desktop`。打包时将命令中的 `npm run desktop` 换为 `npm run package:desktop`。开关在构建时生效，运行已安装的应用时设置无效。需要预填登录页地址时，可在构建时另设 `VITE_CLASSROOM_SERVER`。
+
 ## 启动服务
 
 在仓库根目录运行（PowerShell）：
@@ -100,9 +113,10 @@ API Key 仅能填写在密钥栏：模型名称、服务名称和地址中检测
 ```sh
 npm run test:classroom
 npm run test:ui
+npm run test:ui:classroom
 npm run check
 ```
 
-课堂测试使用真实本地 HTTP 服务、临时 SQLite 和模拟模型接口，覆盖账号、角色、课堂隔离、容量、幂等提交、持久化和 AI 证据范围。UI 测试验证默认自动同步、超过 2 MB 的电路、对话切换、跨文件夹暂停、敏感配置过滤、课堂编辑、模型库复用、教师审阅与分析报告。
+课堂测试使用真实本地 HTTP 服务、临时 SQLite 和模拟模型接口，覆盖账号、角色、课堂隔离、容量、幂等提交、持久化和 AI 证据范围。默认界面测试确认旧会话保持停用。`test:ui:classroom` 显式启用课堂，验证自动同步、超过 2 MB 的电路、对话切换、跨文件夹暂停、敏感配置过滤、课堂编辑、模型库复用、教师审阅与分析报告。
 
 设计参考 [AES](https://github.com/pixelnova20/aes) 的 `courseworks` 模块（参考提交 `e6a5634d5d70039c9582ef04901a5bcc0915ce05`）：课堂邀请码、按教师及课堂校验访问、只读审阅和证据驱动分析。本实现使用独立账号与存储，不连接 AES 生产系统，也未复制其源码。

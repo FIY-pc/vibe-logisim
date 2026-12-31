@@ -11,26 +11,37 @@ const jsdom = createRequire(path.join(root, "package.json")).resolve("jsdom");
 const temp = await fs.mkdtemp(path.join(os.tmpdir(), "vibe-ui-check-"));
 const turnsOnly = process.argv.includes("--turns");
 const updatesOnly = process.argv.includes("--updates");
+const classroomOnly = process.argv.includes("--classroom");
+const focused = turnsOnly || updatesOnly || classroomOnly;
 try {
   const entry = path.join(temp, "entry.tsx");
-  if (turnsOnly || updatesOnly)
+  if (focused) {
+    const [file, run] = classroomOnly
+      ? ["classroom", "verifyClassroomUI"]
+      : updatesOnly
+        ? ["updates", "verifyUpdates"]
+        : ["conversation-turns", "verifyConversationTurns"];
+    const source = path.join(root, "scripts/workbench/ui", file + ".tsx");
     await fs.writeFile(
       entry,
-      updatesOnly
-        ? `import { verifyUpdates } from ${JSON.stringify(path.join(root, "scripts/workbench/ui/updates.tsx"))};\nawait verifyUpdates();process.exit(0);`
-        : `import { verifyConversationTurns } from ${JSON.stringify(path.join(root, "scripts/workbench/ui/conversation-turns.tsx"))};\nawait verifyConversationTurns();process.exit(0);`,
+      `import { ${run} } from ${JSON.stringify(source)};\nawait ${run}();process.exit(0);`,
     );
+  }
   await build({
-    entryPoints:
-      turnsOnly || updatesOnly
-        ? { scenarios: entry }
-        : {
-            scenarios: path.join(root, "scripts/workbench/ui/scenarios.tsx"),
-            sourceEditor: path.join(
-              root,
-              "scripts/workbench/ui/source-editor.tsx",
-            ),
-          },
+    entryPoints: focused
+      ? { scenarios: entry }
+      : {
+          scenarios: path.join(root, "scripts/workbench/ui/scenarios.tsx"),
+          sourceEditor: path.join(
+            root,
+            "scripts/workbench/ui/source-editor.tsx",
+          ),
+        },
+    define: {
+      "import.meta.env.VITE_CLASSROOM_ENABLED": JSON.stringify(
+        String(classroomOnly),
+      ),
+    },
     bundle: true,
     format: "esm",
     platform: "node",
@@ -133,9 +144,7 @@ await import('./scenarios.mjs');
   // object graph. Keep a bad test from exhausting the developer's machine.
   // Rendering two large XML documents in jsdom needs a fresh heap. Keep
   // the same cap and release it before mounting the workbench scenarios.
-  for (const suite of turnsOnly || updatesOnly
-    ? ["scenarios"]
-    : ["sourceEditor", "scenarios"])
+  for (const suite of focused ? ["scenarios"] : ["sourceEditor", "scenarios"])
     execFileSync(
       process.execPath,
       ["--max-old-space-size=768", path.join(temp, "setup.mjs"), suite],

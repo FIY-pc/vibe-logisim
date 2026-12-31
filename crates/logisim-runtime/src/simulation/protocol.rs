@@ -85,11 +85,6 @@ impl<'a> Attrs<'a> {
             .parse()
             .map_err(|_| format!("invalid {name}"))
     }
-    fn axes(&self) -> Option<[Option<String>; 2]> {
-        let pair = [self.get("axisX")?, self.get("axisY")?];
-        Some(pair.map(|bits| (!bits.is_empty()).then(|| bits.to_owned())))
-    }
-
     fn flag(&self, name: &str) -> Result<bool, String> {
         match self.text(name)? {
             "true" => Ok(true),
@@ -344,7 +339,6 @@ fn parts(reader: &mut Reader<&[u8]>, mut frame: RawFrame) -> Result<RawFrame, St
                 frame.peripheral.pins.insert(
                     attrs.text("id")?.to_owned(),
                     PeripheralPin {
-                        axes: attrs.axes(),
                         input: attrs.flag("input")?,
                         bits: attrs.get("bits").map(str::to_owned),
                     },
@@ -358,9 +352,6 @@ fn parts(reader: &mut Reader<&[u8]>, mut frame: RawFrame) -> Result<RawFrame, St
                         wire.split('|')
                             .map(|v| (!v.is_empty()).then(|| v.to_owned()))
                             .collect()
-                    }),
-                    axes: attrs.get("axisX").zip(attrs.get("axisY")).map(|(x, y)| {
-                        [x, y].map(|bits| (!bits.is_empty()).then(|| bits.to_owned()))
                     }),
                     control: attrs
                         .get("control")
@@ -927,22 +918,6 @@ pub(crate) mod tests {
         format!(
             r##"<frame captureMs="1.5" encodeMs="2.5" circuit="main" commandSequence="{sequence}" {CLOCK} full="{full}">{components}{trace}<paint>{{"wires":{wires},"dots":[],"components":{{"a":[["C","#006400"],["T","1 &lt; 2",0,0]]}}}}</paint></frame>"##
         )
-    }
-
-    #[test]
-    fn picture_inputs_distinguish_unknown_bits_from_an_unwired_axis() {
-        let line = frame_line(true, 1).replace(
-            r#"<component id="b">"#,
-            r#"<component id="b" axisX="xxxx" axisY="">"#,
-        );
-        let Line::Frame(frame) = parse(&line).unwrap() else {
-            panic!("not a frame");
-        };
-        assert_eq!(frame.components[0].1.axes, None);
-        assert_eq!(
-            frame.components[1].1.axes,
-            Some([Some("xxxx".to_owned()), None])
-        );
     }
 
     #[test]

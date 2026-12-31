@@ -188,7 +188,7 @@ class ReuseTests(unittest.TestCase):
             self.assertEqual(len(recipient.circuit("Use").one("Pair").ports), 3)
 
     def test_nested_path_is_atomic_and_keeps_the_other_instance_wired(self):
-        self.src.write_text('''<project source="2.15.0.2" version="1.0">
+        self.src.write_text('''<project source="2.16.2.2" version="1.0">
           <lib name="0" desc="#Wiring"/><lib name="4" desc="#Memory"/>
           <main name="main"/><circuit name="main"/></project>''', encoding="utf-8")
         with Project.open(self.src) as p, p.edit() as d:

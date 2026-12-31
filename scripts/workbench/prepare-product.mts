@@ -17,7 +17,6 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createWriteStream, createReadStream } from "node:fs";
 import path from "node:path";
-import { zipSync } from "fflate";
 import { copyPackageNotices } from "./package-notices.mts";
 import { bundlePython, verifyPythonBundle } from "./bundle-python.mts";
 import {
@@ -190,61 +189,13 @@ async function unpackArchive(name: string, archive: string) {
   await run(tar, ["-xf", archive, "--strip-components=1", "-C", dir]);
 }
 
-// Both ITA versions consume the same passive display. The image and its
-// coordinate mapping are circuit attributes, never Java or project source.
-async function buildDisplay(
-  jdk: string,
-  unpack: string,
-  jar: string,
-  legacyJar: string,
-) {
-  const files: Record<string, Uint8Array> = {
-    "META-INF/MANIFEST.MF": Buffer.from(
-      "Manifest-Version: 1.0\r\nLibrary-Class: vibe.display.PictureLibrary\r\n\r\n",
-    ),
-  };
-  for (const [index, runtime] of [jar, legacyJar].entries()) {
-    const classes = path.join(unpack, "display", String(index));
-    await run(path.join(jdk, "bin", executable("javac")), [
-      "-proc:none",
-      "--release",
-      "8",
-      "-encoding",
-      "UTF-8",
-      "-cp",
-      runtime,
-      "-d",
-      classes,
-      path.join(
-        root,
-        "crates/logisim-runtime/java/extensions/PictureLibrary.java",
-      ),
-    ]);
-    for (const name of [
-      "vibe/display/PictureLibrary.class",
-      "vibe/display/PictureLibrary$Display.class",
-    ]) {
-      const bytes = await readFile(path.join(classes, name));
-      if (bytes.readUInt16BE(6) !== 52 || (index && !bytes.equals(files[name])))
-        throw new Error(
-          "The two runtimes require different Java 8 display classes",
-        );
-      files[name] = bytes;
-    }
-  }
-  const output = path.join(stage, "native/vibe-display.jar");
-  await writeFile(output, zipSync(files, { mtime: new Date(2000, 0, 1) }));
-  return digest(output);
-}
-
 async function addCompatibility(unpack: string, runtime: string) {
-  const [java, jar, legacyJar, source] = await Promise.all([
+  const [java, jar, source] = await Promise.all([
     acquire(
       `temurin-21-${target}.${windows ? "zip" : "tar.gz"}`,
       lock.targets[target].artifacts.java,
     ),
     acquire("Logisim-ITA.jar", lock.artifacts["logisim.jar"]),
-    acquire("logisim-ita-cn-20200118.exe", lock.artifacts["logisim-2.15"]),
     acquire("Logisim-source.tar.gz", lock.artifacts["logisim-source.tar.gz"]),
   ]);
   await unpackArchive("jdk", java);
@@ -261,7 +212,7 @@ async function addCompatibility(unpack: string, runtime: string) {
     "--strip-debug",
     "--no-header-files",
     "--no-man-pages",
-    // The languages declared by the two ITA runtimes (legacy cn maps to zh).
+    // Keep Chinese locale data for projects opened with a user-supplied runtime.
     "--include-locales=de,el,en,es,fr,it,pt,ru,zh",
     "--exclude-files",
     "**/ct.sym",
@@ -281,8 +232,6 @@ async function addCompatibility(unpack: string, runtime: string) {
   const native = path.join(stage, "native");
   if (windows) await patchWindowsJava(path.join(runtime, "java"));
   await cp(jar, path.join(native, "Logisim-ITA.jar"));
-  // The runtime derives its reported version from its own file name; keep it.
-  await cp(legacyJar, path.join(native, "logisim-ita-cn-20200118.exe"));
   for (const directory of ["native", "observer/src"]) {
     const base = path.join(root, "crates/logisim-runtime/java", directory);
     for (const file of await files(base))
@@ -292,47 +241,41 @@ async function addCompatibility(unpack: string, runtime: string) {
         await cp(file, dest);
       }
   }
-  // The bridge is compiled against each runtime it runs on; the adapter looks
-  // up the classes by the runtime's digest.
-  for (const [runtimeJar, artifact] of [
-    [jar, "logisim.jar"],
-    [legacyJar, "logisim-2.15"],
-  ]) {
-    const bridgeClasses = path.join(unpack, "bridge", artifact);
-    await run(path.join(jdk, "bin", executable("javac")), [
-      "--release",
-      "17",
-      "-encoding",
-      "UTF-8",
-      "-cp",
-      runtimeJar,
-      "-d",
-      bridgeClasses,
-      ...(await files(path.join(native, "src"))),
-    ]);
-    await mkdir(path.join(native, "classes"), { recursive: true });
-    const digest = lock.artifacts[artifact].sha256;
-    const classes = path.join(native, "classes", `${digest}.jar`);
-    await run(path.join(jdk, "bin", executable("jar")), [
-      "--create",
-      "--file",
+  // User-supplied runtimes use the shipped sources and local compiler on first use.
+  const bridgeClasses = path.join(unpack, "bridge");
+  await run(path.join(jdk, "bin", executable("javac")), [
+    "--release",
+    "17",
+    "-encoding",
+    "UTF-8",
+    "-cp",
+    jar,
+    "-d",
+    bridgeClasses,
+    ...(await files(path.join(native, "src"))),
+  ]);
+  await mkdir(path.join(native, "classes"), { recursive: true });
+  const id = lock.artifacts["logisim.jar"].sha256;
+  const classes = path.join(native, "classes", `${id}.jar`);
+  await run(path.join(jdk, "bin", executable("jar")), [
+    "--create",
+    "--file",
+    classes,
+    "-C",
+    bridgeClasses,
+    ".",
+  ]);
+  await writeFile(
+    path.join(native, "classes", `${id}.catalog.xml`),
+    builtinCatalog(
+      path.join(jdk, "bin", executable("java")),
       classes,
-      "-C",
-      bridgeClasses,
-      ".",
-    ]);
-    await writeFile(
-      path.join(native, "classes", `${digest}.catalog.xml`),
-      builtinCatalog(
-        path.join(jdk, "bin", executable("java")),
-        classes,
-        runtimeJar,
-        digest,
-        artifact === "logisim-2.15" ? "2.15.0.2.exe" : "2.16.2.2.jar",
-        unpack,
-      ),
-    );
-  }
+      jar,
+      id,
+      "2.16.2.2.jar",
+      unpack,
+    ),
+  );
   await mkdir(path.join(stage, "third-party/logisim"), { recursive: true });
   await run(windows ? "python" : "python3", [
     "-I",
@@ -343,7 +286,6 @@ async function addCompatibility(unpack: string, runtime: string) {
     jar,
     path.join(stage, bundledSource),
   ]);
-  return buildDisplay(jdk, unpack, jar, legacyJar);
 }
 
 async function prepareProduct() {
@@ -364,9 +306,7 @@ async function prepareProduct() {
     path.join(unpack, "node/LICENSE"),
     path.join(runtime, "node/LICENSE"),
   );
-  const displayJarSha256 = standalone
-    ? undefined
-    : await addCompatibility(unpack, runtime);
+  if (!standalone) await addCompatibility(unpack, runtime);
   for (const component of [
     "logisim-rs",
     "zerocopy",
@@ -405,10 +345,8 @@ async function prepareProduct() {
             }
           : {
               builtinEditor: true,
-              displayJarSha256,
               java: lock.targets[target].artifacts.java.version,
               logisim: lock.artifacts["logisim.jar"],
-              logisimLegacy: lock.artifacts["logisim-2.15"],
               source: {
                 path: bundledSource,
                 sha256: await digest(path.join(stage, bundledSource)),

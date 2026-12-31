@@ -115,7 +115,6 @@ impl Panel {
             let pin = PeripheralPin {
                 input: kind == "Input",
                 bits: None,
-                axes: None,
             };
             if state.pins.insert(id.clone(), pin).is_some() {
                 return Err(Code::PeripheralInterface.into());

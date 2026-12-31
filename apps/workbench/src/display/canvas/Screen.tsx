@@ -1,13 +1,13 @@
 import { DefinitionButton, InputsButton } from "./DefinitionDialog";
 import { Resolution } from "./Resolution";
-import { useContext, useMemo } from "react";
+import { createContext, useContext, useMemo } from "react";
 import { ChevronRight, Maximize2, Pencil } from "lucide-react";
 import { useEditor, useSimulation, useView } from "../../app/hooks";
 import { useWorkbench } from "../../app/provider";
 import { Button, IconButton } from "../../design/ui";
 import { tip } from "../../shared/Tooltips";
 import "./inspector.css";
-import { PictureView } from "../../peripherals/Display";
+import type { View } from "../../app/view";
 import { live, mirrored } from "../../simulation/store";
 import type { Component, Document, Point } from "../../shared/types";
 import {
@@ -23,11 +23,13 @@ import { drawn } from "../studio/designFrame";
 import type { ScreenPlacement } from "../screenLayout";
 import { ScreenSelection } from "./ScreenSelection";
 
+export const ScreenView = createContext<View | null>(null);
+
 // The device understands the electrical interface. Only the studio can
 // validate every layer and expression. Never replace a bad drawing on read.
 export function useScreen(part?: Component, preview = false) {
   const current = useView();
-  const view = useContext(PictureView) ?? current;
+  const view = useContext(ScreenView) ?? current;
   const component = useSimulation((s) => {
     if (
       !part ||

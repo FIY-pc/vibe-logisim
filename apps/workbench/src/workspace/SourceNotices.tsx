@@ -1,3 +1,5 @@
+import { useMemo, useState } from "react";
+import { libraryDescriptor } from "../editor/componentLabels";
 import { Button } from "../design/ui";
 import { desktop } from "../shared/transport";
 import { requiresCopy, sourceStatusOf } from "./documents";
@@ -15,10 +17,36 @@ export function SourceNotices() {
   const recheck = useDocuments((state) => state.recheck);
   const pending = useShell((state) => state.pending);
   const onError = useNotices((state) => state.onError);
+  const opening = useDocuments((state) =>
+    doc ? state.opening(doc.id) : undefined,
+  );
+  const [dismissed, dismiss] = useState<symbol>();
+  const hasOldDisplay = useMemo(
+    () =>
+      doc?.circuits.some((sheet) =>
+        sheet.components.some(
+          (part) =>
+            part.name === "DotMatrix" &&
+            Object.hasOwn(part.attributes, "vibePicture") &&
+            libraryDescriptor(doc, part.library) === "#I/O",
+        ),
+      ),
+    [doc],
+  );
   if (!doc) return null;
   const save = (saveAs = false) => actions.workspace.save(view, saveAs);
   return (
     <>
+      {hasOldDisplay && opening !== dismissed && (
+        <div className="source-notice" role="status">
+          <span>
+            旧版图片显示器现在按普通点阵显示。原图片数据仍保留在文件中。
+          </span>
+          <Button variant="ghost" color="gray" onClick={() => dismiss(opening)}>
+            知道了
+          </Button>
+        </div>
+      )}
       {sourceStatus && copy && (
         <div className="source-notice" role="status">
           <span>

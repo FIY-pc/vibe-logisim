@@ -1554,7 +1554,6 @@ type DocumentRequest = {
     expected_libraries?: string;
     panel?: string;
     artwork?: string;
-    native_display?: boolean;
 } | {
     "op": "projectExportTarget";
     path: string;
@@ -2143,7 +2142,6 @@ type LiveComponent = {
      */
     ports: Array<string>;
     display?: Array<string | null>;
-    axes?: [string | null, string | null];
 };
 ```
 
@@ -2481,7 +2479,6 @@ type Peripheral = {
 
 ```ts
 type PeripheralPin = {
-    axes?: [string | null, string | null];
     input: boolean;
     bits: string | null;
 };

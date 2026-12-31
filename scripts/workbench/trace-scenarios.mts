@@ -1,5 +1,6 @@
 /** Same-tick ordering, direct clocks, native port order and whole-trace fallback. */
 import assert from "node:assert/strict";
+import { installedSources } from "./runtime-scenarios.mts";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -33,7 +34,7 @@ export async function verifyTraces(
   command: Transport,
   open: (name: string, xml: string) => Promise<DocumentView>,
 ) {
-  for (const version of ["2.15.0.2.exe", "2.16.2.2.jar"]) {
+  for (const version of await installedSources(command)) {
     const check = async (
       name: string,
       parts: string,
@@ -375,8 +376,8 @@ function verifyIncompleteChecks() {
 
 export async function verifyTraceClocks(post: (request: any) => Promise<any>) {
   verifyIncompleteChecks();
-  const { folder } = await post({ op: "status", summary: true });
-  for (const version of ["2.16.2.2", "2.15.0.2.exe"]) {
+  const { folder, runtime } = await post({ op: "status", summary: true });
+  for (const version of await installedSources(post, "2.16.2.2")) {
     const file = path.join(folder.path, `pulse-${version}.circ`);
     const xml = source(version);
     await writeFile(file, xml);
@@ -939,9 +940,20 @@ export async function verifyTraceClocks(post: (request: any) => Promise<any>) {
     revision = (await post({ op: "read", id: doc.id })).revision;
     await assert.rejects(trace({ recheck: mixedChecks.checks.id }), /接口/);
     const other = version.startsWith("2.15") ? "2.16.2.2" : "2.15.0.2.exe";
+    const previous = revision;
     await writeFile(file, source(other));
     revision = (await post({ op: "read", id: doc.id })).revision;
-    await assert.rejects(trace({ recheck: mixedChecks.checks.id }), /运行时/);
+    if (runtime.legacyAvailable) {
+      assert.notEqual(revision, previous);
+      await assert.rejects(trace({ recheck: mixedChecks.checks.id }), /运行时/);
+    } else {
+      // An unverified external change must stay on disk, leaving the
+      // last validated revision in the editor until explicitly reloaded.
+      assert.equal(revision, previous);
+      const status = await post({ op: "sourceStatus", id: doc.id });
+      assert.equal(status.state, "modified");
+      assert.equal(await readFile(file, "utf8"), source(other));
+    }
     await post({
       op: "close",
       id: doc.id,
@@ -950,6 +962,6 @@ export async function verifyTraceClocks(post: (request: any) => Promise<any>) {
     });
   }
   console.log(
-    "Verified pulse counts, counter wrap, ordered RAM writes and readback on both native runtimes.",
+    "Verified pulse counts, counter wrap, ordered RAM writes and readback on the installed native readers.",
   );
 }

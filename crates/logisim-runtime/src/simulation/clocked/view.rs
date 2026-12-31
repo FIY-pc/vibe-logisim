@@ -158,7 +158,6 @@ impl View {
                 display: display
                     .map(|values| values.iter().map(|v| v.map(|v| bits(Some(v)))).collect()),
                 // The two-input coordinate display uses the compatibility backend.
-                axes: None,
             };
             // Unchanged static bodies (including custom symbols) stay with
             // the editor. A tunnel's only dynamic mark is its net color.

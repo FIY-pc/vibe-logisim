@@ -3,6 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+from compatibility_readers import readers
 from vibelogisim import Project, SDKError
 
 
@@ -15,7 +16,7 @@ class RomTests(unittest.TestCase):
     def test_memory_contacts_in_both_native_formats(self):
         separate = ["dataOut", "address", "chipSelect", "load", "clear", "clock", "store", "dataIn"]
         shared = ["data", *separate[1:6]]
-        for version in ("2.15.0.2", "2.7.1"):
+        for version in readers("2.15.0.2", "2.16.2.2", "2.7.1"):
             self.path.write_text(f"""<project source="{version}" version="1.0">
                 <lib desc="#Wiring" name="0"/><lib desc="#Memory" name="4"/>
                 <main name="main"/><circuit name="main"/></project>""", encoding="utf-8")
@@ -49,7 +50,7 @@ class RomTests(unittest.TestCase):
                 self.assertEqual([s.set(A=i).read("Q") for i in range(len(values))], values)
 
     def test_replace_patch_then_undo(self):
-        self.path.write_text("""<project source="2.15.0.2" version="1.0">
+        self.path.write_text("""<project source="2.16.2.2" version="1.0">
             <lib desc="#Wiring" name="0"/><lib desc="#Memory" name="4"/>
             <main name="main"/><circuit name="main"/></project>""", encoding="utf-8")
         with Project.open(self.path) as p, p.edit() as d:

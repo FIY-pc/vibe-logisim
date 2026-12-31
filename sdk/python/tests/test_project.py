@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from compatibility_readers import installed
 from vibelogisim import Project, SDKError, WaitTimeout
 
 
@@ -20,7 +21,7 @@ class SDKTests(unittest.TestCase):
         self.addCleanup(d.cleanup)
         self.path = Path(d.name) / "线路 α.circ"
 
-    def write(self, body, version="2.15.0.2", libraries=""):
+    def write(self, body, version="2.16.2.2", libraries=""):
         self.path.write_text(f'''<project source="{version}" version="1.0">
         <lib name="0" desc="#Wiring"/><lib name="1" desc="#Gates"/>{libraries}
         <main name="main"/><!-- keep me --><circuit name="main">{body}</circuit>
@@ -115,6 +116,8 @@ class SDKTests(unittest.TestCase):
         for version, engine in (("2.15.0.2", "rust"), ("2.15.0.2", "compatibility"),
                                 ("2.16.0", "auto"), ("2.16.0", "compatibility"),
                                 ("2.7.1", "auto")):
+            if not installed(version):
+                continue
             with self.subTest(version=version, engine=engine):
                 self.write('''<comp lib="0" name="Clock" loc="(100,60)"/>
                            <comp lib="0" name="Clock" loc="(100,100)"/>'''

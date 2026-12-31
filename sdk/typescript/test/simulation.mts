@@ -33,7 +33,7 @@ function pin(
  <a name="tristate" val="false"/><a name="output" val="${output}"/>
  <a name="facing" val="${output ? "west" : "east"}"/></comp>`;
 }
-const interleave = `<project source="2.15.0.2" version="1.0">
+const interleave = `<project source="2.16.2.2.jar" version="1.0">
  <lib desc="#Wiring" name="0"/><main name="main"/><circuit name="main">
  ${pin(100, 150, "A", 2)}${pin(100, 160, "B", 2)}${pin(420, 160, "W", 4, true)}
  <comp name="Splitter" lib="0" loc="(300,160)">
@@ -146,7 +146,7 @@ test("raw gate and pin width, offline checks and replay after closing", async ()
   }
 });
 function register(external: boolean) {
-  return `<project source="2.15.0.2" version="1.0">
+  return `<project source="2.16.2.2.jar" version="1.0">
  <lib name="0" desc="#Wiring"/><lib name="4" desc="#Memory"/>
  <main name="main"/><circuit name="main">
  ${pin(70, 120, "D", 8)}${pin(70, 130, "Enable", 1)}${external ? pin(70, 140, "C", 1) : '<comp lib="0" name="Clock" loc="(70,140)"/>'}
@@ -809,7 +809,7 @@ test("two instances have separate probes and failed drives stay atomic", async (
   const path = join(folder, "cells.circ");
   await writeFile(
     path,
-    `<project source="2.15.0.2" version="1.0">
+    `<project source="2.16.2.2.jar" version="1.0">
  <lib name="0" desc="#Wiring"/><main name="main"/><circuit name="main">
  <comp name="copy" loc="(200,100)"/><comp name="copy" loc="(200,160)"/>
  ${pin(120, 100, "A", 1)}${pin(120, 160, "B", 1)}</circuit>

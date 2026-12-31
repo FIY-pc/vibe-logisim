@@ -33,7 +33,7 @@ class DeviceReadingTests(unittest.TestCase):
                 api["check"](path)
 
     def test_memory_is_stable_and_bounded(self):
-        with self.project("""<project source="2.15.0.2" version="1.0">
+        with self.project("""<project source="2.16.2.2" version="1.0">
         <lib name="w" desc="#Wiring"/><lib name="m" desc="#Memory"/>
         <main name="main"/><circuit name="main">
         <comp lib="m" name="RAM" loc="(300,100)">
@@ -67,7 +67,7 @@ class DeviceReadingTests(unittest.TestCase):
             self.assertFalse(p.dirty)
 
     def test_instances_drive_and_replay_independently(self):
-        with self.project("""<project source="2.15.0.2" version="1.0">
+        with self.project("""<project source="2.16.2.2" version="1.0">
     <lib name="0" desc="#Wiring"/><lib name="5" desc="#I/O"/>
     <main name="main"/><circuit name="main">
     <comp name="cell" loc="(200,100)"/><comp name="cell" loc="(200,160)"/>
@@ -88,7 +88,7 @@ class DeviceReadingTests(unittest.TestCase):
                     self.assertEqual(failure.replay(p, limit=0).read("b"), 1)
 
     def test_nonpersistent_column_matrix(self):
-        with self.project("""<project source="2.15.0.2" version="1.0">
+        with self.project("""<project source="2.16.2.2" version="1.0">
     <lib name="0" desc="#Wiring"/><lib name="5" desc="#I/O"/>
     <main name="main"/><circuit name="main">
     <comp lib="5" name="DotMatrix" loc="(200,40)">

@@ -307,23 +307,6 @@
   gap: 10px;
 }
 
-.image-projection {
-  flex: 1;
-  min-height: 0;
-  display: block;
-  width: 100%;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-}
-.image-projection svg {
-  display: block;
-}
-.image-projection:hover {
-  outline: 1px solid var(--accent);
-  border-radius: 5px;
-}
 .studio-hidden {
   display: flex;
   gap: 4px;

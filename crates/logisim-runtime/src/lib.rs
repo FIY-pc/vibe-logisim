@@ -723,7 +723,7 @@ impl Native {
     }
     /// The vector picture of each item's component, in order, and the points
     /// of the circuit's wire bundles whose widths disagree, as the JSON the
-    /// worker wrote: `{symbols: [{bounds, ink, ports, ops} | {error}],
+    /// worker wrote: `{symbols: [{bounds, ink, ports, ops} | {error, requiredRuntime?}],
     /// widthErrors: [[x, y]]}` (README, Symbols).
     pub async fn symbols(
         &mut self,

@@ -8,7 +8,6 @@ import com.cburch.logisim.instance.Instance;
 import com.cburch.logisim.instance.StdAttr;
 import com.cburch.logisim.instance.InstanceDataSingleton;
 import com.cburch.logisim.std.io.Button;
-import com.cburch.logisim.std.io.DotMatrix;
 import com.cburch.logisim.std.io.HexDigit;
 import com.cburch.logisim.std.io.Led;
 import com.cburch.logisim.std.memory.Counter;
@@ -39,26 +38,7 @@ public final class Peripheral {
     private static boolean instrument(Component c) {
         Object factory = c.getFactory();
         return factory instanceof Pin || factory instanceof Button || factory instanceof Probe
-                || coordinateInputs(c) || factory instanceof Led || factory instanceof HexDigit || factory instanceof Counter;
-    }
-
-    // A two-row display is a passive pair of input buses. The native
-    // factory, not a name or a user-supplied label, determines the ends.
-    public static boolean coordinateInputs(Component c) {
-        return c.getFactory() instanceof DotMatrix && c.getEnds().size() == 2
-                && c.getEnd(0).isInput() && c.getEnd(1).isInput();
-    }
-
-    public static void coordinates(Element item, Component c, CircuitState state) {
-        if (!coordinateInputs(c)) return;
-        for (int i = 0; i < 2; i++) {
-            EndData end = c.getEnd(i);
-            // An unwired port stays at its origin. A floating wire has an
-            // unknown coordinate and must never be mistaken for a zero.
-            item.setAttribute(i == 0 ? "axisX" : "axisY",
-                    state.getCircuit().isConnected(end.getLocation(), c)
-                    ? bits(state.getValue(end.getLocation())) : "");
-        }
+                || factory instanceof Led || factory instanceof HexDigit || factory instanceof Counter;
     }
 
     private static Value sample(Component c, CircuitState state) {
@@ -220,7 +200,6 @@ public final class Peripheral {
             pin.setAttribute("id", entry.getKey());
             pin.setAttribute("input", Boolean.toString(input(c)));
             if (stable) pin.setAttribute("bits", bits(sample(c, state)));
-            if (stable) coordinates(pin, c, state);
             result.appendChild(pin);
         }
         return result;

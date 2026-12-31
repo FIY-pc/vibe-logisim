@@ -151,13 +151,12 @@ export async function run(
   });
 }
 
-// Inspect the files resolved by the installed application. A successful
-// simulation alone does not exercise the additional display library.
+// Verify the installed runtime and its corresponding source archive.
 async function checkCompatibilityFiles(resources: string) {
   const product = JSON.parse(
     await readFile(path.join(resources, "product.json"), "utf8"),
   );
-  const display = "native/vibe-display.jar";
+  const runtime = "native/Logisim-ITA.jar";
   const source = "third-party/logisim/source.tar.gz";
   const folder = product.standalone
     ? path.join(resources, "compatibility")
@@ -167,10 +166,10 @@ async function checkCompatibilityFiles(resources: string) {
         await readFile(path.join(folder, "compatibility.json"), "utf8"),
       ).members
     : {
-        [display]: { sha256: product.displayJarSha256 },
+        [runtime]: product.logisim,
         [source]: product.source,
       };
-  for (const name of [display, source]) {
+  for (const name of [runtime, source]) {
     const bytes = await readFile(path.join(folder, name));
     assert(bytes.length > 0, `Empty installed file: ${name}`);
     assert.equal(

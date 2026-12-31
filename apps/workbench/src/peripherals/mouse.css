@@ -122,25 +122,13 @@
   flex: 1;
   display: grid;
   place-items: center;
-  container-type: size;
 }
-.mouse-pad,
-.mouse-image {
+.mouse-pad {
   display: grid;
   place-items: center;
   position: relative;
   overflow: hidden;
   user-select: none;
-}
-.mouse-image {
-  width: min(100cqw, 177.77778cqh);
-  aspect-ratio: 16 / 9;
-}
-.mouse-image svg {
-  display: block;
-  pointer-events: none;
-}
-.mouse-pad {
   width: 100%;
   height: 100%;
   color: var(--muted);

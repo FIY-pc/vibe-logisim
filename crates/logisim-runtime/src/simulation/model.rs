@@ -130,10 +130,6 @@ pub struct LiveComponent {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub display: Option<Vec<Option<String>>>,
-    // Two native display inputs. None within the pair denotes an unwired axis.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub axes: Option<[Option<String>; 2]>,
 }
 
 /// A value as Logisim displays it: binary digits grouped by four, `x` for
@@ -340,10 +336,6 @@ pub struct PeripheralPort {
 
 #[derive(Clone, Debug, PartialEq, Serialize, TS)]
 pub struct PeripheralPin {
-    // Two native display inputs. None within the pair denotes an unwired axis.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub axes: Option<[Option<String>; 2]>,
     pub input: bool,
     pub bits: Option<String>,
 }

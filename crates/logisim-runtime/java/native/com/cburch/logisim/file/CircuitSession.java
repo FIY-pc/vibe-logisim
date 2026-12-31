@@ -690,7 +690,6 @@ public final class CircuitSession {
                 if (control != null) item.setAttribute("control", control);
                 if (input != null) item.setAttribute("input", input);
                 if (display != null) item.setAttribute("display", display);
-                Peripheral.coordinates(item, c, state);
                 item.setTextContent(text);
                 root.appendChild(item);
             }

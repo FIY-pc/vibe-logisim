@@ -46,7 +46,6 @@ pub(crate) fn peripheral(tree: &Tree, part: usize) -> bool {
                 | crate::display::LEGACY_KEY
                 | crate::button::KEY
                 | crate::mouse::KEY
-                | "vibePicture"
         )
     })
 }

@@ -1,28 +1,25 @@
 //! Portable source packages are frozen from the requested draft, never from a stale disk copy.
-mod display;
 mod guide;
 use super::images::Pending;
 use crate::{Host, Result};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use serde_json::{Value, json};
+use std::path::Path;
 #[cfg(test)]
-use std::{io::Read, path::PathBuf};
 use std::{
-    io::{Cursor, Write},
-    path::Path,
+    io::{Cursor, Read},
+    path::PathBuf,
 };
 use vibe_circuit_document::{Document, digest};
 pub(crate) use vibe_circuit_services::package::filename;
 use vibe_circuit_services::package::{Archive, PACKAGE_LIMIT, Package as SourcePackage};
 use vibe_logisim_runtime::LibrarySnapshot;
 use xmltree::Element;
-use zip::{ZipWriter, write::SimpleFileOptions};
 #[derive(Default)]
 pub(crate) struct Extras<'a> {
     pub expected_libraries: Option<&'a str>,
     pub panel: Option<&'a str>,
     pub artwork: Option<&'a str>,
-    pub native_display: bool,
 }
 
 struct Package {
@@ -108,7 +105,6 @@ impl Host {
             .facts()
             .runtime_for_version(version.as_deref())
             .is_ok();
-        let pictures = !package.guide.pictures.is_empty();
         Ok(json!({
             "documentId": id,
             "revision": revision,
@@ -116,10 +112,8 @@ impl Host {
             "path": view.path,
             "dirty": view.dirty,
             "circuits": view.circuits.len(),
-            "hasPictureDisplays": pictures,
             "originalLimitations": package.guide.limitations(),
             "libraryRevision": library_revision,
-            "pictureExportAvailable": pictures && runtime_available && native.launcher().can_export_display(version.as_deref()),
             "builtInLibraries": view.libraries.iter().filter(|l| l.descriptor.starts_with('#')).count(),
             "libraries": package.libraries,
             "issues": package.issues,
@@ -154,19 +148,6 @@ impl Host {
             return Err("选择保存位置期间组件库已改变，请核对后重新导出".into());
         }
         let mut package = Package::new(&doc, &self.pending_images(id))?;
-        if extras.native_display {
-            if !package.issues.is_empty() {
-                return Err(package.issues.join("\n").into());
-            }
-            let launcher = self.native.lock().await.launcher().clone();
-            // The entry document selects one reader for its entire dependency
-            // graph, even if the only display is in a different-version library.
-            let version = doc.snapshot().source_version();
-            package
-                .include_displays(&launcher, version.as_deref())
-                .await
-                .map_err(|error| error.with_context(json!("pictureCopy")))?;
-        }
         if let Some(raw) = extras.artwork {
             let bytes =
                 super::artwork::encode(&doc, raw, &digest(&package.entries[&package.main]))?;
@@ -268,77 +249,6 @@ mod tests {
         let name = filename(&format!("{}.jar", "库".repeat(100)), "library.jar");
         assert!(name.len() < 180);
         assert!(name.ends_with(".jar"));
-    }
-    #[tokio::test]
-    async fn display_in_a_newer_library_uses_the_entry_documents_reader() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        std::fs::create_dir(root.join("native")).unwrap();
-        std::fs::write(
-            root.join("native")
-                .join(vibe_logisim_runtime::LEGACY_RUNTIME),
-            b"legacy",
-        )
-        .unwrap();
-        std::fs::write(root.join("native/vibe-display.jar"), b"extension").unwrap();
-        std::fs::write(
-            root.join("product.json"),
-            json!({
-                "schema":1, "builtinEditor":true,
-                "logisimLegacy":{"sha256":digest(b"legacy")},
-                "displayJarSha256":digest(b"extension")
-            })
-            .to_string(),
-        )
-        .unwrap();
-        // Only 2.15 is installed. It loads the 2.16 library in the same process.
-        let source = root.join("board.circ");
-        std::fs::write(
-            &source,
-            r##"<project source="2.15.0.2.exe" version="1.0">
-          <lib name="1" desc="file#screen.circ"/><main name="main"/>
-          <circuit name="main"><comp lib="1" name="screen" loc="(120,80)"/></circuit>
-        </project>"##,
-        )
-        .unwrap();
-        std::fs::write(root.join("screen.circ"), r##"<project source="2.16.2.2.jar" version="1.0">
-          <lib name="5" desc="#I/O"/><main name="screen"/><circuit name="screen">
-          <comp lib="5" name="DotMatrix" loc="(80,80)">
-            <a name="matrixcols" val="4"/><a name="inputtype" val="row"/><a name="matrixrows" val="2"/>
-            <a name="vibePicture" val='{"version":1,"label":"Dot","x":{"offset":24,"step":1},"y":{"offset":20,"step":3},"size":40}'/>
-          </comp></circuit></project>"##).unwrap();
-        let host = Host::new(root.into(), root.join("state"), None).unwrap();
-        let doc = host
-            .dispatch(crate::DocumentRequest::Open { path: source })
-            .await
-            .unwrap();
-        let id = doc["id"].as_str().unwrap();
-        let rev = doc["revision"].as_str().unwrap();
-        let info = host.project_info(id, rev).await.unwrap();
-        assert_eq!(info["runtimeAvailable"], true);
-        assert_eq!(info["pictureExportAvailable"], true);
-        let result = host
-            .project_export(
-                id,
-                rev,
-                None,
-                None,
-                Extras {
-                    native_display: true,
-                    ..Extras::default()
-                },
-            )
-            .await
-            .unwrap();
-        let bytes = B64.decode(result["data"].as_str().unwrap()).unwrap();
-        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-        let mut nested = String::new();
-        zip.by_name("logisim/libraries/1-screen.circ")
-            .unwrap()
-            .read_to_string(&mut nested)
-            .unwrap();
-        assert!(nested.contains("jar#vibe-display.jar#vibe.display.PictureLibrary"));
-        host.shutdown().await;
     }
     #[test]
     fn archive_is_portable_and_freezes_draft_and_nested_dependencies() {
@@ -494,7 +404,6 @@ mod tests {
         let id = doc["id"].as_str().unwrap();
         let rev = doc["revision"].as_str().unwrap();
         let info = host.project_info(id, rev).await.unwrap();
-        assert_eq!(info["hasPictureDisplays"], false);
         std::fs::write(
             &library,
             r##"<project source="2.7.1" version="1.0">
@@ -504,7 +413,7 @@ mod tests {
         )
         .unwrap();
         let current = host.project_info(id, rev).await.unwrap();
-        assert_eq!(current["hasPictureDisplays"], true);
+        assert_eq!(current["originalLimitations"], json!([]));
         let stale = Extras {
             expected_libraries: info["libraryRevision"].as_str(),
             ..Extras::default()
@@ -523,19 +432,21 @@ mod tests {
             .project_export(id, rev, Some(&target), None, checked)
             .await
             .unwrap();
-        assert!(
-            export["openingHint"]
-                .as_str()
-                .unwrap()
-                .contains("图片显示器")
-        );
+        assert!(export["openingHint"].as_str().unwrap().contains("project/"));
         let mut zip = zip::ZipArchive::new(Cursor::new(std::fs::read(target).unwrap())).unwrap();
         let mut guide = String::new();
         zip.by_name("README.txt")
             .unwrap()
             .read_to_string(&mut guide)
             .unwrap();
-        assert!(guide.contains("点阵") && !guide.contains("logisim/"));
+        assert!(!guide.contains("logisim/"));
+        assert!(!zip.file_names().any(|s| s.unwrap().ends_with(".jar")));
+        let mut library = String::new();
+        zip.by_name("project/libraries/1-child.circ")
+            .unwrap()
+            .read_to_string(&mut library)
+            .unwrap();
+        assert!(library.contains("DotMatrix") && library.contains("vibePicture"));
     }
     #[tokio::test]
     async fn export_keeps_local_records_private_and_binds_source_and_packaged_bytes() {

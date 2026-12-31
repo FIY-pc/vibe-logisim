@@ -4,7 +4,7 @@ import { MouseSurface } from "../display/canvas/MouseControl";
 import { useLayoutEffect } from "react";
 import { isDisplay } from "../display/device";
 import { DisplayPage } from "../display/canvas/DisplayPage";
-import { PictureView } from "../peripherals/Display";
+import { ScreenView } from "../display/canvas/Screen";
 import { currentView as selectedView, viewOf } from "../app/view";
 import type { CircuitPage } from "./circuitPages";
 import { frameReadings } from "./canvasReference";
@@ -95,7 +95,7 @@ export function CanvasRegion({
     stores.editor.getState();
   const { editor: editing, simulation: simulating, navigation } = actions;
   return (
-    <PictureView.Provider value={view}>
+    <ScreenView.Provider value={view}>
       {target && screen ? (
         <DisplayPage
           key={screen.id}
@@ -211,6 +211,6 @@ export function CanvasRegion({
           onEnterCircuit={(name, id) => navigation.enterCircuit(view, name, id)}
         />
       )}
-    </PictureView.Provider>
+    </ScreenView.Provider>
   );
 }

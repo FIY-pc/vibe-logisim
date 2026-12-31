@@ -65,12 +65,12 @@ public final class NativeCircuitLoader {
      * memory contents must not carry both a val attribute and text.
      */
     private static void validateProject(File file) throws Exception {
-        validate(new InputSource(file.toURI().toASCIIString()));
+        validate(new InputSource(file.toURI().toASCIIString()), false);
     }
 
     /** The same checks over a document in memory: the parts of a revision the worker applies in place. */
     static void validate(byte[] document) throws Exception {
-        validate(new InputSource(new ByteArrayInputStream(document)));
+        validate(new InputSource(new ByteArrayInputStream(document)), true);
     }
 
     /** Made once per thread: a factory is not thread-safe. */
@@ -89,12 +89,12 @@ public final class NativeCircuitLoader {
         }
     });
 
-    private static void validate(InputSource source) throws Exception {
+    private static void validate(InputSource source, boolean entry) throws Exception {
         SAXParser parser = PARSERS.get().newSAXParser();
         parser.setProperty(XMLConstants.ACCESS_EXTERNAL_DTD, "");
         parser.setProperty(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
         try {
-            parser.parse(source, new Preflight());
+            parser.parse(source, new Preflight(entry));
         } catch (Rejected rejected) {
             throw new IllegalArgumentException(rejected.getMessage());
         }
@@ -107,6 +107,10 @@ public final class NativeCircuitLoader {
 
     /** The checks of validateProject over one pass of parse events. */
     private static final class Preflight extends DefaultHandler {
+        private final boolean entry;
+
+        Preflight(boolean entry) { this.entry = entry; }
+
         private int depth;
         /** The definition being read (direct children of the project only). */
         private String circuit;
@@ -126,6 +130,13 @@ public final class NativeCircuitLoader {
         @Override public void startElement(String uri, String local, String name, Attributes attributes)
                 throws SAXException {
             depth++;
+            // Only the entry document selects a reader. Library files may
+            // have been saved by another version in a mixed project.
+            if (depth == 1 && entry && name.equals("project")
+                    && value(attributes, "source").startsWith("2.15.")
+                    && !String.valueOf(com.cburch.logisim.Main.VERSION).startsWith("2.15.")) {
+                throw new Rejected("所选运行文件不是 Logisim 2.15。请将 VIBE_LOGISIM_LEGACY_JAR 指向 2.15 运行文件并重启应用。");
+            }
             if (depth == 2) {
                 if (name.equals("circuit")) {
                     circuit = value(attributes, "name");

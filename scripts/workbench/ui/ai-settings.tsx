@@ -89,6 +89,17 @@ export async function verifyAISettings() {
       onSaved: async () => {},
       onClose: () => {},
     };
+    const managed = {
+      ...services[0],
+      baseUrl: "https://school.invalid/api/classrooms/sample/ai/v1",
+    };
+    await act(async () =>
+      root.render(<ProviderSettings {...props} services={[managed]} />),
+    );
+    await openMenu("管理 first");
+    const remove = menuItem("移除服务");
+    assert.equal(document.querySelectorAll('[role="menuitem"]').length, 1);
+    await escape(remove);
     await act(async () => root.render(<ProviderSettings {...props} />));
     assert.ok(
       document.querySelector(

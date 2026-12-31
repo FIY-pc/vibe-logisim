@@ -1,7 +1,7 @@
 import { recordDrawing } from "./origin";
 import { activePage } from "./circuitPages";
 import { isDisplay } from "../display/device";
-import { preparePictureEdit } from "../peripherals/binding";
+import { prepareMouseEdit } from "../peripherals/binding";
 import { flushSync } from "react-dom";
 import { pastedWires } from "./geometry";
 import { keepSymbols } from "./symbols";
@@ -37,7 +37,7 @@ export function createEditorActions(stores: Stores) {
   ) =>
     busy(async () => {
       if (doc.revision === revision) {
-        const prepared = preparePictureEdit(doc, change);
+        const prepared = prepareMouseEdit(doc, change);
         if (prepared) await prepared;
       }
       const result = await workbench

@@ -4111,7 +4111,7 @@ type CanvasReference = Source & View & {
         commandSequence: number;
         values: ({
             id: string;
-        } & (Pick<LiveComponent, "input" | "ports" | "display" | "axes"> | {
+        } & (Pick<LiveComponent, "input" | "ports" | "display"> | {
             bits: string;
         }))[];
     };
@@ -4876,7 +4876,6 @@ type LiveComponent = {
      */
     ports: Array<string>;
     display?: Array<string | null>;
-    axes?: [string | null, string | null];
 };
 ```
 

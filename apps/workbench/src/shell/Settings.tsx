@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { lazy, Suspense, useRef, type ReactNode } from "react";
 import { keepMovedFocus } from "../shared/layer";
 import { Switch, Tabs } from "@radix-ui/themes";
 import { ExternalLink, Settings as Gear } from "lucide-react";
@@ -11,7 +11,6 @@ import {
   useSettings,
   useShell,
 } from "../app/hooks";
-import { useClassroom } from "../classroom/Classroom";
 import { Button, IconButton } from "../design/ui";
 import type { AutoSaveMode } from "../../../../sdk/typescript/index.ts";
 import { Select } from "../shared/Select";
@@ -106,9 +105,32 @@ function DisplayPreferences() {
   );
 }
 
+const Classroom =
+  import.meta.env?.VITE_CLASSROOM_ENABLED === "true"
+    ? lazy(() => import("../classroom/Classroom"))
+    : null;
+
 export function Settings({ feedback }: { feedback: FeedbackController }) {
+  if (!Classroom) return <SettingsMenu feedback={feedback} />;
+  return (
+    <Suspense fallback={null}>
+      <Classroom>
+        {(section) => (
+          <SettingsMenu feedback={feedback}>{section}</SettingsMenu>
+        )}
+      </Classroom>
+    </Suspense>
+  );
+}
+
+function SettingsMenu({
+  feedback,
+  children,
+}: {
+  feedback: FeedbackController;
+  children?: ReactNode;
+}) {
   const trigger = useRef<HTMLButtonElement>(null);
-  const classroom = useClassroom();
   const open = useSettings((s) => s.open);
   const setOpen = useSettings((s) => s.setOpen);
   const bindings = useSettings((s) => s.bindings);
@@ -148,24 +170,7 @@ export function Settings({ feedback }: { feedback: FeedbackController }) {
             <Tabs.Content value="general" className="preference-groups">
               <SavePreferences />
               <DisplayPreferences />
-              <section>
-                <h3>课堂</h3>
-                <div>
-                  <Button
-                    color="gray"
-                    variant="soft"
-                    aria-label="课堂管理"
-                    title={classroom.status || undefined}
-                    onClick={() => {
-                      close();
-                      classroom.show();
-                    }}
-                  >
-                    课堂管理…
-                  </Button>
-                  {classroom.sharing && <span>自动同步</span>}
-                </div>
-              </section>
+              {children}
             </Tabs.Content>
             <Tabs.Content value="shortcuts">
               <ShortcutSettings bindings={bindings} onChange={saveBindings} />
@@ -230,7 +235,6 @@ export function Settings({ feedback }: { feedback: FeedbackController }) {
           </Tabs.Root>
         </DialogFrame>
       )}
-      {classroom.dialog}
     </>
   );
 }

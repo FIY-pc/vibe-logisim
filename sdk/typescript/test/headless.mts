@@ -19,7 +19,7 @@ import {
   type Sequence,
 } from "../index.ts";
 
-const source = `<project source="2.15.0.2.exe" version="1.0">
+const source = `<project source="2.16.2.2.jar" version="1.0">
  <lib desc="#Wiring" name="0"/><lib desc="#Gates" name="1"/>
  <main name="main"/><circuit name="main">
  <comp lib="0" loc="(40,80)" name="Pin"><a name="label" val="D"/><a name="tristate" val="false"/></comp>

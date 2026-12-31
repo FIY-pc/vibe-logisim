@@ -1,5 +1,6 @@
 /** Run the product resources outside the checkout with no system Java/Node on the child PATH. */
-import { mkdtemp, cp, rm } from "node:fs/promises";
+import assert from "node:assert/strict";
+import { mkdtemp, cp, rm, readFile, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { spawn } from "node:child_process";
 import path from "node:path";
@@ -17,6 +18,22 @@ try {
     recursive: true,
     dereference: true,
   });
+  const native = path.join(resources, "native");
+  const manifest = JSON.parse(
+    await readFile(path.join(resources, "product.json"), "utf8"),
+  );
+  assert.equal(manifest.logisimLegacy, undefined);
+  assert.equal(manifest.displayJarSha256, undefined);
+  assert(!(await readdir(native)).includes("vibe-display.jar"));
+  assert.equal(
+    (await readdir(native)).some((name) => name.endsWith(".exe")),
+    false,
+  );
+  const digest = manifest.logisim.sha256;
+  assert.deepEqual((await readdir(path.join(native, "classes"))).sort(), [
+    digest + ".catalog.xml",
+    digest + ".jar",
+  ]);
   await verifyJavaRuntime(
     path.join(resources, "runtimes/java"),
     "relocated product runtime",

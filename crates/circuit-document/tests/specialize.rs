@@ -159,7 +159,6 @@ fn refuses_to_duplicate_peripheral_identities_and_implicit_receivers() {
         display::LEGACY_KEY,
         "buttonDefinition",
         "vibeMouse",
-        "vibePicture",
     ] {
         let doc = open(&format!(
             "<project><circuit name='top'><comp name='cell' loc='0,0'/></circuit><circuit name='cell'><comp lib='0' name='Pin' loc='10,20'><a name='{key}' val='opaque'/></comp></circuit></project>"

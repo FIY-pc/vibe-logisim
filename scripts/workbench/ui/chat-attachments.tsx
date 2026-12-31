@@ -299,11 +299,19 @@ export async function verifyChatAttachments() {
       0,
     );
     await render(1);
-    await settle();
+    // The virtual list mounts the row over several animation frames. Only
+    // then can the thumbnail request its image from the stored reference.
+    const thumbnail = ".message.user .reference-thumbnail";
+    for (let i = 0; i < 40 && !container.querySelector(thumbnail); i++)
+      await settle();
     assert.equal(
-      container.querySelectorAll(".message.user .reference-thumbnail").length,
+      container.querySelectorAll(thumbnail).length,
       1,
       "Reopened history resolves the saved image from its reference ID",
+    );
+    assert.equal(
+      container.querySelector(thumbnail)?.getAttribute("src"),
+      "data:image/png;base64," + png,
     );
     messages.push({
       type: "turn",

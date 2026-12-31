@@ -16,7 +16,7 @@ class EvidenceTests(unittest.TestCase):
         self.write()
 
     def write(self, extra="", library=""):
-        self.path.write_text(f'''<project source="2.15.0.2" version="1.0">
+        self.path.write_text(f'''<project source="2.16.2.2" version="1.0">
             <lib desc="#Wiring" name="0"/><lib desc="#Memory" name="4"/>{library}
             <main name="main"/><circuit name="main">{extra}</circuit></project>''',
                              encoding="utf-8")

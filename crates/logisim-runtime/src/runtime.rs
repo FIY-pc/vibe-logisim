@@ -1,7 +1,6 @@
 //! Runtime resolution and the Java launch plumbing shared by every native
 //! process. Facts are file checks and copies that never wait for a process;
 //! the launcher compiles the bridge once per runtime and builds commands.
-mod display;
 mod pack;
 
 use crate::{Result, process::java_path};
@@ -17,11 +16,40 @@ use std::{
 use tokio::{process::Command, sync::OnceCell};
 use vibe_circuit_document::digest;
 
-/// File name of the 2.15 compatibility runtime in the product and the development cache.
+/// File name used by earlier installations and by the development cache.
 /// It keeps the upstream name: the runtime records `2.15.0.2.exe` as the saving
 /// program only when its own file name ends in `.exe`, and files it saves must
 /// stay identical to those saved by the original program.
 pub const LEGACY_RUNTIME: &str = "logisim-ita-cn-20200118.exe";
+
+pub(crate) const LEGACY_HELP: &str = "此电路由 Logisim 2.15 保存。请用原版 2.15 打开，或将环境变量 VIBE_LOGISIM_LEGACY_JAR 设为可信的 2.15 运行文件的完整路径，再重启应用。";
+
+/// Identify the known builds even when users rename the files. A generic
+/// override for the old reader must not hijack unrelated 2.16 documents.
+fn known_reader(path: &Path) -> Option<RuntimeKind> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > 16 * 1024 * 1024 {
+        return None;
+    }
+    let hash = digest(&std::fs::read(path).ok()?);
+    [RuntimeKind::Current, RuntimeKind::Legacy]
+        .into_iter()
+        .find(|kind| kind.sha256() == hash)
+}
+
+impl RuntimeKind {
+    pub(crate) fn sha256(self) -> &'static str {
+        static LOCK: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+            serde_json::from_str(include_str!("../../../config/runtime-lock.json"))
+                .expect("valid runtime lock")
+        });
+        let artifact = match self {
+            Self::Current => &LOCK["artifacts"]["logisim.jar"],
+            Self::Legacy => &LOCK["userProvided"]["logisim-2.15"],
+        };
+        artifact["sha256"].as_str().expect("pinned reader checksum")
+    }
+}
 
 /// The runtime line that interprets a document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, ts_rs::TS)]
@@ -35,19 +63,28 @@ pub enum RuntimeKind {
 /// The `source` attribute of the root `<project>` element, which names the
 /// Logisim build that last saved the file.
 pub(crate) fn source_version(bytes: &[u8]) -> Option<String> {
-    let find =
-        |haystack: &[u8], needle: &[u8]| haystack.windows(needle.len()).position(|w| w == needle);
-    let start = find(bytes, b"<project")?;
-    let tag = &bytes[start..];
-    let tag = &tag[..find(tag, b">")?];
-    let at = find(tag, b"source=")? + "source=".len();
-    let quote = *tag.get(at)?;
-    if quote != b'"' && quote != b'\'' {
-        return None;
+    use quick_xml::{XmlVersion, events::Event, reader::Reader};
+    let mut reader = Reader::from_reader(bytes);
+    loop {
+        match reader.read_event().ok()? {
+            Event::Start(element) | Event::Empty(element) => {
+                if element.name().as_ref() != "project" {
+                    return None;
+                }
+                return Some(
+                    element
+                        .try_get_attribute("source")
+                        .ok()??
+                        .normalized_value(XmlVersion::Implicit1_0)
+                        .ok()?
+                        .trim()
+                        .to_owned(),
+                );
+            }
+            Event::Eof => return None,
+            _ => {}
+        }
     }
-    let value = &tag[at + 1..];
-    let end = value.iter().position(|&b| b == quote)?;
-    String::from_utf8(value[..end].to_vec()).ok()
 }
 
 /// A runtime version as the worker reports it, when it is a plain version string.
@@ -74,6 +111,7 @@ enum Policy {
 struct Facts {
     root: PathBuf,
     runtime: Option<PathBuf>,
+    legacy: Option<PathBuf>,
     policy: Policy,
     observed_version: Mutex<Option<String>>,
 }
@@ -103,10 +141,7 @@ impl RuntimeFacts {
                 }
                 return Self::standalone(root);
             }
-            if product["builtinEditor"] == true
-                && std::env::var_os("VIBE_LOGISIM_JAR").is_none()
-                && std::env::var_os("VIBE_LOGISIM_LEGACY_JAR").is_none()
-            {
+            if product["builtinEditor"] == true {
                 return Self::configured(root, None, Policy::Automatic);
             }
         }
@@ -118,9 +153,41 @@ impl RuntimeFacts {
         Self::configured(root, None, Policy::Standalone)
     }
     fn configured(root: PathBuf, runtime: Option<PathBuf>, policy: Policy) -> Self {
+        let mut runtime = runtime;
+        let mut policy = policy;
+        let mut legacy = None;
+        if matches!(
+            policy,
+            Policy::Compatibility | Policy::Automatic | Policy::Companion
+        ) {
+            legacy = std::env::var_os("VIBE_LOGISIM_LEGACY_JAR").map(PathBuf::from);
+            let supplied = runtime
+                .take()
+                .or_else(|| std::env::var_os("VIBE_LOGISIM_JAR").map(PathBuf::from));
+            if let Some(path) = supplied {
+                if known_reader(&path) == Some(RuntimeKind::Legacy) {
+                    legacy.get_or_insert(path);
+                } else if policy != Policy::Companion {
+                    policy = Policy::Compatibility;
+                    runtime = Some(path);
+                }
+            }
+            // Only the older full installs and local development caches
+            // may already have the reader. An explicit path takes precedence.
+            if legacy.is_none() && policy != Policy::Companion {
+                legacy = ["native", ".workbench-cache"]
+                    .map(|dir| root.join(dir).join(LEGACY_RUNTIME))
+                    .into_iter()
+                    .find(|path| path.is_file());
+            }
+            if legacy.as_deref().and_then(known_reader) == Some(RuntimeKind::Current) {
+                legacy = None;
+            }
+        }
         Self(Arc::new(Facts {
             root,
             runtime,
+            legacy,
             policy,
             observed_version: Mutex::new(None),
         }))
@@ -158,7 +225,6 @@ impl RuntimeFacts {
         }
         let candidates = [
             self.0.runtime.clone(),
-            std::env::var_os("VIBE_LOGISIM_JAR").map(PathBuf::from),
             Some(self.0.root.join("native/Logisim-ITA.jar")),
             Some(self.0.root.join(".workbench-cache/Logisim-ITA.jar")),
         ];
@@ -172,20 +238,7 @@ impl RuntimeFacts {
             })
     }
     fn legacy_runtime(&self) -> Option<PathBuf> {
-        if self.disabled().is_some() {
-            return None;
-        }
-        if self.0.policy == Policy::Companion {
-            return self.companion(LEGACY_RUNTIME);
-        }
-        [
-            std::env::var_os("VIBE_LOGISIM_LEGACY_JAR").map(PathBuf::from),
-            Some(self.0.root.join("native").join(LEGACY_RUNTIME)),
-            Some(self.0.root.join(".workbench-cache").join(LEGACY_RUNTIME)),
-        ]
-        .into_iter()
-        .flatten()
-        .find(|p| p.is_file())
+        self.0.legacy.clone().filter(|path| path.is_file())
     }
     /// The runtime that interprets this file the way the program that saved it did.
     /// Builds of the 2.15 line write `<project source="2.15.*">` and accept
@@ -199,14 +252,11 @@ impl RuntimeFacts {
         if let Some(reason) = self.disabled() {
             return Err(reason.into());
         }
-        if self.0.runtime.is_none() && version.is_some_and(|v| v.starts_with("2.15.")) {
+        if version.is_some_and(|v| v.starts_with("2.15.")) {
             return self
                 .legacy_runtime()
                 .map(|path| (path, RuntimeKind::Legacy))
-                .ok_or_else(|| {
-                    "这个文件由 Logisim 2.15 保存，需要配套的 2.15 兼容运行时，但应用里缺少它；请重新安装应用（开发环境运行 npm run setup）"
-                        .into()
-                });
+                .ok_or_else(|| LEGACY_HELP.into());
         }
         Ok((self.runtime()?, RuntimeKind::Current))
     }
@@ -364,23 +414,16 @@ impl Launcher {
     /// prebuilt bridge. Never compile sources or run a custom JDK or jar.
     pub(super) fn packaged_bridge(&self, kind: RuntimeKind) -> Option<(PathBuf, PathBuf, String)> {
         let root = self.facts().root();
-        let (filename, artifact) = match kind {
-            RuntimeKind::Current => ("Logisim-ITA.jar", "logisim.jar"),
-            RuntimeKind::Legacy => (LEGACY_RUNTIME, "logisim-2.15"),
-        };
-        let runtime = root.join("native").join(filename);
-        if self.facts().disabled().is_some()
+        let runtime = root.join("native/Logisim-ITA.jar");
+        if kind != RuntimeKind::Current
+            || self.facts().disabled().is_some()
             || self.facts().0.runtime.is_some()
-            || std::env::var_os("VIBE_LOGISIM_JAR").is_some()
-            || std::env::var_os("VIBE_LOGISIM_LEGACY_JAR").is_some()
             || !self.java_executable("java").is_absolute()
             || !runtime.is_file()
         {
             return None;
         }
-        let lock: Value =
-            serde_json::from_str(include_str!("../../../config/runtime-lock.json")).ok()?;
-        let hash = lock["artifacts"][artifact]["sha256"].as_str()?.to_owned();
+        let hash = kind.sha256().to_owned();
         let classes = root.join("native/classes").join(format!("{hash}.jar"));
         classes.is_file().then_some((runtime, classes, hash))
     }
@@ -439,6 +482,13 @@ fn collect_java(path: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn reader_checks_the_actual_project_instead_of_comments_or_other_attributes() {
+    let xml = br#"<?xml version='1.0'?><!-- <project source="2.16.2.2"> -->
+        <project resource="wrong" source = '2.15.0.2.exe' version="1.0"/>"#;
+    assert_eq!(source_version(xml).as_deref(), Some("2.15.0.2.exe"));
 }
 
 #[test]

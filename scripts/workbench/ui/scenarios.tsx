@@ -23,7 +23,6 @@ import { verifyLocations } from "./locations";
 import { verifyCanvasPaths } from "./canvas-paths";
 import { createSettingsStore } from "../../../apps/workbench/src/shared/settings";
 import { verifyStraightWires } from "./straight-wires";
-import { verifyClassroomUI } from "./classroom";
 import { verifyAISettings } from "./ai-settings";
 import { verifyConversationSummaries } from "./conversation-summaries";
 import { verifyConversationTurns } from "./conversation-turns";
@@ -388,6 +387,15 @@ subscribers.clear();
 runtimeDoc = "A";
 const agentCalls = () => calls.filter((call) => call.op === "agent");
 const beforeManual = agentCalls().length;
+// Public builds never resume a previously signed-in classroom or remove its data.
+const savedClassroom = "vibe.classroom.session";
+localStorage.setItem(savedClassroom, "preserved");
+const readItem = window.Storage.prototype.getItem;
+const classroomReads: string[] = [];
+window.Storage.prototype.getItem = function (key) {
+  if (key.startsWith("vibe.classroom.")) classroomReads.push(key);
+  return readItem.call(this, key);
+};
 await render(<App />);
 assert.equal(
   document.querySelector('[aria-label="助手"]')?.getAttribute("aria-expanded"),
@@ -561,6 +569,11 @@ const openPreferences = async () => {
 const preference = (name: string) =>
   document.querySelector(`.preferences [aria-label="${name}"]`)!;
 await openPreferences();
+window.Storage.prototype.getItem = readItem;
+assert.deepEqual(classroomReads, []);
+assert.equal(localStorage.getItem(savedClassroom), "preserved");
+assert.equal(document.querySelector('[aria-label="课堂管理"]'), null);
+localStorage.removeItem(savedClassroom);
 assert.equal(preference("自动保存").getAttribute("aria-checked"), "true");
 assert.match(preference("保存范围").textContent!, /仅项目文件夹内的电路/);
 await pickOption("保存范围", "包括单独打开的电路");
@@ -2101,7 +2114,6 @@ await verifySearchControls();
 await verifyEditorRequestLifetimes();
 await verifyLogicDialog();
 await verifyDocumentLoadError();
-await verifyClassroomUI();
 console.log("All focused UI lifecycle checks passed");
 
 process.exit(0);

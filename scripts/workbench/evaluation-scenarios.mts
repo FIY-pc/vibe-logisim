@@ -1,6 +1,7 @@
 /** Compare opt-in calculations with both independent expectations and the
  * unchanged verifier. Use real revisions and a paused interactive run. */
 import assert from "node:assert/strict";
+import { installedSources } from "./runtime-scenarios.mts";
 import { readFile } from "node:fs/promises";
 import type { DocumentView } from "../../sdk/typescript/index.ts";
 import type { Transport, simulationClient } from "./simulation-client.mts";
@@ -68,7 +69,7 @@ export async function verifyEvaluation(
   };
   const close = (doc: DocumentView) =>
     command({ op: "close", id: doc.id, revision: doc.revision, discard: true });
-  for (const version of ["2.15.0.2.exe", "2.16.2.2.jar"]) {
+  for (const version of await installedSources(command)) {
     // Independent gates share a package, not their data nets. The first
     // NAND drives both inputs of the next one, returning A & B.
     const chip = (name: string, wiring: string, powered = false) =>

@@ -1,5 +1,6 @@
 /** Actual Rust -> Java simulation commands; no model or user workspace involved. */
 import assert from "node:assert/strict";
+import { installedSources } from "./runtime-scenarios.mts";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -484,7 +485,7 @@ try {
   await run.ended();
   // Panel pulses operate native buttons, never a child with the same
   // anchor. A tap, a numeral and a counter must agree on the whole bus.
-  for (const version of ["2.15.0.2.exe", "2.16.2.2"]) {
+  for (const version of await installedSources(command, "2.16.2.2")) {
     const file = path.join(directory, "signals-" + version + ".circ");
     await writeFile(
       file,
@@ -850,7 +851,7 @@ try {
     discard: true,
   });
 
-  for (const version of ["2.16.2.2", "2.15.0.2.exe"]) {
+  for (const version of await installedSources(command, "2.16.2.2")) {
     await verifyInteractiveInputs(command, stream, version);
     await verifyInteractiveClocks(command, stream, version);
     await verifyIndependentRegions(command, stream, version);

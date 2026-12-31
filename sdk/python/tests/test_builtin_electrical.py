@@ -7,6 +7,7 @@ import unittest
 from xml.etree import ElementTree as ET
 from unittest.mock import patch
 
+from compatibility_readers import readers
 from vibelogisim import Project, SDKError
 
 
@@ -221,7 +222,7 @@ class BuiltinElectrical(unittest.TestCase):
                     self.assertEqual([s.read(f"Y{i}") for i in range(4)], [x & y] * 4)
 
     def test_both_compatibility_readers_agree_on_ports_and_values(self):
-        for version in ("2.7.1", "2.15.0.2", "2.16.1"):
+        for version in readers("2.7.1", "2.15.0.2", "2.16.1"):
             with self.subTest(version=version):
                 path = self.blank(version)
                 with self.standalone(), Project.open(path) as p, p.edit() as draft:

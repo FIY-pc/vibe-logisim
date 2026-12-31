@@ -18,17 +18,11 @@ import type {
 import { useClipboardMenu } from "../shared/useClipboardMenu";
 import { buttonAttributes, buttonData } from "../peripherals/button";
 import { mouseGroups } from "../peripherals/mouse";
-import { isPictureDevice, pictureData } from "../peripherals/picture";
 import type { Scene } from "./paint";
 
 // Keep the selected values, not ids to resolve later. A revision can reuse a
 // wire id for an unrelated segment. Canvas is keyed by document and circuit.
-export function snapshot(
-  doc: Document,
-  circuit: Circuit,
-  scene: Scene,
-  selection: string[],
-) {
+export function snapshot(circuit: Circuit, scene: Scene, selection: string[]) {
   const ids = new Set(selection);
   const components = circuit.components.filter((c) => ids.has(c.id));
   const wires = circuit.wires.filter((w) => ids.has(w.id));
@@ -55,14 +49,10 @@ export function snapshot(
     y: Math.round((top + bottom) / 20) * 10,
   };
   const bounds = { x: left, y: top, width: right - left, height: bottom - top };
-  const screenIds = new Map<string, number>();
   const displays = new Map<string, number>();
   for (const part of circuit.components) {
     const displayId = displayDefinition(part)?.screenId;
     if (displayId) displays.set(displayId, (displays.get(displayId) ?? 0) + 1);
-    if (!isPictureDevice(doc, part)) continue;
-    const id = pictureData(part)?.screenId;
-    if (id) screenIds.set(id, (screenIds.get(id) ?? 0) + 1);
   }
   return {
     name: circuit.name,
@@ -70,7 +60,6 @@ export function snapshot(
     wires,
     anchor,
     bounds,
-    screenIds,
     displays,
   };
 }
@@ -92,7 +81,6 @@ export function preparePaste(doc: Document, circuit: Circuit, copy: Copy) {
   const renamed: string[] = [];
   // Give each copy its own display. Only remap a pointer when its unique
   // display was copied with it. Never redirect existing pointers on the sheet.
-  const screens = new Map<string, string>();
   const changed = new Map<string, Record<string, string>>();
   const copiedDisplays = new Map<string, string>();
   for (const part of copy.components) {
@@ -108,34 +96,17 @@ export function preparePaste(doc: Document, circuit: Circuit, copy: Copy) {
       changed.set(part.id, {
         [DISPLAY_DEFINITION_ATTRIBUTE]: displaySource({ ...drawing, screenId }),
       });
-      continue;
     }
-    if (!isPictureDevice(doc, part)) continue;
-    const data = pictureData(part);
-    if (!data?.screenId) continue;
-    const screenId = crypto.randomUUID();
-    if (copy.screenIds.get(data.screenId) === 1)
-      screens.set(data.screenId, screenId);
-    changed.set(part.id, {
-      vibePicture: JSON.stringify({ ...data, screenId }),
-    });
   }
   for (const { x, data } of mouseGroups(doc, copy.components)) {
-    const target = data.target && screens.get(data.target);
-    if (target || data.attachment) {
-      const screenId =
-        data.attachment && copiedDisplays.get(data.attachment.screenId);
-      const attachment = screenId
-        ? { ...data.attachment, screenId }
-        : undefined;
-      changed.set(x.id, {
-        vibeMouse: JSON.stringify({
-          ...data,
-          target: target ?? data.target,
-          attachment,
-        }),
-      });
-    }
+    if (!data.attachment) continue;
+    const screenId = copiedDisplays.get(data.attachment.screenId);
+    changed.set(x.id, {
+      vibeMouse: JSON.stringify({
+        ...data,
+        attachment: screenId ? { ...data.attachment, screenId } : undefined,
+      }),
+    });
   }
   const components = copy.components.map((component) => {
     const patch = changed.get(component.id);
@@ -249,7 +220,7 @@ export function useCanvasClipboard({
     if (action === "copy" && pointedScreen) {
       const id = pointedScreen();
       if (!id) return false;
-      const screen = snapshot(doc, circuit, scene, [id]);
+      const screen = snapshot(circuit, scene, [id]);
       if (!screen || !copyReference(screen.bounds, id)) return false;
       buffer.current = screen;
       return true;
@@ -261,7 +232,7 @@ export function useCanvasClipboard({
         buffer.current = null;
         return true;
       }
-      buffer.current = snapshot(doc, circuit, scene, selection);
+      buffer.current = snapshot(circuit, scene, selection);
       if (!buffer.current) {
         cancel();
         onError("部分选中对象尚未绘制，无法复制整组选区", doc);

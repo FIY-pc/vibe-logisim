@@ -2,8 +2,6 @@ import { useLayoutEffect, useRef } from "react";
 import { MousePointer2 } from "lucide-react";
 import type { Peripheral } from "../../../../sdk/typescript/index.ts";
 import type { Component } from "../shared/types";
-import { Display } from "./Display";
-import { pictureData } from "./picture";
 import { mouseAxes, type MouseAxis, type MouseGroup } from "./mouse";
 import { trackPointer, type PointerInput } from "./pointer";
 import "./mouse.css";
@@ -19,12 +17,10 @@ export interface MouseControl {
 export function MouseSurface({
   control,
   panel,
-  image,
   editing,
 }: {
   control: MouseControl;
   panel: Peripheral;
-  image?: Component;
   editing: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -52,17 +48,12 @@ export function MouseSurface({
     <div className="mouse-viewport">
       <div
         ref={ref}
-        className={image ? "mouse-image" : "mouse-pad"}
+        className="mouse-pad"
         data-pointing={input ? "" : undefined}
         role="group"
         aria-label={g.data.label || "鼠标输入"}
       >
-        {image ? (
-          <Display
-            data={pictureData(image)}
-            axes={panel.pins[image.id]?.axes}
-          />
-        ) : valid ? (
+        {valid ? (
           <>
             <div
               className="mouse-cross"

@@ -11,7 +11,7 @@ def write(path, name, ref=None, child=None, label="A"):
     library = f'<lib name="9" desc="file#{ref}"/>' if ref else ""
     part = f'<comp name="{child}" lib="9" loc="(150,40)"/>' if child else ""
     path.write_text(
-        f'<project source="2.15.0.2" version="1.0">'
+        f'<project source="2.16.2.2" version="1.0">'
         f'<lib desc="#Wiring" name="0"/><lib desc="#I/O" name="4"/>{library}<main name="{name}"/>'
         f'<circuit name="{name}">{part}<comp name="Pin" lib="0" loc="(10,40)">'
         f'<a name="label" val="{label}"/></comp></circuit></project>', encoding="utf-8")
