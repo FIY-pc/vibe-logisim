@@ -1,22 +1,29 @@
 //! Keep the electrical terminals in the same locations as the original parts.
 //! One mouse is one atomic group of four pins, never four independent controls.
-use super::{Document, FILE_LIMIT, INVALID, LIMIT, NESTED, Package, Result};
+use super::{Document, FILE_LIMIT, INVALID, LIMIT, Package, Result};
 use crate::package::images;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use image::ImageFormat;
 use serde_json::{Map, Value, json};
-use std::{collections::BTreeMap, io::Cursor};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Cursor,
+};
 use vibe_circuit_document::{Component, DocumentView, button, display, mouse};
 
 const MOUSE: &str = "请检查鼠标输入的四个引脚和坐标范围";
 const PANEL: &str = "自定义面板的画面或接口不适用于原版";
 const IMAGE: &str = "无法将图片嵌入原版电路";
 const BUTTON: &str = "请检查按钮的外观和键位";
-type Plan = BTreeMap<usize, Option<(&'static str, String)>>;
+#[derive(Default)]
+pub(super) struct Sheet {
+    pub changes: BTreeMap<usize, Option<(&'static str, String)>>,
+    pub mouse_pins: BTreeSet<String>,
+}
 
 struct Devices<'a> {
     package: &'a Package,
-    plan: Plan,
+    sheet: Sheet,
     remaining: usize,
     adjusted_refresh: bool,
 }
@@ -24,7 +31,7 @@ impl Devices<'_> {
     fn replace(&mut self, offset: usize, kind: &'static str, spec: &Value) -> Result<()> {
         let encoded = serde_json::to_string(spec).map_err(|_| INVALID)?;
         self.remaining = self.remaining.checked_sub(encoded.len()).ok_or(LIMIT)?;
-        self.plan.insert(offset, Some((kind, encoded)));
+        self.sheet.changes.insert(offset, Some((kind, encoded)));
         Ok(())
     }
 
@@ -151,21 +158,24 @@ impl<'a> Group<'a> {
             return Err("鼠标输入没有唯一对应的自定义面板".into());
         }
         for slot in 1..4 {
-            devices.plan.insert(self.pin(slot)?.0, None);
+            devices.sheet.changes.insert(self.pin(slot)?.0, None);
         }
         devices.replace(index, "VibeMouse", &spec)
     }
 }
 
-pub(super) fn plan(package: &Package, doc: &Document, view: &DocumentView) -> Result<(Plan, bool)> {
+pub(super) fn plan(
+    package: &Package,
+    doc: &Document,
+    view: &DocumentView,
+) -> Result<(BTreeMap<String, Sheet>, bool)> {
     let mut devices = Devices {
         package,
-        plan: Plan::new(),
+        sheet: Sheet::default(),
         remaining: FILE_LIMIT as usize,
         adjusted_refresh: false,
     };
-    let mut mice = BTreeMap::new();
-    let mut screens = BTreeMap::new();
+    let mut sheets = BTreeMap::new();
     let snapshot = doc.snapshot();
     let libraries: BTreeMap<_, _> = view
         .libraries
@@ -173,12 +183,9 @@ pub(super) fn plan(package: &Package, doc: &Document, view: &DocumentView) -> Re
         .map(|lib| (&lib.id, lib.descriptor.as_str()))
         .collect();
     for sheet in &view.circuits {
-        let nested = |kind: &str| {
-            format!(
-                "子电路「{}」中有{kind}，目前仅支持转换主电路中的外设",
-                sheet.name
-            )
-        };
+        // Component indices, mouse banks and display ids are local to one definition.
+        let mut mice = BTreeMap::new();
+        let mut screens = BTreeMap::new();
         // Like the editor, never form a mouse bank from overlapping pins.
         let mut pins = BTreeMap::new();
         for pin in sheet.components.iter().filter(|c| c.name == "Pin") {
@@ -193,9 +200,6 @@ pub(super) fn plan(package: &Package, doc: &Document, view: &DocumentView) -> Re
                 .as_ref()
                 .and_then(|id| libraries.get(id).copied());
             if display::is_placement(&part.name, part.library.as_deref(), attrs) {
-                if sheet.name != view.main {
-                    return Err(nested("自定义面板"));
-                }
                 if !snapshot
                     .is_display(&sheet.name, &part.id)
                     .map_err(|_| PANEL)?
@@ -211,20 +215,18 @@ pub(super) fn plan(package: &Package, doc: &Document, view: &DocumentView) -> Re
                 && part.name == "Button"
                 && let Some(raw) = attrs.get(button::KEY)
             {
-                if sheet.name != view.main {
-                    return Err(nested("自定义按钮"));
-                }
                 devices.button(index, raw)?;
             } else if lib == Some("#Wiring")
                 && part.name == "Pin"
                 && let Some(raw) = attrs.get(mouse::KEY)
             {
-                if sheet.name != view.main {
-                    return Err(nested("鼠标输入"));
-                }
                 if pins.get(&(part.location.x, part.location.y)) != Some(&1) {
                     return Err(MOUSE.into());
                 }
+                devices
+                    .sheet
+                    .mouse_pins
+                    .insert(format!("{},{}", part.location.x, part.location.y));
                 let offset = match mouse::role(raw, attrs).map_err(|_| MOUSE)? {
                     mouse::Role::X => 0,
                     mouse::Role::Y => 1,
@@ -240,12 +242,15 @@ pub(super) fn plan(package: &Package, doc: &Document, view: &DocumentView) -> Re
                 }
             }
         }
+        for mouse in mice.values() {
+            mouse.apply(&mut devices, &screens)?;
+        }
+        if !devices.sheet.changes.is_empty() {
+            sheets.insert(sheet.name.clone(), std::mem::take(&mut devices.sheet));
+        }
     }
-    for mouse in mice.values() {
-        mouse.apply(&mut devices, &screens)?;
+    if sheets.is_empty() {
+        return Err(INVALID.into());
     }
-    if devices.plan.is_empty() {
-        return Err(NESTED.into());
-    }
-    Ok((devices.plan, devices.adjusted_refresh))
+    Ok((sheets, devices.adjusted_refresh))
 }

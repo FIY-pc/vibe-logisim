@@ -51,6 +51,31 @@ fn installed(root: &Path, companion: bool) -> Result<Vec<u8>> {
 }
 
 impl Launcher {
+    /// Measure exported symbols using the bundled 2.16 reader, even when
+    /// the workspace itself uses a different, user-supplied runtime.
+    pub fn peripheral_reader(&self) -> Result<crate::Native> {
+        let facts = self.facts();
+        if let Some(reason) = facts.disabled() {
+            return Err(reason.into());
+        }
+        let root = facts.root();
+        let dir = if facts.0.policy == Policy::Compatibility && !root.join("product.json").exists()
+        {
+            ".workbench-cache"
+        } else {
+            "native"
+        };
+        let reader = root.join(dir).join("Logisim-ITA.jar");
+        if super::known_reader(&reader) != Some(RuntimeKind::Current) {
+            return Err("需要随附的 Logisim-ITA 2.16 才能核对鼠标引脚".into());
+        }
+        Ok(if facts.runtime().as_ref() == Ok(&reader) {
+            crate::Native::with_launcher(self.clone())
+        } else {
+            crate::Native::new(root.to_owned(), self.state().to_owned(), Some(reader))
+        })
+    }
+
     /// The host can still export the editable project when this is unavailable.
     pub async fn peripherals_jar(&self) -> Result<Vec<u8>> {
         let facts = self.facts();
@@ -254,7 +279,22 @@ mod tests {
             root.join("state"),
         );
         assert!(launch.peripherals_jar().await.is_err());
+        assert!(launch.peripheral_reader().is_err());
         fs::copy(repo.join(runtime), root.join(runtime)).unwrap();
+        assert_eq!(
+            launch
+                .peripheral_reader()
+                .unwrap()
+                .facts()
+                .runtime()
+                .unwrap(),
+            root.join(runtime)
+        );
+        assert!(
+            Launcher::new(RuntimeFacts::standalone(root.clone()), root.join("state"))
+                .peripheral_reader()
+                .is_err()
+        );
         let (first, another) = tokio::join!(launch.peripherals_jar(), launch.peripherals_jar());
         let bytes = first.unwrap();
         assert!(bytes.starts_with(b"PK"));

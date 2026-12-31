@@ -65,6 +65,8 @@ final class CircuitInterface {
                 Element port = result.createElement("port");
                 port.setAttribute("pin", key(entry.getValue().getLocation()));
                 port.setAttribute("index", Integer.toString(index));
+                // Includes two terminals touching without a wire between them.
+                port.setAttribute("connected", Boolean.toString(parent.isConnected(absolute, component)));
                 location(port, absolute); use.appendChild(port);
             }
             symbol.appendChild(use);

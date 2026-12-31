@@ -1,5 +1,5 @@
 use super::*;
-use crate::package::Trial;
+use crate::package::{DeliveryMode, LogisimPreview, Trial, guide::Guide};
 use serde_json::json;
 use vibe_circuit_document::button;
 
@@ -36,12 +36,21 @@ fn package(xml: &str) -> Package {
     Package::new(&doc, &Default::default()).unwrap()
 }
 
+// Pure conversion fixtures below have no nested mouse terminals. Exercise
+// actual ITA symbol resolution via the public preview and delivery paths below.
+fn prepared(p: &Package) -> Result<Prepared> {
+    Ok(Prepared {
+        jar: vec![0],
+        draft: p.plan()?,
+    })
+}
+
 fn unavailable(source: &str, expected: &str) {
     let mut p = package(source);
     let before = p.entries.clone();
     let info = Guide::inspect(&p);
     assert!(info.needs_copy());
-    let copy = p.companion(Ok(vec![0]));
+    let copy = p.companion(prepared(&p));
     let Companion::Unavailable { reason } = &copy else {
         panic!("unexpected copy")
     };
@@ -51,13 +60,33 @@ fn unavailable(source: &str, expected: &str) {
     assert!(hint.contains("未生成原版可运行版本"));
     p.archive().unwrap();
 }
-use crate::package::guide::Guide;
 
 #[test]
 fn standalone_export_keeps_trigger_wiring_and_only_changes_refresh_in_the_output() {
     use vibe_circuit_document::{Edit, Point, display};
 
     let mut doc = Document::new("control.circ".into());
+    doc.edit(
+        &doc.revision(),
+        "main",
+        Edit::AddCircuit {
+            name: "monitor".into(),
+        },
+    )
+    .unwrap();
+    for x in [120, 320] {
+        doc.edit(
+            &doc.revision(),
+            "main",
+            Edit::Place {
+                name: "monitor".into(),
+                library: None,
+                location: Point { x, y: 100 },
+                attributes: Default::default(),
+            },
+        )
+        .unwrap();
+    }
     let definition = json!({
         "version":1, "size":[320,180], "update":{"onChange":"clock"},
         "inputs":[{"name":"clock","width":1},{"name":"data","width":4}],
@@ -65,7 +94,7 @@ fn standalone_export_keeps_trigger_wiring_and_only_changes_refresh_in_the_output
     });
     doc.edit(
         &doc.revision(),
-        "main",
+        "monitor",
         Edit::Place {
             name: "VibeDisplay_1_4".into(),
             library: None,
@@ -76,7 +105,7 @@ fn standalone_export_keeps_trigger_wiring_and_only_changes_refresh_in_the_output
     .unwrap();
     let make = || Package::new(&doc, &Default::default()).unwrap();
     let before = make();
-    let (standalone, adjusted) = make().into_logisim(vec![0]).unwrap();
+    let (standalone, adjusted) = make().into_logisim(prepared(&before).unwrap()).unwrap();
     assert!(adjusted);
     assert_eq!(standalone.main, "control.circ");
     assert_eq!(standalone.entries.len(), 3);
@@ -85,7 +114,16 @@ fn standalone_export_keeps_trigger_wiring_and_only_changes_refresh_in_the_output
         String::from_utf8_lossy(&standalone.entries["libraries/README.txt"]).contains("实时刷新")
     );
     let root = Element::parse(standalone.entries["control.circ"].as_slice()).unwrap();
-    let panel = elements(root.get_child("circuit").unwrap(), "comp")
+    assert_eq!(
+        elements(root.get_child("circuit").unwrap(), "comp")
+            .filter(|c| attr(c, "name") == "monitor")
+            .count(),
+        2
+    );
+    let monitor = elements(&root, "circuit")
+        .find(|c| attr(c, "name") == "monitor")
+        .unwrap();
+    let panel = elements(monitor, "comp")
         .find(|e| attr(e, "name") == "VibePanel")
         .unwrap();
     assert_eq!(attr(panel, "loc"), "(120,200)");
@@ -106,7 +144,8 @@ fn standalone_layout_retains_libraries_and_rejects_missing_files() {
     draft
         .add_entry(name.into(), board("").into_bytes())
         .unwrap();
-    let (mut original, adjusted) = draft.into_logisim(vec![0]).unwrap();
+    let ready = prepared(&draft).unwrap();
+    let (mut original, adjusted) = draft.into_logisim(ready).unwrap();
     assert!(!adjusted);
     assert_eq!(
         original.entries["libraries/part.circ"],
@@ -127,7 +166,7 @@ fn converted_copy_keeps_the_original_draft_and_uses_an_interactive_first_tool() 
         r#"<wire from="(230,120)" to="(260,120)"/>"#
     ));
     let mut p = package(&xml);
-    let copy = p.companion(Ok(vec![0, 1]));
+    let copy = p.companion(prepared(&p));
     assert!(matches!(copy, Companion::Included { .. }));
     assert_eq!(p.entries["project/board.circ"], xml.as_bytes());
     let root = Element::parse(p.entries["logisim/board.circ"].as_slice()).unwrap();
@@ -158,7 +197,7 @@ fn existing_tool_options_and_unrelated_controls_survive_conversion() {
         <tool lib="0" name="Edit Tool"/><tool lib="0" name="Poke Tool"><a name="custom" val="yes"/></tool>
         <tool lib="5" name="Pin"/></toolbar><main"##);
     let p = package(&xml);
-    let result = p.convert().unwrap().circuit;
+    let result = p.plan().unwrap().convert().unwrap().circuit;
     let root = Element::parse(result.as_slice()).unwrap();
     let tools = elements(root.get_child("toolbar").unwrap(), "tool").collect::<Vec<_>>();
     assert_eq!(tools.len(), 3);
@@ -195,24 +234,20 @@ fn incomplete_or_ambiguous_mouse_mappings_do_not_change_any_pin() {
         r#""role":"x","attachment":{"screenId":"other","x":1,"y":1,"width":2,"height":2}"#,
     );
     unavailable(&board(&link), "唯一对应");
-    let reused = board(&bank).replace(
-        "</project>",
-        r#"<circuit name="outer"><comp name="main" loc="(400,100)"/></circuit></project>"#,
+    // Matching coordinates in two sheets must not accidentally form a bank.
+    let (one, rest) = bank.split_once("</comp>").unwrap();
+    unavailable(
+        &board(&format!(
+            r#"{one}</comp></circuit><circuit name="other">{rest}"#
+        )),
+        "四个引脚",
     );
-    unavailable(&reused, "改变引脚");
 }
 
 #[test]
-fn unsupported_versions_and_nested_devices_are_not_approximated() {
+fn unsupported_versions_and_unavailable_libraries_are_not_approximated() {
     let xml = board(&button_part());
     unavailable(&xml.replace("2.7.1", "2.15.0.2.exe"), "2.15");
-    unavailable(
-        &xml.replace(
-            "<circuit name=\"main\">",
-            r#"<circuit name="main"/><circuit name="extra">"#,
-        ),
-        "子电路",
-    );
     let mut p = package(&xml);
     let original = p.entries.clone();
     assert!(matches!(
@@ -220,4 +255,166 @@ fn unsupported_versions_and_nested_devices_are_not_approximated() {
         Companion::Unavailable { .. }
     ));
     assert_eq!(p.entries, original);
+}
+
+fn nested(parent: &str, child: &str) -> String {
+    board(&format!(
+        r#"{parent}</circuit><circuit name="controls">{child}"#
+    ))
+}
+
+#[test]
+fn each_sheet_owns_its_own_component_indices() {
+    let xml = nested(
+        &format!(
+            r#"{}<comp name="controls" loc="(440,160)"/><comp name="controls" loc="(440,280)"/>"#,
+            button_part()
+        ),
+        &button_part().replace("ArrowLeft", "ArrowRight"),
+    );
+    let mut p = package(&xml);
+    assert!(matches!(
+        p.companion(prepared(&p)),
+        Companion::Included { .. }
+    ));
+    let root = Element::parse(p.entries["logisim/board.circ"].as_slice()).unwrap();
+    let mut sheets = elements(&root, "circuit");
+    for (key, count) in [("ArrowLeft", 3), ("ArrowRight", 1)] {
+        let parts: Vec<_> = elements(sheets.next().unwrap(), "comp").collect();
+        assert_eq!(parts.len(), count);
+        assert_eq!(attr(parts[0], "name"), "VibeButton");
+        assert!(attr(parts[0].get_child("a").unwrap(), "val").contains(key));
+    }
+    assert_eq!(p.entries["project/board.circ"], xml.as_bytes());
+}
+
+#[tokio::test]
+#[ignore = "requires Logisim-ITA 2.16 and a JDK"]
+async fn nested_mouse_preserves_other_terminals_and_refuses_wired_instances() {
+    use vibe_logisim_runtime::{Launcher, RuntimeFacts};
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let launcher = Launcher::new(RuntimeFacts::new(root, None), state.path().to_owned());
+    let instances = r#"<comp name="controls" loc="(300,200)"/><comp name="controls" loc="(500,200)"><a name="facing" val="north"/></comp>"#;
+    let pins = format!(
+        r#"{}<comp lib="5" name="Pin" loc="(230,310)"><a name="label" val="EN"/></comp>"#,
+        mouse_bank()
+    );
+    // EN would move 40 units if the default symbol were regenerated.
+    let safe = nested(
+        &format!(r#"{instances}<wire from="(270,240)" to="(300,240)"/>"#),
+        &pins,
+    );
+    let delivered = package(&safe)
+        .deliver(&launcher, DeliveryMode::Logisim)
+        .await
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&delivered.package.entries["libraries/README.txt"])
+            .contains("双击子电路中央")
+    );
+    let root = Element::parse(delivered.package.entries["board.circ"].as_slice()).unwrap();
+    let child = elements(&root, "circuit")
+        .find(|e| attr(e, "name") == "controls")
+        .unwrap();
+    let ports: Vec<_> = elements(child.get_child("appear").unwrap(), "circ-port")
+        .map(|p| attr(p, "pin"))
+        .collect();
+    assert_eq!(ports, ["230,310"]);
+    assert_eq!(
+        elements(child, "comp")
+            .map(|c| attr(c, "name"))
+            .collect::<Vec<_>>(),
+        ["VibeMouse", "Pin"]
+    );
+    let only = nested(instances, &mouse_bank());
+    let delivery = package(&only)
+        .deliver(
+            &launcher,
+            DeliveryMode::Automatic {
+                always_include_guide: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(delivery.logisim, Some(Companion::Included { .. })),
+        "{:?}",
+        delivery.logisim
+    );
+    assert_eq!(
+        delivery.package.entries["project/board.circ"],
+        only.as_bytes()
+    );
+    assert!(
+        String::from_utf8_lossy(&delivery.package.entries["README.txt"]).contains("双击子电路中央")
+    );
+
+    // The anchor is on EN and the mouse ports are on the opposite edge.
+    // Respect the author's symbol instead of inferring terminals from Pin order.
+    let custom = format!(
+        r##"<a name="appearance" val="custom"/><appear>
+        <rect x="50" y="50" width="90" height="60" fill="#ffdd44"/>
+        <circ-port x="136" y="56" width="8" height="8" pin="230,160"/>
+        <circ-port x="136" y="66" width="8" height="8" pin="230,190"/>
+        <circ-port x="136" y="76" width="8" height="8" pin="230,220"/>
+        <circ-port x="136" y="86" width="8" height="8" pin="230,250"/>
+        <circ-port x="46" y="76" width="8" height="8" pin="230,310"/>
+        <circ-anchor x="47" y="77" width="6" height="6" facing="east"/>
+        </appear>{pins}"##
+    );
+    let wired = nested(
+        &format!(r#"{instances}<wire from="(270,200)" to="(300,200)"/>"#),
+        &custom,
+    );
+    let output = package(&wired)
+        .deliver(&launcher, DeliveryMode::Logisim)
+        .await
+        .unwrap();
+    let xml = String::from_utf8_lossy(&output.package.entries["board.circ"]);
+    assert!(
+        xml.contains("#ffdd44")
+            && xml.contains("230,310")
+            && xml.matches("<circ-port ").count() == 1
+    );
+    let connected = nested(
+        &format!(r#"{instances}<wire from="(390,180)" to="(440,180)"/>"#),
+        &custom,
+    );
+    assert!(
+        package(&connected)
+            .deliver(&launcher, DeliveryMode::Logisim)
+            .await
+            .err()
+            .unwrap()
+            .contains("鼠标引脚")
+    );
+
+    for connection in [
+        r#"<wire from="(270,200)" to="(300,200)"/>"#,
+        r#"<wire from="(260,210)" to="(370,210)"/>"#,
+        r#"<wire from="(520,200)" to="(520,240)"/>"#,
+        r#"<comp lib="5" name="Constant" loc="(500,200)"/>"#,
+    ] {
+        let driven = nested(&format!("{instances}{connection}"), &pins);
+        let preview = package(&driven).preview_logisim(&launcher).await.unwrap();
+        let Some(LogisimPreview::Unavailable { reason }) = preview else {
+            panic!("missed {connection}")
+        };
+        assert!(
+            reason.contains("main") && reason.contains("controls") && reason.contains("鼠标引脚"),
+            "{reason}"
+        );
+        let fallback = package(&driven)
+            .deliver(&launcher, DeliveryMode::Vibe)
+            .await
+            .unwrap();
+        assert_eq!(
+            fallback.package.entries["project/board.circ"],
+            driven.as_bytes()
+        );
+    }
 }

@@ -14,7 +14,7 @@ def make():
     with Project.new() as project:
         project.save("main.circ")
         with project.edit() as draft:
-            draft.add_circuit("other")
+            parent = draft.add_circuit("other")
             sheet = draft.main
             devices = sheet.peripherals
             icon = devices.import_image(tile)
@@ -45,6 +45,10 @@ def make():
                     sheet.wire((220, y), (430, y))
                 else:
                     sheet.wire((220, y), (x, y), (x, dest), (430, dest))
+            # The same controls also run as two instances. No parent wires
+            # should be needed for the four mouse inputs in either orientation.
+            parent.place(sheet, (100, 100))
+            parent.place(sheet, (300, 100), facing="north")
             project.apply(draft)
         project.save()
         return project.export("delivery.zip")

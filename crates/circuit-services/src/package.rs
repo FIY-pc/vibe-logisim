@@ -347,7 +347,7 @@ pub enum LogisimPreview {
 async fn peripheral_library(info: &guide::Guide, launcher: &Launcher) -> Option<Result<Vec<u8>>> {
     if let Some(feature) = info.library_feature {
         Some(Err(format!(
-            "电路库中含{feature}，目前仅能转换主电路中的外设"
+            "外部电路库中含{feature}，仅支持转换同一文件内的外设"
         )))
     } else if info.needs_copy() {
         Some(
@@ -371,11 +371,12 @@ impl Package {
     /// never compress, extract, start a simulation, or write a destination.
     pub async fn preview_logisim(self, launcher: &Launcher) -> Result<Option<LogisimPreview>> {
         let info = guide::Guide::inspect(&self);
-        let Some(library) = peripheral_library(&info, launcher).await else {
+        let (source, library) = self.prepare_logisim(launcher, &info).await?;
+        let Some(library) = library else {
             return Ok(None);
         };
         let check = tokio::task::spawn_blocking(move || {
-            let (package, adjusted_refresh) = self.into_logisim(library?)?;
+            let (package, adjusted_refresh) = source.into_logisim(library?)?;
             package.record()?;
             Ok(adjusted_refresh)
         })
@@ -389,18 +390,18 @@ impl Package {
 
     /// An explicit target produces exactly one version. Never publish an
     /// editable archive in place of a failed conversion.
-    pub async fn deliver(mut self, launcher: &Launcher, mode: DeliveryMode) -> Result<Delivery> {
+    pub async fn deliver(self, launcher: &Launcher, mode: DeliveryMode) -> Result<Delivery> {
         let info = guide::Guide::inspect(&self);
-        let library = if matches!(mode, DeliveryMode::Vibe) {
-            None
+        let (mut source, library) = if matches!(mode, DeliveryMode::Vibe) {
+            (self, None)
         } else {
-            peripheral_library(&info, launcher).await
+            self.prepare_logisim(launcher, &info).await?
         };
         tokio::task::spawn_blocking(move || {
             let (package, logisim, opening_hint) = match mode {
                 DeliveryMode::Logisim => {
-                    let jar = library.ok_or("当前工程没有需要转换的交互外设，请重新检查")??;
-                    let (package, _) = self.into_logisim(jar)?;
+                    let ready = library.ok_or("当前工程没有需要转换的交互外设，请重新检查")??;
+                    let (package, _) = source.into_logisim(ready)?;
                     let entry = package.main.clone();
                     let hint = format!(
                         "完整解压后用原版 Logisim-ITA 2.16 打开 {entry}，请保留 libraries 文件夹。"
@@ -408,19 +409,19 @@ impl Package {
                     (package, Some(Companion::Included { entry }), hint)
                 }
                 DeliveryMode::Vibe => {
-                    let hint = self.add_guide(&info, None)?;
-                    (self, None, hint)
+                    let hint = source.add_guide(&info, None)?;
+                    (source, None, hint)
                 }
                 DeliveryMode::Automatic {
                     always_include_guide,
                 } => {
-                    let copy = library.map(|lib| self.companion(lib));
+                    let copy = library.map(|lib| source.companion(lib));
                     let hint = if always_include_guide || copy.is_some() {
-                        self.add_guide(&info, copy.as_ref())?
+                        source.add_guide(&info, copy.as_ref())?
                     } else {
                         String::new()
                     };
-                    (self, copy, hint)
+                    (source, copy, hint)
                 }
             };
             let archive = package.archive()?;

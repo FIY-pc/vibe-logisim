@@ -2,9 +2,11 @@
 // JAR and this test on the classpath. The exported circuit must load its
 // own peripheral library and contain all of its artwork.
 import com.cburch.logisim.circuit.Circuit;
+import com.cburch.logisim.circuit.CircuitMutation;
 import com.cburch.logisim.circuit.CircuitState;
 import com.cburch.logisim.circuit.SimulatorEvent;
 import com.cburch.logisim.circuit.SimulatorListener;
+import com.cburch.logisim.circuit.SubcircuitFactory;
 import com.cburch.logisim.comp.Component;
 import com.cburch.logisim.comp.ComponentDrawContext;
 import com.cburch.logisim.comp.EndData;
@@ -45,7 +47,6 @@ public final class PeripheralExportTest implements SimulatorListener {
     private final LogisimFile file;
     private final Circuit root;
     private final Project project;
-    private final CircuitState state;
     private final BlockingQueue<int[]> frames = new LinkedBlockingQueue<>();
     private Canvas canvas;
     private java.awt.Component surface;
@@ -64,7 +65,6 @@ public final class PeripheralExportTest implements SimulatorListener {
             @Override public Tool getTool() { return getOptions().getToolbarData().getFirstTool(); }
         };
         check(project.getTool() instanceof PokeTool, "Poke tool must be active on open");
-        state = project.getCircuitState();
         project.getSimulator().addSimulatorListener(this);
     }
 
@@ -111,7 +111,10 @@ public final class PeripheralExportTest implements SimulatorListener {
     @Override public void simulatorStateChanged(SimulatorEvent e) { }
     @Override public void tickCompleted(SimulatorEvent e) { }
     @Override public void propagationCompleted(SimulatorEvent e) {
-        if (e.getSource().getCircuitState() != state) return;
+        // The simulator exposes the root, while the canvas can be inside
+        // one of several instances sharing the same circuit definition.
+        CircuitState state = project.getCircuitState();
+        if (state.getCircuit() != root) return;
         int[] values = new int[WIDTHS.length];
         for (int i = 0; i < values.length; ++i) {
             Value value = state.getValue(Location.create(430, 90 + 20 * i));
@@ -141,6 +144,10 @@ public final class PeripheralExportTest implements SimulatorListener {
     }
 
     private void paint(boolean mark, boolean other, int center) {
+        paint(project.getCircuitState(), mark, other, center);
+    }
+
+    private void paint(CircuitState state, boolean mark, boolean other, int center) {
         BufferedImage image = new BufferedImage(1060, 440, BufferedImage.TYPE_INT_RGB);
         Graphics2D g = image.createGraphics();
         try {
@@ -156,14 +163,18 @@ public final class PeripheralExportTest implements SimulatorListener {
         pixel(image, 760, 215, center);
     }
 
-    private void key(int code, boolean down) {
+    private boolean dispatchKey(int code, boolean down) {
         KeyEvent event = new KeyEvent(canvas, down ? KeyEvent.KEY_PRESSED : KeyEvent.KEY_RELEASED,
             0, 0, code, KeyEvent.CHAR_UNDEFINED);
         for (KeyListener listener : canvas.getKeyListeners()) {
             if (down) listener.keyPressed(event);
             else listener.keyReleased(event);
         }
-        check(event.isConsumed(), "No key binding for " + code);
+        return event.isConsumed();
+    }
+
+    private void key(int code, boolean down) {
+        check(dispatchKey(code, down), "No key binding for " + code);
     }
 
     private void pointer(int action, int x, int y, int number) {
@@ -171,6 +182,93 @@ public final class PeripheralExportTest implements SimulatorListener {
         surface.dispatchEvent(new MouseEvent(surface, action, 0, 0, x, y, 0, false, 0) {
             @Override public int getButton() { return number; }
         });
+    }
+
+    private void blur() {
+        FocusEvent lost = new FocusEvent(canvas, FocusEvent.FOCUS_LOST);
+        for (FocusListener listener : canvas.getFocusListeners()) listener.focusLost(lost);
+    }
+
+    private static Component copyButton(Component button, int x) {
+        return button.getFactory().createComponent(Location.create(x, button.getLocation().getY()),
+            (AttributeSet) button.getAttributeSet().clone());
+    }
+
+    private void verifyInstances() throws Exception {
+        Circuit parent = file.getCircuit("other");
+        SubcircuitFactory module = root.getSubcircuitFactory();
+        Component left = null, right = null;
+        for (Component part : parent.getNonWires()) {
+            if (part.getFactory() != module) continue;
+            check(part.getEnds().isEmpty(), "Obsolete mouse terminal on parent");
+            if (part.getLocation().equals(Location.create(100, 100))) left = part;
+            if (part.getLocation().equals(Location.create(300, 100))) right = part;
+        }
+        check(left != null && right != null, "Expected both exported controls");
+        CircuitMutation layout = new CircuitMutation(parent);
+        // The parent has two buttons bound to A, both clickable but ambiguous
+        // for keyboard input. A foreign sheet has the same name as our module.
+        Circuit foreign = new Circuit(root.getName());
+        CircuitMutation buttons = new CircuitMutation(foreign);
+        for (Component part : root.getNonWires()) {
+            if ("VibeButton".equals(part.getFactory().getName()) && part.getLocation().getY() == SOURCE_Y[5]) {
+                layout.add(copyButton(part, 220));
+                layout.add(copyButton(part, 420));
+                buttons.add(copyButton(part, 220));
+            }
+        }
+        buttons.execute(project);
+        layout.execute(project);
+        file.setMainCircuit(parent);
+        CircuitState outer = new CircuitState(project, parent);
+        outer.getPropagator().propagate();
+        CircuitState a = module.getSubstate(outer, left);
+        CircuitState b = module.getSubstate(outer, right);
+        check(a != b && a.isSubstate() && b.isSubstate(), "Expected separate child states");
+        expect(() -> {
+            project.setCircuitState(new CircuitState(project, foreign));
+            check(!surface.contains(135, 330) && !dispatchKey(KeyEvent.VK_A, true),
+                "Input escaped to another file");
+            project.setCircuitState(outer);
+            check(surface.contains(135, 330) && surface.contains(335, 330) && !dispatchKey(KeyEvent.VK_A, true),
+                "A repeated binding must not pick a button arbitrarily");
+            check(!surface.contains(760, 215) && !dispatchKey(KeyEvent.VK_SPACE, true),
+                "The parent must not forward input to hidden devices");
+            project.setCircuitState(a);
+            check(surface.contains(760, 215), "No mouse target inside child");
+            key(KeyEvent.VK_SPACE, true);
+            pointer(MouseEvent.MOUSE_PRESSED, 760, 215, 1);
+        }, 1, 160, 90, 1, 1, 0);
+        expect(() -> {
+            paint(true, false, 0xcb402d);
+            paint(b, false, false, 0xebf3fc);
+            project.setCircuitState(b);
+            // A held key can repeat before the physical release arrives.
+            dispatchKey(KeyEvent.VK_SPACE, true);
+            pointer(MouseEvent.MOUSE_DRAGGED, 760, 215, 0);
+            key(KeyEvent.VK_A, true);
+        }, 0, 0, 0, 0, 0, 1);
+        expect(() -> {
+            paint(a, false, false, 0xebf3fc);
+            paint(false, true, 0xebf3fc);
+            dispatchKey(KeyEvent.VK_SPACE, false);
+            key(KeyEvent.VK_SPACE, true);
+            pointer(MouseEvent.MOUSE_PRESSED, 760, 215, 3);
+        }, 1, 160, 90, 4, 1, 1);
+        expect(this::blur, IDLE);
+        // Key-up can be lost outside the window. A fresh press must work.
+        expect(() -> key(KeyEvent.VK_SPACE, true), 1, 0, 0, 0, 0, 0);
+        expect(() -> {
+            project.setCircuitState(outer);
+            dispatchKey(KeyEvent.VK_SPACE, false);
+            project.setCircuitState(b);
+        }, IDLE);
+        expect(() -> {
+            // A standalone sheet in this file is also a valid input target.
+            project.setCircuitState(new CircuitState(project, root));
+            key(KeyEvent.VK_A, true);
+        }, 0, 0, 0, 0, 0, 1);
+        expect(() -> key(KeyEvent.VK_A, false), IDLE);
     }
 
     private Map<String, String> verify(File copy) throws Exception {
@@ -203,10 +301,7 @@ public final class PeripheralExportTest implements SimulatorListener {
             }, 0, 160, 90, 27, 1, 1);
             SwingUtilities.invokeAndWait(() -> paint(false, true, 0x107764));
             expect(() -> pointer(MouseEvent.MOUSE_DRAGGED, 1030, 400, 0), 0, 319, 179, 27, 1, 1);
-            expect(() -> {
-                FocusEvent lost = new FocusEvent(canvas, FocusEvent.FOCUS_LOST);
-                for (FocusListener listener : canvas.getFocusListeners()) listener.focusLost(lost);
-            }, IDLE);
+            expect(this::blur, IDLE);
             expect(() -> pointer(MouseEvent.MOUSE_PRESSED, 135, 90, 1), 1, 0, 0, 0, 0, 0);
             expect(() -> {
                 key(KeyEvent.VK_A, true);
@@ -216,8 +311,10 @@ public final class PeripheralExportTest implements SimulatorListener {
                 check(file.getCircuit("other") != null, "Missing second sheet");
                 project.setCurrentCircuit(file.getCircuit("other"));
                 check(!surface.contains(760, 215), "Stale mouse target after changing sheets");
+                dispatchKey(KeyEvent.VK_A, false);
                 project.setCurrentCircuit(root);
             }, IDLE);
+            if (copy == null) verifyInstances();
             return specs;
         } finally {
             project.getSimulator().shutDown();

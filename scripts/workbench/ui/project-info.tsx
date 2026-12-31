@@ -38,7 +38,7 @@ export async function verifyProjectInfoUI() {
     if ((await action!.run()) !== false) notices.getState().setDecision(null);
   };
   const exports = () => calls.filter((c) => c.op === "projectExport");
-  const reason = "子电路「控制器」中的自定义面板无法转换";
+  const reason = "「main」已连接「控制器」的鼠标引脚，转换会断开接线";
   const source = {
     stamp: null,
     artwork: undefined as string | undefined,
@@ -332,7 +332,7 @@ export async function verifyProjectInfoUI() {
     assert(blocked.original.disabled && !blocked.vibe.disabled);
     assert(!blocked.original.checked && !blocked.vibe.checked);
     assert(blocked.button().disabled);
-    assert.match(blocked.dialog.textContent!, /子电路「控制器」中的自定义面板/);
+    assert.match(blocked.dialog.textContent!, /已连接「控制器」的鼠标引脚/);
     await blocked.click(blocked.button());
     await assert.rejects(
       start({ ...doc, revision: "unavailable" }, "logisim"),

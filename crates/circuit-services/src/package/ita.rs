@@ -1,18 +1,19 @@
 //! Build a portable ITA project from an already-frozen source tree.
 //! No user Java is compiled or loaded. The fixed library consumes data only.
 mod devices;
+mod ports;
 #[cfg(test)]
 mod tests;
 use super::{Document, FILE_LIMIT, Package, Result};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use vibe_circuit_document::DocumentView;
 use vibe_logisim_runtime::{encode_xml, xml};
 use xmltree::{Element, XMLNode};
 
 const LIBRARY: &str = "libraries/vibe-peripherals.jar";
 const ENTRY: &str = "vibe.peripherals.PeripheralLibrary";
 const LIMIT: &str = "转换后会超过工程包大小限制";
-const NESTED: &str = "有交互元件放在子电路中，目前仅能转换主电路中的外设";
-const INVALID: &str = "无法确认主电路中的交互元件";
+const INVALID: &str = "无法确认工程中的交互元件";
 
 #[derive(Debug, serde::Serialize)]
 #[serde(tag = "status", rename_all = "camelCase")]
@@ -21,16 +22,54 @@ pub enum Companion {
     Unavailable { reason: String },
 }
 
+struct Draft {
+    root: Element,
+    view: DocumentView,
+    sheets: BTreeMap<String, devices::Sheet>,
+    adjusted_refresh: bool,
+}
+
+pub(super) struct Prepared {
+    jar: Vec<u8>,
+    draft: Draft,
+}
+
 struct Converted {
     circuit: Vec<u8>,
     adjusted_refresh: bool,
 }
 
 impl Package {
+    // Preview, explicit delivery and the SDK companion all inspect exactly
+    // the frozen bytes being handed over. No generated JAR is loaded here.
+    pub(super) async fn prepare_logisim(
+        self,
+        launcher: &super::Launcher,
+        info: &super::guide::Guide,
+    ) -> Result<(Self, Option<Result<Prepared>>)> {
+        let Some(jar) = super::peripheral_library(info, launcher).await else {
+            return Ok((self, None));
+        };
+        let (package, candidate) = tokio::task::spawn_blocking(move || {
+            let candidate = jar.and_then(|jar| self.plan().map(|draft| Prepared { jar, draft }));
+            (self, candidate)
+        })
+        .await
+        .map_err(|_| "未能检查原版兼容性，请重试".to_string())?;
+        let verified = match candidate {
+            Ok(mut ready) => ports::preserve(&mut ready.draft, launcher)
+                .await
+                .map(|()| ready),
+            Err(e) => Err(e),
+        };
+        Ok((package, Some(verified)))
+    }
+
     /// Consume the frozen draft only after embedding artwork. Move its libraries
     /// to the root layout so the size limit applies to one deliverable.
-    pub(super) fn into_logisim(mut self, jar: Vec<u8>) -> Result<(Self, bool)> {
-        let converted = self.convert()?;
+    pub(super) fn into_logisim(mut self, ready: Prepared) -> Result<(Self, bool)> {
+        let Prepared { jar, draft } = ready;
+        let converted = draft.convert()?;
         self.main = self
             .main
             .strip_prefix("project/")
@@ -49,8 +88,8 @@ impl Package {
         Ok((self, converted.adjusted_refresh))
     }
 
-    pub(super) fn companion(&mut self, library: Result<Vec<u8>>) -> Companion {
-        match library.and_then(|jar| self.add_copy(jar)) {
+    pub(super) fn companion(&mut self, library: Result<Prepared>) -> Companion {
+        match library.and_then(|ready| self.add_copy(ready)) {
             Ok(entry) => Companion::Included { entry },
             Err(reason) => {
                 // A failed conversion must never publish a half-populated entry.
@@ -60,12 +99,13 @@ impl Package {
         }
     }
 
-    fn add_copy(&mut self, jar: Vec<u8>) -> Result<String> {
+    fn add_copy(&mut self, ready: Prepared) -> Result<String> {
         let entry = format!(
             "logisim/{}",
             self.main.strip_prefix("project/").ok_or(INVALID)?
         );
-        let converted = self.convert()?;
+        let Prepared { jar, draft } = ready;
+        let converted = draft.convert()?;
         // Automatic SDK exports cannot ask the author to accept different timing.
         if converted.adjusted_refresh {
             return Err("原版仅支持实时刷新，自定义面板使用信号更新".into());
@@ -87,26 +127,35 @@ impl Package {
         Ok(entry)
     }
 
-    fn convert(&self) -> Result<Converted> {
+    fn plan(&self) -> Result<Draft> {
         let input = &self.entries[&self.main];
-        let mut root = Element::parse(input.as_slice()).map_err(|_| INVALID)?;
+        let root = Element::parse(input.as_slice()).map_err(|_| INVALID)?;
         check_version(&root)?;
         let doc = Document::from_bytes(self.main.clone(), None, input.clone(), false)
             .map_err(|_| INVALID)?;
         let view = doc.view().map_err(|_| INVALID)?;
-        let (mut plan, adjusted_refresh) = devices::plan(self, &doc, &view)?;
-        // A mouse bank is implemented with four input pins. Replacing the bank
-        // also changes the symbol of this sheet if it is used as a subcircuit.
-        if plan.values().any(Option::is_none)
-            && view.circuits.iter().any(|sheet| {
-                sheet
-                    .components
-                    .iter()
-                    .any(|c| c.library.is_none() && c.name == view.main)
-            })
-        {
-            return Err("带鼠标输入的主电路还被用作子电路，转换会改变引脚".into());
+        let mut names = BTreeSet::new();
+        if view.circuits.iter().any(|c| !names.insert(&c.name)) {
+            return Err("电路名称重复，无法确认外设位置".into());
         }
+        let (sheets, adjusted_refresh) = devices::plan(self, &doc, &view)?;
+        Ok(Draft {
+            root,
+            view,
+            sheets,
+            adjusted_refresh,
+        })
+    }
+}
+
+impl Draft {
+    fn convert(self) -> Result<Converted> {
+        let Self {
+            mut root,
+            view,
+            mut sheets,
+            adjusted_refresh,
+        } = self;
         let mut ids = BTreeSet::new();
         collect_ids(&root, &mut ids);
         let mut free = (0usize..)
@@ -138,25 +187,20 @@ impl Package {
             .map_or(0, |n| n + 1);
         root.children.splice(after_libs..after_libs, extra);
         toolbar(&mut root, &base)?;
-        let mut found = false;
         for sheet in root
             .children
             .iter_mut()
             .filter_map(XMLNode::as_mut_element)
             .filter(|n| n.name == "circuit")
         {
-            if attr(sheet, "name") != view.main {
+            let Some(mut plan) = sheets.remove(attr(sheet, "name")) else {
                 continue;
-            }
-            if found {
-                return Err(INVALID.into());
-            }
-            found = true;
+            };
             let mut offset = 0;
             let mut nodes = Vec::with_capacity(sheet.children.len());
             for mut child in std::mem::take(&mut sheet.children) {
                 if let Some(part) = child.as_mut_element().filter(|n| n.name == "comp") {
-                    let replacement = plan.remove(&offset);
+                    let replacement = plan.changes.remove(&offset);
                     offset += 1;
                     if let Some(change) = replacement {
                         let Some((kind, spec)) = change else {
@@ -173,9 +217,12 @@ impl Package {
                 }
                 nodes.push(child)
             }
+            if !plan.changes.is_empty() {
+                return Err(INVALID.into());
+            }
             sheet.children = nodes;
         }
-        if !found || !plan.is_empty() {
+        if !sheets.is_empty() {
             return Err(INVALID.into());
         }
 
@@ -202,7 +249,7 @@ impl Package {
         if bytes.len() as u64 > FILE_LIMIT {
             return Err(LIMIT.into());
         }
-        Document::from_bytes(self.main.clone(), None, bytes.clone(), false)
+        Document::from_bytes(view.name, None, bytes.clone(), false)
             .and_then(|d| d.view())
             .map_err(|_| INVALID)?;
         Ok(Converted {

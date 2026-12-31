@@ -44,13 +44,14 @@ final class InputSurface extends JComponent implements KeyListener, ProjectListe
     private final Window window;
     private final ArrayDeque<Change> changes = new ArrayDeque<>();
     private final Map<Integer, Component> keys = new HashMap<>();
+    private final Set<Integer> heldAcrossSwitch = new HashSet<>();
     private final Set<Component> active = new HashSet<>();
     private CircuitState owner;
     private Component capture;
     private int pressed;
 
     static void install(Canvas canvas) {
-        if (canvas.getClientProperty(InputSurface.class) != null) return;
+        if (canvas.getClientProperty(InputSurface.class) != null || !localSheet(canvas)) return;
         canvas.putClientProperty(InputSurface.class, Boolean.TRUE);
         SwingUtilities.invokeLater(() -> {
             if (canvas.getClientProperty(InputSurface.class) != Boolean.TRUE) return;
@@ -62,11 +63,11 @@ final class InputSurface extends JComponent implements KeyListener, ProjectListe
     }
 
     private final FocusAdapter focus = new FocusAdapter() {
-        @Override public void focusLost(FocusEvent e) { release(); }
+        @Override public void focusLost(FocusEvent e) { blur(); }
     };
 
     private final WindowAdapter windowFocus = new WindowAdapter() {
-        @Override public void windowLostFocus(WindowEvent e) { release(); }
+        @Override public void windowLostFocus(WindowEvent e) { blur(); }
     };
 
     private InputSurface(Canvas canvas) {
@@ -80,7 +81,7 @@ final class InputSurface extends JComponent implements KeyListener, ProjectListe
         canvas.getProject().addProjectListener(this);
         canvas.getProject().getSimulator().addSimulatorListener(this);
         addHierarchyListener(e -> {
-            if ((e.getChangeFlags() & HierarchyEvent.SHOWING_CHANGED) != 0 && !isShowing()) release();
+            if ((e.getChangeFlags() & HierarchyEvent.SHOWING_CHANGED) != 0 && !isShowing()) blur();
         });
         MouseInputAdapter mouse = new MouseInputAdapter() {
             @Override public void mousePressed(MouseEvent e) { pointer(e, true, false); }
@@ -99,10 +100,23 @@ final class InputSurface extends JComponent implements KeyListener, ProjectListe
         if (canvas != null) super.setBounds(0, 0, canvas.getWidth(), canvas.getHeight());
     }
 
+    private static boolean localSheet(Canvas canvas) {
+        // The canvas identifies the particular instance being inspected.
+        // LogisimFile.contains compares circuit identities, excluding library
+        // sheets even when their names match a sheet in the open file.
+        CircuitState state = canvas.getCircuitState();
+        return state != null && state.getProject() == canvas.getProject()
+            && canvas.getProject().getLogisimFile().contains(state.getCircuit());
+    }
+
     private boolean enabledHere() {
-        return canvas.getProject().getTool() instanceof PokeTool
-            && canvas.getCircuitState() != null && !canvas.getCircuitState().isSubstate()
-            && canvas.getCircuit() == canvas.getProject().getLogisimFile().getMainCircuit();
+        return canvas.getProject().getTool() instanceof PokeTool && localSheet(canvas);
+    }
+
+    private void blur() {
+        // A key released outside this window may never send us keyReleased.
+        heldAcrossSwitch.clear();
+        release();
     }
 
     @Override public void projectChanged(ProjectEvent e) {
@@ -121,6 +135,9 @@ final class InputSurface extends JComponent implements KeyListener, ProjectListe
             case ProjectEvent.ACTION_SET_CURRENT:
             case ProjectEvent.ACTION_SET_STATE:
             case ProjectEvent.ACTION_START:
+                // The old and new state can share the same button definition.
+                // Do not route auto-repeat to the new instance.
+                heldAcrossSwitch.addAll(keys.keySet());
                 release();
                 break;
             default:
@@ -219,7 +236,7 @@ final class InputSurface extends JComponent implements KeyListener, ProjectListe
         int key = e.getKeyCode();
         String name = code(key);
         if (name == null) return;
-        if (!keys.containsKey(key)) {
+        if (!heldAcrossSwitch.contains(key) && !keys.containsKey(key)) {
             Component found = null;
             for (Component c : canvas.getCircuit().getNonWires()) {
                 PeripheralLibrary.Device device = Inputs.device(c);
@@ -236,6 +253,10 @@ final class InputSurface extends JComponent implements KeyListener, ProjectListe
     }
 
     @Override public void keyReleased(KeyEvent e) {
+        if (heldAcrossSwitch.remove(e.getKeyCode())) {
+            e.consume();
+            return;
+        }
         Component c = keys.remove(e.getKeyCode());
         if (c == null) return;
         button(c);

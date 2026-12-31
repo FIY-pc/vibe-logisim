@@ -5,6 +5,8 @@ use std::collections::BTreeSet;
 use vibe_circuit_document::{button, display as canvas, mouse};
 use xmltree::{Element, XMLNode};
 
+const ITA_CONTROLS: &str = "请用手形工具点击画布，再操作键盘或鼠标。\n外设在子电路里时，请在运行中的父电路上用手形工具双击子电路中央，进入要操作的实例。键鼠只控制当前画布。\n";
+
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Feature {
     Screen,
@@ -128,7 +130,8 @@ impl Package {
             guide
                 .push_str("除随附的外设库外，工程还使用了第三方 JAR，请确认运行环境支持这些库。\n");
         }
-        guide.push_str("使用手形工具，点击画布后再操作键盘或鼠标。另存时请选择同一目录。\n");
+        guide.push_str(ITA_CONTROLS);
+        guide.push_str("另存时请选择同一目录。\n");
         if adjusted_refresh {
             guide.push_str("此版本中的自定义面板实时刷新，不再等待更新信号。\n");
         }
@@ -162,7 +165,8 @@ impl Package {
             guide.push_str(&format!("  {entry}\n"));
             guide.push_str("请用 Logisim-ITA 2.16 打开此版本。它使用随附的 Java 元件库，请仅打开来源可信的工程。\n");
             guide.push_str("请保留整个 logisim/ 文件夹，包括 libraries/。另存时请选择同一目录。\n");
-            guide.push_str("使用手形工具，点击画布后再操作键盘或鼠标。两份电路的修改不会同步。\n");
+            guide.push_str(ITA_CONTROLS);
+            guide.push_str("两份电路的修改不会同步。\n");
             guide.push_str("\n如果直接用原版打开 project/ 中的电路\n");
         } else if let Some(Companion::Unavailable { reason }) = copy {
             guide.push_str(&format!(
