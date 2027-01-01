@@ -7,6 +7,7 @@ import json
 import os
 import re
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -93,13 +94,19 @@ def verify_files(folder, version, targets):
 def verify_recipient(recipient):
     # The recipient has stock ITA and the files from the delivery, no SDK
     # and no peripheral JAR on the classpath. Save a copy and reopen it.
-    reader = ROOT / ".workbench-cache/Logisim-ITA.jar"
-    classes = recipient.parent / "tests"
-    subprocess.run(["javac", "-proc:none", "--release", "8", "-Xlint:-options", "-encoding", "UTF-8", "-cp", reader,
-                    "-d", classes, ROOT / "crates/logisim-runtime/java/tests/PeripheralExportTest.java"],
-                   check=True, timeout=60)
-    subprocess.run(["java", "-Xmx256m", "-Djava.awt.headless=true", f"-Duser.home={recipient}", "-cp",
-                    os.pathsep.join(map(str, (reader, classes))), "PeripheralExportTest", "logisim/main.circ"],
+    # Some Windows JDKs lose non-ASCII command-line arguments. Keep the
+    # Unicode install and project paths, passing them as cwd, not arguments.
+    stock = recipient.parent / "stock"
+    stock.mkdir()
+    shutil.copyfile(ROOT / ".workbench-cache/Logisim-ITA.jar", stock / "Logisim-ITA.jar")
+    shutil.copyfile(ROOT / "crates/logisim-runtime/java/tests/PeripheralExportTest.java",
+                    stock / "PeripheralExportTest.java")
+    subprocess.run(["javac", "-proc:none", "--release", "8", "-Xlint:-options", "-encoding", "UTF-8",
+                    "-cp", "Logisim-ITA.jar", "-d", ".", "PeripheralExportTest.java"],
+                   cwd=stock, check=True, timeout=60)
+    classpath = os.pathsep.join(("../stock/Logisim-ITA.jar", "../stock"))
+    subprocess.run(["java", "-Xmx256m", "-Djava.awt.headless=true", "-Duser.home=.", "-cp",
+                    classpath, "PeripheralExportTest", "logisim/main.circ"],
                    cwd=recipient, check=True, timeout=60)
 
 
