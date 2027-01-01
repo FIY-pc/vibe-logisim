@@ -8,6 +8,24 @@ import unittest
 from vibelogisim import SDKError, _display, _transport
 
 
+class PlatformWheel(unittest.TestCase):
+    def test_wheel_precedes_path_and_honors_explicit_binary(self):
+        with TemporaryDirectory() as tmp:
+            package = Path(tmp) / "安装 目录" / "vibelogisim"
+            binary = package / "bin" / ("vibe-sdk.exe" if os.name == "nt" else "vibe-sdk")
+            binary.parent.mkdir(parents=True)
+            with patch.object(_transport, "__file__", str(package / "_transport.py")), \
+                    patch.dict(os.environ, VIBE_SDK_BIN=""), \
+                    patch("shutil.which", side_effect=AssertionError("unexpected PATH lookup")):
+                with self.assertRaisesRegex(SDKError, "重新安装"):
+                    _transport.executable()
+                binary.touch()
+                self.assertEqual(_transport.executable(), binary.resolve())
+                override = str(Path(tmp) / "other")
+                with patch.dict(os.environ, VIBE_SDK_BIN=override):
+                    self.assertEqual(_transport.executable(), Path(override).resolve())
+
+
 class DesktopBundle(unittest.TestCase):
     def test_launcher_uses_its_own_installation(self):
         locate = _transport.packaged_app

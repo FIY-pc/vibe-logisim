@@ -30,6 +30,8 @@ def validate(text):
             executable = root / "runtimes/node" / ("node.exe" if os.name == "nt" else "node")
         else:
             display = root / "apps/workbench/src/display"
+    elif (package / "bin").is_dir():
+        display = package / "display"
     else:
         display = Path(sys.prefix) / "share/vibelogisim/display"
     if not (display / "studio/definition.ts").is_file():

@@ -25,12 +25,19 @@ impl Native {
         revision: &Revision,
         read: impl FnOnce(&Library) -> Result<T>,
     ) -> Option<Result<T>> {
-        let exclusive = self.builtin(revision);
+        let unavailable = self
+            .facts()
+            .runtime_for_version(revision.source_version().as_deref())
+            .err();
+        let exclusive = unavailable.is_some();
         if !exclusive {
             self.builtin_digest(revision)?;
         }
         let result = Library::new(revision).and_then(|mut library| {
             library.compatibility = !exclusive;
+            if !self.facts().prefer_builtin() {
+                library.unavailable_reader = unavailable;
+            }
             read(&library)
         });
         (exclusive || result.is_ok()).then_some(result)

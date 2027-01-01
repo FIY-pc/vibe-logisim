@@ -17,7 +17,7 @@
 | 导线上坐标变了，显示器为什么没动 | [当前信号](api.md#simulationread) · [最近接收](api.md#simulationreceived) · [两种刷新方式](peripherals.md) |
 | 想看打开的画布，而不想重跑电路 | [同一帧读取](api.md#attachedprojectsample) · [连接原窗口](desktop.md) |
 
-在终端用 `vibelogisim guide` 列出本机手册和示例，`vibelogisim guide Simulation` 看一类对象，`vibelogisim guide Simulation.read` 只看一个方法。交互式 Python 中可用 `help(type(sim))` 或 `help(sim.read)`。从脚本开始时，`vibelogisim run --example peripherals` 在临时目录比较两种刷新方式，`vibelogisim run --example ram` 检查两份实例的存储内容。RAM 示例需要完整运行环境或已安装兼容包。
+在终端用 `vibelogisim guide` 列出本机手册和示例，`vibelogisim guide Simulation` 看一类对象，`vibelogisim guide Simulation.read` 只看一个方法。交互式 Python 中可用 `help(type(sim))` 或 `help(sim.read)`。从脚本开始时，`vibelogisim run --example peripherals` 在临时目录比较两种刷新方式，`vibelogisim run --example ram` 检查两份实例的存储内容。RAM 示例需要[原版运行时](#使用独立-python-包)。
 
 收到画布上复制的 `VL#` 引用时，用 [`Project.reference(text)`](desktop.md#查看复制时的选区) 读取当时的位置和已有读数。用 `Project.attach(reference=text)` 接手前会核对原窗口、文档和修订。
 
@@ -29,7 +29,22 @@
 
 ## 与 Node 程序交换文件
 
-Node.js 的 `@vibe-logisim/sdk/node` 也提供 Project、Client、Desktop、Vectors 和 Sequence。两个程序可交换保存后的电路、测试用例和失败记录。草稿、实验与端口对象仅在各自的工作区中有效。接收方打开文件后，通过输入输出名、实例和端口重新定位。同一个服务接受 Python 的 `tap_x` 与 Node 的 `tapX` 表达的分支列，遇到多个可选位置返回 `AMBIGUOUS`。服务与绑定需要使用配套版本。
+桌面与内部宿主使用的 Node.js 绑定也提供 Project、Client、Desktop、Vectors 和 Sequence。两个程序可交换保存后的电路、测试用例和失败记录。草稿、实验与端口对象仅在各自的工作区中有效。接收方打开文件后，通过输入输出名、实例和端口重新定位。同一个服务接受 Python 的 `tap_x` 与 Node 的 `tapX` 表达的分支列，遇到多个可选位置返回 `AMBIGUOUS`。服务与绑定需要使用配套版本。
+
+## 使用独立 Python 包
+
+使用 Python 3.10 或更高版本，在自己的虚拟环境中安装对应平台的 `vibelogisim` wheel。安装好后，换到工程所在目录即可运行命令。
+
+```sh
+python -m pip install vibelogisim
+vibelogisim run --example inverter
+vibelogisim inspect board.circ
+vibelogisim check board.circ
+```
+
+wheel 含可执行服务和本机手册。查看工程、静态检查、用 Rust 仿真支持的电路和搭建基本逻辑电路，无需安装桌面版、Java 或 Node.js。用 `vibelogisim guide Project.check` 查看检查方法。
+
+已有电路的仿真与新建元件使用的能力不同。例如，`vibelogisim run --example clock` 可直接测量寄存器。需要新放置寄存器、RAM 或使用原版仿真时，在启动程序前将 `VIBE_LOGISIM_JAR` 设为可信的 Logisim-ITA 2.16 运行文件的绝对路径，保留原文件名和扩展名，并确保系统能找到 JDK 17 或更高版本的 `java` 和 `javac`。2.15 文件需要原版时使用 `VIBE_LOGISIM_LEGACY_JAR` 指向相应版本。编辑自定义面板的画面定义需要 Node.js 24，查看打开的工作区需要桌面版。
 
 ## 从一个文件开始
 
@@ -142,7 +157,7 @@ test.save("outputs.json")
 
 ## 从源码安装
 
-开发预览，Python 3.10+，需要 Rust 工具链和系统 JDK 17+。在仓库根目录执行。安装脚本会新建独立环境，使用 uv 或 venv 和 pip，复制本机构建的后端、两版运行时和 Java 桥源码，最后实际接线、保存、重开并检查四组输入。虚拟环境仅供本地使用。首次启动原生观察或兼容仿真需要编译 Java 桥。
+开发预览，Python 3.10+，需要 Rust 工具链和系统 JDK 17+。在仓库根目录执行。安装脚本会新建独立环境，使用 uv 或 venv 和 pip，复制本机构建的后端、2.16 运行时和 Java 桥源码，最后实际接线、保存、重开并检查四组输入。虚拟环境仅供本地使用。首次启动原生观察或兼容仿真需要编译 Java 桥。
 
 ```sh
 npm ci
@@ -154,7 +169,7 @@ python3 sdk/python/install.py .venv-sdk
 
 Windows 可用 `py -3` 和 `.venv-sdk\Scripts\python.exe`。示例的输出路径须为新文件，省略时自动使用临时目录。[完整示例](examples/repair.py) 先搭好一张带分叉的图并关闭，再重新接手。代码只给出要换的端口，保留旁路的责任由接线器承担。
 
-开发时也可构建后在已有虚拟环境中执行 `python -m pip install -e sdk/python`。源码模式优先使用本树 `target/debug/vibe-sdk`，其次是 release。自定义构建路径可设 `VIBE_SDK_BIN` 为可信程序的绝对路径。只安装 Python 包不包含后端。工作台连接另需装有相应功能的桌面程序。
+开发时也可构建后在已有虚拟环境中执行 `python -m pip install -e sdk/python`。源码模式优先使用本树 `target/debug/vibe-sdk`，其次是 release。自定义构建路径可设 `VIBE_SDK_BIN` 为可信程序的绝对路径。从源码执行可编辑安装时需要自行构建后端。工作台连接另需装有相应功能的桌面程序。
 
 ## 写一个定义，放两次
 
@@ -272,9 +287,9 @@ with Project.open("processor.circ") as p:
 
 等待超时抛出 `WaitTimeout`，停留在最后一拍，可以继续。样本是不可变的。这里的边沿限稳定点之间的变化，无法捕获一次传播内的窄脉冲，也不证明某个内部寄存器实际采到了前一稳定点的值。输入和等待数值使用无符号整数，至多 32 位。
 
-`engine="auto"` 在启动时检查这次要运行的电路及其引用的子电路。支持的 2.7.1、2.15 和 2.16 电路优先使用 Rust。未引用的草稿页可以留在工程里。如果某个元件或采样时序需要原版，例如逻辑门产生的时钟，完整版会尝试匹配版本的 Java 兼容引擎。安装包只附带 Logisim-ITA 2.16。若 2.15 工程需要原版引擎，请在启动 SDK 前将环境变量 `VIBE_LOGISIM_LEGACY_JAR` 设为可信的 2.15 运行文件的完整路径。可显式要求 `"rust"` 或 `"compatibility"`。同一次独立实验不会中途切换引擎。通过 `s.engine` 和 `s.revision` 核对实际运行对象。
+`engine="auto"` 在启动时检查这次要运行的电路及其引用的子电路。支持的 2.7.1、2.15 和 2.16 电路优先使用 Rust。未引用的草稿页可以留在工程里。如果某个元件或采样时序需要原版，例如逻辑门产生的时钟，完整版会尝试匹配版本的 Java 兼容引擎。桌面安装包只附带 Logisim-ITA 2.16。若 2.15 工程需要原版引擎，请在启动 SDK 前将环境变量 `VIBE_LOGISIM_LEGACY_JAR` 设为可信的 2.15 运行文件的完整路径。可显式要求 `"rust"` 或 `"compatibility"`。同一次独立实验不会中途切换引擎。通过 `s.engine` 和 `s.revision` 核对实际运行对象。
 
-完整版使用原生 Java 读取端口和接线。独立版可以直接分析并运行受支持的基本逻辑门、普通子电路和外设，支持识别 2.7.1、2.15 与 2.16 的基本电路。遇到外部库、自定义子电路外观、分线器、寄存器、ROM 等，接线分析仍需要匹配的兼容包。能仿真某张图不保证能在独立版上分析它的每个元件。使用源码版编辑显示器还需要 Node.js 24，桌面包内已包含运行环境。
+完整版使用原生 Java 读取端口和接线。独立版可以直接分析并运行受支持的基本逻辑门、普通子电路和外设，支持识别 2.7.1、2.15 与 2.16 的基本电路。检查和比较能读取更多受支持的元件，例如自定义外观的子电路、分线器和寄存器。无法确认所有端口或位宽时，整图比较会报告原因。查询完整属性、编辑接线或使用外部库可能仍需原版运行时。
 
 `part.origin` 区分 `builtIn`（内建）、`local`（本地定义）、`library`（外部库）与 `unknown`。按名字查找时先核实来源。`circuit.pin("A")` 和默认仿真输入只认内建元件。
 

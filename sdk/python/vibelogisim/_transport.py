@@ -59,6 +59,11 @@ def executable():
         return Path(override).resolve()
     name = "vibe-sdk.exe" if os.name == "nt" else "vibe-sdk"
     package = Path(__file__).resolve().parent
+    embedded = package / "bin" / name
+    if embedded.is_file():
+        return embedded
+    if (package / "bin").is_dir() or (package / "_docs").is_dir():
+        raise SDKError("安装包缺少内置的 vibe-sdk，请重新安装 vibelogisim。", code="BACKEND")
     if package.parent.name == "python" and package.parent.parent.name == "sdk":
         for profile in ("debug", "release"):
             path = package.parents[2] / "target" / profile / name

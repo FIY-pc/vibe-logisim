@@ -41,6 +41,16 @@ for (const entry of [
 }
 changes.set(lockFile, JSON.stringify(lock, null, 2) + "\n");
 
+const pythonFile = "sdk/python/pyproject.toml";
+const python = await read(pythonFile);
+const pythonVersion = /^(version\s*=\s*")[^"]+"/m;
+if (!pythonVersion.test(python))
+  throw new Error("Missing Python SDK version");
+const nextPython = python.replace(pythonVersion, `$1${version}"`);
+if (check && python !== nextPython)
+  throw new Error("Version mismatch: " + pythonFile);
+changes.set(pythonFile, nextPython);
+
 const cargo = await read("Cargo.toml");
 const workspaceVersion = /(\[workspace\.package\]\s*\nversion\s*=\s*")[^"]+"/;
 if (!workspaceVersion.test(cargo))
