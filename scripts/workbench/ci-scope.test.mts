@@ -5,9 +5,9 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { desktopScope } from "./ci-scope.mts";
+import { packageScope } from "./ci-scope.mts";
 
-test("pull requests and branch pushes run without desktop builds", () => {
+test("pull requests and branch pushes run without package builds", () => {
   for (const [event, ref] of [
     ["pull_request", "refs/pull/1/merge"],
     ["pull_request", "refs/tags/v1"],
@@ -16,7 +16,11 @@ test("pull requests and branch pushes run without desktop builds", () => {
     ["push", "refs/tags/preview"],
     [undefined, undefined],
   ]) {
-    assert.equal(desktopScope(event, ref).desktop, false);
+    for (const only of [false, true]) {
+      const scope = packageScope(event, ref, only);
+      assert.equal(scope.desktop, false);
+      assert.equal(scope.wheels, false);
+    }
   }
 });
 
@@ -26,8 +30,9 @@ test("manual builds and version tags always have all four targets", () => {
     ["workflow_dispatch", "refs/heads/feature"],
     ["push", "refs/tags/v26.12.1"],
   ]) {
-    const scope = desktopScope(event, ref);
+    const scope = packageScope(event, ref);
     assert.equal(scope.desktop, true);
+    assert.equal(scope.wheels, true);
     assert.deepEqual(scope.matrix.include.map(({ target }) => target).sort(), [
       "darwin-arm64",
       "darwin-x64",
@@ -35,6 +40,16 @@ test("manual builds and version tags always have all four targets", () => {
       "win32-x64",
     ]);
   }
+});
+
+test("only a manual run can restrict builds to SDK wheels", () => {
+  const manual = packageScope("workflow_dispatch", "refs/heads/main", true);
+  assert.equal(manual.desktop, false);
+  assert.equal(manual.wheels, true);
+  const tag = packageScope("push", "refs/tags/v1", true);
+  assert.equal(tag.desktop, true);
+  assert.equal(tag.wheels, true);
+  assert.deepEqual(manual.matrix, tag.matrix);
 });
 
 test("workflow outputs do not require history or a changed-file list", () => {
@@ -53,14 +68,16 @@ test("workflow outputs do not require history or a changed-file list", () => {
             GITHUB_EVENT_NAME: event,
             GITHUB_REF: ref,
             GITHUB_OUTPUT: output,
+            WHEELS_ONLY: "true",
           },
         },
       );
       const lines = readFileSync(output, "utf8").trim().split("\n");
-      assert.equal(lines[0], `desktop=${event !== "pull_request"}`);
+      assert.equal(lines[0], `desktop=${event === "push"}`);
+      assert.equal(lines[1], `wheels=${event !== "pull_request"}`);
       assert.deepEqual(
-        JSON.parse(lines[1].slice("matrix=".length)),
-        desktopScope(event, ref).matrix,
+        JSON.parse(lines[2].slice("matrix=".length)),
+        packageScope(event, ref).matrix,
       );
     }
   } finally {

@@ -51,7 +51,7 @@ def verify_files(folder, version, targets):
             for required in ("py.typed", "project.pyi", "_docs/sdk/python/examples/inverter.circ",
                              "_docs/apps/workbench/src-tauri/src/external/protocol.md"):
                 archive.getinfo("vibelogisim/" + required)
-        print(hashlib.sha256(wheel.read_bytes()).hexdigest(), " ", name, sep="", flush=True)
+        print(hashlib.sha256(wheel.read_bytes()).hexdigest(), name, sep="  ", flush=True)
 
 
 def smoke(wheel, version):
