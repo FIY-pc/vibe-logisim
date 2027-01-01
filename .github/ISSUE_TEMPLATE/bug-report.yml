@@ -14,7 +14,7 @@ body:
     attributes:
       label: 版本 / Version
       description: 右上角「设置（⚙）→ 关于」中显示的版本号
-      placeholder: 27.1.1
+      placeholder: 27.1.2
     validations:
       required: true
   - type: input
