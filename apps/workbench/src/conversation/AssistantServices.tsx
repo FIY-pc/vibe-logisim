@@ -4,7 +4,6 @@ import {
   LogOut,
   Pencil,
   Plus,
-  Trash2,
   UserPlus,
 } from "lucide-react";
 import { publicText } from "../../../../packages/agent-runtime/src/models/public-fields.mts";
@@ -66,7 +65,6 @@ export function AssistantServices({
   canBind,
   onBind,
   onEdit,
-  onRemove,
   request,
   onSaved,
 }: {
@@ -77,7 +75,6 @@ export function AssistantServices({
   canBind: boolean;
   onBind: (service: ProviderConfiguration) => void;
   onEdit: (service: ProviderConfiguration | null) => void;
-  onRemove: (service: ProviderConfiguration) => void;
   request: <T>(method: string, args?: unknown) => Promise<T>;
   onSaved: () => Promise<unknown>;
 }) {
@@ -102,8 +99,6 @@ export function AssistantServices({
     const { id, account } = service;
     const subscription = service.auth === "chatgpt";
     const ready = !subscription || (account?.connected && account.planEnabled);
-    const classroom =
-      !subscription && service.baseUrl.includes("/api/classrooms/");
     const name = configurationName(service, services, "row");
     const email = publicText(account?.email ?? "");
     const summary = subscription
@@ -117,9 +112,7 @@ export function AssistantServices({
         ]
           .filter(Boolean)
           .join(" · ") || "ChatGPT 订阅"
-      : classroom
-        ? "课堂提供 · 配置由教师管理"
-        : apiSummary(service.baseUrl);
+      : apiSummary(service.baseUrl);
     const busy = subscription ? accountBusy : locked;
     const commands = subscription ? (
       <>
@@ -136,14 +129,6 @@ export function AssistantServices({
           退出登录
         </MenuItem>
       </>
-    ) : classroom ? (
-      <MenuItem
-        icon={<Trash2 size={16} />}
-        danger
-        onSelect={() => onRemove(service)}
-      >
-        移除服务…
-      </MenuItem>
     ) : (
       <MenuItem icon={<Pencil size={16} />} onSelect={() => onEdit(service)}>
         编辑配置

@@ -445,7 +445,7 @@ function ProviderForm({
 }
 
 interface SettingsProps {
-  choice?: {
+  choice: {
     selected: string | null;
     choose: (id: string) => Promise<void>;
     currentName?: string;
@@ -453,7 +453,6 @@ interface SettingsProps {
   };
   services: ProviderConfiguration[];
   provider: Partial<ProviderConfiguration> | null;
-  defaultServiceId?: string | null;
   conversationId?: string | null;
   hasHistory?: boolean;
   discovery?: Discovery;
@@ -472,8 +471,7 @@ export function ProviderSettings(props: SettingsProps) {
     props;
   const group = useId();
   const canBind = Boolean(
-    props.conversationId &&
-    (!choice || props.configurationError || !provider?.id),
+    props.conversationId && (props.configurationError || !provider?.id),
   );
   const [opener] = useState(() =>
     document.activeElement instanceof HTMLElement
@@ -533,23 +531,11 @@ export function ProviderSettings(props: SettingsProps) {
       await work();
       await onSaved();
     }, next);
-  // The classroom settings can also open on their own, without a Codex
-  // destination or chat draft. There only the runtime default is available.
   const selection: AssistantChoice = {
     group,
-    selected: choice
-      ? choice.selected
-      : props.defaultServiceId
-        ? `service:${props.defaultServiceId}`
-        : null,
+    selected: choice.selected,
     busy: locked,
-    choose: (value) => {
-      if (choice) void run(() => choice.choose(value));
-      else
-        void action(() =>
-          request("defaultProvider", { id: value.slice("service:".length) }),
-        );
-    },
+    choose: (value) => void run(() => choice.choose(value)),
   };
   const bind = (
     service: Partial<ProviderConfiguration>,
@@ -682,7 +668,7 @@ export function ProviderSettings(props: SettingsProps) {
                 )}
                 <AssistantServices
                   selection={selection}
-                  discovery={choice ? discovery : undefined}
+                  discovery={discovery}
                   services={services}
                   providerId={
                     props.configurationError ? undefined : provider?.id
@@ -690,10 +676,6 @@ export function ProviderSettings(props: SettingsProps) {
                   canBind={canBind}
                   onBind={chooseForConversation}
                   onEdit={edit}
-                  onRemove={(service) => {
-                    setConfirmation({ kind: "remove", service });
-                    navigate("confirm");
-                  }}
                   request={request}
                   onSaved={onSaved}
                 />
@@ -781,7 +763,7 @@ export function ProviderSettings(props: SettingsProps) {
             )}
           </DialogBody>
         )}
-        {page === "services" && choice?.currentName && (
+        {page === "services" && choice.currentName && (
           <Flex
             className="ai-choice-current"
             align="center"

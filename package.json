@@ -5,17 +5,14 @@
   "workspaces": [
     "apps/workbench",
     "packages/agent-runtime",
-    "packages/circuit-diagnostics",
-    "packages/classroom"
+    "packages/circuit-diagnostics"
   ],
   "scripts": {
     "release:version": "node scripts/workbench/version.mts",
     "dev": "node scripts/workbench/dev.mts",
     "desktop": "cd apps/workbench && npm run desktop",
     "build": "cd apps/workbench && npm run build",
-    "check": "tsc -b apps/workbench && tsc -p packages/agent-runtime/tsconfig.json && tsc -p packages/circuit-diagnostics/tsconfig.json && tsc -p scripts/workbench/tsconfig.json && tsc -p packages/classroom/tsconfig.json",
-    "classroom": "node packages/classroom/src/main.mts",
-    "test:classroom": "node --test packages/classroom/test/*.test.mts",
+    "check": "tsc -b apps/workbench && tsc -p packages/agent-runtime/tsconfig.json && tsc -p packages/circuit-diagnostics/tsconfig.json && tsc -p scripts/workbench/tsconfig.json",
     "test:diagnostics": "cd packages/circuit-diagnostics && npm test",
     "host": "cargo run -p vibe-workbench-host",
     "setup": "node scripts/workbench/setup.mts",
@@ -39,7 +36,6 @@
     "test:compatibility": "cargo build -p vibe-workbench-host --bin vibe-workbench-host && node scripts/workbench/compatibility-check.mts",
     "check:scripts": "tsc -p scripts/workbench/tsconfig.json",
     "test:runtime": "node scripts/workbench/network-check.mts && node scripts/workbench/reference-check.mts && node scripts/workbench/turn-phases-check.mts && node scripts/workbench/recovery-check.mts && node scripts/workbench/builtin-runtime-check.mts && node scripts/workbench/tool-output-check.mts && node scripts/workbench/tool-output-access-check.mts && node scripts/workbench/shell-output-check.mts && node scripts/workbench/windows-command-check.mts && node scripts/workbench/macos-command-check.mts && node scripts/workbench/write-safety-check.mts && node scripts/workbench/connect-safety-check.mts && node scripts/workbench/chatgpt-check.mts && node scripts/workbench/catalog-check.mts && node scripts/workbench/capabilities-check.mts && node scripts/workbench/generation-check.mts && node scripts/workbench/compaction-check.mts && node scripts/workbench/chatgpt-compaction-check.mts && node scripts/workbench/material-check.mts",
-    "test:ui:classroom": "node scripts/workbench/verify-ui.mts --classroom",
     "test:ui": "node scripts/workbench/verify-ui.mts",
     "test:interfaces": "cargo build -p vibe-workbench-host --bin vibe-workbench-host && node scripts/workbench/interface-check.mts",
     "test:history": "cargo build -p vibe-workbench-host --bin vibe-workbench-host && node scripts/workbench/history-check.mts",

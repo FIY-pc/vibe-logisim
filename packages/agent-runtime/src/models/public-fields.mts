@@ -1,5 +1,5 @@
 /** Public metadata must never turn a misplaced credential into a displayed model name. */
-export const credentialPattern =
+const credentialPattern =
   /(?:sk-[A-Za-z0-9_-]{16,}|Bearer\s+[A-Za-z0-9_.-]{16,})/i;
 export function hasCredential(value: string, secret?: string | null) {
   return (

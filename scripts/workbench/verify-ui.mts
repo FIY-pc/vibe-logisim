@@ -11,16 +11,13 @@ const jsdom = createRequire(path.join(root, "package.json")).resolve("jsdom");
 const temp = await fs.mkdtemp(path.join(os.tmpdir(), "vibe-ui-check-"));
 const turnsOnly = process.argv.includes("--turns");
 const updatesOnly = process.argv.includes("--updates");
-const classroomOnly = process.argv.includes("--classroom");
-const focused = turnsOnly || updatesOnly || classroomOnly;
+const focused = turnsOnly || updatesOnly;
 try {
   const entry = path.join(temp, "entry.tsx");
   if (focused) {
-    const [file, run] = classroomOnly
-      ? ["classroom", "verifyClassroomUI"]
-      : updatesOnly
-        ? ["updates", "verifyUpdates"]
-        : ["conversation-turns", "verifyConversationTurns"];
+    const [file, run] = updatesOnly
+      ? ["updates", "verifyUpdates"]
+      : ["conversation-turns", "verifyConversationTurns"];
     const source = path.join(root, "scripts/workbench/ui", file + ".tsx");
     await fs.writeFile(
       entry,
@@ -37,11 +34,6 @@ try {
             "scripts/workbench/ui/source-editor.tsx",
           ),
         },
-    define: {
-      "import.meta.env.VITE_CLASSROOM_ENABLED": JSON.stringify(
-        String(classroomOnly),
-      ),
-    },
     bundle: true,
     format: "esm",
     platform: "node",
@@ -150,8 +142,7 @@ await import('./scenarios.mjs');
       ["--max-old-space-size=768", path.join(temp, "setup.mjs"), suite],
       {
         stdio: "inherit",
-        // The classroom scenario waits on a one-second grading poller.
-        timeout: turnsOnly || updatesOnly ? 60000 : 240000,
+        timeout: focused ? 60000 : 240000,
         killSignal: "SIGKILL",
       },
     );

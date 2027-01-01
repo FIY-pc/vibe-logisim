@@ -53,9 +53,7 @@ jobs:
         run: cargo test -p vibe-workbench-host state_paths -- --nocapture
       - run: npm run check
       - run: npm run test:diagnostics
-      - run: npm run test:classroom
       - run: npm run test:ui
-      - run: npm run test:ui:classroom
 
   integration:
     strategy:
@@ -75,6 +73,7 @@ jobs:
         if: matrix.suite == 'rust' && startsWith(github.ref, 'refs/tags/v')
         run: node scripts/workbench/version.mts --check
       - uses: actions/setup-java@v6
+        if: matrix.suite != 'workbench'
         with:
           distribution: temurin
           java-version: "17"
@@ -99,9 +98,10 @@ jobs:
         with:
           cache-on-failure: true
       - name: Install project dependencies
-        run: |
-          npm ci
-          npm run setup
+        run: npm ci
+      - name: Install the Logisim runtime
+        if: matrix.suite != 'workbench'
+        run: npm run setup
       - name: Enable user namespaces for Linux sandbox tests
         run: |
           # The ephemeral Ubuntu runner restricts unprivileged user namespaces
@@ -123,9 +123,7 @@ jobs:
           npm run check
           npm run test:diagnostics
           npm run test:runtime
-          npm run test:classroom
           npm run test:ui
-          npm run test:ui:classroom
           npm run build
       - name: Build the SDK for language bindings
         if: matrix.suite == 'typescript' || matrix.suite == 'python'
@@ -146,11 +144,6 @@ jobs:
           python3 -I -B -S plugins/codex/test_install.py
           PYTHONPATH="$PWD/sdk/python" python3 -B -m unittest discover -s sdk/python/tests -v
           python3 -B -m unittest discover -s benchmarks/tests -t benchmarks
-      - name: Verify classroom grading with the real Logisim runtime
-        if: matrix.suite == 'workbench'
-        run: |
-          node packages/classroom/scripts/build-grader.mts
-          CLASSROOM_TEST_GRADER_CP="$PWD/.workbench-cache/assessment/grader-bridge.jar:$PWD/.workbench-cache/Logisim-ITA.jar" node --test packages/classroom/test/native-grader.test.mts
       - name: Verify native simulation, editing and local model transport
         if: matrix.suite == 'native'
         run: |
