@@ -10,6 +10,37 @@ use std::collections::BTreeMap;
 use vibe_circuit_document::{Component as Placed, Revision, display::Display};
 use xmltree::Element;
 
+/// Immutable contact data in the order exposed by the original editor.
+/// The solver uses a different ordering, including a separate RAM load pin.
+pub(crate) struct EditorPort {
+    pub offset: Point,
+    pub width: u8,
+    pub output: bool,
+}
+
+pub(crate) fn editor_layout(
+    source: &Revision,
+    part: &Placed,
+    library: &str,
+) -> Result<(Component, Vec<EditorPort>)> {
+    let device = super::parts::read(part, library, None, super::parts::Reader::of(source)?)?;
+    let ordered: Vec<_> = super::static_checks::ordered_ports(&device).collect();
+    let Device::Part(component) = device else {
+        return Err("无法确定元件端口".into());
+    };
+    let ports = ordered
+        .into_iter()
+        .map(|(i, (offset, bits))| {
+            Ok(EditorPort {
+                offset,
+                width: bits.ok_or("无法确定端口位宽")?,
+                output: component.drives_port(i),
+            })
+        })
+        .collect::<Result<_>>()?;
+    Ok((*component, ports))
+}
+
 /// The document reader certifies the entire generated carrier, including
 /// its appearance. Resolve its actual pin bindings and rectangle.
 pub(crate) fn receiver(

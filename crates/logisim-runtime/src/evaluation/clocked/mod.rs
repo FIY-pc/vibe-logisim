@@ -11,7 +11,8 @@ pub use static_checks::{check_circuit, sheet_snapshot};
 mod vram;
 pub(crate) use design::{Issue, physical_wires};
 pub(crate) use output::OutputChange;
-pub(crate) use sdk::receiver;
+pub(crate) use parts::{factory_name, standard_kind, standard_tools};
+pub(crate) use sdk::{EditorPort, editor_layout, receiver};
 
 use crate::Result;
 use logisim_core::{Bit, Component, Gate, Id, Point, Value};

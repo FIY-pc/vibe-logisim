@@ -1,5 +1,5 @@
 use super::{Attrs, Gate, Kind, Library, Part, Point, Result, Revision, tools};
-use crate::{SymbolSource, xml, xml_json};
+use crate::{SymbolSource, evaluation::clocked, xml, xml_json};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{
     Value, json,
@@ -47,10 +47,17 @@ impl Library {
             .iter()
             .filter_map(|(id, d)| {
                 let name = d.strip_prefix('#')?;
-                let entries: Vec<_> = tools(d)
+                let mut factories = tools(d);
+                if self.unavailable_reader.is_some()
+                    && Self::known_reader(&self.revision)
+                    && !self.revision.custom_component_tools()
+                {
+                    factories.extend_from_slice(clocked::standard_tools(d));
+                }
+                let entries: Vec<_> = factories
                     .into_iter()
                     .map(|k| {
-                        let n = k.name();
+                        let n = clocked::factory_name(k);
                         xml(
                             "tool",
                             &[
@@ -146,6 +153,10 @@ impl Library {
                     } => self.resolve(library.as_deref(), name, attributes, false),
                 };
                 match part {
+                    // A checked electrical layout does not supply the reader's artwork.
+                    Ok(p) if !p.editor_ports.is_empty() => {
+                        Ok(json!({"error": self.unavailable_reader}))
+                    }
                     Ok(p) => Ok(p.symbol()),
                     Err(error) if self.compatibility => Err(error),
                     Err(error) if self.legacy => {
@@ -174,6 +185,18 @@ impl Library {
             .into_iter()
             .find(|p| p.id == id)
             .ok_or("元件不存在")?;
+        // Never use a new, supported set of attributes to reinterpret an
+        // existing layout we couldn't read (e.g. combined -> separate RAM).
+        if self.unavailable_reader.is_some()
+            && !values.is_empty()
+            && c.library
+                .as_ref()
+                .and_then(|id| self.names.get(id))
+                .and_then(|group| clocked::standard_kind(group, &c.name))
+                .is_some()
+        {
+            self.placed(&c)?;
+        }
         // The inspector can reduce a gate's arity. Remove only its old
         // out-of-range default inversion flags, never an unsupported input.
         if let Some(count) = values.get("inputs").and_then(|v| v.parse::<usize>().ok()) {
@@ -188,11 +211,7 @@ impl Library {
         }
         c.attributes.extend(values);
         let part = self.placed(&c)?;
-        let mut children = if list {
-            part.fields(self.compatibility)
-        } else {
-            vec![]
-        };
+        let mut children = if list { part.fields(self) } else { vec![] };
         children.push(part.element(&[]));
         Ok(xml_json(&xml("result", &[], children)))
     }
@@ -236,18 +255,26 @@ impl Library {
                 port.attributes
                     .insert("runtimeTooltip".into(), pin.label.clone());
             }
+            if let Some(role) = part.editor_role(index) {
+                port.attributes.insert("semanticRole".into(), role.into());
+            }
+            if let Some(tip) = part.editor_tooltip(index) {
+                port.attributes.insert("runtimeTooltip".into(), tip.into());
+            }
             children.push(port);
         }
-        children.extend(part.fields(self.compatibility));
+        children.extend(part.fields(self));
         let at = if let Some((rev, current, at)) = placement {
             if library.is_none() {
                 self.check_child(current, name)?;
             }
             // Existing peripheral carriers have an electrical model even when
             // the standalone palette cannot create their desktop appearance.
-            let sheet = self
-                .sheet(rev, current)
-                .or_else(|_| Library::electrical_library(rev)?.sheet(rev, current))?;
+            let sheet = self.sheet(rev, current).or_else(|_| {
+                let mut electrical = Library::electrical_library(rev)?;
+                electrical.unavailable_reader = self.unavailable_reader.clone();
+                electrical.sheet(rev, current)
+            })?;
             part.validate_placement(&sheet, at)?;
             at
         } else {
@@ -261,15 +288,11 @@ impl Library {
             element.push(("lib", lib.into()));
         }
         children.push(part.element(&element));
-        Ok(xml_json(&xml(
-            "result",
-            &[
-                ("facingAttribute", "facing".into()),
-                ("factory", name.into()),
-                ("snap", "true".into()),
-            ],
-            children,
-        )))
+        let mut options = vec![("factory", name.into()), ("snap", "true".into())];
+        if part.editor_ports.is_empty() || part.spec.kind == Kind::Button {
+            options.push(("facingAttribute", "facing".into()));
+        }
+        Ok(xml_json(&xml("result", &options, children)))
     }
 }
 
@@ -297,7 +320,7 @@ impl Part {
         let name = if matches!(self.spec.kind, Kind::Subcircuit(_)) {
             self.spec.interface.name.as_str()
         } else {
-            self.spec.kind.name()
+            clocked::factory_name(self.spec.kind)
         };
         for c in &sheet.circuit.components {
             if c.location == at && c.name == name {
@@ -340,12 +363,13 @@ impl Part {
         xml("comp", attrs, data)
     }
 
-    fn fields(&self, extended: bool) -> Vec<Element> {
-        const BITS: &[&str] = &[
-            "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
-            "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30",
-            "31", "32",
-        ];
+    fn fields(&self, library: &Library) -> Vec<Element> {
+        if !self.editor_ports.is_empty() {
+            return self.standard_fields(library.classic);
+        }
+        let extended = library.compatibility
+            || (library.unavailable_reader.is_some() && self.spec.kind == Kind::Clock);
+        use super::standard::BITS;
         self.attrs
             .iter()
             .filter_map(|(key, v)| {

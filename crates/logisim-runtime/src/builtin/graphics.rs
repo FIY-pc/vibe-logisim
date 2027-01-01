@@ -74,7 +74,18 @@ impl Part {
                     (self.spec.gate_width() / 2).max(span + 5),
                 )
             }
-            Kind::Clock => (20, 10),
+            Kind::Clock | Kind::Button => (20, 10),
+            Kind::Rom | Kind::Ram => (140, 40),
+            Kind::Register | Kind::Counter => (30, 20),
+            Kind::FlipFlop(_) if self.spec.sequential.new_layout => return [-60, -20, 60, 80],
+            Kind::FlipFlop(_) => return [-40, -10, 40, 40],
+            Kind::Arithmetic(logisim_core::Arithmetic::BitAdder)
+                if self.spec.arithmetic.bit_inputs >= 4 =>
+            {
+                let n = i32::from(self.spec.arithmetic.bit_inputs);
+                return [-40, -10 * ((n - 1) / 2) - 5, 40, n * 10];
+            }
+            Kind::Arithmetic(_) => (40, 20),
             Kind::Tunnel => {
                 let w = (text_width(&self.spec.label) + 8).max(18);
                 return match self.spec.facing {

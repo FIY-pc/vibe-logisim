@@ -7,7 +7,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
 };
-use vibe_circuit_document::{Document, SourceStatus, SymbolPort, symbol};
+use vibe_circuit_document::{Document, SourceStatus, SymbolPort};
 use vibe_logisim_runtime::{LibraryPaths, LibrarySnapshot, Native};
 
 fn optional<'a>(req: &'a Value, key: &str) -> Result<Option<&'a str>> {
@@ -152,11 +152,10 @@ async fn layout(native: &mut Native, doc: &Document, name: &str) -> Result<Layou
     }
     // The imported root often has no placements. Check how the next
     // placement will bind its pins, independently of existing call sites.
-    let interface = native
-        .interface(&doc.snapshot(), name)
+    let (pins, _) = native
+        .electrical_interface(&doc.snapshot(), name)
         .await
         .map_err(conflict)?;
-    let pins = symbol::read(&interface).map_err(conflict)?.draft.ports;
     Ok(Layout {
         pins,
         ports,

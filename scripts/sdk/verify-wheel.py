@@ -110,21 +110,22 @@ with Project.open("直连.circ") as project:
     else:
         raise AssertionError("Unexpected compatibility runtime")
     with project.edit() as draft:
-        # Some parts can already be simulated in Rust but still need the
-        # original reader to validate edits. Missing tools must be actionable.
+        reg = draft.main.place("Register", (400, 120), library="#Memory", width="4")
+        assert reg["d"].width == 4 and reg["q"].width == 4
+        reg.update(trigger="falling")
+        before = draft.source()
         try:
-            draft.main.place("Register", (400, 120), library="#Memory", width="4")
+            draft.main.place("RAM", (600, 120), library="#Memory", bus="combined")
         except SDKError as e:
             assert "VIBE_LOGISIM_JAR" in str(e) and "JDK" in str(e), e
-# A saved CPU can run without the full editor's port catalog.
+            assert draft.source() == before
+        else:
+            raise AssertionError("Combined RAM must not be silently mapped to separate ports")
 with Project.open(package / "_docs/sdk/python/examples/register.circ") as project:
     assert project.check().ok
     with project.simulate() as sim:
         assert sim.engine == "rust"
-    try:
-        project.main.one("Register").out
-    except SDKError as e:
-        assert "Register" in str(e) and "VIBE_LOGISIM_JAR" in str(e) and "JDK" in str(e), e
+    assert project.main.one("Register").out.width == 4
 """, version)
         run(python, "-I", "-c", """
 from vibelogisim import Project
@@ -174,9 +175,10 @@ with Project.open("screens.circ") as project:
         if query("check", "broken.circ", code=1)["diagnostics"][0]["code"] != "MISSING_SUBCIRCUIT":
             raise ValueError("Missing subcircuit was not reported")
         run(cli, "guide", "Project.check")
-        for example in ("inverter", "repair", "clock"):
+        for example in ("inverter", "repair", "clock", "rows", "continuity", "handshake", "ram", "reuse"):
             run(cli, "run", "--example", example)
-        print("Installed SDK, CLI, static diagnostics, Rust simulation, VRAM screens and save/reopen passed.")
+        run(cli, "run", "--example", "register_bank", "bank.circ", "--count", "3", "--falling", "2")
+        print("Installed SDK, CLI, static diagnostics, Rust simulation, memory, VRAM and save/reopen passed.")
 
 
 if __name__ == "__main__":

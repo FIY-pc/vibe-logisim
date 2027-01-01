@@ -17,7 +17,7 @@
 | 导线上坐标变了，显示器为什么没动 | [当前信号](api.md#simulationread) · [最近接收](api.md#simulationreceived) · [两种刷新方式](peripherals.md) |
 | 想看打开的画布，而不想重跑电路 | [同一帧读取](api.md#attachedprojectsample) · [连接原窗口](desktop.md) |
 
-在终端用 `vibelogisim guide` 列出本机手册和示例，`vibelogisim guide Simulation` 看一类对象，`vibelogisim guide Simulation.read` 只看一个方法。交互式 Python 中可用 `help(type(sim))` 或 `help(sim.read)`。从脚本开始时，`vibelogisim run --example peripherals` 在临时目录比较两种刷新方式，`vibelogisim run --example ram` 检查两份实例的存储内容。RAM 示例需要[原版运行时](#使用独立-python-包)。
+在终端用 `vibelogisim guide` 列出本机手册和示例，`vibelogisim guide Simulation` 看一类对象，`vibelogisim guide Simulation.read` 只看一个方法。交互式 Python 中可用 `help(type(sim))` 或 `help(sim.read)`。从脚本开始时，`vibelogisim run --example peripherals` 在临时目录比较两种刷新方式，`vibelogisim run --example ram` 检查两份实例的存储内容。RAM 示例随独立包即可运行。创建自定义面板的示例需要 [Node.js 24](#使用独立-python-包)。
 
 收到画布上复制的 `VL#` 引用时，用 [`Project.reference(text)`](desktop.md#查看复制时的选区) 读取当时的位置和已有读数。用 `Project.attach(reference=text)` 接手前会核对原窗口、文档和修订。
 
@@ -44,7 +44,17 @@ vibelogisim check board.circ
 
 wheel 含可执行服务和本机手册。查看工程、静态检查、用 Rust 仿真支持的电路和搭建基本逻辑电路，无需安装桌面版、Java 或 Node.js。用 `vibelogisim guide Project.check` 查看检查方法。
 
-已有电路的仿真与新建元件使用的能力不同。例如，`vibelogisim run --example clock` 可直接测量寄存器。需要新放置寄存器、RAM 或使用原版仿真时，在启动程序前将 `VIBE_LOGISIM_JAR` 设为可信的 Logisim-ITA 2.16 运行文件的绝对路径，保留原文件名和扩展名，并确保系统能找到 JDK 17 或更高版本的 `java` 和 `javac`。2.15 文件需要原版时使用 `VIBE_LOGISIM_LEGACY_JAR` 指向相应版本。编辑自定义面板的画面定义需要 Node.js 24，查看打开的工作区需要桌面版。
+搭一个寄存器组可以从 `vibelogisim run --example register_bank bank.circ --count 3 --falling 2` 开始。这个命令会保存电路，再用 Rust 检查第二个寄存器在下降沿采样。运行 `vibelogisim run --example ram` 可核对同一子电路的两份 RAM 是否各自保存数据。
+
+常用元件可以直接放置、接线和修改。
+
+- 寄存器、计数器、D / T / J-K / S-R 触发器支持上升沿或下降沿。旧格式的计数器和触发器沿用原文件的布局。
+- ROM 和 RAM 支持 2 到 16 位地址、1 到 32 位数据。RAM 必须显式指定 `bus="separate"`，让读写各走一组数据线。用 `rom.load(words)` 写入 ROM 内容。具体接法见 [RAM 示例](examples/ram.py)。
+- 算术库支持 Adder、Subtractor、Multiplier、Divider、Negator、Comparator、Shifter、BitAdder 和 BitFinder。普通按钮用 `library="#I/O"` 放置 Button。显存像素屏和字符显存屏见[按地址写入](peripherals.md#逐个写入像素或字符)。
+
+能运行已有电路，也可能需要额外环境才能编辑。例如，Rust 能仿真分线器和多路选择器，新放置这些元件、修改合并总线 RAM 或使用其他未支持的布局需要原版。遇到陌生的变体，先检查库名和属性拼写。保存前请用目标版本核对端口。编辑图中已有的复杂元件也可能需要完整的端口信息。
+
+需要原版编辑或仿真时，将 `VIBE_LOGISIM_JAR` 设为可信的 Logisim-ITA 2.16 运行文件的绝对路径，保留原文件名和扩展名，并确保系统能找到 JDK 17 或更高版本的 `java` 和 `javac`。2.15 文件需要原版时使用 `VIBE_LOGISIM_LEGACY_JAR` 指向相应版本。创建或编辑自定义面板的画面定义需要 Node.js 24。查看工作台里未保存的改动需要连接桌面版。
 
 ## 从一个文件开始
 
@@ -289,7 +299,7 @@ with Project.open("processor.circ") as p:
 
 `engine="auto"` 在启动时检查这次要运行的电路及其引用的子电路。支持的 2.7.1、2.15 和 2.16 电路优先使用 Rust。未引用的草稿页可以留在工程里。如果某个元件或采样时序需要原版，例如逻辑门产生的时钟，完整版会尝试匹配版本的 Java 兼容引擎。桌面安装包只附带 Logisim-ITA 2.16。若 2.15 工程需要原版引擎，请在启动 SDK 前将环境变量 `VIBE_LOGISIM_LEGACY_JAR` 设为可信的 2.15 运行文件的完整路径。可显式要求 `"rust"` 或 `"compatibility"`。同一次独立实验不会中途切换引擎。通过 `s.engine` 和 `s.revision` 核对实际运行对象。
 
-完整版使用原生 Java 读取端口和接线。独立版可以直接分析并运行受支持的基本逻辑门、普通子电路和外设，支持识别 2.7.1、2.15 与 2.16 的基本电路。检查和比较能读取更多受支持的元件，例如自定义外观的子电路、分线器和寄存器。无法确认所有端口或位宽时，整图比较会报告原因。查询完整属性、编辑接线或使用外部库可能仍需原版运行时。
+完整版使用原生 Java 读取端口和接线。独立版可以直接分析并运行受支持的逻辑门、寄存器、存储器、算术件、普通子电路和外设，支持识别 2.7.1、2.15 与 2.16 的基本电路。检查和比较能读取更多受支持的元件，例如自定义外观的子电路、分线器和多路选择器。无法确认所有端口或位宽时，整图比较会报告原因。查询完整属性、编辑接线或使用外部库可能仍需原版运行时。
 
 `part.origin` 区分 `builtIn`（内建）、`local`（本地定义）、`library`（外部库）与 `unknown`。按名字查找时先核实来源。`circuit.pin("A")` 和默认仿真输入只认内建元件。
 

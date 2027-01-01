@@ -278,6 +278,7 @@ fn symbol(part: &Component, kind: Kind, width: u8) -> Part {
     Part {
         spec,
         child_pins: vec![],
+        editor_ports: vec![],
         legacy: true,
         attrs: part.attributes.clone(),
     }
