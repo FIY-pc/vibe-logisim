@@ -9,6 +9,7 @@ use std::{
 use tokio::process::Command;
 
 pub(super) const LIBRARY: &str = "native/vibe-peripherals.jar";
+const WHEEL_MANIFEST: &str = "native/peripherals.json";
 const INVALID: &str = "原版外设库缺失或不完整，请重新安装应用或对应的兼容包。";
 const BUILD_FAILED: &str = "无法构建原版外设库，请检查开发环境的 JDK 和 Logisim 2.16。";
 const MANIFEST: &str =
@@ -23,25 +24,24 @@ fn read_file(path: &Path) -> Result<Vec<u8>> {
     fs::read(path).map_err(|_| INVALID.into())
 }
 
-fn installed(root: &Path, companion: bool) -> Result<Vec<u8>> {
-    let name = if companion {
-        "compatibility.json"
-    } else {
-        "product.json"
-    };
-    let info: Value = serde_json::from_slice(&read_file(&root.join(name))?).map_err(|_| INVALID)?;
-    if info["schema"] != 1 || root.join("native").is_symlink() {
+fn installed(root: &Path, manifest: &str) -> Result<Vec<u8>> {
+    if root.join("native").is_symlink() {
         return Err(INVALID.into());
     }
-    let expected = if companion {
-        &info["members"][LIBRARY]["sha256"]
-    } else {
-        if info["builtinEditor"] != true
-            || info["logisim"]["sha256"] != RuntimeKind::Current.sha256()
+    let info: Value =
+        serde_json::from_slice(&read_file(&root.join(manifest))?).map_err(|_| INVALID)?;
+    if info["schema"] != 1 {
+        return Err(INVALID.into());
+    }
+    let expected = match manifest {
+        "compatibility.json" => &info["members"][LIBRARY]["sha256"],
+        "product.json" if info["builtinEditor"] != true => return Err(INVALID.into()),
+        "product.json" | WHEEL_MANIFEST
+            if info["logisim"]["sha256"] == RuntimeKind::Current.sha256() =>
         {
-            return Err(INVALID.into());
+            &info["peripheralsJarSha256"]
         }
-        &info["peripheralsJarSha256"]
+        _ => return Err(INVALID.into()),
     };
     let bytes = read_file(&root.join(LIBRARY))?;
     if expected != &digest(&bytes) {
@@ -51,14 +51,23 @@ fn installed(root: &Path, companion: bool) -> Result<Vec<u8>> {
 }
 
 impl Launcher {
-    /// Measure exported symbols using the bundled 2.16 reader, even when
-    /// the workspace itself uses a different, user-supplied runtime.
+    /// Only legacy mouse pins on a subcircuit need the original reader.
+    /// A wheel can use an explicit reader with exactly the pinned digest.
     pub fn peripheral_reader(&self) -> Result<crate::Native> {
         let facts = self.facts();
         if let Some(reason) = facts.disabled() {
             return Err(reason.into());
         }
         let root = facts.root();
+        if facts.0.policy == Policy::Compatibility && root.join(WHEEL_MANIFEST).is_file() {
+            let reader = facts.runtime()?;
+            if super::known_reader(&reader) != Some(RuntimeKind::Current) {
+                return Err(
+                    "核对旧版鼠标引脚需要原版 Logisim-ITA 2.16，请检查 VIBE_LOGISIM_JAR。".into(),
+                );
+            }
+            return Ok(crate::Native::with_launcher(self.clone()));
+        }
         let dir = if facts.0.policy == Policy::Compatibility && !root.join("product.json").exists()
         {
             ".workbench-cache"
@@ -81,10 +90,18 @@ impl Launcher {
         let facts = self.facts();
         let root = facts.root();
         match facts.0.policy {
-            Policy::Companion => installed(root, true),
-            Policy::Automatic => installed(root, false),
+            Policy::Companion => installed(root, "compatibility.json"),
+            Policy::Automatic => installed(root, "product.json"),
             // A runtime override changes reader policy but does not supply a library.
-            Policy::Compatibility if root.join("product.json").exists() => installed(root, false),
+            Policy::Compatibility if root.join("product.json").exists() => {
+                installed(root, "product.json")
+            }
+            Policy::Compatibility
+                if root.join(WHEEL_MANIFEST).exists() || root.join(LIBRARY).exists() =>
+            {
+                installed(root, WHEEL_MANIFEST)
+                    .map_err(|_| "原版外设库缺失或不完整，请重新安装 vibelogisim。".into())
+            }
             Policy::Compatibility => self.development_library().await,
             _ => Err(INVALID.into()),
         }
@@ -254,6 +271,47 @@ mod tests {
             root.join("state"),
         );
         assert!(light.peripherals_jar().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn wheel_exports_only_the_verified_library_without_a_reader() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir(root.join("native")).unwrap();
+        let jar = root.join(LIBRARY);
+        let manifest = root.join(WHEEL_MANIFEST);
+        let info = json!({
+            "schema": 1, "logisim": {"sha256": RuntimeKind::Current.sha256()},
+            "peripheralsJarSha256": digest(b"fixed")
+        });
+        let supplied = root.join("other.jar");
+        fs::write(&supplied, b"not the API").unwrap();
+        let launcher = Launcher::new(
+            RuntimeFacts::configured(root.to_owned(), Some(supplied), Policy::Compatibility),
+            root.join("state"),
+        );
+        fs::write(&jar, b"fixed").unwrap();
+        assert!(launcher.peripherals_jar().await.is_err());
+        fs::write(&manifest, info.to_string()).unwrap();
+        assert_eq!(launcher.peripherals_jar().await.unwrap(), b"fixed");
+        assert!(launcher.peripheral_reader().is_err());
+        fs::write(&jar, b"changed").unwrap();
+        assert!(launcher.peripherals_jar().await.is_err());
+        fs::remove_file(&jar).unwrap();
+        assert!(launcher.peripherals_jar().await.is_err());
+        #[cfg(unix)]
+        {
+            let outside = root.join("external.jar");
+            fs::write(&outside, b"fixed").unwrap();
+            std::os::unix::fs::symlink(&outside, &jar).unwrap();
+            assert!(launcher.peripherals_jar().await.is_err());
+            fs::remove_file(&jar).unwrap();
+        }
+        fs::write(&jar, b"fixed").unwrap();
+        let mut stale = info;
+        stale["logisim"]["sha256"] = json!(digest(b"another API"));
+        fs::write(&manifest, stale.to_string()).unwrap();
+        assert!(launcher.peripherals_jar().await.is_err());
     }
 
     #[tokio::test]

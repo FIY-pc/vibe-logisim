@@ -55,7 +55,7 @@ npm run test:desktop -- --standalone --deb
 
 `product.json` 中的 `standalone: true` 让桌面端忽略其他安装遗留的 Logisim 路径。这个版本可以用一位引脚、基本逻辑门、常量、电源、地、隧道和顶层时钟搭图，保存为普通 `.circ`，进行交互仿真、向量检查和波形采样。同一文件内可以放置和旋转使用默认外观的子电路，并在仿真中进入不同实例查看内部信号。需要其他元件、自定义外观、子电路内部时钟、外部库或手动传播时，可以使用完整版，也可按下方步骤为便携版加装兼容包。`test:product` 检查的是默认包。
 
-**原版外设库**　完整版与兼容包包含 `native/vibe-peripherals.jar`。构建使用锁定的 Logisim-ITA 2.16 接口和 Java 8 目标版本，打包后用随附的 Java 运行拓扑、鼠标、表达式和图片测试。完整版在 `product.json` 的 `peripheralsJarSha256` 记录摘要，兼容包使用 `compatibility.json` 的成员摘要。导出前再次核对固定库，缺失或损坏时仍可导出可编辑工程。开发树需先运行 `npm run setup`，并提供 JDK 的 `javac` 和 `jar`。运行时覆盖项和工程内的其他 JAR 不会替换此库。
+**原版外设库**　完整版、兼容包和独立 Python wheel 都包含 `native/vibe-peripherals.jar`。三者使用同一构建脚本、锁定的 Logisim-ITA 2.16 接口和 Java 8 目标版本。打包后运行拓扑、显存、鼠标、表达式和图片测试。完整版在 `product.json`、wheel 在 `native/peripherals.json` 中记录 `peripheralsJarSha256`，兼容包使用 `compatibility.json` 的成员摘要。导出前再次核对固定库，缺失或损坏时仍可导出可编辑工程。开发树需先运行 `npm run setup`，并提供 JDK 的 `javac` 和 `jar`。运行时覆盖项和工程内的其他 JAR 不会替换此库。
 
 **打开 2.15 工程**　安装包和兼容包均不含 Logisim 2.15，也不会自动下载。仅使用内置引擎支持的简单逻辑仍可打开。需要原版元件、绘图或仿真时，在启动完整版或已加装兼容包的工作台前，将环境变量 `VIBE_LOGISIM_LEGACY_JAR` 设为可信的 Logisim 2.15 运行文件的完整路径。保留原文件名及扩展名，重启应用。首次使用会用随附的 Java 编译桥接，不需要系统 JDK。原工程仍按 2.15 读取，不会自动升级。
 
@@ -133,11 +133,11 @@ Windows 打包时用短程序核对两个仿真引擎的结果。完整的 [Wind
 
 ## 独立 Python SDK 与命令行
 
-四个 wheel 都提供 Python 3.10+ 的 `vibelogisim` 包与同名命令，内置匹配平台的 `vibe-sdk`。普通逻辑电路可以直接用 Rust 检查和仿真。原版兼容运行时和画面编辑的额外要求见 [Python 工程手册](../sdk/python/projects.md)。桌面程序继续使用自己的资源和语言绑定。
+四个 wheel 都提供 Python 3.10+ 的 `vibelogisim` 包与同名命令，内置匹配平台的 `vibe-sdk`。常用元件建图、Rust 仿真、画面编辑和常规外设导出均可离线运行。随包外设库供收件人用原版打开工程，wheel 不包含 Java、Logisim-ITA 运行文件或 Node.js。需要原版环境的操作见 [Python 工程手册](../sdk/python/projects.md)。桌面程序继续使用自己的资源和语言绑定。
 
-构建方法见 [Workbench 的 python-wheel 任务](../.github/workflows/native-workbench.yml)。使用 `--features standalone` 编译 release 服务，再用 `scripts/sdk/build-wheel.py` 从已跟踪的源码和指定二进制构建。平台标签为 `win_amd64`、`macosx_11_0_arm64`、`macosx_11_0_x86_64` 和 `manylinux_2_28_x86_64`。Linux 构建以 glibc 2.28 为目标，用 auditwheel 核对 ELF 依赖和符号版本后生成分发文件。
+构建方法见 [Workbench 的 python-wheel 任务](../.github/workflows/native-workbench.yml)。构建机先用 `node scripts/workbench/setup.mts` 准备锁定的原版接口，并提供 JDK 17 及以上版本。使用 `--features standalone` 编译 release 服务，再用 `scripts/sdk/build-wheel.py` 从已跟踪的源码和指定二进制构建。平台标签为 `win_amd64`、`macosx_11_0_arm64`、`macosx_11_0_x86_64` 和 `manylinux_2_28_x86_64`。Linux 构建以 glibc 2.28 为目标，用 auditwheel 核对 ELF 依赖和符号版本后生成分发文件。
 
-每个平台在新建的虚拟环境里从本地 wheel 离线安装，移除 Java、Node 与开发目录的查找路径，执行建图、检查、仿真、CLI、保存和重开。把四个文件下载到同一目录后，可在仓库根目录运行 `python scripts/sdk/verify-wheel.py dist 版本号` 校验文件集合和元数据，输出每个文件的 SHA-256。
+每个平台在新建的虚拟环境里从本地 wheel 离线安装，移除 Java、Node 与开发目录的查找路径，执行建图、检查、仿真、CLI、保存重开和导出。安装检查加上 `--check-ita` 时，另用原版读入导出的文件，核对图片、键鼠和另存重开。把四个文件下载到同一目录后，可在仓库根目录运行 `python scripts/sdk/verify-wheel.py dist 版本号` 校验文件集合和元数据，输出每个文件的 SHA-256。
 
 ## CI 与发布
 

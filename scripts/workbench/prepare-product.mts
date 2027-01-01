@@ -12,7 +12,6 @@ import {
   chmod,
 } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { zipSync } from "fflate";
 import { spawn } from "node:child_process";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -190,63 +189,16 @@ async function unpackArchive(name: string, archive: string) {
   await run(tar, ["-xf", archive, "--strip-components=1", "-C", dir]);
 }
 
-// Exported copies run in stock Logisim-ITA. Never put the workbench bridge,
-// test classes or project files on the library's compilation classpath.
-async function buildPeripherals(jdk: string, unpack: string, jar: string) {
-  const java = path.join(root, "crates/logisim-runtime/java");
-  const classes = path.join(unpack, "peripherals");
-  const javac = path.join(jdk, "bin", executable("javac"));
-  const options = ["-proc:none", "--release", "8", "-encoding", "UTF-8"];
-  const sources = [
-    "Artwork",
-    "Formula",
-    "InputSurface",
-    "Inputs",
-    "Panel",
-    "VramPanel",
-    "PeripheralLibrary",
-  ].map((name) => path.join(java, "extensions/peripherals", name + ".java"));
-  sources.push(path.join(java, "native/vibe/peripherals/Vram.java"));
-  await run(javac, [...options, "-cp", jar, "-d", classes, ...sources]);
-  const entries: Record<string, Uint8Array> = {
-    "META-INF/MANIFEST.MF": Buffer.from(
-      "Manifest-Version: 1.0\r\nLibrary-Class: vibe.peripherals.PeripheralLibrary\r\n\r\n",
-    ),
-    "META-INF/LICENSE": await readFile(path.join(root, "LICENSE")),
-    "META-INF/BUILD.txt": await readFile(
-      path.join(java, "extensions/peripherals-build.txt"),
-    ),
-  };
-  for (const source of sources)
-    entries["META-INF/src/" + path.basename(source)] = await readFile(source);
-  for (const file of (await files(classes)).sort()) {
-    const name = path.relative(classes, file).split(path.sep).join("/");
-    const bytes = await readFile(file);
-    if (
-      !/^vibe\/peripherals\/[\w$]+\.class$/.test(name) ||
-      bytes.readUInt16BE(6) !== 52
-    )
-      throw new Error("Unexpected Java 8 peripheral class: " + name);
-    entries[name] = bytes;
-  }
+async function buildPeripherals(jdk: string, jar: string) {
   const output = path.join(stage, "native/vibe-peripherals.jar");
-  await writeFile(output, zipSync(entries, { mtime: new Date(2000, 0, 1) }));
-  // Load the final archive with the linked runtime, including on Windows.
-  const tests = path.join(unpack, "peripheral-tests");
-  const classpath = [output, jar].join(path.delimiter);
-  await run(javac, [
-    ...options,
-    "-cp",
-    classpath,
-    "-d",
-    tests,
-    path.join(java, "tests/PeripheralLibraryTest.java"),
-  ]);
-  await run(path.join(stage, "runtimes/java/bin", executable("java")), [
-    "-Djava.awt.headless=true",
-    "-cp",
-    [tests, classpath].join(path.delimiter),
-    "vibe.peripherals.PeripheralLibraryTest",
+  await run(windows ? "python" : "python3", [
+    path.join(import.meta.dirname, "build-peripherals.py"),
+    jar,
+    output,
+    "--javac",
+    path.join(jdk, "bin", executable("javac")),
+    "--java",
+    path.join(stage, "runtimes/java/bin", executable("java")),
   ]);
   return digest(output);
 }
@@ -348,7 +300,7 @@ async function addCompatibility(unpack: string, runtime: string) {
     jar,
     path.join(stage, bundledSource),
   ]);
-  return buildPeripherals(jdk, unpack, jar);
+  return buildPeripherals(jdk, jar);
 }
 
 async function prepareProduct() {

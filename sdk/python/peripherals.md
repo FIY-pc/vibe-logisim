@@ -78,10 +78,25 @@ with Project.open("pad.circ") as project:
         screen.update_layer("position", content="坐标 ({X}, {Y})")
         project.apply(draft)
     project.save()
-    project.export("edited.zip")
+    delivery = project.export("edited.zip")
+    copy = delivery["logisim"]
+    if copy and copy["status"] == "included":
+        print(copy["entry"])
+    elif copy:
+        print(copy["reason"])
 ```
 
 `project.apply()` 后重新从工程取元件。三个修改共用一次撤销。导出不要求先保存。桌面受限快照只提供授权的电路信息，完整画面和图片编辑需要文件 SDK。
+
+### 交给使用原版的同学
+
+在文件 SDK 中，`delivery["entry"]` 指向可继续编辑的工程。若 `delivery["logisim"]["status"]` 为 `included`，完整解压后用原版 Logisim-ITA 2.16 打开 `logisim/` 下的电路，保留同目录的 `libraries/`。外设 JAR 随独立 wheel 提供，导出常规面板、显存屏、按键和鼠标时，发送方不需要安装 Java 或 Node.js。接收方只应加载来自可信来源的库。
+
+不含这些外设的工程，`delivery["logisim"]` 为 `None`。如果回执为 `unavailable`，可编辑工程仍在包内，`reason` 会说明限制。常见情况有以下三种。
+
+- 原版只支持实时刷新。使用 `onChange` 的自定义面板会保留原更新方式，SDK 不自动生成刷新时机不同的版本。
+- 旧版鼠标输入占用了子电路引脚，需要用 JDK 和指定的 [Logisim-ITA 2.16 运行文件](projects.md) 核对上层接线。新建的鼠标输入没有这个要求。
+- 外部电路库里的专用外设无法随主文件转换。
 
 ## 接线和输入
 

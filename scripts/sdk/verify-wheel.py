@@ -2,20 +2,53 @@
 import argparse
 from email.parser import BytesParser
 import hashlib
+from io import BytesIO
 import json
 import os
+import re
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
+ROOT = Path(__file__).resolve().parents[2]
+LIBRARY = "vibelogisim/native/vibe-peripherals.jar"
 PLATFORMS = {
     "linux-x64": "manylinux_2_28_x86_64",
     "win32-x64": "win_amd64",
     "darwin-arm64": "macosx_11_0_arm64",
     "darwin-x64": "macosx_11_0_x86_64",
 }
+
+
+def verify_library(archive):
+    if archive.getinfo(LIBRARY).file_size > 256 * 1024:
+        raise ValueError("Unexpected export library size")
+    data = archive.read(LIBRARY)
+    lock = json.loads((ROOT / "config/runtime-lock.json").read_text(encoding="utf-8"))
+    if json.loads(archive.read("vibelogisim/native/peripherals.json")) != {
+        "schema": 1,
+        "logisim": {"sha256": lock["artifacts"]["logisim.jar"]["sha256"]},
+        "peripheralsJarSha256": hashlib.sha256(data).hexdigest(),
+    }:
+        raise ValueError("Invalid peripheral API or library digest")
+
+    sources = ("Artwork", "Formula", "InputSurface", "Inputs", "Panel", "PeripheralLibrary", "Vram", "VramPanel")
+    metadata = {"META-INF/MANIFEST.MF", "META-INF/BUILD.txt", "META-INF/LICENSE"}
+    metadata.update(f"META-INF/src/{name}.java" for name in sources)
+    with ZipFile(BytesIO(data)) as jar:
+        entries = set(jar.namelist())
+        if (len(entries) != len(jar.infolist()) or not metadata <= entries
+                or sum(m.file_size for m in jar.infolist()) > 1024 * 1024 or jar.testzip() is not None):
+            raise ValueError("Invalid peripheral archive")
+        for name in sources:
+            jar.getinfo(f"vibe/peripherals/{name}.class")
+        for name in entries - metadata:
+            part = re.fullmatch(r"vibe/peripherals/(\w+)(?:\$[\w$]+)?\.class", name, re.ASCII)
+            if not part or part[1] not in sources or jar.read(name)[:8] != bytes.fromhex("cafebabe00000034"):
+                raise ValueError(f"Unexpected peripheral class: {name}")
 
 
 def verify_files(folder, version, targets):
@@ -43,7 +76,8 @@ def verify_files(folder, version, targets):
                 raise ValueError(f"Invalid service in {name}")
             if not name.endswith("win_amd64.whl") and not archive.getinfo(binary).external_attr >> 16 & 0o111:
                 raise ValueError(f"Service is not executable in {name}")
-            if any(f.endswith((".jar", ".class", ".pdb")) for f in files):
+            verify_library(archive)
+            if any(f != LIBRARY and f.lower().endswith((".jar", ".class", ".pdb")) for f in files):
                 raise ValueError(f"Unexpected runtime or debug symbols in {name}")
             if any(f.endswith((".ts", ".mjs", ".js")) for f in files):
                 raise ValueError(f"Unexpected JavaScript or TypeScript in {name}")
@@ -57,7 +91,26 @@ def verify_files(folder, version, targets):
         print(hashlib.sha256(wheel.read_bytes()).hexdigest(), name, sep="  ", flush=True)
 
 
-def smoke(wheel, version):
+def verify_recipient(recipient):
+    # The recipient has stock ITA and the files from the delivery, no SDK
+    # and no peripheral JAR on the classpath. Save a copy and reopen it.
+    # Some Windows JDKs lose non-ASCII command-line arguments. Keep the
+    # Unicode install and project paths, passing them as cwd, not arguments.
+    stock = recipient.parent / "stock"
+    stock.mkdir()
+    shutil.copyfile(ROOT / ".workbench-cache/Logisim-ITA.jar", stock / "Logisim-ITA.jar")
+    shutil.copyfile(ROOT / "crates/logisim-runtime/java/tests/PeripheralExportTest.java",
+                    stock / "PeripheralExportTest.java")
+    subprocess.run(["javac", "-proc:none", "--release", "8", "-Xlint:-options", "-encoding", "UTF-8",
+                    "-cp", "Logisim-ITA.jar", "-d", ".", "PeripheralExportTest.java"],
+                   cwd=stock, check=True, timeout=60)
+    classpath = os.pathsep.join(("../stock/Logisim-ITA.jar", "../stock"))
+    subprocess.run(["java", "-Xmx256m", "-Djava.awt.headless=true", "-Duser.home=.", "-cp",
+                    classpath, "PeripheralExportTest", "logisim/main.circ"],
+                   cwd=recipient, check=True, timeout=60)
+
+
+def smoke(wheel, version, check_ita):
     with TemporaryDirectory(prefix="SDK 电路 ") as directory:
         working = Path(directory)
         env = working / "venv"
@@ -171,7 +224,30 @@ with Project.open("screens.circ") as project:
         sim.tick()
         assert sim.vram(pixels)[9] == 0xe0
         assert sim.vram(text)[9] == 0x1e41
+    receipt = project.export("screens.zip")
+    assert receipt["logisim"]["status"] == "included", receipt
+# SDK exports cannot ask permission to change refresh timing.
+with Project.new() as project, project.edit() as draft:
+    c = draft.main
+    display = c.peripherals.display((300, 100), inputs={"A": 1}, update={"onChange": "A"}, layers=[])
+    c.connect(c.input("A", (180, 100)), display.signals["A"])
+    project.apply(draft)
+    receipt = project.export("triggered.zip")
+    assert receipt["logisim"]["status"] == "unavailable" and receipt["logisim"]["reason"], receipt
 """)
+        recipient = working / "recipient"
+        run(python, "-I", ROOT / "scripts/workbench/peripheral_project.py", recipient)
+        library = "logisim/libraries/vibe-peripherals.jar"
+        with ZipFile(wheel) as installed, ZipFile(working / "screens.zip") as screens:
+            expected = installed.read(LIBRARY)
+            if screens.read(library) != expected or (recipient / library).read_bytes() != expected:
+                raise ValueError("The delivered library differs from the installed one")
+        with ZipFile(working / "triggered.zip") as triggered:
+            if (not any(n.startswith("project/") and n.endswith(".circ") for n in triggered.namelist())
+                    or any(n.startswith("logisim/") for n in triggered.namelist())):
+                raise ValueError("Expected only the editable project for a triggered panel")
+        if check_ita:
+            verify_recipient(recipient)
         design = "直连.circ"
         query("check", design)
         query("inspect", design)
@@ -193,7 +269,7 @@ with Project.open("screens.circ") as project:
         batch = json.loads(run(cli, "run", "--example", "batch", "direct.json", design))
         if batch["status"] != "passed" or batch["passed"] != 2:
             raise ValueError(f"Unexpected batch result: {batch}")
-        print("Installed SDK, CLI, static diagnostics, Rust simulation, memory, VRAM, panels and save/reopen passed.")
+        print("Installed SDK, CLI, static diagnostics, Rust simulation, memory, VRAM, panels, export and save/reopen passed.")
 
 
 if __name__ == "__main__":
@@ -201,8 +277,12 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path)
     parser.add_argument("version")
     parser.add_argument("--install", choices=PLATFORMS)
+    parser.add_argument("--check-ita", action="store_true",
+                        help="Also run the exported project with stock ITA and a JDK on the recipient side")
     opts = parser.parse_args()
+    if opts.check_ita and not opts.install:
+        parser.error("--check-ita requires --install")
     folder = opts.directory.resolve()
     verify_files(folder, opts.version, [opts.install] if opts.install else PLATFORMS)
     if opts.install:
-        smoke(next(folder.glob("*.whl")), opts.version)
+        smoke(next(folder.glob("*.whl")), opts.version, opts.check_ita)

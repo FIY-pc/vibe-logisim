@@ -1,5 +1,7 @@
 """Package a prebuilt standalone vibe-sdk in an isolated platform wheel."""
 import argparse
+import hashlib
+import json
 from pathlib import Path
 import os
 import re
@@ -57,6 +59,18 @@ def build(binary, output):
         shutil.copyfile(ROOT / "LICENSE", package / "LICENSE")
         for notice in NOTICES:
             shutil.copyfile(ROOT / f"config/licenses/{notice}.txt", package / f"LICENSE-{notice}.txt")
+
+        # Ship just the fixed export library. The API used for compilation
+        # stays on the builder and is checked against the runtime lock.
+        reader = ROOT / ".workbench-cache/Logisim-ITA.jar"
+        library = stage / "native/vibe-peripherals.jar"
+        subprocess.run([sys.executable, "-X", "utf8", ROOT / "scripts/workbench/build-peripherals.py",
+                        reader, library], check=True)
+        library.with_name("peripherals.json").write_text(json.dumps({
+            "schema": 1,
+            "logisim": {"sha256": hashlib.sha256(reader.read_bytes()).hexdigest()},
+            "peripheralsJarSha256": hashlib.sha256(library.read_bytes()).hexdigest(),
+        }, indent=2) + "\n", encoding="utf-8")
 
         version = prepare_description(package)
         raw = stage / "raw"
