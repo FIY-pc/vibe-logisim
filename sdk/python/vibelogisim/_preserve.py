@@ -46,6 +46,23 @@ def _selection(value):
     return (value,) if isinstance(value, Port) else tuple(value)
 
 
+def _snapshot_info(circuit):
+    from .project import Draft, Project
+
+    owner = circuit._owner
+    project = owner._parent if isinstance(owner, Draft) else owner
+    if not isinstance(project, Project) or circuit.name in owner._observations:
+        return circuit._info
+    info = owner._request("observe", circuit=circuit.name, mode="snapshot")
+    # A file-only snapshot may lack editing geometry and native wire IDs.
+    if info.get("snapshotOnly"):
+        if info.get("circuit") != circuit.name or info.get("revision") != owner.revision:
+            raise SDKError("无法核对快照的电路和修订，请检查 SDK 版本。", code="PROTOCOL")
+    else:
+        owner._cache(info)
+    return info
+
+
 class SheetSnapshot:
     """A frozen observation of one definition, usable after the original file closes."""
 
@@ -67,9 +84,9 @@ class SheetSnapshot:
                                   tuple(sorted(p.attributes.items()))) for p in parts}
         self._bindings = {p.id: (p._key, p._configuration()) for p in parts}
         self._coverage = coverage((w.start, w.end) for w in circuit.wires)
-        info = circuit._info
+        info = _snapshot_info(circuit)
         self._nets, self._ports = terminals(info)
-        if (circuit.width_errors or self._ports.keys() != self._parts.keys()
+        if (info["widthIncompatibilities"] or self._ports.keys() != self._parts.keys()
                 or any(not net for net in self._nets.values())
                 or any(not width for _, _, _, ends in self._ports.values()
                        for _, width, _ in ends.values())):

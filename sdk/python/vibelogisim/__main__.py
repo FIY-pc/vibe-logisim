@@ -12,6 +12,14 @@ import sys
 from . import Desktop, Project, SDKError, _guide
 
 
+def _json_result(data, *, ok=True):
+    # ASCII escapes keep redirected output valid even on a legacy Windows
+    # code page. Existing top-level fields remain available to CLI clients.
+    if not isinstance(data, dict):
+        raise SDKError("无法读取命令结果，请检查 SDK 版本。", code="PROTOCOL")
+    print(json.dumps({**data, "ok": ok}))
+
+
 def _inspect(args):
     from ._transport import Pipe
     pipe = Pipe()
@@ -21,7 +29,7 @@ def _inspect(args):
     finally:
         pipe.close()
     if args.json:
-        print(json.dumps(result, ensure_ascii=False))
+        _json_result(result)
     else:
         print(result, end="")
 
@@ -30,7 +38,7 @@ def _diff(args):
     from dataclasses import asdict
     def capture(path):
         with Project.open(path, trust_libraries=args.trust_libraries) as project:
-            c = project.circuit(args.circuit) if args.circuit else project.main
+            c = project.circuit(args.circuit) if args.circuit is not None else project.main
             return c.snapshot(other_definitions=True)
 
     before = capture(args.before)
@@ -40,7 +48,7 @@ def _diff(args):
         def part(p):
             return {**asdict(p), "attributes": dict(p.attributes)}
 
-        print(json.dumps(dict(
+        _json_result(dict(
             circuit=before.name, before=before.revision, after=after.revision,
             added=[part(p) for p in change.added], removed=[part(p) for p in change.removed],
             modified=[[part(a), part(b)] for a, b in change.modified],
@@ -48,7 +56,7 @@ def _diff(args):
             removed_wires=change.removed_wires, splits=change.splits, joins=change.joins,
             driver_changes=[asdict(item) for item in change.driver_changes],
             other_definitions=change.other_definitions, dependencies_changed=change.dependencies_changed,
-        ), ensure_ascii=False))
+        ))
         return
     print(f"{before.name}  元件 +{len(change.added)} -{len(change.removed)} "
           f"修改 {len(change.modified)}  接口变化 {len(change.interfaces)}")
@@ -92,6 +100,25 @@ def _open(args):
 
 
 def _check(args):
+    if args.cases is None:
+        if args.before is not None or args.engine is not None or args.trust_libraries:
+            raise SDKError("--before、--engine 和 --trust-libraries 仅用于核对 CASES.json。",
+                           code="INVALID_REQUEST")
+        with Project.open(args.file) as project:
+            report = project.check(circuit=args.circuit)
+        if args.json:
+            print(json.dumps(report.to_dict()))
+        else:
+            print(f"静态检查  {len(report.circuits)} 张电路  {len(report.errors)} 个错误  {len(report.warnings)} 个警告")
+            for d in report.diagnostics:
+                level = "错误" if d.severity == "error" else "警告"
+                where = f"{d.circuit}/{d.component}" if d.component else d.circuit
+                if d.location is not None:
+                    where += f" {d.location}"
+                bits = f"  位 {', '.join(map(str, d.bits))}" if d.bits else ""
+                print(f"  {level}  {d.code}  {where}  {d.message}{bits}")
+        return 0 if report.ok else 1
+
     from .cases import CircuitTest, _cases
     from .vectors import _load_json
     data = _load_json(args.cases)
@@ -106,7 +133,7 @@ def _check(args):
 
     def check(doc):
         with doc:
-            return cases.check(doc.circuit(name) if name is not None else doc.main, engine=args.engine)
+            return cases.check(doc.circuit(name) if name is not None else doc.main, engine=args.engine or "auto")
 
     def disk(path):
         return check(Project.open(path, trust_libraries=args.trust_libraries))
@@ -117,12 +144,17 @@ def _check(args):
     else:
         report = disk(args.file)
     changes = before.compare(report) if before is not None else None
+    ok = bool(report.total and report.passed == report.total and getattr(report, "completed", True)
+              and not (changes and changes.incomparable))
     if args.json:
         result = report.to_dict()
         if changes is not None:
             result["before"] = before.to_dict()
             result["changes"] = changes.to_dict()
-        print(json.dumps(result, ensure_ascii=False))
+        if args.live:
+            print(json.dumps(result, ensure_ascii=False))
+        else:
+            _json_result(result, ok=ok)
     else:
         source = ("未保存的工作区" if report.dirty else "工作区") if args.live else "文件"
         print(f"{source}  ·  {report.circuit}  ·  {report.engine or '未运行'}")
@@ -146,10 +178,7 @@ def _check(args):
             for row in report.rows:
                 if row.status != "passed":
                     print(f"  {_describe(row)}")
-    if (not report.total or report.passed != report.total or not getattr(report, "completed", True)
-            or (changes and changes.incomparable)):
-        return 1
-    return 0
+    return 0 if ok else 1
 
 
 def _observed(row):
@@ -223,7 +252,17 @@ def _connect(args):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="vibelogisim", description="检查、仿真与编辑数字电路")
+    argv = list(sys.argv[1:] if argv is None else argv)
+    flags = argv[:argv.index("--")] if "--" in argv else argv
+    json_errors = bool(flags and flags[0] in ("inspect", "diff", "check") and "--json" in flags)
+
+    class Parser(argparse.ArgumentParser):
+        def error(self, message):
+            if json_errors:
+                raise SDKError(message, code="INVALID_REQUEST")
+            super().error(message)
+
+    parser = Parser(prog="vibelogisim", description="检查、仿真与编辑数字电路")
     commands = parser.add_subparsers(required=True)
     info = commands.add_parser("inspect", help="只读电路图和依赖，不加载外部库")
     info.add_argument("file", metavar="DESIGN.circ")
@@ -245,17 +284,20 @@ def main(argv=None):
     launch.add_argument("--app", help="已安装桌面程序的绝对路径")
     launch.add_argument("--trust-libraries", action="store_true", help="允许桌面加载工程引用的外部库")
     launch.set_defaults(handler=_open)
-    check = commands.add_parser("check", help="检查输入输出或时序，比较改动前后",
-                                description="独立运行 JSON 中的输入输出向量或时序要求。退出码 0 全过，1 未全过或不能比较，2 输入出错。")
+    check = commands.add_parser("check", help="静态检查接线，或用 JSON 用例核对输入输出和时序",
+                                description="默认静态检查全部电路，不启动仿真。提供 CASES.json 时改为核对用例。"
+                                            "退出码 0 通过，1 有错误、未全过或检查不完整，2 输入出错。")
     check.add_argument("file", metavar="DESIGN.circ")
     from .live import add_commands
     live = add_commands(commands).add_parser("check", help="用当前工作区的版本核对用例，包含未保存的修改")
     live.add_argument("--file", help="只匹配指定路径的工作区")
     live.add_argument("--window", help="live list 返回的窗口标识")
     for command in (check, live):
-        command.add_argument("cases", metavar="CASES.json", help='向量如 [{"inputs":{"A":1},"expected":{"Y":0}}]，时序提供 ticks 与 watches')
-        command.add_argument("--circuit", help="用例未指定电路时默认使用主电路")
-        command.add_argument("--engine", choices=["auto", "rust", "compatibility"], default="auto")
+        command.add_argument("cases", metavar="CASES.json", nargs="?" if command is check else None,
+                             help='向量如 [{"inputs":{"A":1},"expected":{"Y":0}}]，时序提供 ticks 与 watches')
+        command.add_argument("--circuit", help=("仅静态检查指定定义。核对用例时默认使用用例中的电路或主电路"
+                                                if command is check else "用例未指定电路时默认使用主电路"))
+        command.add_argument("--engine", choices=["auto", "rust", "compatibility"])
         command.add_argument("--before", metavar="OLD.circ", help="与磁盘上的文件比较同一组输入")
         command.add_argument("--trust-libraries", action="store_true", help="允许加载磁盘文件的外部库，可能执行代码")
         command.add_argument("--json", action="store_true")
@@ -276,12 +318,15 @@ def main(argv=None):
     run.add_argument("args", nargs=argparse.REMAINDER)
     run.set_defaults(handler=lambda args: _program(
         _guide.example(args.script) if args.example else args.script, {}, args.args))
-    args = parser.parse_args(argv)
+    args = None
     try:
+        args = parser.parse_args(argv)
         return args.handler(args)
     except (SDKError, OSError, ValueError) as exc:
         category = exc.code if isinstance(exc, SDKError) else "ERROR"
-        if getattr(args, "json", False):
+        if json_errors:
+            _json_result({"error": {"code": category, "message": str(exc)}}, ok=False)
+        elif getattr(args, "json", False):
             print(json.dumps({"error": {"code": category, "message": str(exc)}}, ensure_ascii=False))
         else:
             print(f"{category}  {exc}", file=sys.stderr)

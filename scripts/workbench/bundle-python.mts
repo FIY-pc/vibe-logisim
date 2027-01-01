@@ -16,6 +16,7 @@ const directory = "sdk/python";
 const modules = [
   "__init__",
   "__main__",
+  "_check",
   "_contract",
   "_coverage",
   "_display",

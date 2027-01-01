@@ -39,7 +39,7 @@ impl Library {
         Self::electrical_library(revision)?.design(root)
     }
 
-    pub(super) fn electrical_library(revision: &Revision) -> Result<Self> {
+    pub(crate) fn electrical_library(revision: &Revision) -> Result<Self> {
         let mut library = Self::checked(revision)?;
         if library.names.values().any(|desc| !desc.starts_with('#')) {
             return Err("外部库的电路端口需要 Logisim 兼容运行时确认。".into());
@@ -133,7 +133,7 @@ impl Library {
         Ok((ports, uses))
     }
 
-    pub(super) fn electrical_part(&self, c: &Placed) -> Result<Part> {
+    pub(crate) fn electrical_part(&self, c: &Placed) -> Result<Part> {
         // An I/O button drives exactly one bit. The keycap has no independent
         // terminal. Read its definition only to validate the metadata.
         if c.name == "Button"

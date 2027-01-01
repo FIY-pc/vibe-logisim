@@ -50,7 +50,22 @@ Linux 便携版在解压目录执行以下命令。Windows 用 PowerShell，把 
 ./vibelogisim open outputs.circ
 ```
 
-`open` 使用工作台平常的打开流程。它不会连接或接管已开的窗口。同一路径如有未保存的恢复记录，打开后可能看到比磁盘更新的内容。外部库可能执行代码。先核实来源，可信时给 `open` 或 `check` 加 `--trust-libraries`。脚本按当前用户权限在本机运行，只运行可信脚本。
+`open` 使用工作台平常的打开流程。它不会连接或接管已开的窗口。同一路径如有未保存的恢复记录，打开后可能看到比磁盘更新的内容。外部库可能执行代码。先核实来源，可信时可给 `open` 或带用例文件的 `check` 加 `--trust-libraries`。脚本按当前用户权限在本机运行，只运行可信脚本。
+
+## 仿真前检查接线
+
+```sh
+vibelogisim check outputs.circ
+vibelogisim check outputs.circ --circuit main --json
+```
+
+省略用例文件时，[Project.check()](api.md#projectcheck) 和命令行都用内置读图器检查各张电路的悬空输入、位宽冲突、多个驱动和缺失的子电路。可用 `--circuit` 或 `doc.check(circuit="main")` 只查指定定义。无需启动仿真或 Java。命令行拒绝外部库，遇到不支持的元件会报告 `INCOMPLETE`。草稿可在应用前调用 `draft.check()`。
+
+检查 `report.ok`，再按 `report.diagnostics` 中的电路、元件编号、端口和位号定位。共享三态总线可能只产生警告，仍需用例验证使能条件。静态检查通过后，再用已知输入和预期输出验证功能。
+
+`check`、`inspect`、`diff` 加 `--json` 后向标准输出写一个对象。退出码 0 对应 `ok: true`，包括成功列出工程或比较出差异。检查有错误、检查不完整或用例未全过时返回 1。参数、文件或运行错误返回 2 并附带 `error.code` 与 `error.message`。这两种失败都返回 `ok: false`。
+
+## 用例检查
 
 把下面的数据存为 `cases.json`，也可以直接粘到桌面的「仿真 → 电路测试 → 核对用例」。
 

@@ -6,6 +6,8 @@ mod design;
 mod output;
 mod parts;
 mod sdk;
+mod static_checks;
+pub use static_checks::{check_circuit, sheet_snapshot};
 mod vram;
 pub(crate) use design::{Issue, physical_wires};
 pub(crate) use output::OutputChange;
