@@ -1244,7 +1244,6 @@ export function Chat({
             }}
             discovery={desktop() ? discovery : undefined}
             preserveConversation={!!projected || !!provider || !plain}
-            defaultServiceId={state?.defaultServiceId}
             conversationId={
               ready && !projected && (!first || needsService)
                 ? state?.conversationId

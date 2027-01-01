@@ -1,4 +1,4 @@
-import { lazy, Suspense, useRef, type ReactNode } from "react";
+import { useRef } from "react";
 import { keepMovedFocus } from "../shared/layer";
 import { Switch, Tabs } from "@radix-ui/themes";
 import { ExternalLink, Settings as Gear } from "lucide-react";
@@ -105,31 +105,7 @@ function DisplayPreferences() {
   );
 }
 
-const Classroom =
-  import.meta.env?.VITE_CLASSROOM_ENABLED === "true"
-    ? lazy(() => import("../classroom/Classroom"))
-    : null;
-
 export function Settings({ feedback }: { feedback: FeedbackController }) {
-  if (!Classroom) return <SettingsMenu feedback={feedback} />;
-  return (
-    <Suspense fallback={null}>
-      <Classroom>
-        {(section) => (
-          <SettingsMenu feedback={feedback}>{section}</SettingsMenu>
-        )}
-      </Classroom>
-    </Suspense>
-  );
-}
-
-function SettingsMenu({
-  feedback,
-  children,
-}: {
-  feedback: FeedbackController;
-  children?: ReactNode;
-}) {
   const trigger = useRef<HTMLButtonElement>(null);
   const open = useSettings((s) => s.open);
   const setOpen = useSettings((s) => s.setOpen);
@@ -170,7 +146,6 @@ function SettingsMenu({
             <Tabs.Content value="general" className="preference-groups">
               <SavePreferences />
               <DisplayPreferences />
-              {children}
             </Tabs.Content>
             <Tabs.Content value="shortcuts">
               <ShortcutSettings bindings={bindings} onChange={saveBindings} />

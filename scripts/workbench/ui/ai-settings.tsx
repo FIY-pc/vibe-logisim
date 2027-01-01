@@ -78,49 +78,6 @@ export async function verifyAISettings() {
       );
     });
   try {
-    const props = {
-      services,
-      provider: services[0],
-      defaultServiceId: "first",
-      conversationId: "history-A",
-      hasHistory: true,
-      busy: false,
-      request: request as any,
-      onSaved: async () => {},
-      onClose: () => {},
-    };
-    const managed = {
-      ...services[0],
-      baseUrl: "https://school.invalid/api/classrooms/sample/ai/v1",
-    };
-    await act(async () =>
-      root.render(<ProviderSettings {...props} services={[managed]} />),
-    );
-    await openMenu("管理 first");
-    const remove = menuItem("移除服务");
-    assert.equal(document.querySelectorAll('[role="menuitem"]').length, 1);
-    await escape(remove);
-    await act(async () => root.render(<ProviderSettings {...props} />));
-    assert.ok(
-      document.querySelector(
-        '.ai-settings-panel[role="dialog"][data-state="open"]',
-      ),
-    );
-    assert.equal(
-      container.contains(document.querySelector(".ai-settings-panel")),
-      false,
-      "Settings remain independent of a collapsed chat sidebar",
-    );
-    assert.equal(radio("first").checked, true);
-    await click(radio("second"));
-    assert.deepEqual(calls.at(-1), {
-      method: "defaultProvider",
-      args: { id: "second" },
-    });
-    assert.equal(
-      calls.some((call) => call.method === "bindProvider"),
-      false,
-    );
     const destinations: string[] = [];
     let finishChoice!: () => void;
     const saving = new Promise<void>((resolve) => {
@@ -135,15 +92,32 @@ export async function verifyAISettings() {
         await saving;
       },
     };
-    const choiceProps = {
-      ...props,
+    const props = {
+      services,
+      provider: services[0],
+      choice,
+      conversationId: "history-A",
+      hasHistory: true,
+      busy: false,
+      request: request as any,
       onSaved: async () => {
         refreshed++;
       },
-      choice,
+      onClose: () => {},
     };
     const prior = calls.length;
-    await act(async () => root.render(<ProviderSettings {...choiceProps} />));
+    await act(async () => root.render(<ProviderSettings {...props} />));
+    assert.ok(
+      document.querySelector(
+        '.ai-settings-panel[role="dialog"][data-state="open"]',
+      ),
+    );
+    assert.equal(
+      container.contains(document.querySelector(".ai-settings-panel")),
+      false,
+      "Settings remain independent of a collapsed chat sidebar",
+    );
+    assert.equal(radio("first").checked, true);
     assert.doesNotMatch(document.body.textContent!, /此对话|默认服务|新建对话/);
     assert.match(document.body.textContent!, /新对话使用/);
     assert.equal(
@@ -165,7 +139,7 @@ export async function verifyAISettings() {
     await act(async () =>
       root.render(
         <ProviderSettings
-          {...choiceProps}
+          {...props}
           choice={{
             ...choice,
             selected: "service:second",
@@ -202,7 +176,7 @@ export async function verifyAISettings() {
     await act(async () =>
       root.render(
         <ProviderSettings
-          {...choiceProps}
+          {...props}
           choice={{
             ...choice,
             choose: async () => {
@@ -222,7 +196,7 @@ export async function verifyAISettings() {
     await act(async () =>
       root.render(
         <ProviderSettings
-          {...choiceProps}
+          {...props}
           provider={null}
           configurationError="原服务已移除"
           services={[services[1]]}
@@ -248,7 +222,7 @@ export async function verifyAISettings() {
         conversationId: "history-A",
       },
     });
-    await act(async () => root.render(<ProviderSettings {...choiceProps} />));
+    await act(async () => root.render(<ProviderSettings {...props} />));
     await openMenu("管理 first");
     await clickMenuItem("编辑配置");
     const key = document.querySelector<HTMLInputElement>(
@@ -290,32 +264,44 @@ export async function verifyAISettings() {
       root.render(<ProviderSettings {...props} conversationId={null} />),
     );
     assert.doesNotMatch(document.body.textContent!, /用于此对话/);
+    const chosen: string[] = [];
     await act(async () =>
       root.render(
         <ProviderSettings
           {...props}
+          choice={{
+            selected: null,
+            choose: async (id) => {
+              chosen.push(id);
+            },
+          }}
           services={[services[0]]}
-          defaultServiceId={null}
         />,
       ),
     );
     assert.equal(radio("first").checked, false);
     await click(radio("first"));
-    assert.deepEqual(
-      calls.at(-1),
-      {
-        method: "defaultProvider",
-        args: { id: "first" },
-      },
-      "A missing standalone default can still be recovered",
+    assert.deepEqual(chosen, ["service:first"]);
+    await openMenu("管理 first");
+    await clickMenuItem("编辑配置");
+    await click(button("移除服务…"));
+    assert.match(document.body.textContent!, /使用它的对话仍会保留/);
+    assert.equal(
+      calls.some((call) => call.method === "removeProvider"),
+      false,
     );
+    await click(button("移除服务"));
+    assert.deepEqual(calls.at(-1), {
+      method: "removeProvider",
+      args: { id: "first" },
+    });
 
     const sameHost = [
       { ...services[0], baseUrl: "https://example.invalid" },
       { ...services[1], baseUrl: "https://example.invalid/v1" },
     ];
     await act(async () =>
-      root.render(<ProviderSettings {...choiceProps} services={sameHost} />),
+      root.render(<ProviderSettings {...props} services={sameHost} />),
     );
     assert.equal(
       radio("second").closest("label")?.querySelector(".ai-choice-summary")
@@ -341,10 +327,7 @@ export async function verifyAISettings() {
     };
     await act(async () =>
       root.render(
-        <ProviderSettings
-          {...choiceProps}
-          services={[...services, subscription]}
-        />,
+        <ProviderSettings {...props} services={[...services, subscription]} />,
       ),
     );
     const serviceList = document.querySelector(".ai-service-options")!;
@@ -368,10 +351,7 @@ export async function verifyAISettings() {
     };
     await act(async () =>
       root.render(
-        <ProviderSettings
-          {...choiceProps}
-          services={[...services, connected]}
-        />,
+        <ProviderSettings {...props} services={[...services, connected]} />,
       ),
     );
     assert.equal(radio("subscription").disabled, true);
@@ -379,7 +359,7 @@ export async function verifyAISettings() {
     await act(async () =>
       root.render(
         <ProviderSettings
-          {...choiceProps}
+          {...props}
           services={[
             ...services,
             {
@@ -409,7 +389,7 @@ export async function verifyAISettings() {
     function SettingsLauncher() {
       const [open, setOpen] = useState(false);
       return (
-        <dialog open aria-label="课堂设置">
+        <dialog open aria-label="上层对话框">
           <button onClick={() => setOpen(true)}>打开设置</button>
           {open && (
             <ProviderSettings
@@ -685,6 +665,7 @@ export async function verifyAISettings() {
       return {};
     };
     const loginProps = {
+      choice: { selected: null, choose: async () => {} },
       services: [],
       provider: null,
       onClose: () => {},
