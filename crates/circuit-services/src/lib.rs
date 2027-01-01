@@ -521,12 +521,51 @@ impl Workspace {
             "observe" => {
                 let revision = doc.snapshot();
                 let circuit = text(req, "circuit")?;
-                let v = if req["mode"] == "electrical" {
+                if req["mode"] == "static" {
+                    let diagnostics = vibe_logisim_runtime::evaluation::clocked::check_circuit(
+                        &revision, circuit,
+                    )
+                    .map_err(|e| err("OBSERVATION", e))?;
+                    f.verify()?;
+                    return Ok(json!({
+                        "circuit": circuit,
+                        "revision": revision.revision(),
+                        "diagnostics": diagnostics,
+                    }));
+                }
+                let snapshot = req["mode"] == "snapshot";
+                let observation = if snapshot || req["mode"] == "electrical" {
                     self.runtime.electrical(&revision, circuit).await
                 } else {
                     self.runtime.layout(&revision, circuit).await
-                }
-                .map_err(|e| err("OBSERVATION", e))?;
+                };
+                let v = match observation {
+                    Ok(v) => v,
+                    Err(reason) => {
+                        // A limited view can compare file revisions, never route
+                        // a wire or override the result from an installed reader.
+                        if snapshot
+                            && f.storage.is_some()
+                            && let Err(help) = self
+                                .runtime
+                                .facts()
+                                .runtime_for_version(revision.source_version().as_deref())
+                        {
+                            let data = vibe_logisim_runtime::evaluation::clocked::sheet_snapshot(
+                                &revision, circuit,
+                            )
+                            .map_err(|why| {
+                                err(
+                                    "OBSERVATION",
+                                    format!("{}。{help}", why.trim_end_matches('。')),
+                                )
+                            })?;
+                            f.verify()?;
+                            return Ok(data);
+                        }
+                        return Err(err("OBSERVATION", reason));
+                    }
+                };
                 f.verify()?;
                 let scene = rewire::Observation::read(v).map_err(|e| err("OBSERVATION", e))?;
                 let mut focus = v["focus"].clone();

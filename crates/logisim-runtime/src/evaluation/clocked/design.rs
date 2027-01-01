@@ -413,7 +413,7 @@ pub(super) fn load(
     Ok(sheets)
 }
 
-fn contacts(
+pub(super) fn contacts(
     circuit: &vibe_circuit_document::Circuit,
     devices: &BTreeMap<String, Device>,
     join_tunnels: bool,

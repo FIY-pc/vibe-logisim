@@ -15,7 +15,8 @@ vibelogisim  ·  数字电路工作台
 
 以下命令使用本机 Python 3.10+ 和随附的开发库
   open     DESIGN.circ                 在桌面打开指定电路
-  check    DESIGN.circ CASES.json       核对输入输出或时序，加 --before OLD.circ 比较改动
+  check    DESIGN.circ [CASES.json] [--json]  静态检查接线，给出用例时核对输入输出或时序
+  diff     BEFORE.circ AFTER.circ [--json]   比较元件、驱动和走线
   run      SCRIPT.py [ARGS...]         运行自己的 Python 脚本
   components SRC --library CLASS -o JAR   离线编译自定义元件库，示例见 guide components
   live     list | inspect | render      查看和导出桌面正在编辑的电路
@@ -77,10 +78,9 @@ fn command(args: impl Iterator<Item = OsString>, json: &mut bool) -> Result<Stri
     let path = path.ok_or_else(|| invalid("请提供 DESIGN.circ"))?;
     let outline = read(&path, name.as_deref())?;
     if *json {
-        Ok(format!(
-            "{}\n",
-            serde_json::to_string(&outline).map_err(|e| invalid(e.to_string()))?
-        ))
+        let mut result = serde_json::to_value(&outline).map_err(|e| invalid(e.to_string()))?;
+        result["ok"] = true.into();
+        Ok(format!("{result}\n"))
     } else {
         Ok(outline.to_string())
     }
@@ -99,7 +99,11 @@ pub fn run_read_only(args: impl Iterator<Item = OsString>) -> i32 {
         }
         Err(e) => {
             if json {
-                let _ = writeln!(io::stdout(), "{}", serde_json::json!({"error":e}));
+                let _ = writeln!(
+                    io::stdout(),
+                    "{}",
+                    serde_json::json!({"ok":false,"error":e})
+                );
             } else {
                 let _ = writeln!(io::stderr(), "{}  {}", e.code, visible(&e.message));
             }
@@ -151,7 +155,9 @@ mod tests {
         ];
         let cli: Value =
             serde_json::from_str(&command(args.into_iter(), &mut json).unwrap()).unwrap();
-        assert_eq!(inspect(&file, Some("top"), true).unwrap(), cli);
+        let mut expected = inspect(&file, Some("top"), true).unwrap();
+        expected["ok"] = true.into();
+        assert_eq!(expected, cli);
         let sheet = &cli["circuits"][0];
         assert_eq!(sheet["subcircuits"]["U"], 2);
         assert_eq!(sheet["pins"].as_array().unwrap().len(), 1);

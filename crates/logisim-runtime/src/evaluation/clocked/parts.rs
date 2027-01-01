@@ -29,7 +29,7 @@ impl Reader {
     }
 }
 
-fn facing(value: &str) -> Result<Facing> {
+pub(super) fn facing(value: &str) -> Result<Facing> {
     Facing::ALL
         .into_iter()
         .find(|f| f.name().eq_ignore_ascii_case(value))

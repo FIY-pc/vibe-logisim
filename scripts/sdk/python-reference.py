@@ -19,6 +19,7 @@ RETURNED = {
     "_routing": "_Routes",
     "_terminals": "Link",
     "_preserve": "Part DriverChange SheetSnapshot SheetDiff",
+    "_check": "CheckReport Diagnostic",
     "project": "_Drawing",
     "fragment": "Connection Fragment",
     "desktop": "DesktopPage",

@@ -126,6 +126,49 @@ pub(super) fn component(kind: Kind, bits: u8) -> Component {
     c
 }
 
+// Transform solver order into public SDK terminal indices for observations,
+// static diagnostics and flip-flop offsets. Keep solver inputs unchanged.
+pub(super) fn native_order<T: Copy>(c: &Component, ports: &mut [T]) {
+    match c.kind {
+        Kind::Ram => {
+            // Data, address, select, load, clear, clock, store, input.
+            ports.copy_from_slice(&[0, 1, 3, 7, 6, 4, 5, 2].map(|i| ports[i]));
+        }
+        Kind::Register => ports[3..].rotate_right(1),
+        Kind::Counter => ports[3..8].rotate_right(1),
+        Kind::FlipFlop(ff) => {
+            // Q, /Q, clock, data(s), preset, clear ->
+            // data(s), Q, /Q, clear, preset, clock.
+            let n = 1 + usize::from(ff.paired());
+            ports[n + 3..].swap(0, 1);
+            ports[2..].rotate_left(1);
+            ports[..n + 2].rotate_right(n);
+        }
+        Kind::SevenSegment => {
+            // ITA orders inputs a through g, then decimal point.
+            ports.copy_from_slice(&[2, 3, 6, 5, 4, 1, 0, 7].map(|i| ports[i]));
+        }
+        Kind::Arithmetic(Arithmetic::Comparator) => ports[..4].rotate_left(1),
+        Kind::Arithmetic(Arithmetic::BitAdder) | Kind::Plexer(Plexer::BitSelector) => {}
+        Kind::Arithmetic(Arithmetic::BitFinder) => ports.rotate_right(1),
+        Kind::Arithmetic(Arithmetic::Negator) => ports.swap(0, 1),
+        Kind::Arithmetic(_) => ports[..3].rotate_left(1),
+        Kind::Plexer(Plexer::PriorityEncoder) => {
+            ports[1..4].reverse();
+            ports.rotate_left(4);
+        }
+        Kind::Plexer(Plexer::Decoder) => {
+            ports.rotate_left(1 + usize::from(c.plexing.enable));
+        }
+        Kind::Plexer(Plexer::Multiplexer | Plexer::Demultiplexer) => {
+            let n = 2 + usize::from(c.plexing.enable);
+            ports[..n].rotate_left(1);
+            ports.rotate_left(n);
+        }
+        _ => {}
+    }
+}
+
 impl<'a> Builder<'a> {
     pub(super) fn timing_copy(&self) -> Self {
         Self {
@@ -456,8 +499,7 @@ impl<'a> Builder<'a> {
                         self.locations.insert(id, origin);
                         view.rams
                             .insert(key.clone(), (id, c.memory.address_bits, c.bits));
-                        // Data, address, select, load, clear, clock, store, input.
-                        ports = [0, 1, 3, 7, 6, 4, 5, 2].map(|i| ports[i]).into();
+                        native_order(c, &mut ports);
                     }
                     _ => {
                         let id = self.add(*c.clone(), &ports)?;
@@ -502,52 +544,16 @@ impl<'a> Builder<'a> {
                             }
                             self.index.inputs.insert(key.clone(), (id, c.bits));
                         }
-                        // Keep observations in file-runtime terminal order.
-                        match c.kind {
-                            Kind::Register => ports[3..].rotate_right(1),
-                            Kind::Counter => ports[3..8].rotate_right(1),
-                            Kind::FlipFlop(ff) => {
-                                // Q, /Q, clock, data(s), preset, clear ->
-                                // data(s), Q, /Q, clear, preset, clock.
-                                fn reorder<T>(ports: &mut [T], n: usize) {
-                                    ports[n + 3..].swap(0, 1);
-                                    ports[2..].rotate_left(1);
-                                    ports[..n + 2].rotate_right(n);
-                                }
-                                let n = 1 + usize::from(ff.paired());
-                                let mut offsets = c
-                                    .ports()
-                                    .into_iter()
-                                    .map(|p| p - c.position)
-                                    .collect::<Vec<_>>();
-                                reorder(&mut ports, n);
-                                reorder(&mut offsets, n);
-                                view.flip_flops.insert(key.clone(), offsets);
-                            }
-                            Kind::SevenSegment => {
-                                // ITA orders inputs a through g, then decimal point.
-                                ports = [2, 3, 6, 5, 4, 1, 0, 7].map(|i| ports[i]).into();
-                            }
-                            Kind::Arithmetic(Arithmetic::Comparator) => ports[..4].rotate_left(1),
-                            Kind::Arithmetic(Arithmetic::BitAdder)
-                            | Kind::Plexer(Plexer::BitSelector) => {}
-                            Kind::Arithmetic(Arithmetic::BitFinder) => ports.rotate_right(1),
-                            Kind::Arithmetic(Arithmetic::Negator) => ports.swap(0, 1),
-                            Kind::Arithmetic(_) => ports[..3].rotate_left(1),
-                            Kind::Plexer(Plexer::PriorityEncoder) => {
-                                ports[1..4].reverse();
-                                ports.rotate_left(4);
-                            }
-                            Kind::Plexer(Plexer::Decoder) => {
-                                ports.rotate_left(1 + usize::from(c.plexing.enable));
-                            }
-                            Kind::Plexer(Plexer::Multiplexer | Plexer::Demultiplexer) => {
-                                let n = 2 + usize::from(c.plexing.enable);
-                                ports[..n].rotate_left(1);
-                                ports.rotate_left(n);
-                            }
-                            _ => {}
+                        if matches!(c.kind, Kind::FlipFlop(_)) {
+                            let mut offsets = c
+                                .ports()
+                                .into_iter()
+                                .map(|p| p - c.position)
+                                .collect::<Vec<_>>();
+                            native_order(c, &mut offsets);
+                            view.flip_flops.insert(key.clone(), offsets);
                         }
+                        native_order(c, &mut ports);
                     }
                 },
             }

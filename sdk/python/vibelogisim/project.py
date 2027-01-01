@@ -10,6 +10,7 @@ from os import PathLike
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, TypeVar
 
+from ._check import CheckReport, check as _check
 from ._transport import Pipe
 from .circuit import Circuit, Component, Port
 from .errors import SDKError
@@ -472,6 +473,18 @@ class Project(_EditableProject):
     save() explicitly. For unsaved work in an open window use Client.attach().
     """
 
+    def check(self, *, circuit: str | None = None) -> CheckReport:
+        """Check wiring in every local definition, or only the named definition.
+        Reads the current revision without simulation, Java or external code.
+        Review report.errors before simulating and report.warnings for shared buses.
+
+        From the terminal, use `vibelogisim check DESIGN.circ [--json]`.
+        Exit codes are 0 for no errors, 1 for errors or incomplete analysis
+        and 2 for invalid arguments or an unreadable project. Supplying a
+        CASES.json file runs the functional tests instead.
+        """
+        return _check(self, circuit)
+
     @staticmethod
     def inspect(path: str | PathLike[str]) -> _Drawing:
         """Read stored components and wires without loading external libraries. Use open()
@@ -598,6 +611,10 @@ class Draft(_Document):
         self._closed = False
         self._draft = result["id"]
         self._replace(result["view"])
+
+    def check(self, *, circuit: str | None = None) -> CheckReport:
+        """Run Project.check on the private draft without applying or saving it."""
+        return _check(self, circuit)
 
     def source(self) -> str:
         """Read the current draft as .circ text without publishing the edit."""

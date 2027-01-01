@@ -8,7 +8,7 @@
 
 通过方法返回的对象。InspectedProject 指 `Project.inspect()` 的结果，Routes 指 `Circuit.route()` 上下文中的对象。
 
-[Matches](#matches) · [Drawing](#drawing) · [Routes](#routes) · [Link](#link) · [Part](#part) · [DriverChange](#driverchange) · [SheetSnapshot](#sheetsnapshot) · [SheetDiff](#sheetdiff) · [InspectedProject](#inspectedproject) · [Connection](#connection) · [Fragment](#fragment) · [DesktopPage](#desktoppage) · [DesktopSnapshot](#desktopsnapshot) · [DesktopCandidate](#desktopcandidate) · [AttachedProject](#attachedproject) · [Peripherals](#peripherals) · [Display](#display) · [Mouse](#mouse) · [Button](#button) · [Check](#check) · [sequence.Change](#sequencechange) · [sequence.Report](#sequencereport) · [Drive](#drive) · [Readings](#readings) · [Observation](#observation) · [Step](#step) · [StepResult](#stepresult) · [vectors.Change](#vectorschange) · [Row](#row) · [vectors.Report](#vectorsreport) · [Comparison](#comparison)
+[Matches](#matches) · [Drawing](#drawing) · [Routes](#routes) · [Link](#link) · [Part](#part) · [DriverChange](#driverchange) · [SheetSnapshot](#sheetsnapshot) · [SheetDiff](#sheetdiff) · [CheckReport](#checkreport) · [Diagnostic](#diagnostic) · [InspectedProject](#inspectedproject) · [Connection](#connection) · [Fragment](#fragment) · [DesktopPage](#desktoppage) · [DesktopSnapshot](#desktopsnapshot) · [DesktopCandidate](#desktopcandidate) · [AttachedProject](#attachedproject) · [Peripherals](#peripherals) · [Display](#display) · [Mouse](#mouse) · [Button](#button) · [Check](#check) · [sequence.Change](#sequencechange) · [sequence.Report](#sequencereport) · [Drive](#drive) · [Readings](#readings) · [Observation](#observation) · [Step](#step) · [StepResult](#stepresult) · [vectors.Change](#vectorschange) · [Row](#row) · [vectors.Report](#vectorsreport) · [Comparison](#comparison)
 
 签名中的 `_Drawing` 和 `_Routes` 分别对应 InspectedProject 和 Routes。`_Item` 是集合元素的类型。`_Target`、`_Batches` 和 `_Reference` 的取值见 [Sequence](#sequence)。
 
@@ -669,6 +669,12 @@ returned descriptor to Circuit.place() to use a component.
 
 Enable an optional builtin. Ordinary placement does this automatically.
 
+### Draft.check
+
+`Draft.check(*, circuit: str | None = None) -> CheckReport`
+
+Run Project.check on the private draft without applying or saving it.
+
 ### Draft.circuit
 
 `Draft.circuit(name: str) -> Circuit`
@@ -979,6 +985,19 @@ before further work.
 Attach to an enabled desktop document including unsaved edits. Select by path or
 window, a copied canvas reference, or a Client.change() result for the current
 revision. Use Client.attach() when you also need location() or show().
+
+### Project.check
+
+`Project.check(*, circuit: str | None = None) -> CheckReport`
+
+Check wiring in every local definition, or only the named definition.
+Reads the current revision without simulation, Java or external code.
+Review report.errors before simulating and report.warnings for shared buses.
+
+From the terminal, use `vibelogisim check DESIGN.circ [--json]`.
+Exit codes are 0 for no errors, 1 for errors or incomplete analysis
+and 2 for invalid arguments or an unreadable project. Supplying a
+CASES.json file runs the functional tests instead.
 
 ### Project.circuit
 
@@ -2095,6 +2114,87 @@ Only the old private runs named here may disappear. Only rewire may change input
 ### SheetDiff.removed
 
 `SheetDiff.removed: tuple[Part, ...]`
+
+## CheckReport
+
+Static findings for one revision, usable after the document closes.
+An INCOMPLETE error identifies unsupported components or connections.
+A clean report still requires functional tests.
+
+### CheckReport.circuits
+
+`CheckReport.circuits: tuple[str, ...]`
+
+### CheckReport.diagnostics
+
+`CheckReport.diagnostics: tuple[Diagnostic, ...]`
+
+### CheckReport.errors
+
+`CheckReport.errors: tuple[Diagnostic, ...]`
+
+### CheckReport.ok
+
+`CheckReport.ok: bool`
+
+True when the check completed without errors.
+
+### CheckReport.revision
+
+`CheckReport.revision: str`
+
+### CheckReport.to_dict
+
+`CheckReport.to_dict() -> dict[str, object]`
+
+The same JSON-ready result printed by vibelogisim check FILE --json.
+
+### CheckReport.warnings
+
+`CheckReport.warnings: tuple[Diagnostic, ...]`
+
+## Diagnostic
+
+One finding in a local definition. The component ID is scoped to this
+revision. Port and bit indices start at zero. Location is the terminal
+position when known, otherwise the component anchor.
+
+Codes include DANGLING_INPUT, WIDTH_MISMATCH, MULTIPLE_DRIVERS,
+MISSING_SUBCIRCUIT and INCOMPLETE. A shared conditional bus or identical
+fixed drives warrant review. A two-input gate may ignore a bare terminal.
+These warnings alone do not fail the check.
+
+### Diagnostic.bits
+
+`Diagnostic.bits: tuple[int, ...]`
+
+### Diagnostic.circuit
+
+`Diagnostic.circuit: str`
+
+### Diagnostic.code
+
+`Diagnostic.code: str`
+
+### Diagnostic.component
+
+`Diagnostic.component: str | None`
+
+### Diagnostic.location
+
+`Diagnostic.location: tuple[int, int] | None`
+
+### Diagnostic.message
+
+`Diagnostic.message: str`
+
+### Diagnostic.port
+
+`Diagnostic.port: int | None`
+
+### Diagnostic.severity
+
+`Diagnostic.severity: Literal['error', 'warning']`
 
 ## InspectedProject
 
