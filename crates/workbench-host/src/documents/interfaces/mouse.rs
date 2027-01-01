@@ -232,9 +232,9 @@ mod tests {
     #[tokio::test]
     async fn replacing_a_project_checks_only_the_instances_it_keeps() {
         use std::sync::atomic::AtomicBool;
-        let (root, host, doc) = setup(true).await;
+        let (_root, host, doc) = setup(true).await;
         let view = serde_json::from_value(json!({
-            "id":doc["id"],"revision":doc["revision"],"path":root.path().join("board.circ"),
+            "id":doc["id"],"revision":doc["revision"],"path":doc["path"],
             "circuit":"main","instance":[],"selection":[],"sequence":1
         }))
         .unwrap();
