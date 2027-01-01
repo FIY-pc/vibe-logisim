@@ -39,7 +39,7 @@ await screen.updateLayer("caption", {content: "Active = {B}"});
 
 `size` 是画面像素分辨率。`screen` 的类型是 `ScreenPlacement`，三个数都用电路坐标。左上角相对第一脚的偏移量 `x` 和 `y` 各为 −131070 到 131070，长边 `extent` 为 40 到 65535。短边按分辨率比例计算，挡住接线端时会自动让开。省略 `screen` 可自动摆放。
 
-`await io.mouse([180, 240])` 返回具有 x、y、buttons、valid 四个输出的鼠标。用 `await mouse.attach(screen)` 选择操作区域，输出仍通过普通导线接入电路。图片用 `await io.importImage(path)` 加入草稿并取得相对路径。ROM 元件用 `await rom.load(words)` 替换内容，传入 `{ at: 0 }` 可从指定字地址局部更新。按钮状态和时钟在实验中改变，保存工程只写入定义。
+`await io.mouse([180, 240])` 返回具有 x、y、buttons、valid 四个输出的鼠标。它只向所在实例提供信号，不会增加子电路的外部引脚。用 `await mouse.attach(screen)` 选择操作区域，输出仍通过普通导线接入电路。图片用 `await io.importImage(path)` 加入草稿并取得相对路径。ROM 元件用 `await rom.load(words)` 替换内容，传入 `{ at: 0 }` 可从指定字地址局部更新。按钮状态和时钟在实验中改变，保存工程只写入定义。
 
 ## 从文件或桌面指出一处电路
 

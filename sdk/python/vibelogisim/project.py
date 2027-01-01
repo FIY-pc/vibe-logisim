@@ -316,7 +316,7 @@ class _Document:
         default. The desktop clock and live inputs stay unchanged. Use
         AttachedProject.sample() for a live frame.
 
-        Map drive aliases to root input pins or buttons with drives. By default,
+        Bind drives to root input pins, buttons or local mouse outputs. By default,
         labelled input pins and named buttons are bound. Map observation aliases
         to pins, buttons or individual ports with observe. By default, labelled
         output pins are observed. Pass {} to disable either automatic binding.
@@ -356,19 +356,22 @@ class _Document:
             observe = outputs if observe is None else observe
         ins, outs = {}, {}
         for alias, part in drives.items():
-            if isinstance(part, Port):
-                circuit._require(part)
-                if (part.index != 0 or part.component.kind != "Pin"
-                        or part.direction != "output" or part.component.origin != "builtIn"):
-                    raise SDKError("输入端口应来自入口电路的输入引脚", code="REFERENCE")
-                part = part.component
+            port = part if isinstance(part, Port) else None
+            if port is not None:
+                port._check()
+                part = port.component
             if not isinstance(part, Component) or not isinstance(alias, str):
                 raise TypeError("输入需要名称和元件")
+            part._check()
+            # The engine validates the complete bank in this exact file and instance.
+            mouse = part.kind == "Constant" and "vibeMouse" in part.attributes
+            if port is not None and (port.index != 0 or port.direction != "output"
+                                     or part.origin != "builtIn" or not (part.kind == "Pin" or mouse)):
+                raise SDKError("输入端口应来自输入引脚或鼠标输入", code="REFERENCE")
             if part.circuit._path:
-                part._check()
                 if (part.circuit._owner is not self or part.circuit._root != circuit.name
-                        or part.kind != "Button" or part.origin != "builtIn"):
-                    raise SDKError("子电路中只能驱动从本次入口选取的按钮", code="REFERENCE")
+                        or not (part.kind == "Button" or mouse) or part.origin != "builtIn"):
+                    raise SDKError("子电路中只能驱动从本次入口选取的按钮或鼠标输入", code="REFERENCE")
                 ins[alias] = (*part.circuit._path, part.id)
             else:
                 circuit._require(part)

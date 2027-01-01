@@ -1,7 +1,7 @@
 import type { Bounds, Component, Document, Edit, Point } from "../shared/types";
 
 export interface MouseData {
-  version: 1;
+  version: 1 | 2;
   role: "x";
   label?: string;
   target?: string;
@@ -30,14 +30,14 @@ export interface MouseAxis {
   width: number;
 }
 
-function pinWidth(pin: Component) {
-  return Number(pin.attributes.width ?? 1);
+function portWidth(port: Component) {
+  return Number(port.attributes.width ?? 1);
 }
 
 export function mouseAxes({ data, x, y }: MouseGroup): [MouseAxis, MouseAxis] {
   return [
-    { start: data.minX ?? 0, end: data.maxX ?? 255, width: pinWidth(x) },
-    { start: data.minY ?? 0, end: data.maxY ?? 255, width: pinWidth(y) },
+    { start: data.minX ?? 0, end: data.maxX ?? 255, width: portWidth(x) },
+    { start: data.minY ?? 0, end: data.maxY ?? 255, width: portWidth(y) },
   ];
 }
 
@@ -58,10 +58,10 @@ export function mouseEdit(
   widths?: [number, number],
 ): Edit {
   const values: Record<string, string> = { vibeMouse: JSON.stringify(data) };
-  if (widths && widths[0] !== pinWidth(group.x))
+  if (widths && widths[0] !== portWidth(group.x))
     values.width = String(widths[0]);
   const x: Edit = { kind: "attributes", id: group.x.id, values };
-  if (!widths || widths[1] === pinWidth(group.y)) return x;
+  if (!widths || widths[1] === portWidth(group.y)) return x;
   return {
     kind: "batch",
     edits: [
@@ -78,6 +78,28 @@ export function mouseEdit(
   };
 }
 
+/** New mice are internal sources. Copying legacy pins never changes the
+ * original sheet's interface. */
+export function mouseSource(
+  role: Role,
+  width: number,
+  data: Partial<MouseData>,
+) {
+  return {
+    name: "Constant",
+    attributes: {
+      facing: "east",
+      value: "0x0",
+      width: String(width),
+      vibeMouse: JSON.stringify({
+        ...(role === "x" ? data : {}),
+        version: 2,
+        role,
+      }),
+    },
+  };
+}
+
 export function mousePlacement(
   library: string,
   point: Point,
@@ -88,19 +110,8 @@ export function mousePlacement(
     edits: mousePorts.map(({ role, width }, i) => ({
       kind: "place",
       library,
-      name: "Pin",
+      ...mouseSource(role, width, { pad }),
       location: { x: point.x, y: point.y + i * mousePitch },
-      attributes: {
-        output: "false",
-        facing: "east",
-        width: String(width),
-        tristate: "false",
-        vibeMouse: JSON.stringify({
-          version: 1,
-          role,
-          pad: role === "x" ? pad : undefined,
-        }),
-      },
     })),
   };
 }
@@ -119,27 +130,35 @@ function validBox(area: Bounds, attached: boolean) {
     ) &&
     width > 0 &&
     height > 0 &&
+    x + width <= 2147483647 &&
+    y + height <= 2147483647 &&
     (!attached ||
       (x >= 0 && y >= 0 && x + width <= 65535 && y + height <= 65535))
   );
 }
 
+const utf8 = new TextEncoder();
 function readPort(c: Component, { role, width }: (typeof mousePorts)[number]) {
   const a = c.attributes;
   if (
-    !a.vibeMouse ||
+    !a?.vibeMouse ||
     a.vibeMouse.length > 1024 ||
-    (a.output ?? "false") !== "false" ||
+    utf8.encode(a.vibeMouse).length > 1024 ||
+    (c.name === "Pin"
+      ? (a.output ?? "false") !== "false" || a.tristate !== "false"
+      : c.name !== "Constant" ||
+        "output" in a ||
+        "tristate" in a ||
+        !/^(?:0x)?0+$/.test(a.value)) ||
     (a.facing ?? "east") !== "east" ||
     (role === "x" || role === "y"
       ? !/^(?:[1-9]|[12][0-9]|3[0-2])$/.test(a.width ?? "1")
-      : (a.width ?? "1") !== String(width)) ||
-    a.tristate !== "false"
+      : (a.width ?? "1") !== String(width))
   )
     return;
   try {
     const m = JSON.parse(a.vibeMouse);
-    if (m.version !== 1 || m.role !== role) return;
+    if (m.version !== (c.name === "Pin" ? 1 : 2) || m.role !== role) return;
     if (role !== "x") return Object.keys(m).length === 2 ? m : undefined;
     if (
       Object.keys(m).some(
@@ -181,18 +200,18 @@ function readPort(c: Component, { role, width }: (typeof mousePorts)[number]) {
 }
 
 /** All four terminals must agree. A partial, ambiguous or externally modified
- * bank stays visible as ordinary pins and is never driven as a mouse. */
+ * bank stays visible as ordinary components and is never driven as a mouse. */
 export function mouseGroups(doc: Document, parts: Component[]): MouseGroup[] {
-  if (!parts.some((c) => c.attributes.vibeMouse)) return [];
+  if (!parts.some((c) => c.attributes?.vibeMouse)) return [];
   const at = new Map<string, Component | null>();
   for (const c of parts) {
-    if (c.name !== "Pin") continue;
+    if (c.name !== "Pin" && c.name !== "Constant") continue;
     const key = c.location.x + "," + c.location.y;
     at.set(key, at.has(key) ? null : c);
   }
   const groups: MouseGroup[] = [];
   for (const x of at.values()) {
-    if (!x?.attributes.vibeMouse) continue;
+    if (!x?.attributes?.vibeMouse) continue;
     const data = readPort(x, mousePorts[0]);
     if (
       !data ||
@@ -201,13 +220,19 @@ export function mouseGroups(doc: Document, parts: Component[]): MouseGroup[] {
       )
     )
       continue;
-    const pins = mousePorts.slice(1).map((port, i) => {
+    const terminals = mousePorts.slice(1).map((port, i) => {
       const p = at.get(
         x.location.x + "," + (x.location.y + (i + 1) * mousePitch),
       );
-      if (p && p.library === x.library && readPort(p, port)) return p;
+      if (
+        p &&
+        p.name === x.name &&
+        p.library === x.library &&
+        readPort(p, port)
+      )
+        return p;
     });
-    const [y, buttons, valid] = pins;
+    const [y, buttons, valid] = terminals;
     if (y && buttons && valid) {
       const group = { x, y, buttons, valid, data };
       if (

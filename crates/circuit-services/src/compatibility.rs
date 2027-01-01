@@ -80,12 +80,18 @@ impl Experiment {
         if op == "start" {
             values = Some(self.spec.initial.clone());
             attrs.push(("circuit", self.spec.circuit.clone()));
+            let libraries = self.snapshot.libraries();
             for header in self.snapshot.circuit_headers() {
                 if let Some(sheet) = self
                     .snapshot
                     .circuit_view(&header.name)
                     .map_err(|e| e.to_string())?
                 {
+                    for attrs in
+                        vibe_logisim_runtime::simulation::mouse_bindings(&sheet, &libraries)
+                    {
+                        actions.push(xml("mouse-source", &attrs, vec![]));
+                    }
                     for part in &sheet.components {
                         if let Some(attrs) =
                             vibe_logisim_runtime::simulation::display_binding(&sheet.name, part)

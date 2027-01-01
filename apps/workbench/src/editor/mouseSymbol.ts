@@ -101,7 +101,7 @@ export function mouseSymbol(
 }
 
 // Keep the original net ids and signal origins; translate the four native
-// input pins to their public output names for the connection and trace views.
+// terminals to their public output names for the connection and trace views.
 export function mouseConnections(
   focus: ConnectionFocus | null,
   mice: ReturnType<typeof mouseIndex>,

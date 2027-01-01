@@ -98,7 +98,7 @@ impl Library {
         // strict template validation and all electrical attributes intact.
         let mut attrs;
         let attributes = if c.library.is_some()
-            && c.name == "Pin"
+            && matches!(c.name.as_str(), "Pin" | "Constant")
             && c.attributes.contains_key(vibe_circuit_document::mouse::KEY)
         {
             attrs = c.attributes.clone();

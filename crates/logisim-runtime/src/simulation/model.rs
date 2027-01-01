@@ -562,6 +562,17 @@ pub enum Command {
         generation: u32,
         values: BTreeMap<String, String>,
     },
+    /// One atomic sample for the mouse bank in the shown instance.
+    /// Explicit addressing rejects delayed input after a view change.
+    Mouse {
+        root_circuit: String,
+        instance_path: Vec<String>,
+        component_id: String,
+        x: String,
+        y: String,
+        buttons: String,
+        valid: String,
+    },
     /// Releasing a button that is not held does nothing.
     Button {
         component_id: String,

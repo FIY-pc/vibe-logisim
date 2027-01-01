@@ -117,18 +117,16 @@ function Board({ doc, root }: { doc: Document; root: string }) {
   const mice = useMemo(() => mouseIndex(doc, parts), [doc, parts]);
   const forHost = (b: Binding) => {
     const pins = mice.expand(b.pins);
-    // The canvas also drives root pins. Reserve room for those pads when
+    // The legacy canvas also drives root pins. Reserve room for those pads when
     // possible, without adding them to the saved artwork or its controls.
-    const all = mice.expand([...pins, ...mice.groups.map((g) => g.x.id)]);
+    const all = mice.expand([
+      ...pins,
+      ...mice.groups.filter((g) => g.data.version === 1).map((g) => g.x.id),
+    ]);
     return { ...b, pins: all.length <= 32 ? all : pins };
   };
   const pins = useMemo(
-    () =>
-      eligible.filter(
-        (c) =>
-          isInstrument(doc, c) &&
-          (!mice.byId.has(c.id) || mice.byId.get(c.id)?.x === c),
-      ),
+    () => eligible.filter((c) => isInstrument(doc, c, mice.byId)),
     [doc, eligible, mice],
   );
   const [permission, grant] = useState<{
@@ -169,7 +167,7 @@ function Board({ doc, root }: { doc: Document; root: string }) {
     connected && panel && active && matches(active, panel) ? active : undefined;
   const k = verified?.keyboard;
   const inputs = pins.filter(
-    (p) => p.name === "Pin" && canPress(p) && !p.attributes.vibeMouse,
+    (p) => p.name === "Pin" && canPress(p) && !mice.byId.has(p.id),
   );
   const keyboardPins = k
     ? inputs.filter(
@@ -360,12 +358,14 @@ function Board({ doc, root }: { doc: Document; root: string }) {
           ? [
               ...new Set([
                 ...(saved?.pins ??
-                  (!raw && !display && !stale ? suggestedParts(pins) : [])),
+                  (!raw && !display && !stale
+                    ? suggestedParts(pins, mice.byId)
+                    : [])),
                 ...explicit.add,
               ]),
             ]
           : auto
-            ? suggestedParts(pins)
+            ? suggestedParts(pins, mice.byId)
             : (saved?.pins ?? []);
         const chosen = mice.compact(initial);
         if (!stale && !saved?.layout && !explicit?.add) {

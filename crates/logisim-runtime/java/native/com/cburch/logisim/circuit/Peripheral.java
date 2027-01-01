@@ -33,16 +33,21 @@ public final class Peripheral {
         return pin.getFactory() instanceof Pin && Pin.FACTORY.isInputPin(Instance.getInstanceFor(pin));
     }
 
+    private static boolean drivable(Component c) {
+        return input(c) || c.getFactory() instanceof MouseSource;
+    }
+
     // Only the native factories have this port contract. A same-named
     // subcircuit (or library tool) does not acquire input capabilities.
     private static boolean instrument(Component c) {
         Object factory = c.getFactory();
-        return factory instanceof Pin || factory instanceof Button || factory instanceof Probe
-                || factory instanceof Led || factory instanceof HexDigit || factory instanceof Counter;
+        return factory instanceof Pin || factory instanceof MouseSource || factory instanceof Button
+                || factory instanceof Probe || factory instanceof Led || factory instanceof HexDigit || factory instanceof Counter;
     }
 
     private static Value sample(Component c, CircuitState state) {
         if (input(c)) return Pin.FACTORY.getValue(state.getInstanceState(c));
+        if (c.getFactory() instanceof MouseSource) return MouseSource.sample(c, state);
         if (c.getFactory() instanceof Button) {
             Object data = state.getInstanceState(c).getData();
             return data instanceof InstanceDataSingleton && Value.TRUE.equals(((InstanceDataSingleton) data).getValue())
@@ -100,25 +105,25 @@ public final class Peripheral {
         for (int i = 0; i < items.getLength(); i++) {
             Element item = (Element) items.item(i);
             Component pin = pins.get(item.getAttribute("componentId"));
-            if (pin == null || !input(pin) || next.containsKey(pin))
+            if (pin == null || !drivable(pin) || next.containsKey(pin))
                 throw new SessionError("INPUT_NOT_OPERABLE", "Unbound root input");
             String bits = item.getAttribute("bits");
             if (bits.length() != pin.getAttributeSet().getValue(StdAttr.WIDTH).getWidth())
                 throw new SessionError("INPUT_FORMAT", "Wrong width");
-            Value old = Pin.FACTORY.getValue(state.getInstanceState(pin));
+            Value old = sample(pin, state);
             Value[] values = new Value[bits.length()];
             for (int j = 0; j < values.length; j++) {
                 char bit = bits.charAt(bits.length() - 1 - j);
                 if (bit == '0') values[j] = Value.FALSE;
                 else if (bit == '1') values[j] = Value.TRUE;
-                else if (bit == 'x') values[j] = Value.UNKNOWN;
+                else if (bit == 'x' && input(pin)) values[j] = Value.UNKNOWN;
                 else if (bit == '!') values[j] = old.get(j) == Value.TRUE ? Value.FALSE : Value.TRUE;
                 else throw new SessionError("INPUT_FORMAT", "Invalid bit");
             }
             next.put(pin, Value.create(values));
         }
         for (Map.Entry<Component, Value> entry : next.entrySet()) {
-            Pin.FACTORY.setValue(state.getInstanceState(entry.getKey()), entry.getValue());
+            setLevel(entry.getKey(), state, entry.getValue());
             state.markComponentAsDirty(entry.getKey());
         }
     }
@@ -141,8 +146,8 @@ public final class Peripheral {
     }
 
     private static void setLevel(Component c, CircuitState state, Value value) {
-        if (c.getFactory() instanceof Button) state.getInstanceState(c).setData(new InstanceDataSingleton(value));
-        else Pin.FACTORY.setValue(state.getInstanceState(c), value);
+        if (input(c)) Pin.FACTORY.setValue(state.getInstanceState(c), value);
+        else state.getInstanceState(c).setData(new InstanceDataSingleton(value));
     }
 
     public void reset() { image.clear(); committed = false; }
@@ -198,7 +203,7 @@ public final class Peripheral {
             Component c = entry.getValue();
             Element pin = doc.createElement("pin");
             pin.setAttribute("id", entry.getKey());
-            pin.setAttribute("input", Boolean.toString(input(c)));
+            pin.setAttribute("input", Boolean.toString(drivable(c)));
             if (stable) pin.setAttribute("bits", bits(sample(c, state)));
             result.appendChild(pin);
         }

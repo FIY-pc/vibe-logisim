@@ -37,6 +37,7 @@ export function packMouse(word: number, buttons: number) {
 }
 
 export type MousePorts = {
+  version: MouseGroup["data"]["version"];
   y: string;
   buttons: string;
   valid: string;
@@ -45,6 +46,7 @@ export type MousePorts = {
 
 export function mousePortsFor(group: MouseGroup): MousePorts {
   return {
+    version: group.data.version,
     y: group.y.id,
     buttons: group.buttons.id,
     valid: group.valid.id,
@@ -52,7 +54,7 @@ export function mousePortsFor(group: MouseGroup): MousePorts {
   };
 }
 
-// A four-pin mouse quantizes the physical position exactly once. Only the
+// A four-port mouse quantizes the physical position exactly once. Only the
 // legacy single-pin input goes through the packed word. Zero cancels either.
 export type PointerValue = number | { x: number; y: number; buttons: number };
 export function mouseSample(
@@ -229,7 +231,7 @@ export function trackPointer(
   function visibility() {
     if (document.hidden) cancel();
   }
-  const listeners = new AbortController();
+  const listeners = new window.AbortController();
   const options = { signal: listeners.signal };
   screen.addEventListener("pointerdown", down, options);
   screen.addEventListener("pointermove", move, options);

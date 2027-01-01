@@ -29,6 +29,7 @@ impl Feature {
 #[derive(Default)]
 pub struct Guide {
     features: BTreeSet<Feature>,
+    legacy_mouse: bool,
     pub(super) library_feature: Option<&'static str>,
 }
 
@@ -94,8 +95,11 @@ impl Guide {
             } else if name == "Button" && lib.is_some_and(|id| io.contains(id)) && has(button::KEY)
             {
                 self.features.insert(Feature::Button);
-            } else if name == "Pin" && lib.is_some_and(|id| wiring.contains(id)) && has(mouse::KEY)
+            } else if matches!(name.as_str(), "Constant" | "Pin")
+                && lib.is_some_and(|id| wiring.contains(id))
+                && has(mouse::KEY)
             {
+                self.legacy_mouse |= name == "Pin";
                 self.features.insert(Feature::Mouse);
             }
         }
@@ -113,24 +117,46 @@ impl Guide {
             .map(|item| match item {
                 Feature::Screen => "自定义面板只保留接线，看不到画面。",
                 Feature::Button => "按钮仍可用鼠标点击，自定义外观和键位不生效。",
-                Feature::Mouse => "鼠标输入变为普通引脚，无法跟踪鼠标。",
+                Feature::Mouse if self.legacy_mouse => {
+                    "鼠标输入无法跟踪鼠标，旧版鼠标输入会显示为普通引脚。"
+                }
+                Feature::Mouse => "鼠标输入会显示为四个常量，无法跟踪鼠标。",
                 Feature::Unchecked => "有电路未能检查，请先用副本试开。",
             })
             .collect()
     }
 }
 
+fn explain_wiring(guide: &mut String, retained: &[String]) {
+    for name in retained {
+        guide.push_str(&format!(
+            "「{name}」的旧版鼠标输入由上层电路接线控制，已保留这些接线。\n"
+        ));
+    }
+}
+
 impl Package {
-    pub(super) fn add_logisim_guide(&mut self, adjusted_refresh: bool) -> Result<()> {
+    pub(super) fn add_logisim_guide(
+        &mut self,
+        adjusted_refresh: bool,
+        retained: &[String],
+        uses_jar: bool,
+    ) -> Result<()> {
         let mut guide = format!(
-            "请完整解压，用 Logisim-ITA 2.16 打开根目录中的 {}。\n请保留旁边的 libraries 文件夹。仅打开来源可信的工程，其中的 Java 组件库会在本机运行。\n",
+            "请完整解压，用 Logisim-ITA 2.16 打开根目录中的 {}。\n请保留旁边的 libraries 文件夹。\n",
             self.main
         );
-        if self.libraries.iter().any(|lib| lib["kind"] == "jar") {
-            guide
-                .push_str("除随附的外设库外，工程还使用了第三方 JAR，请确认运行环境支持这些库。\n");
+        let external = self.libraries.iter().any(|lib| lib["kind"] == "jar");
+        if uses_jar || external {
+            guide.push_str("仅打开来源可信的工程，其中的 Java 组件库会在本机运行。\n");
         }
-        guide.push_str(ITA_CONTROLS);
+        if external {
+            guide.push_str("工程使用了第三方 JAR，请确认运行环境支持这些库。\n");
+        }
+        if uses_jar {
+            guide.push_str(ITA_CONTROLS);
+        }
+        explain_wiring(&mut guide, retained);
         guide.push_str("另存时请选择同一目录。\n");
         if adjusted_refresh {
             guide.push_str("此版本中的自定义面板实时刷新，不再等待更新信号。\n");
@@ -161,11 +187,25 @@ impl Package {
             guide.push_str("作品设置仅在 Vibe Logisim 中可用，请保留电路旁的设置文件。\n");
         }
         guide.push_str("\n用原版 Logisim-ITA 打开\n");
-        if let Some(Companion::Included { entry }) = copy {
+        if let Some(Companion::Included {
+            entry,
+            retained_mouse,
+        }) = copy
+        {
             guide.push_str(&format!("  {entry}\n"));
-            guide.push_str("请用 Logisim-ITA 2.16 打开此版本。它使用随附的 Java 元件库，请仅打开来源可信的工程。\n");
-            guide.push_str("请保留整个 logisim/ 文件夹，包括 libraries/。另存时请选择同一目录。\n");
-            guide.push_str(ITA_CONTROLS);
+            if self
+                .entries
+                .contains_key("logisim/libraries/vibe-peripherals.jar")
+            {
+                guide.push_str("请用 Logisim-ITA 2.16 打开此版本。它使用随附的 Java 元件库，请仅打开来源可信的工程。\n");
+                guide.push_str(
+                    "请保留整个 logisim/ 文件夹，包括 libraries/。另存时请选择同一目录。\n",
+                );
+                guide.push_str(ITA_CONTROLS);
+            } else {
+                guide.push_str("请用 Logisim-ITA 2.16 打开此版本，保留整个 logisim/ 文件夹。\n");
+            }
+            explain_wiring(&mut guide, retained_mouse);
             guide.push_str("两份电路的修改不会同步。\n");
             guide.push_str("\n如果直接用原版打开 project/ 中的电路\n");
         } else if let Some(Companion::Unavailable { reason }) = copy {

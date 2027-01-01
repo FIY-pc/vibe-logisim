@@ -78,7 +78,7 @@ with Project.open("pad.circ") as project:
 ## 接线和输入
 
 - `devices.button((x, y), label="切换", key="Space")` 的位置是按钮输出端。可传 `width`、`height`、`radius`、`color` 和 `icon`。读取 `button.appearance`，用 `button.update(key=None)` 取消绑定。接线用 `button.out`，输入刺激直接用 `button`。
-- `devices.mouse((x, y), x=(0, 319, 9), y=(0, 179, 8))` 从 X 引脚开始放置四个原生引脚。两条轴各写起点、终点、位宽，支持反向和负坐标。四个端口为 `mouse.x`、`mouse.y`、`mouse.buttons`、`mouse.valid`。用 `mouse.attach(screen)` 关联整个屏幕，也可传 `region=(左, 上, 宽, 高)` 限定屏幕像素区域。用 `mouse.attach(None)` 恢复独立操作区。
+- `devices.mouse((x, y), x=(0, 319, 9), y=(0, 179, 8))` 以 X 输出为锚点放置鼠标输入。每个实例独立接收鼠标信号，放在子电路中不会增加芯片引脚。两条轴各写起点、终点、位宽，支持反向和负坐标。四个端口为 `mouse.x`、`mouse.y`、`mouse.buttons`、`mouse.valid`。用 `mouse.attach(screen)` 关联整个屏幕，也可传 `region=(左, 上, 宽, 高)` 限定屏幕像素区域。用 `mouse.attach(None)` 恢复独立操作区。
 - `devices.display((x, y), size=(320, 180), inputs={"Mark": 1, "X": 9, "Y": 8})` 的位置是第一路输入的位置。输入声明顺序决定接线顺序。默认实时刷新，可传 `update={"onChange": "Mark"}` 由声明过的输入触发。用 `screen.signals["X"]` 接线或观察。
 
 `size` 是画面像素分辨率。要安排它在电路里的位置和大小，给 `display` 加上 `screen={"x": 70, "y": -160, "extent": 680}`。可从 `vibelogisim` 导入类型 `ScreenPlacement`。三个数都用电路坐标。左上角相对第一脚的偏移量 `x` 和 `y` 各为 −131070 到 131070，长边 `extent` 为 40 到 65535。短边按分辨率比例计算，挡住接线端时会自动让开。省略 `screen` 可自动摆放。

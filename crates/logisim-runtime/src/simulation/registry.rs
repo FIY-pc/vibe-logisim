@@ -362,6 +362,7 @@ impl Resume {
             &root.name,
             inputs.clock.frequency,
             run.circuits(),
+            &self.revision.libraries(),
             Some(protocol::Restore {
                 automatic: true,
                 pins: &inputs.pins(),
@@ -674,6 +675,7 @@ impl SimulationRegistry {
             circuit,
             frequency,
             &view.circuits,
+            &revision.libraries(),
             match mode {
                 Start::Refresh {
                     automatic,
@@ -1129,6 +1131,7 @@ impl SimulationRegistry {
             command,
             Command::Peripheral { .. }
                 | Command::Drive { .. }
+                | Command::Mouse { .. }
                 | Command::PinPulse { .. }
                 | Command::NextFrame { .. }
         ) {

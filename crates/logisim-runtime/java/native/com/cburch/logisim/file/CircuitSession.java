@@ -61,6 +61,9 @@ public final class CircuitSession {
     // Buttons pressed through this session, in the state that holds them. They are
     // released before the view changes, while their component IDs still resolve.
     private final Map<Component, CircuitState> held = new LinkedHashMap<>();
+    // Only direct canvas gestures end on navigation. Panel drives stay on
+    // the launching root even while a different instance is being viewed.
+    private final Set<MouseSource> pointers = new LinkedHashSet<>();
     private final Camera primary;
     private Camera mirror;
 
@@ -72,6 +75,7 @@ public final class CircuitSession {
         this.file = file;
         circuit = file.getCircuit(init.getAttribute("circuit"));
         if (circuit == null) throw new SessionError("UNKNOWN_CIRCUIT", "Unknown circuit");
+        if (isolated == null) MouseSource.install(file, init, null);
         project = isolated == null ? new Project(file) : isolated;
         view = new CircuitSessionView(circuit, init);
         primary = new Camera(view);
@@ -282,7 +286,7 @@ public final class CircuitSession {
                 state.getPropagator().propagate();
             }
         }
-        held.clear(); failure = null; failureCode = null;
+        held.clear(); pointers.clear(); failure = null; failureCode = null;
         roots.computeIfAbsent(view.root, this::createRoot);
         if (mirror != null) roots.computeIfAbsent(mirror.view.root, this::createRoot);
         if (traceView != null) roots.computeIfAbsent(traceView.root, this::createRoot);
@@ -425,6 +429,36 @@ public final class CircuitSession {
         for (Map.Entry<Component, CircuitState> entry : held.entrySet())
             press(entry.getKey(), entry.getValue(), Value.FALSE, "button");
         held.clear();
+        if (!pointers.isEmpty()) {
+            CircuitState local = shown(view);
+            for (MouseSource group : pointers) group.release(local);
+            pointers.clear();
+            settle();
+            captureTrace("input");
+        }
+    }
+
+    // A queued release from the previous view can carry the same component
+    // id. Match the complete address before resolving the active device.
+    private void mouse(Element request, CircuitState local) {
+        NodeList path = request.getElementsByTagName("instance");
+        if (!view.root.getName().equals(request.getAttribute("rootCircuit"))
+                || path.getLength() != view.ids.size() || !file.contains(view.circuit))
+            throw new SessionError("INPUT_NOT_OPERABLE", "Mouse target changed");
+        for (int i = 0; i < path.getLength(); i++) {
+            Element step = (Element) path.item(i);
+            if (step.getParentNode() != request || !view.ids.get(i).equals(step.getAttribute("id")))
+                throw new SessionError("INPUT_NOT_OPERABLE", "Mouse target changed");
+        }
+        if (!automatic || !stable())
+            throw new SessionError("PERIPHERAL_NOT_READY", "No stable mouse target");
+        Component anchor = view.components.get(request.getAttribute("componentId"));
+        MouseSource group = MouseSource.drive(local, anchor, request);
+        if (request.getAttribute("valid").equals("0") && request.getAttribute("buttons").equals("00000"))
+            pointers.remove(group);
+        else pointers.add(group);
+        settle();
+        captureTrace("input");
     }
 
     private void settle() {
@@ -569,6 +603,8 @@ public final class CircuitSession {
                     captureTrace("input");
                 }
             }
+        } else if (op.equals("mouse")) {
+            mouse(request, local);
         } else if (op.equals("inputs")) {
             inputVector(request, local);
         } else if (op.equals("poke")) {

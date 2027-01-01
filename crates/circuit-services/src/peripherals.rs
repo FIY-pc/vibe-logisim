@@ -41,6 +41,7 @@ pub(super) fn check(doc: &Document, circuit: &str, edit: &Edit) -> Result<()> {
         _ => std::slice::from_ref(edit),
     };
     let mut anchor = None;
+    let mut carrier = None;
     let mut sheet = None;
     for (index, edit) in edits.iter().enumerate() {
         match edit {
@@ -56,15 +57,15 @@ pub(super) fn check(doc: &Document, circuit: &str, edit: &Edit) -> Result<()> {
                 if let Some(raw) = attributes.get(mouse::KEY) {
                     let first = *anchor.get_or_insert(*location);
                     if edits.len() != 4
-                        || name != "Pin"
+                        || carrier.get_or_insert_with(|| name.clone()) != name
                         || library.is_none()
                         || library != &doc.builtin_id(BuiltinLibrary::Wiring)?
                         || location.x != first.x
                         || Some(location.y) != first.y.checked_add(index as i32 * 30)
-                        || mouse::role(raw, attributes)?
+                        || mouse::role_for(name, raw, attributes)?
                             != [Role::X, Role::Y, Role::Buttons, Role::Valid][index]
                     {
-                        return Err(invalid("鼠标输入需要同一组 X、Y、按键和有效引脚"));
+                        return Err(invalid("鼠标输入需要同一组 X、Y、按键和有效信号"));
                     }
                 }
             }
@@ -89,16 +90,16 @@ pub(super) fn check(doc: &Document, circuit: &str, edit: &Edit) -> Result<()> {
                         .attributes
                         .get(mouse::KEY)
                         .ok_or_else(|| invalid("鼠标输入已不存在"))?;
-                    let role = mouse::role(old, &part.attributes)?;
+                    let role = mouse::role_for(&part.name, old, &part.attributes)?;
                     let mut attrs = part.attributes.clone();
                     attrs.extend(values.clone());
                     let first = *anchor.get_or_insert(part.location);
-                    if part.name != "Pin"
+                    if carrier.get_or_insert_with(|| part.name.clone()) != &part.name
                         || part.library.is_none()
                         || part.library != doc.builtin_id(BuiltinLibrary::Wiring)?
                         || values.keys().any(|k| k != mouse::KEY && k != "width")
                         || role != if index == 0 { Role::X } else { Role::Y }
-                        || mouse::role(raw, &attrs)? != role
+                        || mouse::role_for(&part.name, raw, &attrs)? != role
                         || (index == 1
                             && (first.x != part.location.x
                                 || first.y.checked_add(30) != Some(part.location.y)))

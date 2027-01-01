@@ -172,6 +172,17 @@ impl Session {
                 .map_err(failure)?;
             self.capture("button");
         }
+        if !self.held_mice.is_empty() {
+            let releases = std::mem::take(&mut self.held_mice)
+                .into_values()
+                .flatten()
+                .map(|port| port.release());
+            self.machines[self.focus]
+                .sim
+                .set_drives(releases)
+                .map_err(failure)?;
+            self.capture("input");
+        }
         self.focus = root;
         self.path = path.to_vec();
         self.moved();

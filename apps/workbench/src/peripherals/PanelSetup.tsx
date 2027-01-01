@@ -104,7 +104,7 @@ export function Setup({
           {[false, true].map((output) => {
             const list = pins.filter(
               (p) =>
-                canPress(p) !== output &&
+                canPress(p, mice) !== output &&
                 (
                   caption(p) +
                   (mice.has(p.id)

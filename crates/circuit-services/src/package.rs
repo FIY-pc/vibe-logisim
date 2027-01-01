@@ -340,8 +340,14 @@ pub enum DeliveryMode {
     rename_all_fields = "camelCase"
 )]
 pub enum LogisimPreview {
-    Available { adjusted_refresh: bool },
-    Unavailable { reason: String },
+    Available {
+        adjusted_refresh: bool,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        retained_mouse: Vec<String>,
+    },
+    Unavailable {
+        reason: String,
+    },
 }
 
 async fn peripheral_library(info: &guide::Guide, launcher: &Launcher) -> Option<Result<Vec<u8>>> {
@@ -376,14 +382,19 @@ impl Package {
             return Ok(None);
         };
         let check = tokio::task::spawn_blocking(move || {
-            let (package, adjusted_refresh) = source.into_logisim(library?)?;
+            let ready = library?;
+            let retained_mouse = ready.retained_mouse();
+            let (package, adjusted_refresh) = source.into_logisim(ready)?;
             package.record()?;
-            Ok(adjusted_refresh)
+            Ok(LogisimPreview::Available {
+                adjusted_refresh,
+                retained_mouse,
+            })
         })
         .await
         .map_err(|_| "未能检查原版兼容性，请重试".to_string())?;
         Ok(Some(match check {
-            Ok(adjusted_refresh) => LogisimPreview::Available { adjusted_refresh },
+            Ok(preview) => preview,
             Err(reason) => LogisimPreview::Unavailable { reason },
         }))
     }
@@ -401,12 +412,20 @@ impl Package {
             let (package, logisim, opening_hint) = match mode {
                 DeliveryMode::Logisim => {
                     let ready = library.ok_or("当前工程没有需要转换的交互外设，请重新检查")??;
+                    let retained_mouse = ready.retained_mouse();
                     let (package, _) = source.into_logisim(ready)?;
                     let entry = package.main.clone();
                     let hint = format!(
                         "完整解压后用原版 Logisim-ITA 2.16 打开 {entry}，请保留 libraries 文件夹。"
                     );
-                    (package, Some(Companion::Included { entry }), hint)
+                    (
+                        package,
+                        Some(Companion::Included {
+                            entry,
+                            retained_mouse,
+                        }),
+                        hint,
+                    )
                 }
                 DeliveryMode::Vibe => {
                     let hint = source.add_guide(&info, None)?;

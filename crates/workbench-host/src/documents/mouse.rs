@@ -1,9 +1,9 @@
-//! Strip workbench metadata before Logisim validates the underlying Pin.
+//! Strip workbench metadata before Logisim validates the underlying signal source.
 use crate::Result;
 use std::collections::BTreeMap;
 use vibe_circuit_document::{
     Component, Revision,
-    mouse::{Role, role},
+    mouse::{Role, role_for},
 };
 
 pub(crate) use vibe_circuit_document::mouse::KEY;
@@ -18,15 +18,15 @@ pub(crate) fn take(
     let Some(raw) = attrs.remove(KEY) else {
         return Ok(None);
     };
-    if name != "Pin"
+    if !matches!(name, "Pin" | "Constant")
         || !source
             .libraries()
             .iter()
             .any(|(id, desc)| Some(id.as_str()) == library && desc == "#Wiring")
     {
-        return Err("鼠标输入需要原生输入引脚".into());
+        return Err("鼠标输入需要布线库中的信号源".into());
     }
-    let role = role(&raw, attrs)?;
+    let role = role_for(name, &raw, attrs)?;
     Ok(Some((raw, role)))
 }
 
@@ -46,7 +46,9 @@ pub(crate) fn update(source: &Revision, part: &Component, values: &mut Attribute
             attrs.insert("width".into(), width.clone());
         }
     }
-    if !matches!(previous, Role::X | Role::Y) || role(&values[KEY], &attrs)? != previous {
+    if !matches!(previous, Role::X | Role::Y)
+        || role_for(&part.name, &values[KEY], &attrs)? != previous
+    {
         return Err("无法更改鼠标端口的用途".into());
     }
     Ok(())

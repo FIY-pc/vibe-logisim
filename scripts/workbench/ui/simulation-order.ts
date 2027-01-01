@@ -1,3 +1,4 @@
+import { verifyMouseInput } from "./mouse-input";
 import assert from "node:assert/strict";
 import { createWorkbench } from "../../../apps/workbench/src/app/createWorkbench";
 import {
@@ -40,6 +41,7 @@ function verifyEngineChoice() {
 }
 
 export async function verifySimulationOrder() {
+  await verifyMouseInput();
   verifyEngineChoice();
   const g = globalThis as any;
   const previous = g.__command;

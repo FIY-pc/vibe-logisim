@@ -559,6 +559,7 @@ pub(crate) fn init_document(
     circuit: &str,
     frequency: f64,
     circuits: &[Circuit],
+    libraries: &[(String, String)],
     restore: Option<Restore<'_>>,
 ) -> Result<String, SimError> {
     let components = &circuits
@@ -571,6 +572,13 @@ pub(crate) fn init_document(
         .map(|component| located("component", component))
         .collect::<Result<Vec<_>, _>>()?;
     for sheet in circuits {
+        for attributes in super::mouse_bindings(sheet, libraries) {
+            let mut node = Element::new("mouse-source");
+            for (key, value) in attributes {
+                node = node.attr(key, &value)?;
+            }
+            children.push(node.empty());
+        }
         for part in &sheet.components {
             let Some(attributes) = super::display_binding(&sheet.name, part) else {
                 continue;
@@ -746,6 +754,7 @@ pub(crate) fn command_line(command: &Command) -> Result<String, SimError> {
         Command::Input { .. } => "input",
         Command::Peripheral { .. } => "peripheral",
         Command::Drive { .. } => "drive",
+        Command::Mouse { .. } => "mouse",
         Command::PinPulse { .. } => "pin-pulse",
         Command::NextFrame { .. } => "next-frame",
         Command::Button { .. } => "button",
@@ -831,6 +840,41 @@ pub(crate) fn command_line(command: &Command) -> Result<String, SimError> {
             return Ok(line
                 .attr("generation", &generation.to_string())?
                 .children(&children, op)
+                + "\n");
+        }
+        Command::Mouse {
+            root_circuit,
+            instance_path,
+            component_id,
+            x,
+            y,
+            buttons,
+            valid,
+        } => {
+            if instance_path.len() > 256
+                || instance_path.iter().any(|id| id.len() > 128)
+                || component_id.len() > 128
+                || root_circuit.len() > 4096
+                || buttons.len() != 5
+                || valid.len() != 1
+                || [x, y, buttons, valid].iter().any(|v| {
+                    !(1..=32).contains(&v.len()) || !v.bytes().all(|b| matches!(b, b'0' | b'1'))
+                })
+            {
+                return Err(Code::InputFormat.into());
+            }
+            let path = instance_path
+                .iter()
+                .map(|id| Ok(Element::new("instance").attr("id", id)?.empty()))
+                .collect::<Result<Vec<_>, SimError>>()?;
+            return Ok(line
+                .attr("rootCircuit", root_circuit)?
+                .attr("componentId", component_id)?
+                .attr("x", x)?
+                .attr("y", y)?
+                .attr("buttons", buttons)?
+                .attr("valid", valid)?
+                .children(&path, op)
                 + "\n");
         }
         Command::Input { component_id, bits } => {

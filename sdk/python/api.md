@@ -793,7 +793,7 @@ Start a private run at power-on on this revision, using the main definition by
 default. The desktop clock and live inputs stay unchanged. Use
 AttachedProject.sample() for a live frame.
 
-Map drive aliases to root input pins or buttons with drives. By default,
+Bind drives to root input pins, buttons or local mouse outputs. By default,
 labelled input pins and named buttons are bound. Map observation aliases
 to pins, buttons or individual ports with observe. By default, labelled
 output pins are observed. Pass {} to disable either automatic binding.
@@ -1139,7 +1139,7 @@ Start a private run at power-on on this revision, using the main definition by
 default. The desktop clock and live inputs stay unchanged. Use
 AttachedProject.sample() for a live frame.
 
-Map drive aliases to root input pins or buttons with drives. By default,
+Bind drives to root input pins, buttons or local mouse outputs. By default,
 labelled input pins and named buttons are bound. Map observation aliases
 to pins, buttons or individual ports with observe. By default, labelled
 output pins are observed. Pass {} to disable either automatic binding.
@@ -2151,7 +2151,7 @@ Start a private run at power-on on this revision, using the main definition by
 default. The desktop clock and live inputs stay unchanged. Use
 AttachedProject.sample() for a live frame.
 
-Map drive aliases to root input pins or buttons with drives. By default,
+Bind drives to root input pins, buttons or local mouse outputs. By default,
 labelled input pins and named buttons are bound. Map observation aliases
 to pins, buttons or individual ports with observe. By default, labelled
 output pins are observed. Pass {} to disable either automatic binding.
@@ -2435,7 +2435,7 @@ Start a private run at power-on on this revision, using the main definition by
 default. The desktop clock and live inputs stay unchanged. Use
 AttachedProject.sample() for a live frame.
 
-Map drive aliases to root input pins or buttons with drives. By default,
+Bind drives to root input pins, buttons or local mouse outputs. By default,
 labelled input pins and named buttons are bound. Map observation aliases
 to pins, buttons or individual ports with observe. By default, labelled
 output pins are observed. Pass {} to disable either automatic binding.
@@ -2542,7 +2542,7 @@ Start a private run at power-on on this revision, using the main definition by
 default. The desktop clock and live inputs stay unchanged. Use
 AttachedProject.sample() for a live frame.
 
-Map drive aliases to root input pins or buttons with drives. By default,
+Bind drives to root input pins, buttons or local mouse outputs. By default,
 labelled input pins and named buttons are bound. Map observation aliases
 to pins, buttons or individual ports with observe. By default, labelled
 output pins are observed. Pass {} to disable either automatic binding.
@@ -2694,7 +2694,7 @@ Start a private run at power-on on this revision, using the main definition by
 default. The desktop clock and live inputs stay unchanged. Use
 AttachedProject.sample() for a live frame.
 
-Map drive aliases to root input pins or buttons with drives. By default,
+Bind drives to root input pins, buttons or local mouse outputs. By default,
 labelled input pins and named buttons are bound. Map observation aliases
 to pins, buttons or individual ports with observe. By default, labelled
 output pins are observed. Pass {} to disable either automatic binding.
@@ -2775,13 +2775,13 @@ exporting includes only referenced images.
 
 `Peripherals.mice: Matches[Mouse]`
 
-Complete mouse groups with four consecutive pins for X, Y, buttons and validity.
+Complete mouse inputs, including legacy groups backed by interface pins.
 
 ### Peripherals.mouse
 
 `Peripherals.mouse(at: tuple[int, int], *, x: tuple[int, int, int] = (0, 255, 8), y: tuple[int, int, int] = (0, 255, 8), pad: dict[str, int] | None = None, label: str | None = None) -> Mouse`
 
-Place four pins starting at the X anchor. Give each axis as (start, end, bit
+Place a local mouse input starting at the X output. Give each axis as (start, end, bit
 width). Use Mouse.attach() to select a display region.
 
 ## Display
@@ -2981,8 +2981,9 @@ Simulation.memory() for a range of RAM or ROM words in a running experiment.
 
 ## Mouse
 
-A mouse backed by four input pins. Connect x, y, buttons and valid as ordinary ports
-or bind them as simulation drives on the root definition.
+A local device with X, Y, buttons and valid outputs. Connect them as ordinary
+ports or bind them as simulation drives on a selected instance. Older files can
+still use input pins whose values are supplied by a parent circuit.
 
 ### Mouse.attach
 

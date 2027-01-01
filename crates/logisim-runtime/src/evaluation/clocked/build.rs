@@ -1,6 +1,6 @@
 //! Flatten into a private electrical circuit. Physical contacts have already
 //! been resolved, so no document wire is reinterpreted by another importer.
-use super::{Device, Index, Instance, Receiver, design::Sheet};
+use super::{Device, Index, Instance, MouseSource, Receiver, design::Sheet};
 use crate::Result;
 use logisim_core::{Arithmetic, Circuit, Component, Gate, Id, Kind, Plexer, Point};
 use std::collections::{BTreeMap, BTreeSet};
@@ -325,6 +325,7 @@ impl<'a> Builder<'a> {
                 .collect(),
             ..Instance::default()
         };
+        let mouse_ports: BTreeSet<_> = sheet.mice.iter().flatten().collect();
         for (key, device) in &sheet.devices {
             let mut ports: Vec<_> = sheet.nets.ports[key].iter().map(|n| nets[n]).collect();
             if matches!(device, Device::WideGate { .. })
@@ -391,6 +392,19 @@ impl<'a> Builder<'a> {
                 }
                 Device::Part(c) => match c.kind {
                     Kind::Tunnel | Kind::Text => {}
+                    Kind::Constant if mouse_ports.contains(key) => {
+                        // A private, mutable solver input, never a Pin of the
+                        // enclosing definition. Timing and memory admission
+                        // must see the changing source, not a fixed zero.
+                        let mut source = component(Kind::Pin, c.bits);
+                        source.pin.three_state = false;
+                        let id = self.add(source, &ports)?;
+                        view.mouse_ports
+                            .insert(key.clone(), MouseSource(id, c.bits));
+                        if root {
+                            self.index.instruments.insert(key.clone(), "Mouse");
+                        }
+                    }
                     Kind::Pin if !root => {
                         let outer = parent.remove(key).ok_or("子电路引脚未绑定")?;
                         let inner = ports[0];
@@ -519,6 +533,10 @@ impl<'a> Builder<'a> {
         }
         if !parent.is_empty() {
             return Err("子电路端口与定义不同".into());
+        }
+        for group in &sheet.mice {
+            let sources = group.each_ref().map(|key| view.mouse_ports[key]);
+            view.mice.insert(group[0].clone(), sources);
         }
         self.index.views.insert(path.clone(), view);
         if root && let Some(bindings) = &self.bindings {

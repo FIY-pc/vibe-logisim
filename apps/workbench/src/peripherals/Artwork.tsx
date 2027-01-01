@@ -55,7 +55,7 @@ export function Artwork({
   const stage = useRef<HTMLDivElement>(null);
   const [past, undo] = useState<Layout[]>([]),
     [future, redo] = useState<Layout[]>([]);
-  const layout = arrange(parts, value);
+  const layout = arrange(parts, mouseViews, value);
   const [drag, setDrag] = useState<{
     id: string;
     start: Point;
@@ -78,7 +78,9 @@ export function Artwork({
   const visible = parts.filter((p) => !layout.hidden?.includes(p.id));
   const height = Math.max(
     110,
-    ...visible.map((p) => layout.positions[p.id].y + itemHeight(p) + 10),
+    ...visible.map(
+      (p) => layout.positions[p.id].y + itemHeight(mouseViews.has(p.id)) + 10,
+    ),
   );
   return (
     <>
@@ -118,7 +120,9 @@ export function Artwork({
         <Button
           variant="ghost"
           color="gray"
-          onClick={() => update(arrange(parts, { ...layout, positions: {} }))}
+          onClick={() =>
+            update(arrange(parts, mouseViews, { ...layout, positions: {} }))
+          }
         >
           <Grid2X2 size={14} />
           自动排列
@@ -179,7 +183,7 @@ export function Artwork({
               (p.name === "Pin" && !canPress(p) && bits?.length === 1);
             const on = bits === (attrs.active === "false" ? "0" : "1");
             const pin = p.name === "Pin";
-            const width = itemWidth(p);
+            const width = itemWidth(!!mouse);
             const trackFraction = (100 - width) / 100;
             return (
               <div
@@ -189,7 +193,7 @@ export function Artwork({
                   left: x * trackFraction + "%",
                   top: y,
                   width: width + "%",
-                  height: itemHeight(p),
+                  height: itemHeight(!!mouse),
                 }}
                 data-projection={id}
                 data-selected={selected.includes(id) || undefined}

@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { useSimulation, useView } from "../app/hooks";
 import { Button } from "../design/ui";
-import { live } from "../simulation/store";
+import { mouseReading } from "../simulation/store";
 import type { Edit } from "../shared/types";
 import {
   axisBits,
@@ -21,12 +21,8 @@ function range(a: MouseAxis) {
 function Readings({ group, axes }: { group: MouseGroup; axes: Axes }) {
   const view = useView();
   const values = useSimulation((s) => {
-    if (!live(s, view) || view.instance.length) return;
     return [group.x, group.y, group.buttons, group.valid]
-      .map(
-        (p) =>
-          s.components[p.id]?.input ?? s.peripheral?.pins[p.id]?.bits ?? "",
-      )
+      .map((p) => mouseReading(s, view, p))
       .join(",");
   });
   if (!values) return null;

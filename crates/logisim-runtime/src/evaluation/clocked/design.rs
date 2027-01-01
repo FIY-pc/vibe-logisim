@@ -104,7 +104,22 @@ impl From<&str> for Issue {
 pub(super) struct Sheet {
     pub devices: BTreeMap<String, Device>,
     pub receivers: BTreeMap<String, Display>,
+    pub mice: Vec<[String; 4]>,
     pub nets: Nets,
+}
+
+// Keep the native components for geometry. Only a complete, validated
+// device supplies controllable sources when an occurrence is expanded.
+pub(super) fn mice(
+    circuit: &vibe_circuit_document::Circuit,
+    libraries: &BTreeMap<String, String>,
+) -> Vec<[String; 4]> {
+    vibe_circuit_document::mouse::devices(&circuit.components, |id| {
+        libraries.get(id).is_some_and(|desc| desc == "#Wiring")
+    })
+    .into_iter()
+    .map(|device| device.ports.map(|part| part.id.clone()))
+    .collect()
 }
 
 pub(super) fn center(e: &Element) -> Result<Point> {
@@ -391,6 +406,7 @@ pub(super) fn load(
                 devices,
                 nets,
                 receivers,
+                mice: mice(&circuit, &libraries),
             },
         );
     }

@@ -20,9 +20,20 @@ export async function verifyMouse(
   await search.press("Enter");
   const notice = button("知道了");
   await notice.or(page.locator(".canvas:focus")).first().waitFor();
-  if (await notice.isVisible()) await notice.click();
+  if (await notice.isVisible()) {
+    await page.getByText(/鼠标输入会显示为四个常量/).waitFor();
+    await notice.click();
+  }
   await page.locator(".canvas:focus").waitFor();
   const placed = await commit(() => click(250, 130));
+  for (const [index, part] of placed.components.entries()) {
+    assert.equal(part.name, "Constant");
+    assert.equal(part.attributes.value, "0x0");
+    assert.equal(part.attributes.output, undefined);
+    assert.equal(part.attributes.tristate, undefined);
+    assert.equal(JSON.parse(part.attributes.vibeMouse).version, 2);
+    assert.deepEqual(part.location, { x: 250, y: 130 + index * 30 });
+  }
   assert.deepEqual(
     placed.components.map((p) => p.attributes.width),
     ["8", "8", "5", "1"],
@@ -219,13 +230,22 @@ export async function verifyMouse(
   const drive = page.waitForResponse((r) => {
     if (!r.url().endsWith("/api/command")) return false;
     const c = r.request().postDataJSON().command;
-    return c?.kind === "drive" && c.values[placed.components[2].id] === "00001";
+    return c?.kind === "mouse" && c.buttons === "00001";
   });
   await zoom.hover({ position: { x: 1, y: 1 } });
   await page.mouse.down();
   const sent = await drive;
   assert(sent.ok(), await sent.text());
-  assert.equal(sent.request().postDataJSON().command.values[x.id], "000000");
+  assert.deepEqual(sent.request().postDataJSON().command, {
+    kind: "mouse",
+    rootCircuit: placed.name,
+    instancePath: [],
+    componentId: x.id,
+    x: "000000",
+    y: "01111111",
+    buttons: "00001",
+    valid: "1",
+  });
   await page.mouse.up();
   await key("Escape");
   await matched();

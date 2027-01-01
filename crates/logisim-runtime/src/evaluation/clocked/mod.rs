@@ -42,6 +42,8 @@ struct Instance {
     wires: Vec<Wire>,
     dots: Vec<Dot>,
     buttons: BTreeMap<String, Id>,
+    mouse_ports: BTreeMap<String, MouseSource>,
+    mice: BTreeMap<String, [MouseSource; 4]>,
     clocks: BTreeMap<String, Id>,
     ports: BTreeMap<String, Vec<usize>>,
     matrices: BTreeMap<String, u8>,
@@ -58,6 +60,30 @@ pub(crate) struct PinDrive {
     key: Id,
     known: u32,
     unknown: u32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct MouseSource(Id, u8);
+
+impl MouseSource {
+    pub(crate) fn drive(self, bits: &str) -> Option<PinDrive> {
+        if bits.len() != usize::from(self.1) || !bits.bytes().all(|b| matches!(b, b'0' | b'1')) {
+            return None;
+        }
+        Some(PinDrive {
+            key: self.0,
+            known: u32::from_str_radix(bits, 2).ok()?,
+            unknown: 0,
+        })
+    }
+
+    pub(crate) fn release(self) -> PinDrive {
+        PinDrive {
+            key: self.0,
+            known: 0,
+            unknown: 0,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -226,15 +252,26 @@ impl Clocked {
 
     /// Validate all changes first and settle once for the entire stimulus.
     pub fn set_inputs(&mut self, inputs: &[(&str, u32)]) -> Result<()> {
+        if inputs
+            .iter()
+            .any(|(id, _)| !self.index.inputs.contains_key(*id))
+        {
+            return Err("找不到输入端口".into());
+        }
         self.apply_inputs(inputs, false)
     }
 
-    /// Instance buttons can participate in the same input batch as root pins.
+    /// Explicit SDK drives may target buttons and mouse channels inside
+    /// instances. A regular input vector still names only root inputs.
     fn stimulus(&self, path: &[String], id: &str) -> Option<(Id, u8)> {
+        let view = self.index.views.get(path)?;
+        if let Some(&MouseSource(key, width)) = view.mouse_ports.get(id) {
+            return Some((key, width));
+        }
         if path.is_empty() {
             return self.index.inputs.get(id).copied();
         }
-        Some((*self.index.views.get(path)?.buttons.get(id)?, 1))
+        Some((*view.buttons.get(id)?, 1))
     }
 
     pub fn drive_width(&self, path: &[String], id: &str) -> Option<u8> {
@@ -309,6 +346,24 @@ impl Clocked {
         self.input_value(id)?.number()
     }
 
+    pub(crate) fn mouse(&self, path: &[String], id: &str) -> Option<&[MouseSource; 4]> {
+        self.index.views.get(path)?.mice.get(id)
+    }
+
+    fn root_mouse_port(&self, id: &str) -> Option<MouseSource> {
+        self.index.views.get(&[][..])?.mouse_ports.get(id).copied()
+    }
+
+    pub(crate) fn panel_value(&self, id: &str) -> Option<Value> {
+        self.input_value(id)
+            .or_else(|| self.simulator.input(self.root_mouse_port(id)?.0))
+    }
+
+    pub(crate) fn panel_drive(&self, id: &str, bits: &str) -> Option<PinDrive> {
+        self.pin_drive(id, bits)
+            .or_else(|| self.root_mouse_port(id)?.drive(bits))
+    }
+
     // Set every bit before the next settle. Unknown bits on three-state pins
     // must remain unknown through a poke on a different bit and through refresh.
     pub(crate) fn pin_drive(&self, id: &str, bits: &str) -> Option<PinDrive> {
@@ -354,7 +409,7 @@ impl Clocked {
         }
     }
 
-    pub(crate) fn set_drives(&mut self, drives: Vec<PinDrive>) -> Result<()> {
+    pub(crate) fn set_drives(&mut self, drives: impl IntoIterator<Item = PinDrive>) -> Result<()> {
         for drive in drives {
             self.drive(drive);
         }
@@ -411,15 +466,20 @@ impl Clocked {
         self.reset_with_inputs(&[])
     }
 
-    /// Only root pins can be preset before the very first propagation.
+    /// Only real root pins accept direct input commands.
     pub fn is_input_pin(&self, id: &str) -> bool {
         self.instrument(id) == Some("Input") && self.index.inputs.contains_key(id)
     }
 
-    /// Reset before setting pins so an initially high input cannot create an edge.
+    /// The SDK may also initialize explicitly bound root mouse channels.
+    pub fn accepts_initial(&self, id: &str) -> bool {
+        self.is_input_pin(id) || self.root_mouse_port(id).is_some()
+    }
+
+    /// Reset before setting sources so an initially high input cannot create an edge.
     pub fn reset_with_inputs(&mut self, inputs: &[(&str, u32)]) -> Result<()> {
-        if inputs.iter().any(|(id, _)| !self.is_input_pin(id)) {
-            return Err("只能为根电路输入引脚设定初值".into());
+        if inputs.iter().any(|(id, _)| !self.accepts_initial(id)) {
+            return Err("只能为根电路输入引脚或鼠标设定初值".into());
         }
         self.apply_inputs(inputs, true)
     }

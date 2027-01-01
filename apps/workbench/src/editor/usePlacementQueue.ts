@@ -194,14 +194,20 @@ export function usePlacementQueue({
       : [point];
     const taken = (p: Point) =>
       points.some((at) => at.x === p.x && at.y === p.y);
+    const overlaps = (other: string) =>
+      other === name || (place.mouse && other === "Pin");
     if (
-      circuit.components.some((c) => c.name === name && taken(c.location)) ||
+      circuit.components.some((c) => overlaps(c.name) && taken(c.location)) ||
       queue.current.some(
         ({ occupied }) =>
-          occupied?.name === name && occupied.points.some(taken),
+          occupied && overlaps(occupied.name) && occupied.points.some(taken),
       )
     ) {
-      onError("此位置已有相同元件");
+      onError(
+        place.mouse
+          ? "鼠标输出端已与其他元件重叠，请换个位置。"
+          : "此位置已有相同元件",
+      );
       return;
     }
     const key = ++sequence.current;

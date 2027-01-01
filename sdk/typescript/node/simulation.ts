@@ -48,7 +48,7 @@ type Bindings = Readonly<Record<string, Component | Port>>;
  */
 export type SimulationOptions = RunOptions & {
   /**
-   * Input aliases for root input pins or buttons. Select nested buttons through
+   * Input aliases for root input pins, buttons or mouse outputs. Select nested devices through
    * `Component.inside`. Defaults to labeled input pins and buttons by key or label.
    */
   drives?: Bindings;
@@ -170,33 +170,35 @@ Circuit.prototype.simulate = async function ({
       Object.entries(drives ?? autoBind(this, true)).map(([k, obj]) => {
         if (!(obj instanceof Component || obj instanceof Port))
           throw new TypeError("输入需要元件或输入端口");
-        if (obj instanceof Component && obj.circuit.instance.length) {
-          obj.check();
-          if (
-            obj.circuit.owner !== this.owner ||
-            obj.circuit.root !== this.name ||
-            obj.kind !== "Button" ||
-            obj.origin !== "builtIn"
-          )
-            throw new SDKError(
-              "REFERENCE",
-              "子电路中只能驱动从本次入口选取的按钮",
-            );
-          return [
-            label(k),
-            Object.freeze([...obj.circuit.instance, obj.id]),
-          ] as const;
-        }
-        this.require(obj);
+        obj.check();
         const p = obj instanceof Port ? obj.component : obj;
+        // The engine validates the complete bank in this exact file and instance.
+        const mouse = p.kind === "Constant" && !!p.attributes.vibeMouse;
         if (
           obj instanceof Port &&
           (obj.index !== 0 ||
             obj.direction !== "output" ||
-            p.kind !== "Pin" ||
+            (p.kind !== "Pin" && !mouse) ||
             p.origin !== "builtIn")
         )
-          throw new SDKError("REFERENCE", "输入端口应来自入口电路的输入引脚");
+          throw new SDKError("REFERENCE", "输入端口应来自输入引脚或鼠标输入");
+        if (p.circuit.instance.length) {
+          if (
+            p.circuit.owner !== this.owner ||
+            p.circuit.root !== this.name ||
+            (p.kind !== "Button" && !mouse) ||
+            p.origin !== "builtIn"
+          )
+            throw new SDKError(
+              "REFERENCE",
+              "子电路中只能驱动从本次入口选取的按钮或鼠标输入",
+            );
+          return [
+            label(k),
+            Object.freeze([...p.circuit.instance, p.id]),
+          ] as const;
+        }
+        this.require(obj);
         return [label(k), p.id] as const;
       }),
     ),
