@@ -48,6 +48,11 @@
     "test:conversation-browser": "node scripts/workbench/verify-conversation-browser.mts",
     "test:conversation-export": "node scripts/workbench/verify-conversation-export.mts"
   },
+  "overrides": {
+    "@earendil-works/pi-coding-agent@1.12.0": {
+      "minimatch": "11.0.33"
+    }
+  },
   "devDependencies": {
     "@types/node": "^24.19.5",
     "esbuild": "^0.28.2",
