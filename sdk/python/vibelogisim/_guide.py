@@ -24,7 +24,10 @@ EXAMPLES = {
 
 
 def _directory():
-    base = Path(__file__).resolve().parent.parent
+    package = Path(__file__).resolve().parent
+    if (package / "_docs").is_dir():
+        return package / "_docs/sdk/python"
+    base = package.parent
     if base.name == "python" and base.parent.name == "sdk":
         return base
     return Path(sys.prefix) / "share" / "vibelogisim" / "sdk" / "python"

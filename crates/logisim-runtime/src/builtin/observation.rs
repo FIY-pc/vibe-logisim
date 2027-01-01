@@ -9,10 +9,14 @@ use vibe_circuit_document::symbol::{self, InstancePort, SymbolPort, SymbolUse};
 use vibe_circuit_document::{Component as Placed, button, display};
 
 impl Native {
-    pub(crate) fn builtin_electrical(revision: &Revision, circuit: &str) -> Result<Value> {
-        let (sheet, nets) = Library::electrical_library(revision)?
-            .resolve_design(circuit, true)?
-            .root;
+    pub(crate) fn builtin_electrical(
+        revision: &Revision,
+        circuit: &str,
+        missing_reader: Option<String>,
+    ) -> Result<Value> {
+        let mut library = Library::electrical_library(revision)?;
+        library.unavailable_reader = missing_reader;
+        let (sheet, nets) = library.resolve_design(circuit, true)?.root;
         sheet.electrical_observation(&nets)
     }
 

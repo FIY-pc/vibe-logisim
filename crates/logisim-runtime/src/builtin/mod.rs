@@ -60,6 +60,7 @@ pub(crate) struct Library {
     /// Offer extended controls only when the original reader can handle
     /// a change that takes the part outside the supported range.
     compatibility: bool,
+    unavailable_reader: Option<String>,
     electrical: bool,
 }
 
@@ -83,6 +84,7 @@ impl Library {
             headers: Default::default(),
             symbols: Default::default(),
             compatibility: false,
+            unavailable_reader: None,
             electrical: false,
             classic: revision.source_version().as_deref() == Some("2.7.1"),
             legacy: revision
@@ -124,7 +126,13 @@ impl Library {
             let kind = library
                 .and_then(|id| self.names.get(id))
                 .and_then(|desc| tools(desc).into_iter().find(|kind| kind.name() == name))
-                .ok_or_else(|| format!("元件“{name}”需要 Logisim 兼容运行时。"))?;
+                .ok_or_else(|| match &self.unavailable_reader {
+                    Some(reason) if self.electrical => {
+                        format!("无法直接读取「{name}」的端口。{reason}")
+                    }
+                    Some(reason) => format!("无法用内置编辑器放置或修改「{name}」。{reason}"),
+                    None => format!("元件“{name}”需要 Logisim 兼容运行时。"),
+                })?;
             Component::new(kind, Offset::ZERO)
         };
         let kind = spec.kind;

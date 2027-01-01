@@ -1,13 +1,31 @@
 [build-system]
-requires = ["setuptools>=64"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "vibelogisim"
-version = "0.1.0.dev0"
-description = "Edit and test Logisim circuits with a local Vibe Logisim runtime"
+version = "27.1.2"
+description = "Build, check, simulate and edit Logisim circuits from Python or the command line"
 readme = "README.md"
 requires-python = ">=3.10"
+license = "GPL-3.0-only"
+keywords = ["logisim", "digital-logic", "circuit-simulation"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: Education",
+    "Operating System :: MacOS :: MacOS X",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Rust",
+    "Topic :: Education",
+]
+
+[project.urls]
+Homepage = "https://github.com/FIY-pc/vibe-logisim"
+Documentation = "https://github.com/FIY-pc/vibe-logisim/tree/main/sdk/python"
+Issues = "https://github.com/FIY-pc/vibe-logisim/issues"
+Source = "https://github.com/FIY-pc/vibe-logisim"
 
 [project.scripts]
 vibelogisim = "vibelogisim.__main__:main"
