@@ -30,11 +30,12 @@ impl Native {
         circuit: &str,
         measure: bool,
     ) -> Result<&Value> {
-        let runtime = self
-            .facts()
-            .runtime_for_version(revision.source_version().as_deref())
-            .ok()
-            .map(|(path, _)| path);
+        let facts = self.facts();
+        let (runtime, missing_reader) =
+            match facts.runtime_for_version(revision.source_version().as_deref()) {
+                Ok((path, _)) => (Some(path), None),
+                Err(help) => (None, (!facts.prefer_builtin()).then_some(help)),
+            };
         // External libraries can change independently of the document.
         // Always go through request's dependency checks for them.
         let hit = self.observation.as_ref().is_some_and(|cached| {
@@ -52,7 +53,7 @@ impl Native {
         });
         if !hit {
             let data = if runtime.is_none() {
-                Self::builtin_electrical(revision, circuit)?
+                Self::builtin_electrical(revision, circuit, missing_reader)?
             } else if measure {
                 self.observe(revision, circuit).await?
             } else {

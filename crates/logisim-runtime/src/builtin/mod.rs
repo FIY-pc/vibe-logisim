@@ -127,6 +127,9 @@ impl Library {
                 .and_then(|id| self.names.get(id))
                 .and_then(|desc| tools(desc).into_iter().find(|kind| kind.name() == name))
                 .ok_or_else(|| match &self.unavailable_reader {
+                    Some(reason) if self.electrical => {
+                        format!("无法直接读取「{name}」的端口。{reason}")
+                    }
                     Some(reason) => format!("无法用内置编辑器放置或修改「{name}」。{reason}"),
                     None => format!("元件“{name}”需要 Logisim 兼容运行时。"),
                 })?;

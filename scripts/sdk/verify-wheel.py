@@ -116,6 +116,15 @@ with Project.open("直连.circ") as project:
             draft.main.place("Register", (400, 120), library="#Memory", width="4")
         except SDKError as e:
             assert "VIBE_LOGISIM_JAR" in str(e) and "JDK" in str(e), e
+# A saved CPU can run without the full editor's port catalog.
+with Project.open(package / "_docs/sdk/python/examples/register.circ") as project:
+    assert project.check().ok
+    with project.simulate() as sim:
+        assert sim.engine == "rust"
+    try:
+        project.main.one("Register").out
+    except SDKError as e:
+        assert "Register" in str(e) and "VIBE_LOGISIM_JAR" in str(e) and "JDK" in str(e), e
 """, version)
         design = "直连.circ"
         query("check", design)
