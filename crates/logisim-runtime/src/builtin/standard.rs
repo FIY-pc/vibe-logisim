@@ -3,7 +3,7 @@
 //! defaults of the file's reader before asking the clocked model for pins.
 use super::{Attrs, Kind, Library, Part, Result};
 use crate::{evaluation::clocked, xml};
-use logisim_core::Arithmetic;
+use logisim_core::{Arithmetic, Plexer};
 use xmltree::Element;
 
 mod ports;
@@ -39,6 +39,13 @@ pub(super) fn valid_style(key: &str, value: &str) -> bool {
         .any(|f| f.name == key && f.normalize(value).is_ok())
 }
 
+const DIRECTIONS: &[&str] = &["north", "south", "east", "west"];
+const FACING: Field = field("facing", "east", DIRECTIONS);
+const LABELED_SIDE: Field = field(
+    "labelloc",
+    "north",
+    &["center", "north", "south", "east", "west"],
+);
 const FLAG: &[&str] = &["true", "false"];
 const EDGE: Field = field("trigger", "rising", &["rising", "falling"]);
 const WIDTH: Field = field("width", "8", BITS);
@@ -46,18 +53,127 @@ const POLARITY: &[&str] = &["high", "low"];
 
 fn fields(kind: Kind, classic: bool, legacy: bool) -> Vec<Field> {
     let mut result = vec![];
-    if !matches!(kind, Kind::Arithmetic(_)) {
+    if matches!(
+        kind,
+        Kind::Register
+            | Kind::Counter
+            | Kind::Ram
+            | Kind::Rom
+            | Kind::FlipFlop(_)
+            | Kind::Button
+            | Kind::Led
+            | Kind::Probe
+            | Kind::ControlledBuffer
+            | Kind::ControlledInverter
+            | Kind::Parity(_)
+    ) {
         result.extend([field("label", "", &[]), LABEL_FONT, LABEL_COLOR]);
     }
     match kind {
-        Kind::Button => result.extend([
-            field("color", "#ffffff", &[]),
-            field("facing", "east", &["north", "south", "east", "west"]),
-            field(
-                "labelloc",
-                "north",
-                &["center", "north", "south", "east", "west"],
-            ),
+        Kind::Splitter => {
+            let n = if classic { "2" } else { "4" };
+            result.extend([
+                FACING,
+                field("fanout", n, BITS),
+                field("incoming", n, BITS),
+                field("appear", "left", &["left", "right", "center", "legacy"]),
+            ]);
+            if !legacy {
+                result.push(field("order", "ascending", &["ascending", "descending"]));
+            }
+        }
+        Kind::Probe => result.extend([
+            FACING,
+            field("labelloc", "north", DIRECTIONS),
+            field("radix", "2", &["2", "8", "10signed", "10unsigned", "16"]),
+        ]),
+        Kind::BitExtender => result.extend([
+            field("in_width", "8", BITS),
+            field("out_width", "16", BITS),
+            field("type", "zero", &["zero", "one", "sign", "input"]),
+        ]),
+        Kind::ControlledBuffer | Kind::ControlledInverter => {
+            result.extend([
+                FACING,
+                field("width", "1", BITS),
+                field("control", "right", &["right", "left"]),
+                field("negatecontrol", "false", FLAG),
+            ]);
+            if kind == Kind::ControlledInverter {
+                result.push(field("size", "20", &["20", "30"]));
+            }
+        }
+        Kind::Parity(_) => result.extend([
+            FACING,
+            field("width", "1", BITS),
+            field("inputs", "2", &BITS[1..]),
+            field("size", "30", &["30", "50", "70"]),
+            field("out", "01", &["01", "0Z", "Z1"]),
+        ]),
+        Kind::Plexer(p) => {
+            let select_side = field("selloc", "bl", &["bl", "tr"]);
+            let disabled = field("disabled", "Z", &["Z", "0"]);
+            result.push(FACING);
+            match p {
+                Plexer::BitSelector => {
+                    result.extend([WIDTH, field("group", "1", BITS), select_side])
+                }
+                Plexer::PriorityEncoder => {
+                    result.extend([field("select", "3", &BITS[..5]), disabled]);
+                    if !legacy {
+                        result.push(field("noInputState", "Z", &["Z", "0"]));
+                    }
+                }
+                Plexer::Multiplexer | Plexer::Demultiplexer | Plexer::Decoder => {
+                    result.extend([
+                        field("select", "1", &BITS[..5]),
+                        select_side,
+                        field("enable", "true", FLAG),
+                        disabled,
+                    ]);
+                    if p != Plexer::Decoder {
+                        result.push(field("width", "1", BITS));
+                    }
+                    if p != Plexer::Multiplexer {
+                        result.push(field("tristate", "false", FLAG));
+                    }
+                }
+                Plexer::DisplayDecoder => unreachable!(),
+            }
+        }
+        Kind::Button => result.extend([field("color", "#ffffff", &[]), FACING, LABELED_SIDE]),
+        Kind::Led => result.extend([
+            field("color", "#f00000", &[]),
+            field("offcolor", "#404040", &[]),
+            field("active", "true", FLAG),
+            field("facing", "west", DIRECTIONS),
+            LABELED_SIDE,
+        ]),
+        Kind::SevenSegment | Kind::HexDisplay => {
+            result.extend([
+                field("color", "#f00000", &[]),
+                field("offcolor", "#dcdcdc", &[]),
+                field("bg", "#ffffff", &[]),
+            ]);
+            if kind == Kind::SevenSegment {
+                result.push(field("active", "true", FLAG));
+            }
+        }
+        Kind::DotMatrix => result.extend([
+            field("matrixcols", "5", BITS),
+            field("matrixrows", "7", BITS),
+            field("inputtype", "column", &["column", "row", "select"]),
+            field("dotshape", "square", &["circle", "square"]),
+            field("persist", "0", &[]),
+            field("color", "#00ff00", &[]),
+            field("offcolor", "#404040", &[]),
+        ]),
+        Kind::Text => result.extend([
+            field("text", "", &[]),
+            field("font", "Dialog plain 12", &[]),
+            field("color", "#000000", &[]),
+            field("halign", "center", &["left", "right", "center"]),
+            field("valign", "base", &["top", "base", "bottom", "center"]),
         ]),
         Kind::Register => result.extend([WIDTH, EDGE, field("Select", "low", POLARITY)]),
         Kind::Counter => result.extend([
@@ -172,12 +288,19 @@ impl Field {
     fn normalize(&self, value: &str) -> Result<String> {
         let invalid = || format!("无法确认属性 {}", self.name);
         let canonical = match self.name {
-            "width" | "dataWidth" | "addrWidth" | "inputs" => {
+            "width" | "dataWidth" | "addrWidth" | "inputs" | "incoming" | "fanout" | "in_width"
+            | "out_width" | "select" | "matrixcols" | "matrixrows" | "group" => {
                 value.parse::<u8>().map_err(|_| invalid())?.to_string()
             }
             "max" => format!("0x{:x}", unsigned(value).ok_or_else(invalid)?),
-            "color" | "labelcolor" => {
-                if value.len() != 7
+            "persist" => value
+                .parse::<u32>()
+                .ok()
+                .filter(|n| *n <= i32::MAX as u32)
+                .ok_or_else(invalid)?
+                .to_string(),
+            "color" | "labelcolor" | "offcolor" | "bg" => {
+                if !(value.len() == 7 || (value.len() == 9 && !value.ends_with("ff")))
                     || !value.starts_with('#')
                     || !value[1..].bytes().all(|b| b.is_ascii_hexdigit())
                 {
@@ -188,11 +311,24 @@ impl Field {
                 }
                 value.into()
             }
-            "label" if !super::valid_label(value) => {
-                return Err(invalid());
+            "label" | "text" => {
+                if value.chars().any(|c| {
+                    (c < ' ' && !matches!(c, '\n' | '\t' | '\r'))
+                        || matches!(c, '\u{fffe}' | '\u{ffff}')
+                }) || value.len() > 65536
+                    || (self.name == "label" && value.chars().count() > 256)
+                {
+                    return Err(invalid());
+                }
+                // XML attribute text containing a line break and only
+                // whitespace is discarded on loading. A bare CR survives.
+                if value.contains('\n') && value.trim_matches(['\n', '\t', ' ', '\r']).is_empty() {
+                    String::new()
+                } else {
+                    value.replace('\t', " ")
+                }
             }
-            "label" => value.replace('\t', " "),
-            "labelfont" if !valid_font(value) => return Err(invalid()),
+            "labelfont" | "font" if !valid_font(value) => return Err(invalid()),
             _ => value.into(),
         };
         if !self.choices.is_empty() && !self.choices.contains(&canonical.as_str()) {
@@ -214,6 +350,7 @@ impl Library {
         kind: Kind,
         name: &str,
         attrs: &Attrs,
+        requested: &Attrs,
     ) -> Result<Part> {
         if self.revision.custom_component_tools() {
             return Err("使用了自定义工具默认值".into());
@@ -226,7 +363,24 @@ impl Library {
             .iter()
             .map(|f| (f.name.into(), f.default.into()))
             .collect();
+        // Width-dependent keys are validated only once the base schema is
+        // known. XML attribute order must not change an assignment.
+        let indexed = match kind {
+            Kind::Splitter => Some("bit"),
+            Kind::Parity(_) => Some("negate"),
+            _ => None,
+        };
+        let mut assignments = vec![];
         for (key, value) in attrs {
+            if let Some(suffix) = indexed.and_then(|prefix| key.strip_prefix(prefix)) {
+                let index = suffix
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|i| i.to_string() == suffix)
+                    .ok_or_else(|| format!("无效属性 {key}"))?;
+                assignments.push((key, value, index));
+                continue;
+            }
             let f = schema
                 .iter()
                 .find(|f| f.name == key)
@@ -241,6 +395,59 @@ impl Library {
                 ));
             }
             effective.insert(key.clone(), value);
+        }
+        match kind {
+            Kind::Splitter => {
+                let fanout: u8 = effective["fanout"].parse().map_err(|_| "无效分支数")?;
+                let incoming: u8 = effective["incoming"].parse().map_err(|_| "无效输入位宽")?;
+                // A previous fanout can leave assignments which no longer fit.
+                // For those entries ITA keeps the initial distribution. Omitting
+                // them entirely would instead apply the XML reader's bit defaults.
+                let mut defaults = logisim_core::Splitter {
+                    fanout,
+                    ..Default::default()
+                };
+                defaults.distribute(
+                    incoming,
+                    effective.get("order").is_some_and(|v| v == "descending"),
+                );
+                for (key, value, i) in assignments {
+                    let stored = !requested.contains_key(key) && i < 32;
+                    if i >= incoming {
+                        if stored {
+                            continue;
+                        }
+                        return Err(format!("分线器 {key} 超出位宽"));
+                    }
+                    let target = match value.as_str() {
+                        "none" => "none".to_string(),
+                        _ => match value.parse::<u8>() {
+                            Ok(n) if n < fanout => n.to_string(),
+                            Ok(n) if n < 32 && stored => defaults.mapping[usize::from(i)]
+                                .ok_or("无效位映射")?
+                                .to_string(),
+                            _ => return Err(format!("分线器 {key} 超出分支范围")),
+                        },
+                    };
+                    effective.insert(key.clone(), target);
+                }
+            }
+            Kind::Parity(_) => {
+                let inputs: u8 = effective["inputs"].parse().map_err(|_| "无效输入数")?;
+                for i in 0..inputs {
+                    effective.insert(format!("negate{i}"), "false".into());
+                }
+                for (key, value, i) in assignments {
+                    if i >= inputs && i < 32 && !requested.contains_key(key) {
+                        continue;
+                    }
+                    if i >= inputs || !FLAG.contains(&value.as_str()) {
+                        return Err(format!("无效输入反相属性 {key}"));
+                    }
+                    effective.insert(key.clone(), value.clone());
+                }
+            }
+            _ => {}
         }
         if kind == Kind::Counter {
             let width = unsigned(&effective["width"]).ok_or("无效位宽")?;
@@ -269,6 +476,13 @@ impl Library {
             }
         }
         let (spec, editor_ports) = clocked::editor_layout(&self.revision, &part, group)?;
+        if kind == Kind::Splitter {
+            for i in 0..spec.bits {
+                let value = spec.splitter.mapping[i as usize]
+                    .map_or_else(|| "none".into(), |n| n.to_string());
+                effective.insert(format!("bit{i}"), value);
+            }
+        }
         Ok(Part {
             spec,
             editor_ports,
@@ -279,36 +493,61 @@ impl Library {
     }
 }
 
+fn attribute<'a>(name: &str, value: &str, options: impl IntoIterator<Item = &'a str>) -> Element {
+    let choices = options
+        .into_iter()
+        .map(|v| {
+            xml(
+                "option",
+                &[("value", v.into()), ("label", v.into())],
+                vec![],
+            )
+        })
+        .collect();
+    xml(
+        "attribute",
+        &[
+            ("name", name.into()),
+            ("value", value.into()),
+            ("label", name.into()),
+            ("editable", "true".into()),
+        ],
+        choices,
+    )
+}
+
 impl Part {
     pub(super) fn standard_fields(&self, classic: bool) -> Vec<Element> {
         let kind = self.spec.kind;
-        fields(kind, classic, self.legacy)
+        let mut result: Vec<_> = fields(kind, classic, self.legacy)
             .into_iter()
             .map(|f| {
-                let choices = f
-                    .choices
-                    .iter()
-                    .copied()
-                    .filter(|&v| !classic || !forced_in_classic(kind, f.name) || v == f.default)
-                    .map(|v| {
-                        xml(
-                            "option",
-                            &[("value", v.into()), ("label", v.into())],
-                            vec![],
-                        )
-                    })
-                    .collect();
-                xml(
-                    "attribute",
-                    &[
-                        ("name", f.name.into()),
-                        ("value", self.attrs[f.name].clone()),
-                        ("label", f.name.into()),
-                        ("editable", "true".into()),
-                    ],
-                    choices,
-                )
+                let choices =
+                    f.choices.iter().copied().filter(|&v| {
+                        !classic || !forced_in_classic(kind, f.name) || v == f.default
+                    });
+                attribute(f.name, &self.attrs[f.name], choices)
             })
-            .collect()
+            .collect();
+        if kind == Kind::Splitter {
+            let choices: Vec<_> = std::iter::once("none".to_string())
+                .chain((0..self.spec.splitter.fanout).map(|v| v.to_string()))
+                .collect();
+            for i in 0..self.spec.bits {
+                let name = format!("bit{i}");
+                result.push(attribute(
+                    &name,
+                    &self.attrs[&name],
+                    choices.iter().map(String::as_str),
+                ));
+            }
+        }
+        if matches!(kind, Kind::Parity(_)) {
+            for i in 0..self.spec.parity.inputs {
+                let name = format!("negate{i}");
+                result.push(attribute(&name, &self.attrs[&name], FLAG.iter().copied()));
+            }
+        }
+        result
     }
 }

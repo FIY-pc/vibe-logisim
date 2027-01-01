@@ -58,7 +58,7 @@ fn reader_defaults_do_not_override_the_current_tool() {
     assert_eq!(sheet.parts["c250_100"].ports()[1].x, -50);
     assert_eq!(sheet.parts["c300_100"].spec.facing, Facing::West);
     let tool = library
-        .resolve(Some("2"), "AND Gate", &Attrs::new(), false)
+        .resolve(Some("2"), "AND Gate", &Attrs::new(), None)
         .unwrap();
     assert_eq!(tool.ports().len(), 3);
     assert_eq!(tool.ports()[1].x, -30);

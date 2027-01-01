@@ -66,7 +66,28 @@ pub(crate) fn standard_tools(group: &str) -> &'static [Kind] {
             Kind::Arithmetic(Arithmetic::BitAdder),
             Kind::Arithmetic(Arithmetic::BitFinder),
         ],
-        "#I/O" => &[Kind::Button],
+        "#Wiring" => &[Kind::Splitter, Kind::Probe, Kind::BitExtender],
+        "#Gates" => &[
+            Kind::ControlledBuffer,
+            Kind::ControlledInverter,
+            Kind::Parity(Parity::Odd),
+            Kind::Parity(Parity::Even),
+        ],
+        "#Plexers" => &[
+            Kind::Plexer(Plexer::Multiplexer),
+            Kind::Plexer(Plexer::Demultiplexer),
+            Kind::Plexer(Plexer::Decoder),
+            Kind::Plexer(Plexer::PriorityEncoder),
+            Kind::Plexer(Plexer::BitSelector),
+        ],
+        "#I/O" => &[
+            Kind::Button,
+            Kind::Led,
+            Kind::HexDisplay,
+            Kind::SevenSegment,
+            Kind::DotMatrix,
+        ],
+        "#Base" => &[Kind::Text],
         _ => &[],
     }
 }
@@ -74,6 +95,8 @@ pub(crate) fn standard_tools(group: &str) -> &'static [Kind] {
 pub(crate) fn factory_name(k: Kind) -> &'static str {
     match k {
         Kind::Arithmetic(a) => a.file_name(),
+        Kind::Plexer(p) => p.file_name(),
+        Kind::DotMatrix => "DotMatrix",
         _ => k.name(),
     }
 }
@@ -86,6 +109,42 @@ pub(crate) fn standard_kind(group: &str, name: &str) -> Option<Kind> {
 }
 
 pub(super) fn read(
+    p: &Placed,
+    library: &str,
+    bank: Option<&str>,
+    reader: Reader,
+) -> Result<Device> {
+    // Contact geometry remains editable even if propagation requires ITA.
+    let attr = |key: &str| p.attributes.get(key).map(String::as_str);
+    let device = read_layout(p, library, bank, reader)?;
+    let Device::Part(c) = &device else {
+        return Ok(device);
+    };
+    match c.kind {
+        Kind::DotMatrix
+            if attr("inputtype").unwrap_or("column") != "column"
+                || attr("persist").unwrap_or("0") != "0" =>
+        {
+            return Err("仅支持无余辉的按列输入点阵".into());
+        }
+        Kind::Parity(_) if attr("out").unwrap_or("01") != "01" => {
+            return Err("不支持三态奇偶校验门".into());
+        }
+        // A classic file can be opened in its own reader or imported into
+        // ITA. Incomplete descending mappings have different meanings.
+        Kind::Splitter
+            if reader == Reader::Classic
+                && attr("order") == Some("descending")
+                && (c.splitter.fanout..c.bits).any(|i| attr(&format!("bit{i}")).is_none()) =>
+        {
+            return Err("此版本的分线器省略了降序位映射".into());
+        }
+        _ => {}
+    }
+    Ok(device)
+}
+
+pub(super) fn read_layout(
     p: &Placed,
     library: &str,
     bank: Option<&str>,
@@ -116,36 +175,22 @@ pub(super) fn read(
     let kind = match (library, p.name.as_str()) {
         ("#Wiring", "Pin") => Kind::Pin,
         ("#Wiring", "Tunnel") => Kind::Tunnel,
-        ("#Wiring", "Probe") => Kind::Probe,
         ("#Wiring", "Clock") => Kind::Clock,
         ("#Wiring", "Ground") => Kind::Ground,
         ("#Wiring", "Power") => Kind::Power,
         ("#Wiring", "Constant") => Kind::Constant,
-        ("#Wiring", "Splitter") => Kind::Splitter,
-        ("#Wiring", "Bit Extender") => Kind::BitExtender,
-        ("#Memory", _) => standard_kind(library, &p.name).ok_or("高速引擎暂不支持此元件")?,
         ("#Arithmetic", _) => standard_kind(library, &p.name).ok_or("不支持的算术元件")?,
-        ("#Gates", "Controlled Buffer") => Kind::ControlledBuffer,
-        ("#Gates", "Controlled Inverter") => Kind::ControlledInverter,
-        ("#Gates", "Odd Parity") => Kind::Parity(Parity::Odd),
-        ("#Gates", "Even Parity") => Kind::Parity(Parity::Even),
-        ("#Gates", name) => Kind::Gate(
-            Gate::ALL
-                .into_iter()
-                .find(|g| g.name() == name)
-                .ok_or("不支持的逻辑门")?,
-        ),
-        ("#Plexers", "Multiplexer") => Kind::Plexer(Plexer::Multiplexer),
-        ("#Plexers", "Demultiplexer") => Kind::Plexer(Plexer::Demultiplexer),
-        ("#Plexers", "Decoder") => Kind::Plexer(Plexer::Decoder),
-        ("#Plexers", "BitSelector") => Kind::Plexer(Plexer::BitSelector),
-        ("#Plexers", "Priority Encoder") => Kind::Plexer(Plexer::PriorityEncoder),
-        ("#I/O", "DotMatrix") => Kind::DotMatrix,
-        ("#I/O", "Button") => Kind::Button,
-        ("#I/O", "LED") => Kind::Led,
-        ("#I/O", "Hex Digit Display") => Kind::HexDisplay,
-        ("#I/O", "7-Segment Display") => Kind::SevenSegment,
-        ("#Base", "Text") => Kind::Text,
+        ("#Wiring" | "#Memory" | "#Plexers" | "#Base", _) => {
+            standard_kind(library, &p.name).ok_or("高速引擎暂不支持此元件")?
+        }
+        ("#Gates", name) => standard_kind(library, name)
+            .or_else(|| {
+                Gate::ALL
+                    .into_iter()
+                    .find(|g| g.name() == name)
+                    .map(Kind::Gate)
+            })
+            .ok_or("不支持的逻辑门")?,
         (desc, "RegisterFile")
             if Some(desc) == bank
                 && desc.starts_with("jar#")
@@ -160,6 +205,7 @@ pub(super) fn read(
             return Err("该扩展库的这个元件需要原版仿真".into());
         }
         ("#I/O", "Keyboard") => return Err("接收键盘文本输入需要原版仿真".into()),
+        ("#I/O", name) => standard_kind(library, name).ok_or("高速引擎暂不支持此元件")?,
         _ => return Err("高速引擎暂不支持此元件".into()),
     };
     let mut c = Component::new(kind, Point::new(p.location.x, p.location.y));
@@ -187,12 +233,12 @@ pub(super) fn read(
             c.pin.three_state = attr("tristate") != Some("false");
         }
         Kind::DotMatrix => {
-            if attr("inputtype").unwrap_or("column") != "column"
-                || attr("persist").unwrap_or("0") != "0"
-            {
-                return Err("仅支持无余辉的按列输入点阵".into());
-            }
-            c.io.matrix_input = MatrixInput::Columns;
+            c.io.matrix_input = match attr("inputtype").unwrap_or("column") {
+                "column" => MatrixInput::Columns,
+                "row" => MatrixInput::Rows,
+                "select" => MatrixInput::Select,
+                _ => return Err("未知点阵输入方式".into()),
+            };
             c.io.matrix_columns = width("matrixcols", 5)?;
             c.io.matrix_rows = width("matrixrows", 7)?;
         }
@@ -232,6 +278,7 @@ pub(super) fn read(
             c.splitter.fanout = width("fanout", default)?;
             c.splitter.appearance = match attr("appear") {
                 Some("center") => SplitAppearance::Center,
+                Some("legacy") => SplitAppearance::Legacy,
                 Some("right") => SplitAppearance::Right,
                 None | Some("left") => SplitAppearance::Left,
                 _ => return Err("无法确定分线器外观".into()),
@@ -241,7 +288,7 @@ pub(super) fn read(
             // that fits. Higher bits keep their factory distribution.
             let descending = match attr("order") {
                 None | Some("ascending") => false,
-                Some("descending") => reader == Reader::Current,
+                Some("descending") => reader != Reader::Legacy,
                 _ => return Err("无法确定分线器位顺序".into()),
             };
             c.splitter.distribute(c.bits, descending);
@@ -256,11 +303,6 @@ pub(super) fn read(
                             .ok_or("分线器支路越界")?,
                     ),
                     None if i < c.splitter.fanout => Some(i),
-                    // 2.7.1 has no order attribute, while its ITA importer
-                    // can apply the newer descending order.
-                    None if classic && attr("order") == Some("descending") => {
-                        return Err("此版本的分线器省略了降序位映射".into());
-                    }
                     None => continue,
                 };
             }
@@ -281,9 +323,6 @@ pub(super) fn read(
             }
         }
         Kind::Parity(_) => {
-            if attr("out").unwrap_or("01") != "01" {
-                return Err("不支持三态奇偶校验门".into());
-            }
             c.parity.inputs = width("inputs", 2)?;
             if c.parity.inputs < 2 {
                 return Err("奇偶校验门至少需要两个输入".into());

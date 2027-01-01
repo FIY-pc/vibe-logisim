@@ -1,9 +1,32 @@
 //! SDK scripts can look up pins by semantic role or exact runtime tooltip.
 //! Keep the observer's identifiers (including spelling and trailing spaces).
 use super::{Arithmetic, Kind, Part};
+use logisim_core::{MatrixInput, Plexer};
 
 impl Part {
-    pub(in crate::builtin) fn editor_role(&self, index: usize) -> Option<&'static str> {
+    pub(in crate::builtin) fn editor_role(&self, index: usize) -> Option<String> {
+        if self.spec.kind == Kind::Splitter {
+            return Some(if index == 0 { "trunk" } else { "branch" }.into());
+        }
+        if let Kind::Plexer(kind @ (Plexer::Multiplexer | Plexer::Decoder)) = self.spec.kind
+            && !self.legacy
+        {
+            let n = usize::from(self.spec.plexer_count());
+            return Some(if index < n {
+                let role = if kind == Plexer::Multiplexer {
+                    "dataInput"
+                } else {
+                    "decodedOutput"
+                };
+                format!("{role}[{index}]")
+            } else if index == n {
+                "select".into()
+            } else if index == n + 1 && self.spec.plexing.enable {
+                "enable".into()
+            } else {
+                "output".into()
+            });
+        }
         let names: &[&str] = match self.spec.kind {
             Kind::Register => &["q", "d", "clock", "clear", "enable", "chipSelect", "preset"],
             Kind::Ram | Kind::Rom => &[
@@ -21,10 +44,66 @@ impl Part {
             }
             _ => return None,
         };
-        names.get(index).copied()
+        names.get(index).map(|&s| s.into())
     }
 
-    pub(in crate::builtin) fn editor_tooltip(&self, index: usize) -> Option<&'static str> {
+    pub(in crate::builtin) fn editor_tooltip(&self, index: usize) -> Option<String> {
+        match self.spec.kind {
+            Kind::Plexer(kind) if kind != Plexer::BitSelector => {
+                let n = usize::from(self.spec.plexer_count());
+                if index < n {
+                    let dir = match kind {
+                        Plexer::Multiplexer | Plexer::PriorityEncoder => "Input",
+                        _ => "Output",
+                    };
+                    return Some(format!("{dir} {index}"));
+                }
+                let mut slot = index - n;
+                if slot == 1 && !self.spec.plexing.enable {
+                    slot += 1;
+                }
+                let tips: &[&str] = match kind {
+                    Plexer::Multiplexer => &[
+                        "Select: identifies which input becomes output",
+                        "Enable: when not 0, output is the selected input",
+                        "Output",
+                    ],
+                    Plexer::Demultiplexer => &[
+                        "Select: identifies which output receives input",
+                        "Enable: when not 0, selected output is input",
+                        "Input",
+                    ],
+                    Plexer::Decoder => &[
+                        "Select: identifies which output is 1",
+                        "Enable: when not 0, selected output is 1",
+                    ],
+                    Plexer::PriorityEncoder => &[
+                        "Output: address of highest-indexed 1 input",
+                        "Enable Input: 0 disables the component",
+                        "Enable Output: 1 if enabled and no inputs are 1",
+                        "Group Select: 1 if enabled and any input is 1",
+                    ],
+                    _ => return None,
+                };
+                tips.get(slot).map(|&s| s.into())
+            }
+            Kind::DotMatrix => Some(match self.spec.io.matrix_input {
+                MatrixInput::Columns => format!("Column {}", index + 1),
+                MatrixInput::Rows => format!("Row {}", index + 1),
+                MatrixInput::Select => if index == 0
+                    && (self.spec.io.matrix_columns > 1 || self.spec.io.matrix_rows == 1)
+                {
+                    "Columns"
+                } else {
+                    "Rows"
+                }
+                .into(),
+            }),
+            _ => self.fixed_tooltip(index).map(str::to_owned),
+        }
+    }
+
+    fn fixed_tooltip(&self, index: usize) -> Option<&'static str> {
         let select = || {
             if self.attrs["Select"] == "high" {
                 "Chip select: 0 disables component"
@@ -33,6 +112,13 @@ impl Part {
             }
         };
         let names: &[&str] = match self.spec.kind {
+            Kind::HexDisplay => &["Input", "dp"],
+            Kind::SevenSegment => &["a", "b", "c", "d", "e", "f", "g", "dp"],
+            Kind::Plexer(Plexer::BitSelector) => &[
+                "Output: value of selected group of bits from data",
+                "Data",
+                "Select: identifies which group from data is selected",
+            ],
             Kind::Register => &[
                 "Output: register's current value",
                 "Data: value stored on clock trigger",

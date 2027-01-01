@@ -1,6 +1,7 @@
 //! Vector instructions use the same local coordinates as terminal hit tests.
 //! A live drawing changes only the colors and signal text.
 mod pin;
+mod text;
 use super::{Facing, Gate, Kind, Offset, Part};
 use serde_json::{Value, json};
 
@@ -29,6 +30,21 @@ pub(crate) fn text_width(text: &str) -> i32 {
             _ => 12,
         })
         .sum()
+}
+
+fn envelope(points: impl IntoIterator<Item = Offset>) -> [i32; 4] {
+    let mut points = points.into_iter();
+    let Some(first) = points.next() else {
+        return [0; 4];
+    };
+    let (mut x, mut y, mut right, mut bottom) = (first.x, first.y, first.x, first.y);
+    for p in points {
+        x = x.min(p.x);
+        right = right.max(p.x);
+        y = y.min(p.y);
+        bottom = bottom.max(p.y);
+    }
+    [x, y, right - x, bottom - y]
 }
 
 impl Part {
@@ -74,7 +90,36 @@ impl Part {
                     (self.spec.gate_width() / 2).max(span + 5),
                 )
             }
-            Kind::Clock | Kind::Button => (20, 10),
+            Kind::Clock | Kind::Button | Kind::Probe | Kind::Led => (20, 10),
+            Kind::BitExtender => (40, 20),
+            Kind::ControlledBuffer | Kind::ControlledInverter => (self.spec.gate_width(), 10),
+            Kind::Parity(_) => (
+                self.spec.gate_width() + if self.spec.parity.negated != 0 { 10 } else { 0 },
+                self.spec.parity_half_height(),
+            ),
+            Kind::Splitter => {
+                let [x, y, w, h] = envelope(self.ports());
+                return [x, y, w + 1, h + 1];
+            }
+            Kind::Plexer(_) => {
+                return envelope(
+                    self.spec
+                        .plexer_body()
+                        .into_iter()
+                        .map(|p| self.spec.facing.transform(p)),
+                );
+            }
+            Kind::SevenSegment | Kind::HexDisplay | Kind::DotMatrix => {
+                let [a, b] = self.spec.io_body();
+                let mut rect = self.rect(a.x, a.y, b.x, b.y);
+                if self.spec.kind == Kind::DotMatrix
+                    && self.spec.io.matrix_input == logisim_core::MatrixInput::Select
+                {
+                    rect[1] = -5 * (i32::from(self.spec.io.matrix_rows) - 1).max(1);
+                }
+                return rect;
+            }
+            Kind::Text => return self.text_bounds(),
             Kind::Rom | Kind::Ram => (140, 40),
             Kind::Register | Kind::Counter => (30, 20),
             Kind::FlipFlop(_) if self.spec.sequential.new_layout => return [-60, -20, 60, 80],

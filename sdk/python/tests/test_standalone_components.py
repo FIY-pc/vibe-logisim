@@ -81,6 +81,118 @@ class StandaloneComponents(unittest.TestCase):
                     for name, expected in original.items():
                         self.assertEqual(layout[name], expected, name)
 
+    def test_standard_wiring_and_display_layouts_match_native_readers(self):
+        cases = [
+            ("#Wiring", "Splitter", dict(incoming="8", fanout="2")),
+            ("#Wiring", "Probe", dict(radix="16", facing="west")),
+            ("#Wiring", "Bit Extender", dict(in_width="4", out_width="12", type="input")),
+            ("#Gates", "Controlled Buffer", dict(width="4", control="left")),
+            ("#Gates", "Controlled Inverter", dict(size="30", negatecontrol="true")),
+            ("#Gates", "Odd Parity", dict(inputs="5", negate4="true", facing="north")),
+            ("#Gates", "Even Parity", dict(size="50", width="4")),
+            ("#Plexers", "Multiplexer", dict(select="2", width="8", enable="false")),
+            ("#Plexers", "Demultiplexer", dict(selloc="tr", tristate="true")),
+            ("#Plexers", "Decoder", dict(select="3", facing="south")),
+            ("#Plexers", "Priority Encoder", dict(select="4", facing="west")),
+            ("#Plexers", "BitSelector", dict(group="3", width="14")),
+            ("#I/O", "LED", dict(active="false", color="#22ff22")),
+            ("#I/O", "Hex Digit Display", dict(bg="#222222")),
+            ("#I/O", "7-Segment Display", dict(active="false")),
+            ("#I/O", "DotMatrix", dict(matrixcols="5", matrixrows="4", inputtype="select")),
+            ("#Base", "Text", dict(text="")),
+        ]
+        for version in readers("2.7.1", "2.15.0.2", "2.16.2.2"):
+            with self.subTest(version=version):
+                with self.offline(), Project.open(self.blank(version)) as p, p.edit() as d:
+                    c = d.main
+                    for i, (library, name, attrs) in enumerate(cases):
+                        c.place(name, (100 + (i % 5)*200, 150 + (i // 5)*200), library=library, **attrs)
+                    split = c.one("Splitter")
+                    self.assertEqual([port.width for port in split.ports], [8, 3, 5])
+                    self.assertIsNone(c.one("Probe")[0].width)
+                    self.assertEqual(c.one("Text").ports, ())
+                    layout = self.layout(c)
+                    self.assertEqual(len(layout), len(cases))
+                    p.apply(d)
+                    p.save()
+                with self.offline(), Project.open(self.path) as p:
+                    self.assertEqual(layout, self.layout(p.main))
+                with Project.open(self.path) as p:
+                    original = self.layout(p.main)
+                    for key in layout:
+                        self.assertEqual(layout[key], original[key], key)
+
+    def test_split_and_reassemble_in_a_different_order(self):
+        with self.offline(), Project.new() as p, p.edit() as d:
+            c = d.main
+            a = c.input("A", (60, 180), width=4)
+            y = c.output("Y", (700, 180), width=4)
+            left = c.place("Splitter", (200, 180), library="#Wiring", appear="center",
+                           incoming="4", fanout="2", bit0="0", bit1="1", bit2="0", bit3="1")
+            right = c.place("Splitter", (500, 180), library="#Wiring", appear="center", facing="west",
+                            incoming="4", fanout="2", bit0="1", bit1="0", bit2="1", bit3="0")
+            probe = c.place("Probe", (700, 100), library="#Wiring", facing="west")
+            with c.draw() as wires:
+                wires.connect(a.location, left["trunk"].location)
+                for i in range(2):
+                    wires.connect(left.branch(i).location, right.branch(i).location)
+                wires.connect(right["trunk"].location, y.location)
+                wires.connect((600, 180), (600, 100), probe[0].location)
+            p.apply(d)
+            p.save(self.path)
+        for reader in (self.offline(), nullcontext()):
+            with reader, Project.open(self.path) as p:
+                c = p.main
+                self.assertFalse(p.check().diagnostics)
+                a, y = c.pin("A").out, c.pin("Y")[0]
+                self.assertFalse(c.same_net(a, y))
+                self.assertEqual([a.net_ids.index(bit) for bit in y.net_ids], [1, 0, 3, 2])
+                self.assertIn(y[1], a[0].contacts)
+                with p.simulate(observe={"probe": c.one("Probe")[0]}) as sim:
+                    for value in range(16):
+                        expected = ((value & 5) << 1) | ((value & 10) >> 1)
+                        self.assertEqual(sim.set(A=value).read("probe"), expected)
+                with p.edit() as d:
+                    d.main.pin("Y").update(width="3")
+                    p.apply(d)
+                self.assertTrue(any(e.code == "WIDTH_MISMATCH" for e in p.check().diagnostics))
+                self.assertEqual({pt["width"] for e in p.main.width_errors for pt in e["points"]}, {3, 4})
+
+    def test_indexed_fields_survive_shrinking_but_invalid_writes_are_rejected(self):
+        with self.offline(), Project.new() as p, p.edit() as d:
+            split = d.main.place("Splitter", (100, 150), library="#Wiring", incoming="4",
+                                 fanout="4", bit1="3")
+            parity = d.main.place("Odd Parity", (300, 150), library="#Gates", inputs="6", negate5="true")
+            split.update(fanout="2")
+            parity.update(inputs="3")
+            self.assertNotIn("negate5", parity.properties())
+            self.assertEqual(split.properties()["bit1"]["value"], "0")
+            before = d.source()
+            for part, attrs in [(split, dict(bit1="3")), (split, dict(bit9="0")),
+                                (parity, dict(negate5="true")), (parity, dict(inputs="1"))]:
+                with self.subTest(attrs=attrs), self.assertRaises(SDKError):
+                    part.update(**attrs)
+                self.assertEqual(before, d.source())
+            split.update(fanout="4")
+            parity.update(inputs="6")
+            self.assertEqual(split.properties()["bit1"]["value"], "3")
+            self.assertEqual(parity.properties()["negate5"]["value"], "true")
+
+    def test_one_axis_matrix_and_annotation(self):
+        with self.offline(), Project.new() as p, p.edit() as d:
+            screen = d.main.place("DotMatrix", (200, 200), library="#I/O", inputtype="select",
+                                  matrixcols="1", matrixrows="7")
+            self.assertEqual([(p.width, p.tooltip) for p in screen.ports], [(7, "Rows")])
+            screen.update(matrixcols="4", matrixrows="1")
+            self.assertEqual([(p.width, p.tooltip) for p in screen.ports], [(4, "Columns")])
+            text = d.main.place("Text", (71, 52), library="#Base", text="PC$next")
+            self.assertEqual(text.location, (71, 52))
+            text.update(text="PC\n地址")
+            p.apply(d)
+            p.save(self.path)
+        with self.offline(), Project.open(self.path) as p:
+            self.assertEqual(p.main.one("Text").properties()["text"]["value"], "PC\n地址")
+
     def test_explicit_and_implicit_library_additions_to_a_minimal_file(self):
         example = Path(__file__).resolve().parents[1] / "examples/inverter.circ"
         with self.offline(), Project.open(example) as p, p.edit() as d:

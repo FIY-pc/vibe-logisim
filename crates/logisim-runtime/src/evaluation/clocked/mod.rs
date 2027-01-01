@@ -7,6 +7,7 @@ mod output;
 mod parts;
 mod sdk;
 mod static_checks;
+pub(crate) use static_checks::splitter_aliases;
 pub use static_checks::{check_circuit, sheet_snapshot};
 mod vram;
 pub(crate) use design::{Issue, physical_wires};
