@@ -468,7 +468,7 @@ class Circuit(_Handle):
         describes automatic pin bindings, drive aliases and initial values. Follow
         Component.inside from here for nested observations.
 
-        Use read() for observed ports and memory(), received(), registers() or matrix()
+        Use read() for observed ports and memory(), vram(), received(), registers() or matrix()
         for device state at the current settled instant. A display can hold earlier
         inputs after its wires change.
         """

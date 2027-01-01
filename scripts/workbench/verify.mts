@@ -193,7 +193,14 @@ async function verifySourceBridge(resources: string, xml: string) {
   const opts = { cwd: dest, timeout: 30_000, windowsHide: true };
   const bridgeTests = [
     path.join(import.meta.dirname, "ExperimentStateCheck.java"),
-    path.resolve(import.meta.dirname, "../../crates/logisim-runtime/java/tests/MouseSourceTest.java"),
+    path.resolve(
+      import.meta.dirname,
+      "../../crates/logisim-runtime/java/tests/MouseSourceTest.java",
+    ),
+    path.resolve(
+      import.meta.dirname,
+      "../../crates/logisim-runtime/java/tests/VramReceiverTest.java",
+    ),
   ];
   execFileSync(
     bin("javac"),

@@ -1,4 +1,5 @@
 import { verifyScreenLayout } from "./screen";
+import { verifyVram } from "./vram";
 import { verifyMouseEditor } from "./mouse";
 import { verifySimulationOrder } from "./simulation-order";
 import { verifyExternal } from "./external";
@@ -1130,6 +1131,7 @@ await verifyPinPresets(cd as any);
 await verifyJarLibraries(cd as any);
 await verifyMemory(cd as any);
 verifyScreenLayout();
+await verifyVram();
 verifyMouseEditor(cd as any);
 await verifyPeripheralRecovery(cd as any);
 await verifyInstanceNavigation(cd as any);

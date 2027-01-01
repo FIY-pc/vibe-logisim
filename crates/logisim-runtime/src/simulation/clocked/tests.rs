@@ -1,6 +1,7 @@
 mod mouse;
 mod output;
 mod roots;
+mod vram;
 
 use super::super::model::TraceKey;
 use super::*;

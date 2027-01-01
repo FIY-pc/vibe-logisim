@@ -9,6 +9,7 @@ import type { SymbolPicture } from "./symbols";
  * or cached as a symbol of, a real library in the open revision. */
 export type PlacementTemplate = XmlNode & {
   display?: boolean;
+  vram?: CatalogTool["vram"];
   mouse?: boolean;
   button?: boolean;
   preview?: { library: "TTL" | "I/O"; picture: SymbolPicture };
@@ -108,6 +109,7 @@ export function usePlacement(
         mouse: tool.mouse,
         button: tool.button,
         display: tool.display,
+        vram: tool.vram,
         tag: "template",
         attributes: {},
         text: null,

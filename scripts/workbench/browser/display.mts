@@ -3,7 +3,67 @@ import { readFile } from "node:fs/promises";
 import { unzipSync } from "fflate";
 import type { Locator, Page } from "playwright";
 import type { DocumentView } from "../../../sdk/typescript/index.ts";
-import { editorControls } from "./controls.mts";
+import { editorControls, type EditorControls } from "./controls.mts";
+
+async function verifyVram({
+  page,
+  key,
+  button,
+  commit,
+  revision,
+  pointOnCanvas,
+}: EditorControls) {
+  const original = await revision();
+  const canvas = page.locator(".canvas");
+  const search = page.getByLabel("搜索元件", { exact: true });
+  for (const [kind, label, format, address] of [
+    ["pixel", "显存像素屏", "RGB565", 12],
+    ["text", "字符显存屏", "彩色 ASCII", 10],
+  ] as const) {
+    await canvas.focus();
+    await key("a");
+    await search.fill(label);
+    await button(label).click();
+    await page.locator(".canvas:focus").waitFor();
+    const placed = await commit(async () => {
+      const [x, y] = await pointOnCanvas({ x: 250, y: 170 });
+      await page.mouse.click(x, y);
+    });
+    assert.equal(placed.components.length, 1);
+    const screen = JSON.parse(
+      placed.components[0].attributes.displayDefinition,
+    );
+    assert.equal(screen.vram.kind, kind);
+    assert.deepEqual(
+      screen.inputs.map((input: { width: number }) => input.width),
+      [address, 8, 1, 1, 1],
+    );
+    await canvas.locator(`[data-vram="${kind}"]`).waitFor();
+    const select = page.getByRole("combobox", {
+      name: kind === "pixel" ? "像素格式" : "字符格式",
+    });
+    await select.click();
+    const changed = await commit(() =>
+      page.getByRole("option", { name: "16 位 · " + format }).click(),
+    );
+    assert.equal(
+      JSON.parse(changed.components[0].attributes.displayDefinition).vram.bits,
+      16,
+    );
+    assert.equal(await button("编辑画面").count(), 0);
+    await page.locator("[data-display-dock]").dblclick();
+    await page.locator(`.display-fit [data-vram="${kind}"]`).waitFor();
+    await key("Escape");
+    await canvas.focus();
+    await commit(() => key("Control+z"), "undo");
+    const blank = await commit(() => key("Control+z"), "undo");
+    assert.equal(blank.components.length, 0);
+    assert.equal(await revision(), original);
+  }
+  console.log(
+    "VRAM placement, changing data width, read-only zoom and undo OK",
+  );
+}
 
 /** A real one-bit circuit. Check the rendered receiver, not only the drive requests. */
 export async function verifyDisplay(
@@ -22,6 +82,7 @@ export async function verifyDisplay(
     await page.mouse.move(left, top, { steps: 6 });
   };
   await button("放置输入引脚").waitFor();
+  await verifyVram(editorControls(page, read));
   assert.equal(
     await page.getByRole("button", { name: /作品视图|旧版作品/ }).count(),
     0,
@@ -598,4 +659,65 @@ export async function verifyDisplay(
   console.log(
     "Canvas display, definition, wiring, press, capture, blur and read-only zoom OK",
   );
+}
+
+// Feed the first pixel from ordinary wiring. Test the composited canvas as
+// well as the device image: multiplying an image over black hides every cell.
+export const pixelBus = `<project source="2.16.2.2" version="1.0">
+  <lib name="0" desc="#Wiring"/><main name="main"/><circuit name="main">
+    <comp lib="0" name="Constant" loc="(120,170)"><a name="width" val="12"/><a name="value" val="0x0"/></comp>
+    <comp lib="0" name="Constant" loc="(120,190)"><a name="width" val="8"/><a name="value" val="0xe0"/></comp>
+    <comp lib="0" name="Constant" loc="(120,210)"><a name="value" val="0x1"/></comp>
+    <comp lib="0" name="Clock" loc="(120,230)"/>
+    <comp lib="0" name="Ground" loc="(120,250)"/>
+    ${[170, 190, 210, 230, 250].map((y) => `<wire from="(120,${y})" to="(250,${y})"/>`).join("")}
+  </circuit></project>`;
+
+export async function verifyPixelBus({
+  page,
+  button,
+  commit,
+  pointOnCanvas,
+  key,
+}: EditorControls) {
+  const canvas = page.locator(".canvas");
+  await canvas.focus();
+  await key("a");
+  await page.getByLabel("搜索元件", { exact: true }).fill("显存像素屏");
+  await button("显存像素屏").click();
+  const intro = button("知道了");
+  await intro.or(page.locator(".canvas:focus")).first().waitFor();
+  if (await intro.isVisible()) await intro.click();
+  await page.locator(".canvas:focus").waitFor();
+  await commit(async () => {
+    const [x, y] = await pointOnCanvas({ x: 250, y: 170 });
+    await page.mouse.click(x, y);
+  });
+  await key("Escape");
+  await button("启动仿真").first().click();
+  const switching = button("结束并切换");
+  await switching.or(button("运行时钟")).first().waitFor();
+  if (await switching.isVisible()) await switching.click();
+  await button("运行时钟").click();
+  const screen = canvas.locator('[data-vram="pixel"]');
+  await screen.locator("image").waitFor();
+  await button("暂停时钟").click();
+  const shot = await screen.screenshot();
+  const red = await page.evaluate(async (data) => {
+    const picture = new Image();
+    picture.src = "data:image/png;base64," + data;
+    await picture.decode();
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    ctx.drawImage(picture, 0, 0);
+    const pixels = ctx.getImageData(0, 0, 6, 6).data;
+    return pixels.some(
+      (value, i) =>
+        i % 4 === 0 &&
+        value === 255 &&
+        pixels[i + 1] === 0 &&
+        pixels[i + 2] === 0,
+    );
+  }, shot.toString("base64"));
+  assert(red, "the first RGB332 cell should paint red over black");
+  console.log("Clocked video memory is visible on the circuit canvas");
 }

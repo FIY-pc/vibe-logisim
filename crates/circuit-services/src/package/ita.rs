@@ -53,7 +53,7 @@ impl Prepared {
 
 struct Converted {
     circuit: Vec<u8>,
-    uses_jar: bool,
+    devices: BTreeSet<&'static str>,
     adjusted_refresh: bool,
 }
 
@@ -102,10 +102,10 @@ impl Package {
             }
         }
         self.add_entry(self.main.clone(), converted.circuit)?;
-        if converted.uses_jar {
+        if !converted.devices.is_empty() {
             self.add_entry(LIBRARY.into(), jar)?;
         }
-        self.add_logisim_guide(converted.adjusted_refresh, &retained, converted.uses_jar)?;
+        self.add_logisim_guide(converted.adjusted_refresh, &retained, &converted.devices)?;
         Ok((self, converted.adjusted_refresh))
     }
 
@@ -133,7 +133,7 @@ impl Package {
             return Err("原版仅支持实时刷新，自定义面板使用信号更新".into());
         }
         self.add_entry(entry.clone(), converted.circuit)?;
-        if converted.uses_jar {
+        if !converted.devices.is_empty() {
             self.add_entry(format!("logisim/{LIBRARY}"), jar)?;
         }
         let libraries: Vec<_> = self
@@ -206,8 +206,12 @@ impl Draft {
             id
         });
         let id = free.next().expect("finite library ids");
-        let uses_jar = sheets.values().any(|sheet| !sheet.changes.is_empty());
-        if uses_jar {
+        let devices: BTreeSet<_> = sheets
+            .values()
+            .flat_map(|sheet| sheet.changes.values().flatten())
+            .map(|(factory, _)| *factory)
+            .collect();
+        if !devices.is_empty() {
             extra.push(lib(&id, &format!("jar#{LIBRARY}#{ENTRY}")));
         }
         let after_libs = root
@@ -292,7 +296,7 @@ impl Draft {
             .map_err(|_| INVALID)?;
         Ok(Converted {
             circuit: bytes,
-            uses_jar,
+            devices,
             adjusted_refresh,
         })
     }

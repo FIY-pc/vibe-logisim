@@ -101,6 +101,7 @@ fn components(levels: BTreeMap<String, Vec<String>>) -> Components {
                 id,
                 LiveComponent {
                     display: None,
+                    vram: None,
                     control: None,
                     input: None,
                     ports,

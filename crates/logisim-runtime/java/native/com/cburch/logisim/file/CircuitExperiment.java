@@ -49,7 +49,7 @@ final class CircuitExperiment {
         if (circuit == null) throw new IllegalArgumentException("找不到电路");
         MouseSource.install(loaded.file, init, loaded.ids);
         clocked = hasClock(circuit, new HashSet<>());
-        displays = new DisplayReceivers(loaded.file, init);
+        displays = new DisplayReceivers(loaded.file, init, loaded.ids);
         NodeList drives = init.getElementsByTagName("drive");
         for (int i = 0; i < drives.getLength(); i++) {
             Element item = (Element) drives.item(i);
@@ -93,6 +93,10 @@ final class CircuitExperiment {
         String result = switch (request.getAttribute("kind")) {
             case "memory" -> StudioMemory.readPage(c, local, request);
             case "matrix" -> StudioMatrix.rows(c, local);
+            case "vram" -> {
+                String image = displays.vram(local, c);
+                yield image == null ? "unsupported" : "vram " + image;
+            }
             case "display" -> {
                 if (!displays.supports(local, c)) yield "unsupported";
                 String sample = displays.sample(local, c);
@@ -162,6 +166,7 @@ final class CircuitExperiment {
 
     void release() {
         CircuitWorkbench.releaseState(root);
+        displays.reset();
         root = null;
     }
 

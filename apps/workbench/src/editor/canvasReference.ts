@@ -1,5 +1,5 @@
 import type { LiveComponent } from "../../../../sdk/typescript/index.ts";
-import { isDisplay } from "../display/device";
+import { isDisplay, isVramDisplay } from "../display/device";
 import { buttonData } from "../peripherals/button";
 import type { View } from "../app/view";
 import { live, mirrored, type SimulationState } from "../simulation/store";
@@ -153,6 +153,7 @@ export function canvasReference(
   const ids = new Set(selection);
   const items: Item[] = [];
   const values: Value[] = [];
+  let sampledDisplay = false;
   for (const part of circuit.components) {
     const { id, location } = part;
     if (!ids.has(id)) continue;
@@ -179,6 +180,13 @@ export function canvasReference(
     const live = readings?.components[id];
     if (live) {
       const { ports, input, display } = live;
+      // The picture carries the visible pixels. Keep the tick in the
+      // caption without embedding a complete memory dump in the reference.
+      sampledDisplay ||=
+        !!display ||
+        (isVramDisplay(part) &&
+          "vram" in live &&
+          typeof live.vram === "string");
       values.push({ id, ports, input, display });
     }
   }
@@ -240,7 +248,7 @@ export function canvasReference(
   const level =
     bits && bits !== "-" && bits.length <= 32
       ? " = " + readable(bits)
-      : readings && items.length === 1 && v && "display" in v && v.display
+      : readings && items.length === 1 && sampledDisplay
         ? " · T" + readings.ticks
         : "";
   const reference: CanvasReference = {

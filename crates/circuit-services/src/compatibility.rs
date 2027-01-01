@@ -154,6 +154,7 @@ impl Experiment {
                             "memory"
                         }
                         DeviceKind::Display => "display",
+                        DeviceKind::Vram => "vram",
                         DeviceKind::Registers => "registers",
                         DeviceKind::Matrix => "matrix",
                     };
@@ -200,6 +201,7 @@ impl Experiment {
                         .collect::<Result<Vec<_>, _>>()
                         .map_err(|e| e.to_string())?
                 ),
+                "vram" => Value::String(parts.next().ok_or("缺少显存内容")?.to_owned()),
                 "display" | "registers" | "matrix" => json!(
                     parts
                         .map(|v| (v != "-").then(|| v.to_ascii_lowercase()))

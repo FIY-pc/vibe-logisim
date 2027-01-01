@@ -1,4 +1,4 @@
-import { CUSTOM_PANEL_LABEL, isDisplay } from "../display/device";
+import { displayLabel, isDisplay } from "../display/device";
 import type { Component, Document } from "../shared/types";
 
 /** Display translations only; native attribute names and standard values stay intact. */
@@ -192,7 +192,7 @@ export function externalSuffix(id: string | null, descriptor?: string) {
   return descriptor && /^(file|jar)#/.test(descriptor) ? " · 外部库 " + id : "";
 }
 export function componentLabel(doc: Document, component: Component) {
-  if (isDisplay(component)) return CUSTOM_PANEL_LABEL;
+  if (isDisplay(component)) return displayLabel(component);
   const { library, name } = component;
   const descriptor = libraryDescriptor(doc, library);
   if (builtinName(descriptor) && Object.hasOwn(componentLabels, name))

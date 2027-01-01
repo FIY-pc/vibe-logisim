@@ -18,6 +18,7 @@ pub(super) fn check(
     boundaries: &BTreeSet<Id>,
     simulator: &Simulator,
     locations: &BTreeMap<Id, Origin<'_>>,
+    displays_only: bool,
 ) -> Result<(), Issue> {
     let storage = |kind: Kind| kind.is_storage() || kind == Kind::Ram;
     if !circuit.components.iter().any(|c| storage(c.kind)) {
@@ -103,7 +104,10 @@ pub(super) fn check(
         &parts,
         &ids,
         &drives,
-        Stimulus::Clocked(&split),
+        Stimulus::Clocked {
+            split: &split,
+            displays_only,
+        },
         |id, why| {
             locations
                 .get(&id)

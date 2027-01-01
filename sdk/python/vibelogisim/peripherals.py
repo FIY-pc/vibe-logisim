@@ -29,6 +29,17 @@ class ScreenPlacement(TypedDict):
     extent: float
 
 
+class Vram(TypedDict):
+    """Video memory format. Width and height count cells, and bits is the width
+    of each pixel or character word.
+    """
+
+    kind: Literal["pixel", "text"]
+    width: int
+    height: int
+    bits: Literal[1, 4, 8, 16]
+
+
 def _encode(value, *, compact=False):
     try:
         raw = json.dumps(value, allow_nan=False, ensure_ascii=False,
@@ -72,11 +83,56 @@ def _patch(data, changes):
             data[key] = value
 
 
+def _vram_drawing(spec, code="DISPLAY"):
+    if not isinstance(spec, dict) or set(spec) != {"kind", "width", "height", "bits"}:
+        raise SDKError("显存屏需要类型、列数、行数和数据位宽", code=code)
+    kind, width, height, bits = (spec[k] for k in ("kind", "width", "height", "bits"))
+    if not all(type(n) is int for n in (width, height, bits)):
+        raise SDKError("显存屏的列数、行数和数据位宽必须是整数", code=code)
+    if kind == "pixel":
+        if (width, height) not in ((32, 32), (64, 64), (128, 64), (128, 96)) or bits not in (1, 4, 8, 16):
+            raise SDKError("像素屏支持 32×32、64×64、128×64 或 128×96，数据位宽为 1、4、8 或 16", code=code)
+        scale = {32: 5, 64: 3, 128: 2}[width]
+        size = [width * scale, height * scale]
+    elif kind == "text":
+        if (width, height) not in ((32, 16), (40, 25), (80, 25)) or bits not in (8, 16):
+            raise SDKError("字符屏支持 32×16、40×25 或 80×25，数据位宽为 8 或 16", code=code)
+        size = [width * 8, height * 16]
+    else:
+        raise SDKError("显存屏类型必须是 pixel 或 text", code=code)
+    widths = dict(Addr=(width * height - 1).bit_length(), Data=bits, WE=1, Clk=1, Clr=1)
+    return dict(version=1, vram=spec, size=size, update="live", layers=[],
+                inputs=[dict(name=name, width=n) for name, n in widths.items()])
+
+
+def _vram(drawing, code):
+    if "vram" not in drawing:
+        return None
+    expected = _vram_drawing(drawing["vram"], code)
+    inputs = drawing.get("inputs")
+    if (any(drawing.get(k) != expected[k] for k in ("version", "update", "layers", "size"))
+            or not isinstance(inputs, list) or len(inputs) != len(expected["inputs"])
+            or any(not isinstance(pin, dict) or pin.get("name") != want["name"]
+                   or type(pin.get("width")) is not int or pin["width"] != want["width"]
+                   for pin, want in zip(inputs, expected["inputs"]))):
+        raise SDKError("显存屏的输入、画面尺寸、图层或更新方式与格式不匹配", code=code)
+    return drawing["vram"]
+
+
+def _carrier(drawing):
+    return "VibeDisplay_" + ("_".join(str(pin["width"]) for pin in drawing["inputs"]) or "0")
+
+
 def _checked(drawing):
     text = _encode(drawing)
     if len(text.encode()) > 2 * 1024 * 1024:
         text = _encode(drawing, compact=True)
-    validate(text)
+    # The layer editor accepts ordinary panels only. Check the fixed video
+    # layout first, then use its normal placement and screen ID checks.
+    if _vram(drawing, "DISPLAY") is not None:
+        validate(_encode({k: v for k, v in drawing.items() if k != "vram"}))
+    else:
+        validate(text)
     return text
 
 
@@ -98,8 +154,8 @@ class Button(Component):
 
 
 class Display(Component):
-    """One display placement from Circuit.peripherals. Route wires through signals and call
-    Simulation.received() for the most recent accepted inputs.
+    """One screen on this circuit or instance. Wire signals, then call Simulation.vram()
+    for stored pixel or character words or Simulation.received() for panel inputs.
     """
 
     @property
@@ -111,10 +167,23 @@ class Display(Component):
         return _decode(attrs.get("displayDefinition", attrs.get("vibeDisplay")))
 
     @property
+    def vram(self) -> Vram | None:
+        """Return the stored kind, width, height and bits, or None for a layer panel.
+        Width and height count addressable cells. drawing["size"] is the pixel canvas.
+        """
+        drawing = self.drawing
+        spec = _vram(drawing, "INVALID_DOCUMENT")
+        if spec is not None and (self.kind != _carrier(drawing) or self.library is not None
+                                 or self.attributes.get("facing", "east") != "east"):
+            raise SDKError("显存屏的原生端口或方向与定义不匹配", code="INVALID_DOCUMENT")
+        return spec
+
+    @property
     def signals(self) -> dict[str, Port]:
         """Map display input names to ports for wiring or observe=display.signals. These
         wires may change while the screen holds an older frame. Call
-        Simulation.received(display) to check what it accepted.
+        Simulation.vram(display) for stored words or Simulation.received(display) for
+        the latest inputs accepted by a layer panel.
         """
         pins = self.drawing["inputs"]
         ports = self.inputs
@@ -136,7 +205,8 @@ class Display(Component):
     def edit(self) -> Iterator[dict]:
         """Edit a copy with display.edit() as drawing. Normal exit validates and applies
         one change to the draft. Keep input names, widths and order unchanged.
-        Set drawing["update"] = "live" for immediate refresh, or use
+        Move or scale a memory screen with drawing["screen"]. For a layer panel,
+        set drawing["update"] = "live" for immediate refresh, or use
         {"onChange": "Mark"} to accept a frame on either change of the Mark input.
         Reopen the saved copy and check sim.received(display) with Mark held.
         """
@@ -390,9 +460,45 @@ class Peripherals:
         data = dict(version=1, size=list(size), update=update, layers=list(layers),
                     inputs=[dict(name=name, width=width) for name, width in inputs.items()])
         _patch(data, dict(assets=assets, screen=screen))
+        return self._place_display(at, data)
+
+    def _place_display(self, at, data):
         raw = _checked(data)
-        carrier = "VibeDisplay_" + ("_".join(str(w) for w in inputs.values()) or "0")
-        return _cast(Display, self.circuit.place(carrier, at, displayDefinition=raw))
+        return _cast(Display, self.circuit.place(_carrier(data), at, displayDefinition=raw))
+
+    def pixel_screen(
+        self, at: tuple[int, int], *, width: int = 64, height: int = 64,
+        bits: Literal[1, 4, 8, 16] = 8, screen: ScreenPlacement | None = None,
+    ) -> Display:
+        """Place Addr at the given position. Choose 32×32, 64×64, 128×64 or 128×96
+        cells and 1-bit black/white, 4-bit VGA, 8-bit RGB332 or 16-bit RGB565.
+        Defaults to 64×64 RGB332. screen controls placement in circuit units.
+
+        Wire signals in order Addr, Data, WE, Clk, Clr. A rising Clk with WE high
+        writes Data at Addr. Clr high clears immediately. Read the stored pixel
+        at (x, y) with sim.vram(display)[y * width + x].
+        """
+        _require_edit(self.circuit)
+        data = _vram_drawing(dict(kind="pixel", width=width, height=height, bits=bits))
+        _patch(data, dict(screen=screen))
+        return self._place_display(at, data)
+
+    def text_screen(
+        self, at: tuple[int, int], *, width: int = 40, height: int = 25,
+        bits: Literal[8, 16] = 8, screen: ScreenPlacement | None = None,
+    ) -> Display:
+        """Place a 32×16, 40×25 or 80×25 character screen with Addr at the given
+        position. Each cell covers 8×16 pixels. The default is 40×25 ASCII. Use 16-bit words
+        with ASCII in bits 0–7 and VGA foreground and background in bits 8–11
+        and 12–15. Nonprinting codes leave the cell blank.
+
+        With WE high, a rising Clk stores Data at Addr. Clr high clears immediately.
+        Address zero is the top left. sim.vram(display) returns words in row order.
+        """
+        _require_edit(self.circuit)
+        data = _vram_drawing(dict(kind="text", width=width, height=height, bits=bits))
+        _patch(data, dict(screen=screen))
+        return self._place_display(at, data)
 
     def mouse(
         self, at: tuple[int, int], *, x: tuple[int, int, int] = (0, 255, 8),

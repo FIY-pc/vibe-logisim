@@ -32,6 +32,7 @@ struct Reading {
     input: Option<Value>,
     ports: Vec<Option<Value>>,
     display: Option<Vec<Option<Value>>>,
+    vram_revision: Option<u64>,
     storage: Storage,
 }
 
@@ -98,13 +99,20 @@ impl View {
             let mut repaint = changed;
             // A trigger may have changed twice within one batch, leaving
             // every raw wire unchanged but a new image on the display.
-            let display = if part.library.is_none()
+            let (display, revision) = if part.library.is_none()
                 && vibe_circuit_document::display::definition(&part.attributes).is_some()
             {
-                sim.received(path, &part.id)
+                (
+                    sim.received(path, &part.id),
+                    sim.vram_revision(path, &part.id),
+                )
             } else {
-                None
+                (None, None)
             };
+            if reading.vram_revision != revision {
+                reading.vram_revision = revision;
+                changed = true;
+            }
             if reading.display.as_deref() != display {
                 reading.display = display.map(<[_]>::to_vec);
                 changed = true;
@@ -157,6 +165,8 @@ impl View {
                 ports,
                 display: display
                     .map(|values| values.iter().map(|v| v.map(|v| bits(Some(v)))).collect()),
+                // Each delta replaces the component, including on port-only changes.
+                vram: revision.and_then(|_| sim.vram(path, &part.id)),
                 // The two-input coordinate display uses the compatibility backend.
             };
             // Unchanged static bodies (including custom symbols) stay with

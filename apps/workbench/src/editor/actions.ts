@@ -1,6 +1,6 @@
 import { recordDrawing } from "./origin";
 import { activePage } from "./circuitPages";
-import { isDisplay } from "../display/device";
+import { isDisplay, isVramDisplay } from "../display/device";
 import { prepareMouseEdit } from "../peripherals/binding";
 import { flushSync } from "react-dom";
 import { pastedWires } from "./geometry";
@@ -289,11 +289,10 @@ export function createEditorActions(stores: Stores) {
     const { doc, circuit } = view;
     const opening = doc && documents.getState().opening(doc.id);
     const state = editor.getState();
-    if (
-      !opening ||
-      currentView(stores).scope !== view.scope ||
-      !circuit?.components.some((c) => c.id === id && isDisplay(c))
-    )
+    const display = circuit?.components.find(
+      (c) => c.id === id && isDisplay(c),
+    );
+    if (!opening || currentView(stores).scope !== view.scope || !display)
       return;
     state.setPlace(null);
     select(view, []);
@@ -305,7 +304,7 @@ export function createEditorActions(stores: Stores) {
       opening,
       viewport,
       id,
-      mode,
+      mode: isVramDisplay(display) ? "inspect" : mode,
     });
     shell.getState().closeDrawers();
   };

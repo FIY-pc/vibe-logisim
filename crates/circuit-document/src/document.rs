@@ -1672,15 +1672,21 @@ fn edit_title(edit: &Edit, circuit: &str, doc: &Document) -> String {
             library,
             attributes,
             ..
-        } if display::is_placement(name, library.as_deref(), attributes) => "放置自定义面板".into(),
+        } if display::is_placement(name, library.as_deref(), attributes) => {
+            let label = display::definition(attributes)
+                .and_then(|raw| display::Display::parse(raw).ok())
+                .map_or("自定义面板", |panel| panel.label());
+            format!("放置{label}")
+        }
         Edit::Attributes { id, values }
             if let Some(raw) = display::definition(values)
                 && let Ok(Some(attr)) =
                     editing::display::current(&doc.source.tree, circuit, id) =>
         {
+            let label = display::Display::parse(raw).map_or("自定义面板", |d| d.label());
             editing::display::change_title(&doc.source.tree, attr, raw)
-                .map(|title| format!("自定义面板 · {title}"))
-                .unwrap_or_else(|| "修改自定义面板".into())
+                .map(|title| format!("{label} · {title}"))
+                .unwrap_or_else(|| format!("修改{label}"))
         }
         Edit::Place { attributes, .. } | Edit::PlaceBuiltin { attributes, .. }
             if attributes.contains_key(crate::button::KEY) =>

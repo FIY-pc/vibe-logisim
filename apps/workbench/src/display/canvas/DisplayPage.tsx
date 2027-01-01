@@ -6,7 +6,7 @@ import { useSettings, useShell, useSimulation } from "../../app/hooks";
 import type { DisplayTarget } from "../../editor/store";
 import type { Component, Document } from "../../shared/types";
 import { Button } from "../../design/ui";
-import { isDisplay } from "../device";
+import { isDisplay, isVramDisplay, displayLabel } from "../device";
 import { editScreen } from "./editScreen";
 import {
   DisplayEditor,
@@ -14,6 +14,7 @@ import {
   type DisplayDefinition,
 } from "../studio";
 import { MouseSurface } from "./MouseControl";
+import { VramSurface } from "./VramSurface";
 import { useScreen } from "./Screen";
 import { useDisplayResources } from "./resources";
 
@@ -33,16 +34,17 @@ export function DisplayPage({
   const { stores, actions } = useWorkbench();
   const { editor } = actions;
   const root = useRef<HTMLDivElement>(null);
-  const { definition, values, error } = useScreen(part);
+  const { definition, device, values, frame, error } = useScreen(part);
   const [draft, setDraft] = useState<DisplayDefinition>();
-  const drawing = draft ?? definition;
+  const drawing = isVramDisplay(part) ? null : (draft ?? definition);
+  const size = drawing?.size ?? (device?.vram && device.size);
   const { images, importImage } = useDisplayResources(doc, drawing);
   const saveKey = useSettings((s) => s.bindings.save);
   const busy = useShell((s) => s.pending);
   const running = useSimulation((s) => !!s.frame?.clock.running);
   const hasTicks = useSimulation((s) => !!s.frame?.clock.ticks);
   const circuitName = view.circuit!.name;
-  const editing = target.mode === "edit";
+  const editing = target.mode === "edit" && !isVramDisplay(part);
   useLayoutEffect(() => {
     if (active) root.current?.focus({ preventScroll: true });
   }, []);
@@ -68,7 +70,11 @@ export function DisplayPage({
         const component = base.circuit?.components.find(
           (c) => c.id === part.id && isDisplay(c),
         );
-        if (!component || base.circuit?.name !== circuitName)
+        if (
+          !component ||
+          isVramDisplay(component) ||
+          base.circuit?.name !== circuitName
+        )
           throw new Error("电路已更改，请重新检查画面。");
         let revision = current.revision;
         await editor.edit(base, editScreen(base, component, next), (r) => {
@@ -156,24 +162,34 @@ export function DisplayPage({
               <ArrowLeft size={14} />
               返回电路
             </Button>
+            {device?.vram && (
+              <span>
+                {displayLabel(part)} · {device.vram.width} ×{" "}
+                {device.vram.height}
+              </span>
+            )}
           </header>
-          {drawing ? (
+          {size ? (
             <div className="display-zoom">
               <div
                 className="display-fit"
                 style={{
-                  aspectRatio: drawing.size.join(" / "),
-                  width: `min(100cqw, calc(100cqh * ${drawing.size[0]} / ${drawing.size[1]}))`,
+                  aspectRatio: size.join(" / "),
+                  width: `min(100cqw, calc(100cqh * ${size[0]} / ${size[1]}))`,
                 }}
               >
-                <DisplaySurface
-                  definition={drawing}
-                  values={values}
-                  images={images}
-                />
-                {active && (
-                  <MouseSurface display={part.id} size={drawing.size} />
+                {device?.vram ? (
+                  <VramSurface screen={device.vram} frame={frame} />
+                ) : (
+                  drawing && (
+                    <DisplaySurface
+                      definition={drawing}
+                      values={values}
+                      images={images}
+                    />
+                  )
                 )}
+                {active && <MouseSurface display={part.id} size={size} />}
               </div>
             </div>
           ) : (

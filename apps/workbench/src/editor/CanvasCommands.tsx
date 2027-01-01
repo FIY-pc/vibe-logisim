@@ -1,4 +1,4 @@
-import { isDisplay } from "../display/device";
+import { isDisplay, isVramDisplay } from "../display/device";
 import { useSelection, useShell, useView, useSettings } from "../app/hooks";
 import { useWorkbench } from "../app/provider";
 import { MenuItem, MenuSeparator } from "../shared/Menu";
@@ -43,11 +43,13 @@ export function CanvasCommands({ insert }: { insert: () => void }) {
     <>
       {part && isDisplay(part) && (
         <>
-          <MenuItem
-            onSelect={() => actions.editor.openDisplay(view, part.id, "edit")}
-          >
-            编辑画面
-          </MenuItem>
+          {!isVramDisplay(part) && (
+            <MenuItem
+              onSelect={() => actions.editor.openDisplay(view, part.id, "edit")}
+            >
+              编辑画面
+            </MenuItem>
+          )}
           <MenuItem
             onSelect={() =>
               actions.editor.openDisplay(view, part.id, "inspect")

@@ -6,6 +6,7 @@ mod design;
 mod output;
 mod parts;
 mod sdk;
+mod vram;
 pub(crate) use design::{Issue, physical_wires};
 pub(crate) use output::OutputChange;
 pub(crate) use sdk::receiver;
@@ -49,6 +50,7 @@ struct Instance {
     matrices: BTreeMap<String, u8>,
     flip_flops: BTreeMap<String, Vec<Point>>,
     receivers: BTreeMap<String, usize>,
+    screens: BTreeMap<String, usize>,
     banks: BTreeMap<String, Vec<Id>>,
     rams: BTreeMap<String, (Id, u8, u8)>,
     roms: BTreeMap<String, (logisim_core::MemoryContents, u8)>,
@@ -96,6 +98,7 @@ struct Index {
     probes: BTreeMap<usize, Id>,
     bank_writes: Vec<[usize; 3]>,
     receivers: Vec<Receiver>,
+    screens: Vec<vram::Screen>,
 }
 
 // A receiver belongs to an expanded occurrence, never to a view or label.
@@ -186,12 +189,16 @@ impl Clocked {
         }
         let mut simulator = Simulator::default();
         simulator.synchronize(&builder.circuit);
-        if check_timing && builder.index.bank_writes.is_empty() {
+        // A bus display already checked this machine with the original
+        // five terminals, before its private write-word packing was added.
+        if check_timing && builder.index.bank_writes.is_empty() && builder.index.screens.is_empty()
+        {
             admission::check(
                 builder.circuit,
                 &builder.boundaries,
                 &simulator,
                 &builder.locations,
+                false,
             )?;
         }
         let mut run = Self {
@@ -226,7 +233,25 @@ impl Clocked {
         for display in &mut self.index.receivers {
             display.capture(|bus| self.simulator.port_value(*self.index.probes.get(&bus)?, 0));
         }
+        for screen in &mut self.index.screens {
+            screen.update(&self.simulator)?;
+        }
         Ok(())
+    }
+
+    fn screen(&self, path: &[String], id: &str) -> Option<&vram::Screen> {
+        let index = *self.index.views.get(path)?.screens.get(id)?;
+        self.index.screens.get(index)
+    }
+
+    /// Current bus display contents, in address order. Raw ports are still
+    /// available independently, even when the display has not been shown.
+    pub fn vram(&self, path: &[String], id: &str) -> Option<String> {
+        Some(self.screen(path, id)?.image())
+    }
+
+    pub(crate) fn vram_revision(&self, path: &[String], id: &str) -> Option<u64> {
+        Some(self.screen(path, id)?.revision)
     }
 
     /// The receiver must exist even before it has a valid trigger. Keep this

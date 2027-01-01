@@ -2146,11 +2146,18 @@ export function Canvas({
               at={p.point}
             />
           ))}
-        {place?.display && ghostAt && <Screen doc={doc} at={ghostAt} />}
+        {place?.display && ghostAt && (
+          <Screen doc={doc} at={ghostAt} kind={place.vram} />
+        )}
         {previews
           .filter((p) => p.template?.display)
           .map((p) => (
-            <Screen key={p.key} doc={doc} at={p.point} />
+            <Screen
+              key={p.key}
+              doc={doc}
+              at={p.point}
+              kind={p.template?.vram}
+            />
           ))}
         {floating && preview && (
           <g

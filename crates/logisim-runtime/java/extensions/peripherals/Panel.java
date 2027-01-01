@@ -23,7 +23,7 @@ import static vibe.peripherals.PeripheralLibrary.text;
 
 /** A live panel and its input dock. The drawing origin is independent of
  * the electrical origin. Both painting and pointer mapping use this layout. */
-final class Panel extends PeripheralLibrary.Device {
+class Panel extends PeripheralLibrary.Device {
     final String id;
     final int width, height;
     final Rectangle2D.Double screen;
@@ -124,6 +124,10 @@ final class Panel extends PeripheralLibrary.Device {
         g.translate(screen.x, screen.y);
         g.scale(screen.width / width, screen.height / height);
         g.clipRect(0, 0, width, height);
+        drawScreen(g, p, values);
+    }
+
+    void drawScreen(Graphics2D g, InstancePainter p, Value[] values) {
         g.setColor(Color.WHITE);
         g.fillRect(0, 0, width, height);
         for (JsonElement layer : layers) {

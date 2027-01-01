@@ -112,6 +112,8 @@ async function extensionNotice({ page, read, key, button }: EditorControls) {
   assert.deepEqual(await instruments.getByRole("button").allTextContents(), [
     "按钮",
     "自定义面板",
+    "显存像素屏",
+    "字符显存屏",
     "鼠标输入",
   ]);
   for (const [term, label] of [
@@ -119,6 +121,8 @@ async function extensionNotice({ page, read, key, button }: EditorControls) {
     ["指示灯", "LED"],
     ["LED 点阵", "LED 点阵"],
     ["十六进制数码管", "十六进制数码管"],
+    ["Pixel VRAM Display", "显存像素屏"],
+    ["Text VRAM Display", "字符显存屏"],
   ]) {
     await search.fill(term);
     await button(label).waitFor();

@@ -14,9 +14,14 @@ import {
   blankDisplay,
   CUSTOM_PANEL_LABEL,
   displayDefinition,
+  displayLabel,
   displaySymbol,
   displayValues,
+  isVramDisplay,
 } from "../device";
+import { vramScreens, type VramKind } from "../vram";
+import { VramSurface } from "./VramSurface";
+import { VramInspector } from "./VramInspector";
 import { DisplaySurface, displayFrame, parseDisplay } from "../studio";
 import { useDisplayResources } from "./resources";
 import { drawn } from "../studio/designFrame";
@@ -27,16 +32,17 @@ export const ScreenView = createContext<View | null>(null);
 
 // The device understands the electrical interface. Only the studio can
 // validate every layer and expression. Never replace a bad drawing on read.
-export function useScreen(part?: Component, preview = false) {
+export function useScreen(part?: Component, preview = false, kind?: VramKind) {
   const current = useView();
   const view = useContext(ScreenView) ?? current;
   const component = useSimulation((s) => {
     if (
       !part ||
       preview ||
-      s.frame?.clock.pending ||
-      s.frame?.clock.oscillating ||
-      s.frame?.clock.failure
+      (!isVramDisplay(part) &&
+        (s.frame?.clock.pending ||
+          s.frame?.clock.oscillating ||
+          s.frame?.clock.failure))
     )
       return;
     return (live(s, view) ? s.components : mirrored(s, view)?.components)?.[
@@ -44,7 +50,14 @@ export function useScreen(part?: Component, preview = false) {
     ];
   });
   const parsed = useMemo(() => {
-    const device = part ? displayDefinition(part) : blankDisplay();
+    const device = part ? displayDefinition(part) : blankDisplay(kind);
+    if (device?.vram) return { definition: null, device };
+    if (part && isVramDisplay(part))
+      return {
+        definition: null,
+        device,
+        error: "显存屏定义无效，请检查尺寸、格式和五个输入端。",
+      };
     try {
       const definition = parseDisplay(JSON.stringify(device));
       return { definition, device };
@@ -55,18 +68,31 @@ export function useScreen(part?: Component, preview = false) {
         error: error instanceof Error ? error.message : String(error),
       };
     }
-  }, [part]);
-  const values = useMemo(
-    () =>
-      parsed.definition ? displayValues(parsed.definition, component) : {},
-    [parsed, component],
-  );
-  return { ...parsed, values };
+  }, [part, kind]);
+  const values = useMemo(() => {
+    if (parsed.device?.vram)
+      return Object.fromEntries(
+        parsed.device.inputs.map(({ name, width }, i) => {
+          const bits = component?.ports[i];
+          return [
+            name,
+            bits?.length === width && /^[01xE]+$/.test(bits) ? bits : null,
+          ];
+        }),
+      );
+    return parsed.definition ? displayValues(parsed.definition, component) : {};
+  }, [parsed, component]);
+  const frame =
+    component && "vram" in component && typeof component.vram === "string"
+      ? component.vram
+      : undefined;
+  return { ...parsed, values, frame };
 }
 
 export function Screen({
   doc,
   part,
+  kind,
   at,
   preview,
   position,
@@ -74,12 +100,13 @@ export function Screen({
 }: {
   doc: Document;
   part?: Component;
+  kind?: VramKind;
   at: Point;
   preview?: boolean;
   position?: ScreenPlacement;
   selection?: { scale: number; resize: boolean };
 }) {
-  const { definition, values, device } = useScreen(part, preview);
+  const { definition, values, device, frame } = useScreen(part, preview, kind);
   const { images } = useDisplayResources(doc, definition);
   const {
     dock,
@@ -93,7 +120,9 @@ export function Screen({
   const select = useEditor((s) => s.tool === "select");
   const running = useSimulation((s) => s.frame?.clock.running);
   let hint: string | undefined;
-  if (!definition) hint = "画面定义无效";
+  if (device?.vram) {
+    if (!part) hint = vramScreens[device.vram.kind].label;
+  } else if (!definition) hint = "画面定义无效";
   else if (!part) hint = CUSTOM_PANEL_LABEL;
   else if (!definition.layers.length)
     hint = select && !preview ? "双击编辑画面" : "空白面板";
@@ -148,6 +177,9 @@ export function Screen({
         fill="white"
         style={{ filter: "drop-shadow(0 1px 3px rgb(25 43 70 / 17%))" }}
       />
+      {device?.vram && (
+        <VramSurface screen={device.vram} frame={frame} area={area} />
+      )}
       {definition && (
         <DisplaySurface
           {...area}
@@ -162,7 +194,7 @@ export function Screen({
           y={area.y + area.height / 2}
           dominantBaseline="central"
           textAnchor="middle"
-          fill={definition ? "#53647a" : "#ae342c"}
+          fill={device?.vram ? "#fff" : definition ? "#53647a" : "#ae342c"}
           fontSize={fontSize}
         >
           {hint}
@@ -198,7 +230,7 @@ export function Screen({
         <ScreenSelection
           {...selection}
           area={area}
-          resize={selection.resize && !!definition}
+          resize={selection.resize && !!(definition || device?.vram)}
         />
       )}
     </g>
@@ -220,14 +252,19 @@ function received(bits: string | null) {
 export function DisplayInspector({ part }: { part: Component }) {
   const view = useView();
   const { actions } = useWorkbench();
-  const { definition, values, error } = useScreen(part);
+  const { definition, device, values, error } = useScreen(part);
+  const screen = device?.vram;
+  const inputs = definition?.inputs ?? (screen && device.inputs);
+  const label = displayLabel(part);
   return (
     <>
       <div className="panel-heading">
-        {CUSTOM_PANEL_LABEL}
+        {label}
         <div>
-          <DefinitionButton part={part} definition={definition} />
-          {definition && (
+          {!isVramDisplay(part) && (
+            <DefinitionButton part={part} definition={definition} />
+          )}
+          {(definition || screen) && (
             <IconButton
               aria-label="放大查看"
               {...tip("放大查看")}
@@ -241,7 +278,9 @@ export function DisplayInspector({ part }: { part: Component }) {
         </div>
       </div>
       <div className="inspector-content display-properties">
-        {definition ? (
+        {screen ? (
+          <VramInspector key={view.scope} part={part} screen={screen} />
+        ) : definition ? (
           <>
             <Button
               className="display-edit"
@@ -259,47 +298,44 @@ export function DisplayInspector({ part }: { part: Component }) {
               part={part}
             />
             <InputsButton part={part} definition={definition} />
-            {!!definition.inputs.length && (
-              <details
-                className="display-readings"
-                onToggle={({ currentTarget }) => {
-                  if (currentTarget.open)
-                    currentTarget.scrollIntoView({ block: "nearest" });
-                }}
-              >
-                <summary>输入读数</summary>
-                <table
-                  className="pin-table"
-                  aria-label="自定义面板接收的输入值"
-                >
-                  <thead>
-                    <tr>
-                      <th>输入</th>
-                      <th>位宽</th>
-                      <th>已接收</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {definition.inputs.map(({ name, width }) => (
-                      <tr key={name}>
-                        <td>{name}</td>
-                        <td>{width}</td>
-                        <td>
-                          <code {...tip(values[name])}>
-                            {received(values[name])}
-                          </code>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </details>
-            )}
           </>
         ) : (
           <p className="property-error" role="alert">
             {error}
           </p>
+        )}
+        {!!inputs?.length && (
+          <details
+            className="display-readings"
+            onToggle={({ currentTarget }) => {
+              if (currentTarget.open)
+                currentTarget.scrollIntoView({ block: "nearest" });
+            }}
+          >
+            <summary>{screen ? "接线与读数" : "输入读数"}</summary>
+            <table className="pin-table" aria-label={label + "接收的输入值"}>
+              <thead>
+                <tr>
+                  <th>输入</th>
+                  <th>位宽</th>
+                  <th>{screen ? "当前值" : "已接收"}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {inputs.map(({ name, width }) => (
+                  <tr key={name}>
+                    <td>{name}</td>
+                    <td>{width}</td>
+                    <td>
+                      <code {...tip(values[name])}>
+                        {received(values[name])}
+                      </code>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </details>
         )}
       </div>
     </>

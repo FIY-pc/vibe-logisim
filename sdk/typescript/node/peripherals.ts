@@ -22,6 +22,17 @@ import {
 
 type Json = Record<string, unknown>;
 type Layer = Json & { id: string; kind: string; children?: Layer[] };
+/** Screen format in addressable cells. Each word is one pixel or character. */
+export type Vram = { width: number; height: number } & (
+  { kind: "pixel"; bits: 1 | 4 | 8 | 16 } | { kind: "text"; bits: 8 | 16 }
+);
+/** Cell dimensions, word width and optional placement in circuit units. */
+type ScreenOptions<Bits extends number> = {
+  width?: number;
+  height?: number;
+  bits?: Bits;
+  screen?: ScreenPlacement;
+};
 /**
  * Stored display configuration. `size` is the pixel canvas, while `screen` describes
  * placement in circuit units.
@@ -39,6 +50,8 @@ export type DisplayDefinition = Json & {
   /** Stable identifier used to attach mouse regions to this display. */
   screenId?: string;
   screen?: ScreenPlacement;
+  /** Present only for pixel or character memory screens. */
+  vram?: Vram;
 };
 /**
  * Display creation settings. The default display is 320 by 180 pixels with a four-bit
@@ -134,6 +147,82 @@ function requireDraft(c: Circuit) {
   if (!c.owner.draft || c.instance.length)
     throw new SDKError("READ_ONLY", "请在草稿定义中修改外设");
 }
+function vramDrawing(vram: Vram, code = "DISPLAY"): DisplayDefinition {
+  if (!vram || Object.keys(vram).length !== 4)
+    throw new SDKError(code, "显存屏需要类型、列数、行数和数据位宽");
+  const { kind, width, height, bits } = vram;
+  let size: [number, number];
+  if (kind === "pixel") {
+    if (
+      !(
+        (width === 32 && height === 32) ||
+        (width === 64 && height === 64) ||
+        (width === 128 && (height === 64 || height === 96))
+      ) ||
+      ![1, 4, 8, 16].includes(bits)
+    )
+      throw new SDKError(
+        code,
+        "像素屏支持 32×32、64×64、128×64 或 128×96，数据位宽为 1、4、8 或 16",
+      );
+    const scale = width === 32 ? 5 : width === 64 ? 3 : 2;
+    size = [width * scale, height * scale];
+  } else if (kind === "text") {
+    if (
+      !(
+        (width === 32 && height === 16) ||
+        ((width === 40 || width === 80) && height === 25)
+      ) ||
+      ![8, 16].includes(bits)
+    )
+      throw new SDKError(
+        code,
+        "字符屏支持 32×16、40×25 或 80×25，数据位宽为 8 或 16",
+      );
+    size = [width * 8, height * 16];
+  } else throw new SDKError(code, "显存屏类型必须是 pixel 或 text");
+  return {
+    version: 1,
+    vram,
+    size,
+    update: "live",
+    layers: [],
+    inputs: [
+      { name: "Addr", width: Math.ceil(Math.log2(width * height)) },
+      { name: "Data", width: bits },
+      { name: "WE", width: 1 },
+      { name: "Clk", width: 1 },
+      { name: "Clr", width: 1 },
+    ],
+  };
+}
+function videoFormat(def: DisplayDefinition, code: string) {
+  if (!Object.hasOwn(def, "vram")) return;
+  const expected = vramDrawing(def.vram!, code);
+  if (
+    def.version !== 1 ||
+    def.update !== "live" ||
+    !Array.isArray(def.layers) ||
+    def.layers.length ||
+    !Array.isArray(def.size) ||
+    def.size.length !== 2 ||
+    !expected.size.every((n, i) => n === def.size[i]) ||
+    !Array.isArray(def.inputs) ||
+    def.inputs.length !== expected.inputs.length ||
+    !expected.inputs.every(
+      ({ name, width }, i) =>
+        name === def.inputs[i]?.name && width === def.inputs[i]?.width,
+    )
+  )
+    throw new SDKError(
+      code,
+      "显存屏的输入、画面尺寸、图层或更新方式与格式不匹配",
+    );
+  return def.vram;
+}
+function carrier(def: DisplayDefinition) {
+  return "VibeDisplay_" + (def.inputs.map((p) => p.width).join("_") || "0");
+}
 async function checked(def: DisplayDefinition) {
   let text = encode(def);
   if (Buffer.byteLength(text) > MAX_DISPLAY_DEFINITION_BYTES)
@@ -148,8 +237,11 @@ async function checked(def: DisplayDefinition) {
   if (!existsSync(path))
     throw new SDKError("BACKEND", "找不到配套的显示器画面校验器");
   const mod = await import(path.href);
+  // The layer editor accepts ordinary panels only. Check the fixed video
+  // layout here and keep the editor's placement and screen ID checks.
+  const video = videoFormat(def, "DISPLAY");
   try {
-    mod.parseDisplay(text);
+    mod.parseDisplay(video ? encode({ ...def, vram: undefined }) : text);
   } catch (e) {
     throw new SDKError("DISPLAY", e instanceof Error ? e.message : String(e));
   }
@@ -157,7 +249,8 @@ async function checked(def: DisplayDefinition) {
 }
 /**
  * A display on one circuit or instance. Obtain it through `Circuit.peripherals`. Use
- * `signals` for port bindings and `Simulation.received()` for the held frame.
+ * `signals` for port bindings, `Simulation.vram()` for stored words and
+ * `Simulation.received()` for accepted panel inputs.
  */
 export class Display {
   readonly component: Component;
@@ -171,9 +264,29 @@ export class Display {
     return decode<DisplayDefinition>(a[displayKey] ?? a[oldKey]);
   }
   /**
+   * Pixel or character format, or undefined for a layer panel. Width and height
+   * count addressable cells. `drawing.size` is the canvas in pixels.
+   */
+  get vram(): Vram | undefined {
+    const drawing = this.drawing;
+    const spec = videoFormat(drawing, "INVALID_DOCUMENT");
+    if (
+      spec &&
+      (this.component.kind !== carrier(drawing) ||
+        this.component.library !== null ||
+        (this.component.attributes.facing ?? "east") !== "east")
+    )
+      throw new SDKError(
+        "INVALID_DOCUMENT",
+        "显存屏的原生端口或方向与定义不匹配",
+      );
+    return spec;
+  }
+  /**
    * Resolve named input ports for wiring or `simulate({ observe: await
    * display.signals })`. These ports report current wires. Compare with `await
-   * sim.received(display)` to check whether the display accepted a change.
+   * sim.vram(display)` for stored words or `await sim.received(display)` for the
+   * latest inputs accepted by a layer panel.
    */
   get signals(): Promise<Record<string, Port>> {
     const pins = this.drawing.inputs;
@@ -188,7 +301,8 @@ export class Display {
   }
   /**
    * Mutate a copy of the display definition and validate it before updating the
-   * draft. Preserve the input names, order and widths. For live refresh use
+   * draft. Preserve the input names, order and widths. Use `d.screen` to move
+   * or scale a memory screen. For live refresh on a layer panel use
    * `await display.edit(d => { d.update = "live"; })`. With
    * `d.update = { onChange: "Mark" }`, both edges of Mark trigger refresh.
    * Check `await sim.received(display)` with Mark held to distinguish them.
@@ -414,8 +528,8 @@ export class Peripherals {
     );
   }
   /**
-   * Displays on this sheet or instance. Pass one to `Simulation.received()` to
-   * inspect accepted data.
+   * Displays on this sheet or instance. Inspect `display.vram` to distinguish
+   * video memory from a layer panel.
    */
   get displays() {
     return this.circuit.components
@@ -513,7 +627,7 @@ export class Peripherals {
       name,
       width,
     }));
-    const raw = await checked({
+    return this.#placeDisplay(at, {
       version: 1,
       size,
       update,
@@ -522,13 +636,57 @@ export class Peripherals {
       assets,
       screen,
     });
-    const carrier =
-      "VibeDisplay_" + (ports.map((p) => p.width).join("_") || "0");
+  }
+  async #placeDisplay(at: Position, definition: DisplayDefinition) {
+    const raw = await checked(definition);
     return new Display(
-      await this.circuit.place(carrier, at, {
+      await this.circuit.place(carrier(definition), at, {
         attributes: { [displayKey]: raw },
       }),
     );
+  }
+  /**
+   * Place Addr at the given position. Choose 32×32, 64×64, 128×64 or 128×96
+   * cells and 1-bit black/white, 4-bit VGA, 8-bit RGB332 or 16-bit RGB565.
+   * Defaults to 64×64 RGB332. Set `screen` to move or scale the canvas.
+   *
+   * Wire `await display.signals` in order Addr, Data, WE, Clk, Clr. A rising Clk
+   * with WE high writes Data at Addr. Clr high clears immediately. Read a stored
+   * pixel at (x, y) with `(await sim.vram(display))[y * width + x]`.
+   */
+  async pixelScreen(
+    at: Position,
+    {
+      width = 64,
+      height = 64,
+      bits = 8,
+      screen,
+    }: ScreenOptions<1 | 4 | 8 | 16> = {},
+  ) {
+    requireDraft(this.circuit);
+    return this.#placeDisplay(at, {
+      ...vramDrawing({ kind: "pixel", width, height, bits }),
+      screen,
+    });
+  }
+  /**
+   * Place a 32×16, 40×25 or 80×25 character screen with Addr at the given
+   * position. Each cell covers 8×16 pixels. The default is 40×25 ASCII.
+   * For 16-bit words use ASCII in bits 0–7, VGA foreground in bits 8–11
+   * and background in bits 12–15. Nonprinting codes leave the cell blank.
+   *
+   * With WE high, a rising Clk stores Data at Addr. Clr high clears immediately.
+   * Address zero is the top left. `await sim.vram(display)` returns words in row order.
+   */
+  async textScreen(
+    at: Position,
+    { width = 40, height = 25, bits = 8, screen }: ScreenOptions<8 | 16> = {},
+  ) {
+    requireDraft(this.circuit);
+    return this.#placeDisplay(at, {
+      ...vramDrawing({ kind: "text", width, height, bits }),
+      screen,
+    });
   }
   /**
    * Create a local mouse input in a draft, starting at the X output. Each axis

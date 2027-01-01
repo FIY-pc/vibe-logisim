@@ -74,6 +74,7 @@ pub(crate) fn is_carrier(tree: &Tree, node: usize) -> bool {
         return false;
     };
     let display = Display {
+        vram: None,
         widths,
         trigger: None,
     };
@@ -164,7 +165,8 @@ fn ensure(tree: &Tree, display: &Display, out: &mut Splices<'_>) -> Result<()> {
     if let Ok(existing) = find(tree, &name) {
         if !expected.matches(tree, existing) {
             return Err(Error::InvalidCommand(format!(
-                "同名电路 {name} 与自定义面板端口不一致，请先将该电路改名"
+                "同名电路 {name} 与{}端口不一致，请先将该电路改名",
+                display.label()
             )));
         }
     } else {
@@ -199,10 +201,16 @@ pub(super) fn place(
         attributes.insert(KEY.into(), raw);
     }
     if display.carrier() != name || tree.get(node, "name") == name {
-        return Err(Error::InvalidCommand("自定义面板的端口定义不匹配".into()));
+        return Err(Error::InvalidCommand(format!(
+            "{}的端口定义不匹配",
+            display.label()
+        )));
     }
     if location.x % 10 != 0 || location.y % 10 != 0 {
-        return Err(Error::InvalidCommand("请把自定义面板放在网格上".into()));
+        return Err(Error::InvalidCommand(format!(
+            "请把{}放在网格上",
+            display.label()
+        )));
     }
     if location.x.checked_add(220).is_none()
         || location.y.checked_sub(60).is_none()
@@ -237,6 +245,33 @@ pub(super) fn update(
     let name = display.carrier();
     if tree.get(sheet.node, "name") == name {
         return Err(Error::InvalidCommand("请选择自定义面板修改画面".into()));
+    }
+    // A preset can change the width of a connected address or data bus.
+    // Apply the same safeguard to SDK edits as to inspector changes.
+    if display.vram.is_some()
+        && let Ok(old) = Display::parse(&tree.property(attr))
+        && old.vram.is_some()
+    {
+        for (index, port) in ["Addr", "Data"].iter().enumerate() {
+            let (from, to) = (old.widths[index], display.widths[index]);
+            if from == to {
+                continue;
+            }
+            let at = c.location.translated(Point {
+                x: 0,
+                y: index as i32 * 20,
+            })?;
+            if sheet.wires.iter().any(|line| line.segment.touches(at))
+                || sheet
+                    .comps
+                    .iter()
+                    .any(|p| p.node != c.node && p.location == at)
+            {
+                return Err(Error::InvalidCommand(format!(
+                    "{port} 已接线。要从 {from} 位改为 {to} 位，请先断开这一路。"
+                )));
+            }
+        }
     }
     let receiver = find(tree, &c.name)?;
     if is_carrier(tree, receiver) {

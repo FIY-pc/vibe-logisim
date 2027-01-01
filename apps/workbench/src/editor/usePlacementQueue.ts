@@ -1,6 +1,6 @@
 import { blankButton, buttonAttributes } from "../peripherals/button";
 import { initialPad } from "./mouseLayout";
-import { placeDisplay } from "../display/device";
+import { blankDisplay, placeDisplay } from "../display/device";
 import { mousePlacement, mousePitch, mousePorts } from "../peripherals/mouse";
 import { useEffect, useLayoutEffect, useRef, useState, useMemo } from "react";
 import type {
@@ -186,7 +186,8 @@ export function usePlacementQueue({
     const { template, readTemplate } = placement;
     if (!place || (!template && !readTemplate)) return;
     const pad = place.mouse ? initialPad(point, visible) : undefined;
-    const display = place.display && placeDisplay(point);
+    const display =
+      place.display && placeDisplay(point, blankDisplay(place.vram));
     const name =
       display && display.kind === "place" ? display.name : place.name;
     const points = place.mouse

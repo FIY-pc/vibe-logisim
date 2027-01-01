@@ -55,7 +55,8 @@ export type SimulationOptions = RunOptions & {
   /**
    * Read aliases for pins, buttons or specific ports chosen from the root instance
    * tree. Defaults to labeled output pins. Display ports show current wires. Use
-   * `Simulation.received()` for the accepted frame.
+   * `Simulation.vram()` for stored screen words or `Simulation.received()` for
+   * accepted panel inputs.
    */
   observe?: Bindings;
   /**
@@ -446,7 +447,7 @@ export class Simulation {
   }
   /**
    * Last stable port readings. Await any outstanding command first. Capture device
-   * state separately with `received()`, `memory()`, `matrix()` or `registers()`
+   * state separately with `vram()`, `received()`, `memory()`, `matrix()` or `registers()`
    * before the next action.
    */
   get sample() {
@@ -479,7 +480,7 @@ export class Simulation {
   }
   #device<T>(
     component: Component,
-    kind: "memory" | "registers" | "matrix" | "display",
+    kind: "memory" | "registers" | "matrix" | "display" | "vram",
     options?: { offset: number; count: number },
   ) {
     return this.#schedule(async () => {
@@ -533,15 +534,47 @@ export class Simulation {
     });
   }
   /**
+   * Read all unsigned pixel or character words from this instance without
+   * advancing time. Address zero is the top left. Cell (x, y) is at index
+   * `y * width + x`. The initial image and cleared cells contain zero.
+   * Use `await display.signals` to observe the bus.
+   */
+  async vram(display: Display): Promise<number[]> {
+    const spec = display.vram;
+    if (!spec)
+      throw new SDKError(
+        "UNSUPPORTED_DEVICE",
+        "普通面板请用 received() 读取输入",
+      );
+    const raw = await this.#device<string>(display.component, "vram");
+    const digits = Math.ceil(spec.bits / 4);
+    if (
+      typeof raw !== "string" ||
+      raw.length !== spec.width * spec.height * digits ||
+      (spec.bits === 1 ? /[^01]/ : /[^0-9a-f]/).test(raw)
+    )
+      throw new SDKError("PROTOCOL", "显存数据与屏幕格式不符");
+    return Array.from({ length: spec.width * spec.height }, (_, i) =>
+      parseInt(raw.slice(i * digits, (i + 1) * digits), 16),
+    );
+  }
+  /**
    * Read the input bits last accepted by this display, keyed by input name. A held
    * refresh trigger can leave these values behind the wires read by `read()`. The
    * whole result is null without a frame. A disconnected input has a null entry. Zero
    * bits mean an accepted zero. Check rendered pixels separately.
    * Select the display from the simulated instance's `peripherals.displays` and await
-   * the result before driving the next action.
+   * the result before driving the next action. For a pixel or character screen use
+   * `await sim.vram(display)`.
    */
   async received(display: Display) {
-    const inputs = display.drawing.inputs;
+    const drawing = display.drawing;
+    if (Object.hasOwn(drawing, "vram"))
+      throw new SDKError(
+        "UNSUPPORTED_DEVICE",
+        "显存屏请用 vram() 读取已写入的内容",
+      );
+    const inputs = drawing.inputs;
     const data = await this.#device<(string | null)[] | null>(
       display.component,
       "display",

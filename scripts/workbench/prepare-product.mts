@@ -203,8 +203,10 @@ async function buildPeripherals(jdk: string, unpack: string, jar: string) {
     "InputSurface",
     "Inputs",
     "Panel",
+    "VramPanel",
     "PeripheralLibrary",
   ].map((name) => path.join(java, "extensions/peripherals", name + ".java"));
+  sources.push(path.join(java, "native/vibe/peripherals/Vram.java"));
   await run(javac, [...options, "-cp", jar, "-d", classes, ...sources]);
   const entries: Record<string, Uint8Array> = {
     "META-INF/MANIFEST.MF": Buffer.from(

@@ -8,7 +8,7 @@
 
 **类型**
 
-[Assignments](#assignments) · [AttachOptions](#attachoptions) · [Attributes](#attributes) · [Batches](#batches) · [ButtonOptions](#buttonoptions) · [CanvasReference](#canvasreference) · [ChangeReference](#changereference) · [DesktopChange](#desktopchange) · [DesktopItem](#desktopitem) · [DesktopOutline](#desktopoutline) · [DesktopReceipt](#desktopreceipt) · [DesktopSignals](#desktopsignals) · [DisplayDefinition](#displaydefinition) · [DisplayOptions](#displayoptions) · [Engine](#engine) · [Link](#link) · [MeasureOptions](#measureoptions) · [PendingEdit](#pendingedit) · [PinSettings](#pinsettings) · [PlaceOptions](#placeoptions) · [Plan](#plan) · [Position](#position) · [Preservation](#preservation) · [Probe](#probe) · [Proposal](#proposal) · [Reference](#reference) · [ReferenceModel](#referencemodel) · [ReplayOptions](#replayoptions) · [RouteOptions](#routeoptions) · [RunOptions](#runoptions) · [SaveOptions](#saveoptions) · [ScreenPlacement](#screenplacement) · [Search](#search) · [SimulationOptions](#simulationoptions) · [StepPlan](#stepplan) · [SymbolOptions](#symboloptions) · [Target](#target) · [Targets](#targets) · [Values](#values) · [Vector](#vector) · [Watch](#watch) · [WatchAddress](#watchaddress) · [WatchTarget](#watchtarget) · [WindowInfo](#windowinfo)
+[Assignments](#assignments) · [AttachOptions](#attachoptions) · [Attributes](#attributes) · [Batches](#batches) · [ButtonOptions](#buttonoptions) · [CanvasReference](#canvasreference) · [ChangeReference](#changereference) · [DesktopChange](#desktopchange) · [DesktopItem](#desktopitem) · [DesktopOutline](#desktopoutline) · [DesktopReceipt](#desktopreceipt) · [DesktopSignals](#desktopsignals) · [DisplayDefinition](#displaydefinition) · [DisplayOptions](#displayoptions) · [Engine](#engine) · [Link](#link) · [MeasureOptions](#measureoptions) · [PendingEdit](#pendingedit) · [PinSettings](#pinsettings) · [PlaceOptions](#placeoptions) · [Plan](#plan) · [Position](#position) · [Preservation](#preservation) · [Probe](#probe) · [Proposal](#proposal) · [Reference](#reference) · [ReferenceModel](#referencemodel) · [ReplayOptions](#replayoptions) · [RouteOptions](#routeoptions) · [RunOptions](#runoptions) · [SaveOptions](#saveoptions) · [ScreenPlacement](#screenplacement) · [Search](#search) · [SimulationOptions](#simulationoptions) · [StepPlan](#stepplan) · [SymbolOptions](#symboloptions) · [Target](#target) · [Targets](#targets) · [Values](#values) · [Vector](#vector) · [Vram](#vram) · [Watch](#watch) · [WatchAddress](#watchaddress) · [WatchTarget](#watchtarget) · [WindowInfo](#windowinfo)
 
 ## AttachedProject
 
@@ -1344,7 +1344,8 @@ show(target: Component | Port | Failure | TimingReport | VectorReport, { message
 ## Display
 
 A display on one circuit or instance. Obtain it through `Circuit.peripherals`. Use
-`signals` for port bindings and `Simulation.received()` for the held frame.
+`signals` for port bindings, `Simulation.vram()` for stored words and
+`Simulation.received()` for accepted panel inputs.
 
 `class Display`
 
@@ -1367,7 +1368,8 @@ Decode the stored configuration. To persist changes in a draft, use `edit()`.
 ### Display.edit
 
 Mutate a copy of the display definition and validate it before updating the
-draft. Preserve the input names, order and widths. For live refresh use
+draft. Preserve the input names, order and widths. Use `d.screen` to move
+or scale a memory screen. For live refresh on a layer panel use
 `await display.edit(d => { d.update = "live"; })`. With
 `d.update = { onChange: "Mark" }`, both edges of Mark trigger refresh.
 Check `await sim.received(display)` with Mark held to distinguish them.
@@ -1378,7 +1380,8 @@ Check `await sim.received(display)` with Mark held to distinguish them.
 
 Resolve named input ports for wiring or `simulate({ observe: await
 display.signals })`. These ports report current wires. Compare with `await
-sim.received(display)` to check whether the display accepted a change.
+sim.vram(display)` for stored words or `await sim.received(display)` for the
+latest inputs accepted by a layer panel.
 
 `get signals(): Promise<Record<string, Port>>`
 
@@ -1388,6 +1391,13 @@ Patch one uniquely identified layer in a draft. Null removes a field. The update
 display must pass validation.
 
 `updateLayer(id: string, changes: Json): Promise<void>`
+
+### Display.vram
+
+Pixel or character format, or undefined for a layer panel. Width and height
+count addressable cells. `drawing.size` is the canvas in pixels.
+
+`get vram(): Vram | undefined`
 
 ## Draft
 
@@ -1997,8 +2007,8 @@ and `Simulation.received()` to test refresh.
 
 ### Peripherals.displays
 
-Displays on this sheet or instance. Pass one to `Simulation.received()` to
-inspect accepted data.
+Displays on this sheet or instance. Inspect `display.vram` to distinguish
+video memory from a layer panel.
 
 `get displays(): Display[]`
 
@@ -2021,6 +2031,30 @@ Create a local mouse input in a draft, starting at the X output. Each axis
 defaults to `[0, 255, 8]`.
 
 `mouse(at: Position, { x, y, pad, label }?: MouseOptions): Promise<Mouse>`
+
+### Peripherals.pixelScreen
+
+Place Addr at the given position. Choose 32×32, 64×64, 128×64 or 128×96
+cells and 1-bit black/white, 4-bit VGA, 8-bit RGB332 or 16-bit RGB565.
+Defaults to 64×64 RGB332. Set `screen` to move or scale the canvas.
+
+Wire `await display.signals` in order Addr, Data, WE, Clk, Clr. A rising Clk
+with WE high writes Data at Addr. Clr high clears immediately. Read a stored
+pixel at (x, y) with `(await sim.vram(display))[y * width + x]`.
+
+`pixelScreen(at: Position, { width, height, bits, screen, }?: ScreenOptions<1 | 4 | 8 | 16>): Promise<Display>`
+
+### Peripherals.textScreen
+
+Place a 32×16, 40×25 or 80×25 character screen with Addr at the given
+position. Each cell covers 8×16 pixels. The default is 40×25 ASCII.
+For 16-bit words use ASCII in bits 0–7, VGA foreground in bits 8–11
+and background in bits 12–15. Nonprinting codes leave the cell blank.
+
+With WE high, a rising Clk stores Data at Addr. Clr high clears immediately.
+Address zero is the top left. `await sim.vram(display)` returns words in row order.
+
+`textScreen(at: Position, { width, height, bits, screen }?: ScreenOptions<8 | 16>): Promise<Display>`
 
 ## Port
 
@@ -2746,7 +2780,8 @@ refresh trigger can leave these values behind the wires read by `read()`. The
 whole result is null without a frame. A disconnected input has a null entry. Zero
 bits mean an accepted zero. Check rendered pixels separately.
 Select the display from the simulated instance's `peripherals.displays` and await
-the result before driving the next action.
+the result before driving the next action. For a pixel or character screen use
+`await sim.vram(display)`.
 
 ```ts
 received(display: Display): Promise<{
@@ -2799,7 +2834,7 @@ respond(callback: Responder, { drives }: {
 ### Simulation.sample
 
 Last stable port readings. Await any outstanding command first. Capture device
-state separately with `received()`, `memory()`, `matrix()` or `registers()`
+state separately with `vram()`, `received()`, `memory()`, `matrix()` or `registers()`
 before the next action.
 
 `get sample(): Sample`
@@ -2840,6 +2875,15 @@ Advance until the settled bits first differ from their starting value, or throw
 `WaitTimeout` after `limit` ticks.
 
 `untilChange(signal: string, { limit }: Wait): Promise<Sample>`
+
+### Simulation.vram
+
+Read all unsigned pixel or character words from this instance without
+advancing time. Address zero is the top left. Cell (x, y) is at index
+`y * width + x`. The initial image and cleared cells contain zero.
+Use `await display.signals` to observe the bus.
+
+`vram(display: Display): Promise<number[]>`
 
 ### Simulation.watch
 
@@ -4315,6 +4359,8 @@ type DisplayDefinition = Json & {
     /** Stable identifier used to attach mouse regions to this display. */
     screenId?: string;
     screen?: ScreenPlacement;
+    /** Present only for pixel or character memory screens. */
+    vram?: Vram;
 };
 ```
 
@@ -4594,7 +4640,8 @@ type SimulationOptions = RunOptions & {
     /**
      * Read aliases for pins, buttons or specific ports chosen from the root instance
      * tree. Defaults to labeled output pins. Display ports show current wires. Use
-     * `Simulation.received()` for the accepted frame.
+     * `Simulation.vram()` for stored screen words or `Simulation.received()` for
+     * accepted panel inputs.
      */
     observe?: Bindings;
     /**
@@ -4685,6 +4732,23 @@ type Vector = {
     inputs: Values;
     expected: Values;
 };
+```
+
+## Vram
+
+Screen format in addressable cells. Each word is one pixel or character.
+
+```ts
+type Vram = {
+    width: number;
+    height: number;
+} & ({
+    kind: "pixel";
+    bits: 1 | 4 | 8 | 16;
+} | {
+    kind: "text";
+    bits: 8 | 16;
+});
 ```
 
 ## Watch
@@ -4808,6 +4872,7 @@ type ComponentState = {
      */
     input?: Signal;
     display?: Array<string | null>;
+    vram?: string;
     ports: Array<PortState>;
 };
 ```
@@ -4886,6 +4951,7 @@ type LiveComponent = {
      */
     ports: Array<string>;
     display?: Array<string | null>;
+    vram?: string;
 };
 ```
 
@@ -5163,6 +5229,19 @@ type MouseOptions = {
     y?: Axis;
     pad?: Json | null;
     label?: string | null;
+};
+```
+
+### node/peripherals.ScreenOptions
+
+Cell dimensions, word width and optional placement in circuit units.
+
+```ts
+type ScreenOptions<Bits extends number> = {
+    width?: number;
+    height?: number;
+    bits?: Bits;
+    screen?: ScreenPlacement;
 };
 ```
 

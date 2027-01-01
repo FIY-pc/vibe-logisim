@@ -230,6 +230,11 @@ impl Index {
             && self.displays == b.displays
             && self.instruments == b.instruments
             && self
+                .screens
+                .iter()
+                .map(|s| s.layout())
+                .eq(b.screens.iter().map(|s| s.layout()))
+            && self
                 .receivers
                 .iter()
                 .map(|r| (r.trigger, &r.sources))

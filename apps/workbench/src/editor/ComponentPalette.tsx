@@ -1,4 +1,4 @@
-import { Monitor, Mouse } from "lucide-react";
+import { Grid3X3, Monitor, Mouse, SquareTerminal } from "lucide-react";
 import { fieldHistory } from "../shared/fieldHistory";
 import { isComposing } from "../shared/shortcuts";
 import {
@@ -310,6 +310,10 @@ export function ComponentPalette({
                     </svg>
                   ) : t.mouse ? (
                     <Mouse size={16} />
+                  ) : t.vram === "pixel" ? (
+                    <Grid3X3 size={16} />
+                  ) : t.vram === "text" ? (
+                    <SquareTerminal size={16} />
                   ) : t.display ? (
                     <Monitor size={16} />
                   ) : t.pinRole ? (

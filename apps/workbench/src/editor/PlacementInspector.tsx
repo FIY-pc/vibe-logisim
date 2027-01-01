@@ -61,7 +61,7 @@ export function PlacementInspector({
     isAppearanceProperty(f.attributes.name),
   );
   const ports = placement.tool?.display
-    ? blankDisplay().inputs
+    ? blankDisplay(placement.tool.vram).inputs
     : placement.tool?.button
       ? [{ name: "按下", width: 1 }]
       : placement.tool?.mouse

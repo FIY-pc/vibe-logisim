@@ -3,6 +3,7 @@ import {
   CUSTOM_PANEL_KEYWORDS,
   isDisplayCircuit,
 } from "../display/device";
+import { vramScreens } from "../display/vram";
 import type {
   CatalogGroup,
   CatalogTool,
@@ -26,6 +27,7 @@ export const paletteKey = (tool: CatalogTool | null) =>
     tool.pinRole,
     tool.builtin,
     tool.display,
+    tool.vram,
     tool.mouse,
     tool.button,
   ]);
@@ -119,6 +121,14 @@ export function instrumentGroups(doc: Document, catalog: CatalogGroup[]) {
       display: true,
       keywords: CUSTOM_PANEL_KEYWORDS,
     },
+    ...Object.values(vramScreens).map(({ label, name, keywords, initial }) => ({
+      library: "",
+      name,
+      label,
+      keywords,
+      display: true,
+      vram: initial.kind,
+    })),
   ];
   if (
     wiring &&

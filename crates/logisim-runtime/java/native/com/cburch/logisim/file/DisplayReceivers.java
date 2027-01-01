@@ -13,8 +13,10 @@ final class DisplayReceivers {
     private final Map<Circuit, List<PortMap>> layouts = new IdentityHashMap<>();
     private final Map<CircuitState, List<Receiver>> roots = new IdentityHashMap<>();
     private final Map<CircuitState, Map<Component, Receiver>> screens = new IdentityHashMap<>();
+    private final List<VramReceiver> memories = new ArrayList<>();
 
-    DisplayReceivers(LogisimFile file, Element init) {
+    DisplayReceivers(LogisimFile file, Element init, DocumentIds ids) {
+        Map<Circuit, Map<Component, Component>> replacements = new IdentityHashMap<>();
         NodeList nodes = init.getElementsByTagName("display");
         for (int i = 0; i < nodes.getLength(); ++i) {
             Element d = (Element)nodes.item(i);
@@ -28,7 +30,7 @@ final class DisplayReceivers {
                 // this root from running. View binding still rejects ambiguity.
                 continue;
             }
-            if (!(c.getFactory() instanceof SubcircuitFactory)) continue;
+            if (!(c.getFactory() instanceof SubcircuitFactory carrier)) continue;
             String[] widths = d.getAttribute("widths").split(",");
             if (widths.length != c.getEnds().size()) continue;
             boolean valid = true;
@@ -38,12 +40,33 @@ final class DisplayReceivers {
                         && end.getWidth().getWidth() == Integer.parseInt(widths[k])
                         && end.getLocation().equals(c.getLocation().translate(0, k * 20));
             }
-            if (valid) layouts.computeIfAbsent(sheet, unused -> new ArrayList<>())
+            if (!valid) continue;
+            if (d.hasAttribute("vram")) {
+                if (!file.contains(carrier.getSubcircuit())) continue;
+                VramReceiver device = new VramReceiver(carrier, d);
+                replacements.computeIfAbsent(sheet, unused -> new IdentityHashMap<>()).put(c, device.replace(c));
+                memories.add(device);
+            } else {
+                layouts.computeIfAbsent(sheet, unused -> new ArrayList<>())
                     .add(new PortMap(c, Integer.parseInt(d.getAttribute("trigger"))));
+            }
         }
+        replacements.forEach((sheet, parts) -> {
+            CircuitMutation mutation = new CircuitMutation(sheet);
+            parts.forEach(mutation::replace);
+            mutation.execute(null);
+            if (ids != null) {
+                DocumentIds.Sheet index = ids.sheet(sheet);
+                parts.forEach((old, next) -> {
+                    String id = index.id(old);
+                    if (id != null) index.put(id, next);
+                });
+            }
+        });
     }
 
     void reset() {
+        for (VramReceiver device : memories) device.reset();
         roots.clear();
         screens.clear();
     }
@@ -78,6 +101,10 @@ final class DisplayReceivers {
         Map<Component, Receiver> local = screens.get(state);
         Receiver receiver = local == null ? null : local.get(c);
         return receiver == null ? null : receiver.sample();
+    }
+
+    String vram(CircuitState state, Component c) {
+        return c.getFactory() instanceof VramReceiver receiver ? receiver.sample(state, c) : null;
     }
 
     private static final class Receiver {

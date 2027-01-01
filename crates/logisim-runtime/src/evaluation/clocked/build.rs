@@ -1,6 +1,6 @@
 //! Flatten into a private electrical circuit. Physical contacts have already
 //! been resolved, so no document wire is reinterpreted by another importer.
-use super::{Device, Index, Instance, MouseSource, Receiver, design::Sheet};
+use super::{Device, Index, Instance, MouseSource, Receiver, design::Sheet, vram};
 use crate::Result;
 use logisim_core::{Arithmetic, Circuit, Component, Gate, Id, Kind, Plexer, Point};
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct Builder<'a> {
     pub circuit: Circuit,
     pub index: Index,
-    widths: Vec<u8>,
+    pub(super) widths: Vec<u8>,
     pub(super) open_inputs: BTreeSet<Bus>,
     parts: usize,
     occurrences: usize,
@@ -19,8 +19,9 @@ pub(super) struct Builder<'a> {
     pub locations: BTreeMap<Id, Origin<'a>>,
     /// Used to check memory addresses or prove a live output-only change.
     pub bindings: Option<Vec<Vec<usize>>>,
+    pub(super) screens: Vec<vram::Inputs<'a>>,
 }
-type Bus = usize;
+pub(super) type Bus = usize;
 
 // A stable-edge solver may see the new enable or data before the edge,
 // whereas the original simulator can sample the old value. Accept only
@@ -47,6 +48,9 @@ impl Origin<'_> {
         let name = self.sheet;
         let at = match self.device {
             Device::Bank(at) => format!("「{name}」中的寄存器堆（{}, {}）", at.x, at.y),
+            Device::Instance { name: child, .. } if child.starts_with("VibeDisplay_") => {
+                format!("「{name}」中的显存屏")
+            }
             Device::Part(c) => super::design::location(
                 name,
                 super::design::native_name(c.kind.name()),
@@ -116,14 +120,23 @@ impl<'a> ClockTree<'a> {
     }
 }
 
-fn component(kind: Kind, bits: u8) -> Component {
+pub(super) fn component(kind: Kind, bits: u8) -> Component {
     let mut c = Component::new(kind, Point::ZERO);
     c.bits = bits;
     c
 }
 
 impl<'a> Builder<'a> {
-    fn bus(&mut self, width: u8) -> Bus {
+    pub(super) fn timing_copy(&self) -> Self {
+        Self {
+            circuit: self.circuit.clone(),
+            widths: self.widths.clone(),
+            locations: self.locations.clone(),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn bus(&mut self, width: u8) -> Bus {
         let id = self.widths.len();
         self.widths.push(width);
         id
@@ -131,7 +144,7 @@ impl<'a> Builder<'a> {
 
     // Each component occupies a separate strip. Only matching private
     // tunnel IDs conduct, including where a splitter joins selected bits.
-    fn add(&mut self, mut c: Component, buses: &[Bus]) -> Result<Id> {
+    pub(super) fn add(&mut self, mut c: Component, buses: &[Bus]) -> Result<Id> {
         if self.circuit.components.len() > 131072 {
             return Err("展开后的电路过大".into());
         }
@@ -354,13 +367,22 @@ impl<'a> Builder<'a> {
                             }
                             sources.push(connected.contains(&net).then_some(nets[&net]));
                         }
-                        view.receivers
-                            .insert(key.clone(), self.index.receivers.len());
-                        self.index.receivers.push(Receiver {
-                            trigger: display.trigger,
-                            sources,
-                            image: None,
-                        });
+                        if let Some(spec) = display.vram {
+                            view.screens.insert(key.clone(), self.screens.len());
+                            self.screens.push(vram::Inputs {
+                                spec,
+                                origin,
+                                ports: sources.try_into().map_err(|_| "显存屏端口不匹配")?,
+                            });
+                        } else {
+                            view.receivers
+                                .insert(key.clone(), self.index.receivers.len());
+                            self.index.receivers.push(Receiver {
+                                trigger: display.trigger,
+                                sources,
+                                image: None,
+                            });
+                        }
                     }
                     if root {
                         let mut ports = Vec::with_capacity(pins.len());
@@ -541,6 +563,9 @@ impl<'a> Builder<'a> {
         self.index.views.insert(path.clone(), view);
         if root && let Some(bindings) = &self.bindings {
             super::admission::addresses::check(self, bindings, &self.widths)?;
+        }
+        if root && !self.screens.is_empty() {
+            self.install_screens()?;
         }
         Ok(())
     }

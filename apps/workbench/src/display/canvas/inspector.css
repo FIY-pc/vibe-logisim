@@ -21,6 +21,17 @@
     align-items: center;
     color: var(--muted);
   }
+  .display-input-setting .select-trigger {
+    min-width: 0;
+    width: 100%;
+  }
+  .vram-help {
+    display: grid;
+    gap: var(--space-1);
+    color: var(--muted);
+    font-size: var(--font-size-1);
+    line-height: 1.5;
+  }
 
   .display-input-setting .ui-action-row {
     color: var(--text);

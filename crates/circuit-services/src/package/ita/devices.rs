@@ -114,7 +114,12 @@ impl Devices<'_> {
         }
         spec.as_object_mut().ok_or(PANEL)?.remove("assets");
         spec["inlinePng"] = Value::Object(embedded);
-        self.replace(index, "VibePanel", &spec)?;
+        let factory = if panel.vram.is_some() {
+            "VibeVram"
+        } else {
+            "VibePanel"
+        };
+        self.replace(index, factory, &spec)?;
         Ok(spec["screenId"].as_str().map(str::to_owned))
     }
 }

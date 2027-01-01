@@ -61,7 +61,12 @@ function CompatibilityDialog({
               用原版 Logisim 直接打开 .circ
               文件时，部分扩展元件可能缺失或显示不全。
             </p>
-            {tool.display ? (
+            {tool.vram ? (
+              <p>
+                直接用原版打开时，显存屏只保留接线，无法显示画面。
+                要在原版使用，请在「文件 → 导出工程」中选择「原版 Logisim」。
+              </p>
+            ) : tool.display ? (
               <p>
                 自定义面板的画面需要 Vibe
                 Logisim。用原版覆盖保存会丢失画面设计。
