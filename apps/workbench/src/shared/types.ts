@@ -1,4 +1,5 @@
 import type { Point } from "../../../../sdk/typescript/index.ts";
+import type { VramKind } from "../display/vram";
 export type {
   Point,
   Component,
@@ -22,6 +23,7 @@ export interface CatalogTool {
   /** Selection came from the extensions section. */
   extension?: boolean;
   display?: boolean;
+  vram?: VramKind;
   mouse?: boolean;
   button?: boolean;
   /** Optional library provided by the runtime, even before its first use. */

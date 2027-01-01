@@ -16,7 +16,7 @@ import type {
 } from "../../sdk/typescript/index.ts";
 import { buttonCircuit, verifyButton } from "./browser/button.mts";
 import { verifyMouse } from "./browser/mouse.mts";
-import { verifyDisplay } from "./browser/display.mts";
+import { verifyDisplay, pixelBus, verifyPixelBus } from "./browser/display.mts";
 import { verifyFiles } from "./browser/files.mts";
 import { verifyLogic } from "./browser/logic.mts";
 import { verifyCircuitPages, exampleSheets } from "./browser/circuit-pages.mts";
@@ -145,6 +145,15 @@ try {
   await page.reload();
   await verifySignedCanvas(
     editorControls(page, () => command({ op: "read", id: signed.id })),
+  );
+  const video = await command({
+    op: "import",
+    name: "video.circ",
+    xml: pixelBus,
+  });
+  await page.reload();
+  await verifyPixelBus(
+    editorControls(page, () => command({ op: "read", id: video.id })),
   );
   assert.deepEqual(errors, []);
 } finally {

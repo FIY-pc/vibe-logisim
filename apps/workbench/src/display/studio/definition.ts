@@ -98,6 +98,10 @@ export function validateDisplay(
   const d = value as DisplayDefinition;
   check(record(d) && d.version === 1, "需要版本 1 的画面定义");
   check(
+    !Object.hasOwn(d, "vram"),
+    "请从「外设」放置显存屏，选中后可设置尺寸和格式。",
+  );
+  check(
     Array.isArray(d.size) &&
       d.size.length === 2 &&
       d.size.every((n) => integer(n, 65535)),

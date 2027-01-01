@@ -1,4 +1,4 @@
-import { displayAttribute, isDisplay } from "../display/device";
+import { displayAttribute, isDisplay, isVramDisplay } from "../display/device";
 import { parseDisplay, referencedAssets } from "../display/studio/definition";
 import { readDisplayImage } from "../display/canvas/resources";
 import { buttonData } from "../peripherals/button";
@@ -18,7 +18,7 @@ export async function downloadCircuit(doc: Document) {
     for (const part of circuit.components) {
       const icon = buttonData(doc, part)?.icon;
       if (icon) paths.add(icon);
-      if (!isDisplay(part)) continue;
+      if (!isDisplay(part) || isVramDisplay(part)) continue;
       const drawing = parseDisplay(displayAttribute(part));
       for (const key of referencedAssets(drawing))
         paths.add(drawing.assets![key]);

@@ -13,6 +13,13 @@ import {
 } from "../../../../sdk/typescript/index.ts";
 import type { LiveComponent } from "../../../../sdk/typescript/index.ts";
 import type { Circuit, Component, Edit, Point } from "../shared/types";
+import {
+  validVram,
+  vramDefinition,
+  vramScreens,
+  type Vram,
+  type VramKind,
+} from "./vram.ts";
 
 // Keep the original search term and serialized component identity.
 export const CUSTOM_PANEL_LABEL = "自定义面板";
@@ -22,6 +29,7 @@ export const CUSTOM_PANEL_KEYWORDS =
 /** Electrical envelope only. The drawing editor validates the layer language. */
 export interface DisplayDefinition {
   version: 1;
+  vram?: Vram;
   size: [number, number];
   screen?: ScreenPlacement;
   screenId?: string;
@@ -31,7 +39,8 @@ export interface DisplayDefinition {
   assets?: Record<string, string>;
 }
 
-export function blankDisplay(): DisplayDefinition {
+export function blankDisplay(kind?: VramKind): DisplayDefinition {
+  if (kind) return vramDefinition({ ...vramScreens[kind].initial });
   return {
     version: 1,
     size: [320, 180],
@@ -72,6 +81,22 @@ export function isDisplay(c: Component) {
 }
 
 const parsed = new WeakMap<Component, DisplayDefinition | null>();
+const memoryScreens = new WeakSet<Component>();
+
+/** A damaged VRAM screen must not fall through to the layer editor. */
+export function isVramDisplay(c: Component) {
+  displayDefinition(c);
+  return memoryScreens.has(c);
+}
+
+export function displayLabel(c: Component) {
+  const screen = displayDefinition(c)?.vram;
+  return screen
+    ? vramScreens[screen.kind].label
+    : isVramDisplay(c)
+      ? "显存屏"
+      : CUSTOM_PANEL_LABEL;
+}
 
 export function displayDefinition(c: Component): DisplayDefinition | null {
   if (!isDisplay(c)) return null;
@@ -79,6 +104,7 @@ export function displayDefinition(c: Component): DisplayDefinition | null {
   let result: DisplayDefinition | null = null;
   try {
     const d = JSON.parse(displayAttribute(c)) as DisplayDefinition;
+    if (d && Object.hasOwn(d, "vram")) memoryScreens.add(c);
     const names = new Set<string>();
     if (
       d.version === 1 &&
@@ -97,12 +123,14 @@ export function displayDefinition(c: Component): DisplayDefinition | null {
         return Number.isInteger(width) && width >= 1 && width <= 32;
       }) &&
       (d.update === "live" || names.has(d.update.onChange)) &&
+      (!memoryScreens.has(c) || validVram(d)) &&
       carrier(d.inputs.map((p) => p.width)) === c.name &&
       (c.attributes.facing ?? "east") === "east"
     )
       result = d;
   } catch {
     // A damaged definition must not silently switch to an unrelated pinout.
+    if (/"vram"\s*:/.test(displayAttribute(c))) memoryScreens.add(c);
   }
   parsed.set(c, result);
   return result;

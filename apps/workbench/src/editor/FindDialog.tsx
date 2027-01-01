@@ -1,9 +1,11 @@
 import {
-  CUSTOM_PANEL_LABEL,
+  displayDefinition,
+  displayLabel,
   CUSTOM_PANEL_KEYWORDS,
   isDisplay,
   isDisplayCircuit,
 } from "../display/device";
+import { vramScreens } from "../display/vram";
 import { mouseIndex } from "../peripherals/mouse";
 import { Text } from "../design/ui";
 import { Command } from "cmdk";
@@ -49,8 +51,9 @@ function findItems(
         const mouse = mice.byId.get(c.id);
         if (mouse && mouse.x.id !== c.id) return [];
         const panel = isDisplay(c);
+        const memory = panel && displayDefinition(c)?.vram;
         const name = panel
-          ? CUSTOM_PANEL_LABEL
+          ? displayLabel(c)
           : mouse
             ? "鼠标输入"
             : names[c.name] || c.name;
@@ -64,9 +67,14 @@ function findItems(
             detail: label === name ? position : `${name} · ${position}`,
             search: mouse
               ? "Mouse Pointer"
-              : panel
-                ? [c.name, CUSTOM_PANEL_KEYWORDS].join(" ")
-                : c.name,
+              : memory
+                ? [
+                    vramScreens[memory.kind].name,
+                    vramScreens[memory.kind].keywords,
+                  ].join(" ")
+                : panel
+                  ? [c.name, CUSTOM_PANEL_KEYWORDS].join(" ")
+                  : c.name,
             circuit: circuit.name,
             component: c.id,
           },
