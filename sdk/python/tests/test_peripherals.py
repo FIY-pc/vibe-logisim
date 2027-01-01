@@ -186,9 +186,9 @@ class Peripherals(unittest.TestCase):
             mouse.update(x=(-120, 100, 8), y=(-512, 511, 10))
             self.assertEqual(mouse.axes, ((-120, 100, 8), (-512, 511, 10)))
             self.assertEqual(mouse.y.width, 10)
-            with patch("vibelogisim._display.shutil.which", return_value=None):
-                with self.assertRaises(SDKError):
-                    display.update_layer("label", content="Update")
+            with patch("subprocess.run", side_effect=AssertionError("unexpected external validator")):
+                display.update_layer("label", content="Update {X:02X}")
+                self.assertEqual(display.drawing["layers"][0]["content"], "Update {X:02X}")
                 button.update(label="Still usable")
                 self.assertEqual(button.label, "Still usable")
 

@@ -17,7 +17,7 @@
 | 导线上坐标变了，显示器为什么没动 | [当前信号](api.md#simulationread) · [最近接收](api.md#simulationreceived) · [两种刷新方式](peripherals.md) |
 | 想看打开的画布，而不想重跑电路 | [同一帧读取](api.md#attachedprojectsample) · [连接原窗口](desktop.md) |
 
-在终端用 `vibelogisim guide` 列出本机手册和示例，`vibelogisim guide Simulation` 看一类对象，`vibelogisim guide Simulation.read` 只看一个方法。交互式 Python 中可用 `help(type(sim))` 或 `help(sim.read)`。从脚本开始时，`vibelogisim run --example peripherals` 在临时目录比较两种刷新方式，`vibelogisim run --example ram` 检查两份实例的存储内容。RAM 示例随独立包即可运行。创建自定义面板的示例需要 [Node.js 24](#使用独立-python-包)。
+在终端用 `vibelogisim guide` 列出本机手册和示例，`vibelogisim guide Simulation` 看一类对象，`vibelogisim guide Simulation.read` 只看一个方法。交互式 Python 中可用 `help(type(sim))` 或 `help(sim.read)`。从脚本开始时，`vibelogisim run --example peripherals` 在临时目录比较两种刷新方式，`vibelogisim run --example ram` 检查两份实例的存储内容。这两个示例只需安装独立包即可运行。
 
 收到画布上复制的 `VL#` 引用时，用 [`Project.reference(text)`](desktop.md#查看复制时的选区) 读取当时的位置和已有读数。用 `Project.attach(reference=text)` 接手前会核对原窗口、文档和修订。
 
@@ -54,7 +54,7 @@ wheel 含可执行服务和本机手册。查看工程、静态检查、用 Rust
 
 能运行已有电路，也可能需要额外环境才能编辑。例如，Rust 能仿真分线器和多路选择器，新放置这些元件、修改合并总线 RAM 或使用其他未支持的布局需要原版。遇到陌生的变体，先检查库名和属性拼写。保存前请用目标版本核对端口。编辑图中已有的复杂元件也可能需要完整的端口信息。
 
-需要原版编辑或仿真时，将 `VIBE_LOGISIM_JAR` 设为可信的 Logisim-ITA 2.16 运行文件的绝对路径，保留原文件名和扩展名，并确保系统能找到 JDK 17 或更高版本的 `java` 和 `javac`。2.15 文件需要原版时使用 `VIBE_LOGISIM_LEGACY_JAR` 指向相应版本。创建或编辑自定义面板的画面定义需要 Node.js 24。查看工作台里未保存的改动需要连接桌面版。
+需要原版编辑或仿真时，将 `VIBE_LOGISIM_JAR` 设为可信的 Logisim-ITA 2.16 运行文件的绝对路径，保留原文件名和扩展名，并确保系统能找到 JDK 17 或更高版本的 `java` 和 `javac`。2.15 文件需要原版时使用 `VIBE_LOGISIM_LEGACY_JAR` 指向相应版本。查看工作台里未保存的改动需要连接桌面版。
 
 ## 从一个文件开始
 

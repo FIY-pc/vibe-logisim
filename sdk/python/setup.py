@@ -45,8 +45,6 @@ class SDKFiles(build_py):
         for directory in (java / "native", java / "observer/src"):
             for file in sorted(directory.rglob("*.java")):
                 include(file, Path("native/src") / file.relative_to(directory))
-        for name in ("screenLayout.ts", "studio/definition.ts", "studio/formula.ts", "studio/text.ts"):
-            include(root / "apps/workbench/src/display" / name, Path("display") / name)
         # Mirror the relative links between the guides and their specifications.
         # Package-relative resources also work under pip --user and --target.
         docs = Path("_docs")

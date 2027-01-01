@@ -54,7 +54,7 @@ test("SDK archive stays self-contained and within the portable extraction budget
     "components.md",
     "timing.md",
     "api.md",
-    "display/studio/definition.ts",
+    "display/studio/README.md",
   ])
     assert(files.includes(name), name);
   const modules = (await readdir(path.join(root, "sdk/python/vibelogisim")))
@@ -66,7 +66,7 @@ test("SDK archive stays self-contained and within the portable extraction budget
   );
   for (const name of files) {
     if (name !== "vibelogisim/py.typed")
-      assert.match(name, /^[A-Za-z0-9_/]+\.(?:pyi?|circ|md|ts|mjs)$/);
+      assert.match(name, /^[A-Za-z0-9_/]+\.(?:pyi?|circ|md|mjs)$/);
     assert(!/^(?:tests\/|install\.py$)/.test(name));
     assert(
       ("Vibe-Logisim-win32-x64/resources/workbench/sdk/python/" + name)

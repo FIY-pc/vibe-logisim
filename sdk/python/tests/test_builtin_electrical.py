@@ -19,12 +19,10 @@ class BuiltinElectrical(unittest.TestCase):
         self.path = self.root / "logic.circ"
         (self.root / "product.json").write_text('{"schema":1,"standalone":true}', encoding="utf-8")
 
-    def standalone(self, *, display=False):
-        # The source checkout needs Node for the display definition validator.
-        env = dict(VIBE_WORKBENCH_RESOURCES=str(self.root), VIBE_SDK_CACHE=str(self.root / "cache"))
-        if not display:
-            env.update(PATH=str(self.root), JAVA_HOME=str(self.root))
-        return patch.dict(os.environ, env)
+    def standalone(self):
+        return patch.dict(os.environ, VIBE_WORKBENCH_RESOURCES=str(self.root),
+                          VIBE_SDK_CACHE=str(self.root / "cache"), PATH=str(self.root),
+                          JAVA_HOME=str(self.root))
 
     def blank(self, version):
         path = self.root / (version + ".circ")
@@ -134,7 +132,7 @@ class BuiltinElectrical(unittest.TestCase):
 
     def test_peripherals_example_uses_generated_carrier_only(self):
         example = Path(__file__).resolve().parents[1] / "examples" / "peripherals.py"
-        with self.standalone(display=True):
+        with self.standalone():
             api = runpy.run_path(str(example))
             api["make"](self.path)
             api["check"](self.path)

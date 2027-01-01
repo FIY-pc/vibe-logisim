@@ -73,15 +73,10 @@ class DesktopBundle(unittest.TestCase):
                 self.assertEqual(_transport._backend(env, False), [str(Path("selected-bin").resolve())])
                 self.assertNotIn("VIBE_WORKBENCH_RESOURCES", env)
 
-    def test_missing_bundled_node_does_not_start_a_different_runtime(self):
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            package = root / "sdk/python"
-            parser = package / "display/studio/definition.ts"
-            parser.parent.mkdir(parents=True)
-            parser.touch()
-            (root / "product.json").write_text("{}", encoding="utf-8")
-            with patch.object(_display, "__file__", str(package / "vibelogisim/_display.py")), \
-                    patch("shutil.which", side_effect=AssertionError("unexpected system runtime")):
-                with self.assertRaisesRegex(SDKError, "内置 Node"):
-                    _display.validate("{}")
+    def test_panel_validation_does_not_look_for_or_start_a_runtime(self):
+        with patch("shutil.which", side_effect=AssertionError("unexpected PATH lookup")), \
+                patch("subprocess.Popen", side_effect=AssertionError("unexpected process")):
+            _display.validate('{"version":1,"size":[1,1],"inputs":[],"update":"live","layers":[]}')
+            with self.assertRaisesRegex(SDKError, "需要版本 1") as error:
+                _display.validate("{}")
+            self.assertEqual(error.exception.code, "DISPLAY")

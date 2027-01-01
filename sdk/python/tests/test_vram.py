@@ -8,9 +8,9 @@ from vibelogisim import Project, SDKError, Simulation, Vram
 
 
 class VideoScreens(unittest.TestCase):
-    def test_fixed_layout_and_empty_custom_panel_take_different_paths_without_node(self):
+    def test_fixed_layout_and_empty_custom_panel_share_a_carrier_without_node(self):
         with Project.new() as project, project.edit() as draft, \
-                patch("vibelogisim._display.shutil.which", return_value=None):
+                patch("subprocess.run", side_effect=AssertionError("unexpected external validator")):
             io = draft.main.peripherals
             pixels = io.pixel_screen((300, 200), screen=dict(x=-131070, y=131070, extent=40))
             text = io.text_screen((300, 500), screen=dict(x=0, y=-0.5, extent=65535))
@@ -21,19 +21,20 @@ class VideoScreens(unittest.TestCase):
                     drawing["screen"]["extent"] = 240.5
                 self.assertEqual(screen.drawing["screen"]["extent"], 240.5)
                 self.assertEqual(mouse.mapping["attachment"]["screenId"], screen.drawing["screenId"])
+            panel = io.display((300, 800), inputs=dict(Addr=12, Data=8, WE=1, Clk=1, Clr=1))
+            self.assertIsNone(panel.vram)
+            with pixels.edit() as drawing:
+                del drawing["vram"]
+                drawing["layers"] = [dict(id="value", kind="text", x=0, y=0, size=14,
+                                          content="{Data:02X}", color="#123456")]
+            self.assertIsNone(pixels.vram)
             revision = draft.revision
-            # Even with identical five-pin carriers, a custom panel requires
-            # the layer validator. Removing the format also creates a panel.
-            with self.assertRaisesRegex(SDKError, "Node.js 24"):
-                io.display((300, 800), inputs=dict(Addr=12, Data=8, WE=1, Clk=1, Clr=1))
-            with self.assertRaisesRegex(SDKError, "Node.js 24"):
-                with pixels.edit() as drawing:
-                    del drawing["vram"]
+            with self.assertRaisesRegex(SDKError, "未定义输入 Unknown"):
+                pixels.update_layer("value", content="{Unknown}")
             self.assertEqual(draft.revision, revision)
 
     def test_invalid_memory_screen_options_leave_the_draft_intact(self):
-        with Project.new() as project, project.edit() as draft, \
-                patch("vibelogisim._display.shutil.which", return_value=None):
+        with Project.new() as project, project.edit() as draft:
             screen = draft.main.peripherals.text_screen((300, 200))
             with screen.edit() as drawing:
                 drawing["screenId"] = "A-" * 32

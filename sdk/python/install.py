@@ -43,10 +43,6 @@ def main():
             to.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(file, to)
     shutil.copy2(runtime, native / runtime.name)
-    for file in ("screenLayout.ts", "studio/definition.ts", "studio/formula.ts", "studio/text.ts"):
-        to = native.parent / "display" / file
-        to.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(root / "apps/workbench/src/display" / file, to)
     # Keep the two source-relative guide links (and the protocol's backlink)
     # valid after moving the installed SDK away from the checkout.
     for relative in ("apps/workbench/src/display/studio/README.md",
