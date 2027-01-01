@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import argparse
 
-from vibelogisim import Project
+from vibelogisim import Component, Port, Project
 
 
 def make(path, *, on_change=False):
@@ -35,7 +35,7 @@ def check(path, *, on_change=False):
         devices = project.main.peripherals
         mouse = devices.mice.one()
         screen = devices.displays.one()
-        drives = {"press": devices.buttons.one(), "left": mouse.x, "top": mouse.y}
+        drives: dict[str, Component | Port] = {"press": devices.buttons.one(), "left": mouse.x, "top": mouse.y}
         with project.simulate(drives=drives, observe=screen.signals) as sim:
             # Mark, input X, input Y, expected X and Y when only Mark triggers a refresh.
             for mark, x, y, held_x, held_y in [
@@ -52,9 +52,10 @@ def check(path, *, on_change=False):
                 saved = sim.received(screen)
                 sx, sy = (held_x, held_y) if on_change else (x, y)
                 expected = {"Mark": str(mark), "X": f"{sx:09b}", "Y": f"{sy:08b}"}
-                if saved != expected:
+                received_x = saved.get("X") if saved else None
+                if saved != expected or received_x is None:
                     raise AssertionError(f"{mode} at {pins} expected {expected}, got {saved}")
-                print(f"{mode} Mark={mark} pin X={pins[1]} received X={int(saved['X'], 2)}")
+                print(f"{mode} Mark={mark} pin X={pins[1]} received X={int(received_x, 2)}")
 
 
 if __name__ == "__main__":

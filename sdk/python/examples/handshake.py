@@ -1,7 +1,7 @@
 """Build a one-byte receiver, then send A, A, B while the receiver can stall."""
 from collections import deque
 
-from vibelogisim import Project
+from vibelogisim import Project, Transition
 
 
 def receiver(c):
@@ -52,7 +52,7 @@ def exercise(c):
     probes["clk"] = c.one("Clock").out
     with c.simulate(observe=probes) as s:
         s.respond(sender(b"AAB"), drives=("Valid", "Data"))
-        trace = []
+        trace: list[Transition] = []
         s.watch(trace.append)
 
         s.set(Reset=1, Ready=0)

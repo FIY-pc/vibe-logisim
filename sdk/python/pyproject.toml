@@ -15,6 +15,9 @@ vibelogisim = "vibelogisim.__main__:main"
 [tool.setuptools]
 packages = ["vibelogisim"]
 
+[tool.setuptools.package-data]
+vibelogisim = ["*.pyi", "py.typed"]
+
 [tool.setuptools.data-files]
 "share/vibelogisim/sdk/python" = [
     "README.md", "projects.md", "timing.md", "api.md", "changes.md", "construction.md", "partial.md", "reuse.md", "fragments.md", "peripherals.md", "events.md",

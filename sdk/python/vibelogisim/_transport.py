@@ -77,7 +77,7 @@ def executable():
 _idle = None
 _idle_lock = threading.Lock()
 _RELEASE_TIMEOUT = 3
-_children = weakref.WeakSet()
+_children: "weakref.WeakSet[subprocess.Popen[str]]" = weakref.WeakSet()
 
 
 def _swap_idle(item=None):
