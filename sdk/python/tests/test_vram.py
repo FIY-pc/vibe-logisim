@@ -2,12 +2,61 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from vibelogisim import Project, SDKError, Simulation, Vram
 
 
 class VideoScreens(unittest.TestCase):
+    def test_fixed_layout_and_empty_custom_panel_take_different_paths_without_node(self):
+        with Project.new() as project, project.edit() as draft, \
+                patch("vibelogisim._display.shutil.which", return_value=None):
+            io = draft.main.peripherals
+            pixels = io.pixel_screen((300, 200), screen=dict(x=-131070, y=131070, extent=40))
+            text = io.text_screen((300, 500), screen=dict(x=0, y=-0.5, extent=65535))
+            mouse = io.mouse((100, 100))
+            for screen in (pixels, text):
+                mouse.attach(screen)
+                with screen.edit() as drawing:
+                    drawing["screen"]["extent"] = 240.5
+                self.assertEqual(screen.drawing["screen"]["extent"], 240.5)
+                self.assertEqual(mouse.mapping["attachment"]["screenId"], screen.drawing["screenId"])
+            revision = draft.revision
+            # Even with identical five-pin carriers, a custom panel requires
+            # the layer validator. Removing the format also creates a panel.
+            with self.assertRaisesRegex(SDKError, "Node.js 24"):
+                io.display((300, 800), inputs=dict(Addr=12, Data=8, WE=1, Clk=1, Clr=1))
+            with self.assertRaisesRegex(SDKError, "Node.js 24"):
+                with pixels.edit() as drawing:
+                    del drawing["vram"]
+            self.assertEqual(draft.revision, revision)
+
+    def test_invalid_memory_screen_options_leave_the_draft_intact(self):
+        with Project.new() as project, project.edit() as draft, \
+                patch("vibelogisim._display.shutil.which", return_value=None):
+            screen = draft.main.peripherals.text_screen((300, 200))
+            with screen.edit() as drawing:
+                drawing["screenId"] = "A-" * 32
+                drawing["assets"] = {"icon": "images/icon.png"}
+            original, revision = screen.drawing, draft.revision
+            for change in (
+                dict(screen=None), dict(screen=[0, 0, 80]), dict(screen=dict(x=1, extent=80)),
+                dict(screen=dict(x=True, y=0, extent=80)), dict(screen=dict(x=0, y=131071, extent=80)),
+                dict(screen=dict(x=0, y=0, extent=65536)), dict(screen=dict(x=0, y=0, extent="40")),
+                dict(screenId=""), dict(screenId="a" * 65), dict(screenId="a_b"), dict(screenId=42),
+                dict(assets=[]), dict(assets={"": "pic.png"}), dict(assets={"pic": "../pic.png"}),
+                dict(assets={"pic": "sub\\file.png"}), dict(assets={"pic": "sub//file.png"}),
+                dict(assets={"pic": "file:pic.png"}), dict(assets={"pic": "a\nb.png"}),
+                dict(layers=[{}]), dict(update={"onChange": "Clk"}), dict(version=True, screenId="new"),
+            ):
+                with self.subTest(change=change):
+                    with self.assertRaises(SDKError) as error:
+                        with screen.edit() as drawing:
+                            drawing.update(change)
+                    self.assertEqual(error.exception.code, "DISPLAY")
+                    self.assertEqual(draft.revision, revision)
+                    self.assertEqual(screen.drawing, original)
+
     def test_sizes_ports_and_failed_edits(self):
         with Project.new() as project, project.edit() as draft:
             io = draft.main.peripherals
