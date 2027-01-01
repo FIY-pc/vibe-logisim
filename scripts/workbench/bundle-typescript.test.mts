@@ -29,7 +29,7 @@ async function temporary(t: TestContext) {
   return directory;
 }
 
-test("TypeScript archive loads outside the checkout and supplies declarations for both ESM exports", async (t) => {
+test("the private desktop SDK supplies both ESM exports outside the checkout", async (t) => {
   const temp = await temporary(t);
   const resources = path.join(temp, "resources/workbench");
   const typescript = await bundleTypeScript(root, resources);
@@ -40,6 +40,11 @@ test("TypeScript archive loads outside the checkout and supplies declarations fo
   );
   await verifyTypeScriptBundle(resources);
   const sdk = path.join(resources, "sdk/typescript");
+  const manifest = JSON.parse(
+    await readFile(path.join(sdk, "package.json"), "utf8"),
+  );
+  assert.equal(manifest.private, true);
+  assert.equal(manifest.version, undefined);
   const node = await import(
     pathToFileURL(path.join(resources, typescript.entry)).href
   );

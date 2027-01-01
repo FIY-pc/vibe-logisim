@@ -101,7 +101,7 @@ export async function bundleTypeScript(root: string, stage: string) {
     (await realpath(source)) !== source
   )
     throw new Error("Unexpected TypeScript SDK location");
-  // Build from the two public entry points into an empty directory. A local
+  // Build from the two host entry points into an empty directory. A local
   // dist may be stale or contain unrelated scripts left by development.
   await mkdir(target);
   await promisify(execFile)(
@@ -121,7 +121,7 @@ export async function bundleTypeScript(root: string, stage: string) {
       { cause: error },
     );
   });
-  // The display language belongs to the workbench. A standalone Node package
+  // The display language belongs to the workbench. The desktop Node host
   // needs the same validator without the source tree or a sibling Python SDK.
   await build({
     absWorkingDir: base,
