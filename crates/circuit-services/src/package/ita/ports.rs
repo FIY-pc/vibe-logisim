@@ -1,4 +1,4 @@
-//! Replacing a mouse removes four real input Pins. In a child those are
+//! Replacing a legacy mouse can remove four real input Pins. In a child those are
 //! also terminals of *every* placement, even on sheets other than main.
 //! Ask 2.16 for the actual rotated, pin-keyed positions, then re-read the
 //! proposed interface. Never load a project JAR to perform this check.
@@ -87,8 +87,8 @@ async fn inspect(
     revision: &Revision,
     name: &str,
     instances: &Instances<'_>,
-    removed: &Pins,
-) -> Result<(Element, Bindings)> {
+    candidates: &Pins,
+) -> Result<(Element, Bindings, Pins)> {
     let invalid = || unknown(name);
     let model = native
         .interface(revision, name)
@@ -98,10 +98,11 @@ async fn inspect(
     let shape = model.get_child("symbol").ok_or_else(invalid)?;
     let appearance = shape.get_child("appear").ok_or_else(invalid)?.clone();
     let ids: BTreeSet<_> = symbol.draft.ports.iter().map(|p| &p.id).collect();
-    if ids.len() != symbol.draft.ports.len() || removed.iter().any(|pin| !ids.contains(pin)) {
+    if ids.len() != symbol.draft.ports.len() || candidates.iter().any(|pin| !ids.contains(pin)) {
         return Err(invalid());
     }
     let mut bindings = BTreeMap::new();
+    let mut connected = Pins::new();
     for (placed, raw) in symbol.uses.iter().zip(elements(shape, "use")) {
         let key = (placed.circuit.clone(), placed.x, placed.y);
         let parent = instances.get(&key).ok_or_else(invalid)?;
@@ -112,7 +113,7 @@ async fn inspect(
         let mut retained = BTreeMap::new();
         for (id, port) in &placed.ports {
             let location = (port.x, port.y);
-            if removed.contains(id) {
+            if candidates.contains(id) {
                 let end = elements(raw, "port")
                     .find(|p| attr(p, "pin") == id)
                     .ok_or_else(invalid)?;
@@ -123,14 +124,10 @@ async fn inspect(
                         routing::on(location, routing::point(w.from), routing::point(w.to))
                     })
                 {
-                    return Err(format!(
-                        "「{}」中，子电路「{name}」的鼠标输入已接线。请先断开这些连接再导出原版，或选择 Vibe Logisim 保留接线",
-                        parent.name
-                    ));
+                    connected.insert(id.clone());
                 }
-            } else {
-                retained.insert(id.clone(), location);
             }
+            retained.insert(id.clone(), location);
         }
         if bindings.insert(key, retained).is_some() {
             return Err(invalid());
@@ -139,7 +136,7 @@ async fn inspect(
     if bindings.len() != instances.len() {
         return Err(invalid());
     }
-    Ok((appearance, bindings))
+    Ok((appearance, bindings, connected))
 }
 
 // Preserve custom shapes verbatim. For a default symbol, materialize
@@ -175,7 +172,7 @@ pub(super) async fn preserve(draft: &mut Draft, launcher: &Launcher) -> Result<(
                 && draft
                     .sheets
                     .get(&part.name)
-                    .is_some_and(|plan| !plan.mouse_pins.is_empty())
+                    .is_some_and(|plan| !plan.legacy.is_empty())
             {
                 let key = (parent.name.clone(), part.location.x, part.location.y);
                 if targets
@@ -196,10 +193,10 @@ pub(super) async fn preserve(draft: &mut Draft, launcher: &Launcher) -> Result<(
         let name = attr(sheet, "name");
         if !targets.contains_key(name)
             && let Some(plan) = draft.sheets.get(name)
-            && !plan.mouse_pins.is_empty()
+            && !plan.legacy.is_empty()
             && let Some(appearance) = sheet.get_mut_child("appear")
         {
-            remove_ports(appearance, &plan.mouse_pins);
+            remove_ports(appearance, &plan.legacy_pins());
         }
     }
     if targets.is_empty() {
@@ -210,13 +207,21 @@ pub(super) async fn preserve(draft: &mut Draft, launcher: &Launcher) -> Result<(
     let mut native = launcher.peripheral_reader()?;
     let mut expected = BTreeMap::new();
     for (&name, instances) in &targets {
-        let pins = &draft.sheets[name].mouse_pins;
-        let (appearance, bindings) = inspect(&mut native, &before, name, instances, pins).await?;
+        let plan = draft.sheets.get_mut(name).ok_or_else(|| unknown(name))?;
+        let (appearance, mut bindings, connected) =
+            inspect(&mut native, &before, name, instances, &plan.legacy_pins()).await?;
+        let pins = plan.keep_connected(&connected);
+        if pins.is_empty() {
+            continue;
+        }
+        for ports in bindings.values_mut() {
+            ports.retain(|pin, _| !pins.contains(pin));
+        }
         for root in [&mut raw, &mut draft.root] {
             let sheet = circuits(root)
                 .find(|s| attr(s, "name") == name)
                 .ok_or_else(|| unknown(name))?;
-            adapt(sheet, &appearance, pins);
+            adapt(sheet, &appearance, &pins);
         }
         let sheet = circuits(&mut raw)
             .find(|s| attr(s, "name") == name)
@@ -232,7 +237,8 @@ pub(super) async fn preserve(draft: &mut Draft, launcher: &Launcher) -> Result<(
     }
     let after = revision(&raw)?;
     for (name, original) in expected {
-        let (_, current) = inspect(&mut native, &after, name, &targets[name], &Pins::new()).await?;
+        let (_, current, _) =
+            inspect(&mut native, &after, name, &targets[name], &Pins::new()).await?;
         if current != original {
             return Err(format!("转换「{name}」的鼠标输入会改变其他引脚的位置"));
         }

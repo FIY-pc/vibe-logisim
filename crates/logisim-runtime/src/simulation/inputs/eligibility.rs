@@ -28,6 +28,9 @@ fn supported(sheet: &Circuit, root: bool) -> bool {
         }
         match c.name.as_str() {
             "Clock" if root => input = true,
+            "Constant" if c.attributes.contains_key(vibe_circuit_document::mouse::KEY) => {
+                return false;
+            }
             "Pin" if !c.attributes.get("output").is_some_and(|o| o == "true") => {
                 if c.attributes.get("width").is_some_and(|v| v != "1")
                     || c.attributes.get("pull").is_some_and(|v| v != "none")

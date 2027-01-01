@@ -1,5 +1,5 @@
 //! Keep the electrical terminals in the same locations as the original parts.
-//! One mouse is one atomic group of four pins, never four independent controls.
+//! A mouse is one atomic bank, including when legacy parent wiring keeps its Pins.
 use super::{Document, FILE_LIMIT, INVALID, LIMIT, Package, Result};
 use crate::package::images;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -18,7 +18,8 @@ const BUTTON: &str = "请检查按钮的外观和键位";
 #[derive(Default)]
 pub(super) struct Sheet {
     pub changes: BTreeMap<usize, Option<(&'static str, String)>>,
-    pub mouse_pins: BTreeSet<String>,
+    pub legacy: Vec<([usize; 4], [String; 4])>,
+    pub retained: BTreeSet<usize>,
 }
 
 struct Devices<'a> {
@@ -124,43 +125,55 @@ fn check_layer(layer: &Value) -> Result<()> {
     }
 }
 
-#[derive(Default)]
-struct Group<'a> {
-    pins: [Option<(usize, &'a Component)>; 4],
-}
-impl<'a> Group<'a> {
-    fn pin(&self, slot: usize) -> Result<(usize, &'a Component)> {
-        self.pins[slot].ok_or_else(|| MOUSE.to_string())
+impl Sheet {
+    pub fn legacy_pins(&self) -> BTreeSet<String> {
+        self.legacy
+            .iter()
+            .flat_map(|(_, pins)| pins.iter().cloned())
+            .collect()
     }
-    fn apply(&self, devices: &mut Devices<'_>, screens: &BTreeMap<String, usize>) -> Result<()> {
-        let (index, x) = self.pin(0)?;
-        let (_, y) = self.pin(1)?;
-        let mut spec: Value = serde_json::from_str(&x.attributes[mouse::KEY]).map_err(|_| MOUSE)?;
-        let bits = |pin: &Component| {
-            pin.attributes
-                .get("width")
-                .map_or(Ok(1), |s| s.parse::<u8>())
-                .map_err(|_| MOUSE)
-        };
-        let width_y = bits(y)?;
-        let first = spec["minY"].as_i64().unwrap_or(0);
-        let last = spec["maxY"].as_i64().unwrap_or(255);
-        let signed = first.min(last) < 0;
-        let bound = 1_i64 << (width_y - u8::from(signed));
-        if first.min(last) < -bound || first.max(last) >= bound {
-            return Err(MOUSE.into());
-        }
-        spec["widthX"] = json!(bits(x)?);
-        spec["widthY"] = json!(width_y);
+
+    /// A loaded parent may drive only one axis, or just one copy. Converting
+    /// any part of that bank would still change every instance's interface.
+    pub fn keep_connected(&mut self, connected: &BTreeSet<String>) -> BTreeSet<String> {
+        self.legacy.retain(|(indices, pins)| {
+            if !pins.iter().any(|pin| connected.contains(pin)) {
+                return true;
+            }
+            for &i in indices {
+                self.changes.remove(&i);
+                self.retained.insert(i);
+            }
+            false
+        });
+        self.legacy_pins()
+    }
+}
+
+impl Devices<'_> {
+    fn mouse(&mut self, bank: mouse::Device<'_>, screens: &BTreeMap<String, usize>) -> Result<()> {
+        let [index, y, buttons, valid] = bank.indices;
+        let mut spec: Value =
+            serde_json::from_str(&bank.ports[0].attributes[mouse::KEY]).map_err(|_| MOUSE)?;
+        // The JAR has its own file schema, independent of the Vibe carrier.
+        spec["version"] = json!(1);
+        spec["widthX"] = json!(bank.widths[0]);
+        spec["widthY"] = json!(bank.widths[1]);
         if let Some(attachment) = spec.get("attachment")
             && screens.get(attachment["screenId"].as_str().ok_or(MOUSE)?) != Some(&1)
         {
             return Err("鼠标输入没有唯一对应的自定义面板".into());
         }
-        for slot in 1..4 {
-            devices.sheet.changes.insert(self.pin(slot)?.0, None);
+        if bank.ports[0].name == "Pin" {
+            let locations = bank
+                .ports
+                .map(|p| format!("{},{}", p.location.x, p.location.y));
+            self.sheet.legacy.push((bank.indices, locations));
         }
-        devices.replace(index, "VibeMouse", &spec)
+        for i in [y, buttons, valid] {
+            self.sheet.changes.insert(i, None);
+        }
+        self.replace(index, "VibeMouse", &spec)
     }
 }
 
@@ -180,25 +193,18 @@ pub(super) fn plan(
     let libraries: BTreeMap<_, _> = view
         .libraries
         .iter()
-        .map(|lib| (&lib.id, lib.descriptor.as_str()))
+        .map(|lib| (lib.id.as_str(), lib.descriptor.as_str()))
         .collect();
     for sheet in &view.circuits {
         // Component indices, mouse banks and display ids are local to one definition.
-        let mut mice = BTreeMap::new();
+        let mut sources = 0;
         let mut screens = BTreeMap::new();
-        // Like the editor, never form a mouse bank from overlapping pins.
-        let mut pins = BTreeMap::new();
-        for pin in sheet.components.iter().filter(|c| c.name == "Pin") {
-            *pins
-                .entry((pin.location.x, pin.location.y))
-                .or_insert(0usize) += 1;
-        }
         for (index, part) in sheet.components.iter().enumerate() {
             let attrs = &part.attributes;
             let lib = part
                 .library
                 .as_ref()
-                .and_then(|id| libraries.get(id).copied());
+                .and_then(|id| libraries.get(id.as_str()).copied());
             if display::is_placement(&part.name, part.library.as_deref(), attrs) {
                 if !snapshot
                     .is_display(&sheet.name, &part.id)
@@ -217,33 +223,22 @@ pub(super) fn plan(
             {
                 devices.button(index, raw)?;
             } else if lib == Some("#Wiring")
-                && part.name == "Pin"
-                && let Some(raw) = attrs.get(mouse::KEY)
+                && matches!(part.name.as_str(), "Pin" | "Constant")
+                && attrs.contains_key(mouse::KEY)
             {
-                if pins.get(&(part.location.x, part.location.y)) != Some(&1) {
-                    return Err(MOUSE.into());
-                }
-                devices
-                    .sheet
-                    .mouse_pins
-                    .insert(format!("{},{}", part.location.x, part.location.y));
-                let offset = match mouse::role(raw, attrs).map_err(|_| MOUSE)? {
-                    mouse::Role::X => 0,
-                    mouse::Role::Y => 1,
-                    mouse::Role::Buttons => 2,
-                    mouse::Role::Valid => 3,
-                };
-                let y = part.location.y.checked_sub(30 * offset).ok_or(MOUSE)?;
-                let group = mice
-                    .entry((part.library.as_ref(), part.location.x, y))
-                    .or_insert_with(Group::default);
-                if group.pins[offset as usize].replace((index, part)).is_some() {
-                    return Err(MOUSE.into());
-                }
+                sources += 1;
             }
         }
-        for mouse in mice.values() {
-            mouse.apply(&mut devices, &screens)?;
+        let banks = mouse::banks(
+            &sheet.components,
+            |id| libraries.get(id) == Some(&"#Wiring"),
+            true,
+        );
+        if sources != banks.len() * 4 {
+            return Err(MOUSE.into());
+        }
+        for bank in banks {
+            devices.mouse(bank, &screens)?;
         }
         if !devices.sheet.changes.is_empty() {
             sheets.insert(sheet.name.clone(), std::mem::take(&mut devices.sheet));

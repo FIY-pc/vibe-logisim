@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, type CSSProperties } from "react";
 import { useWorkbench } from "../../app/provider";
 import { useSimulation, useView } from "../../app/hooks";
-import { live, panelRoot } from "../../simulation/store";
+import { mouseReading, panelRoot } from "../../simulation/store";
 import { mouseGroups, type MouseGroup } from "../../peripherals/mouse";
 import { mouseArea } from "../../peripherals/mouseArea";
 import { mousePortsFor, trackPointer } from "../../peripherals/pointer";
@@ -18,11 +18,17 @@ export function MouseSurface(surface: Surface) {
   const root = useSimulation((s) => panelRoot(s, view));
   const areas = useMemo(
     () =>
-      doc && circuit && !view.instance.length && circuit.name === root
-        ? mouseGroups(doc, circuit.components).map((group) => ({
-            group,
-            ...mouseArea(group, circuit.components),
-          }))
+      doc && circuit
+        ? mouseGroups(doc, circuit.components)
+            .filter(
+              (group) =>
+                group.data.version === 2 ||
+                (!view.instance.length && circuit.name === root),
+            )
+            .map((group) => ({
+              group,
+              ...mouseArea(group, circuit.components),
+            }))
         : [],
     [doc, circuit, view.instance.length, root],
   );
@@ -90,10 +96,7 @@ function Pad({
   const { stores, actions } = useWorkbench();
   const ref = useRef<HTMLDivElement>(null);
   const valid = useSimulation(
-    (s) =>
-      standalone &&
-      !!live(s, view) &&
-      s.peripheral?.pins[group.valid.id]?.bits === "1",
+    (s) => standalone && mouseReading(s, view, group.valid) === "1",
   );
   useLayoutEffect(() => {
     const el = ref.current!;
@@ -105,6 +108,11 @@ function Pad({
       write,
       focusKeys: () => owner.focus({ preventScroll: true }),
     });
+    const leave = (e: FocusEvent) => {
+      if (!(e.relatedTarget instanceof Node && owner.contains(e.relatedTarget)))
+        cancel();
+    };
+    owner.addEventListener("focusout", leave);
     // Starting a run for the first press must preserve capture. Replacing
     // or stopping that run, or disabling propagation, ends the gesture.
     const stop = stores.simulation.subscribe((next, previous) => {
@@ -116,6 +124,7 @@ function Pad({
     });
     return () => {
       stop();
+      owner.removeEventListener("focusout", leave);
       dispose();
     };
   }, [actions, stores, view, group]);

@@ -2011,13 +2011,13 @@ display.
 
 ### Peripherals.mice
 
-Complete groups of mouse pins on this sheet or instance.
+Complete local and legacy mouse inputs on this sheet or instance.
 
 `get mice(): Mouse[]`
 
 ### Peripherals.mouse
 
-Create a four-pin mouse group in a draft, starting at the X pin. Each axis
+Create a local mouse input in a draft, starting at the X output. Each axis
 defaults to `[0, 255, 8]`.
 
 `mouse(at: Position, { x, y, pad, label }?: MouseOptions): Promise<Mouse>`
@@ -4587,7 +4587,7 @@ Bindings for an isolated run. Supplying a map replaces that side's defaults. Use
 ```ts
 type SimulationOptions = RunOptions & {
     /**
-     * Input aliases for root input pins or buttons. Select nested buttons through
+     * Input aliases for root input pins, buttons or mouse outputs. Select nested devices through
      * `Component.inside`. Defaults to labeled input pins and buttons by key or label.
      */
     drives?: Bindings;

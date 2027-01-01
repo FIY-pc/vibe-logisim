@@ -92,6 +92,13 @@ impl Host {
             return Ok(json!({"state":"unchanged"}));
         }
         check_libraries(&ctx.doc, &next)?;
+        self.check_mouse_changes(
+            &ctx.doc.snapshot(),
+            &next.snapshot(),
+            &next.changed_circuits_since(&ctx.doc),
+        )
+        .await
+        .map_err(|e| e.message)?;
         self.editor_publish(id, &ctx, &edit, Direct::Page(stopped), json!({}), None)
             .await
     }

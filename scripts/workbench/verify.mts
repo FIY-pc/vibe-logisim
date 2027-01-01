@@ -191,31 +191,29 @@ async function verifySourceBridge(resources: string, xml: string) {
   const dest = path.join(state, key);
   await mkdir(dest);
   const opts = { cwd: dest, timeout: 30_000, windowsHide: true };
+  const bridgeTests = [
+    path.join(import.meta.dirname, "ExperimentStateCheck.java"),
+    path.resolve(import.meta.dirname, "../../crates/logisim-runtime/java/tests/MouseSourceTest.java"),
+  ];
   execFileSync(
     bin("javac"),
-    [
-      "-encoding",
-      "UTF-8",
-      "-cp",
-      classpath,
-      "-d",
-      dest,
-      path.join(import.meta.dirname, "ExperimentStateCheck.java"),
-    ],
+    ["-encoding", "UTF-8", "-cp", classpath, "-d", dest, ...bridgeTests],
     opts,
   );
-  execFileSync(
-    bin("java"),
-    [
-      "-Djava.awt.headless=true",
-      "-Duser.home=" + dest,
-      "-cp",
-      dest + path.delimiter + classpath,
-      "com.cburch.logisim.file.ExperimentStateCheck",
-      version,
-    ],
-    opts,
-  );
+  for (const source of bridgeTests) {
+    execFileSync(
+      bin("java"),
+      [
+        "-Djava.awt.headless=true",
+        "-Duser.home=" + dest,
+        "-cp",
+        dest + path.delimiter + classpath,
+        "com.cburch.logisim.file." + path.basename(source, ".java"),
+        version,
+      ],
+      opts,
+    );
+  }
   const { id, revision } = await command({
     op: "import",
     name: "check-" + version + ".circ",

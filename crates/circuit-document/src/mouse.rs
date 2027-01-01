@@ -1,8 +1,9 @@
-//! Mouse metadata belongs to ordinary Wiring pins. Only X carries the
+//! Mouse metadata belongs to a bank of four Wiring sources. Only X carries the
 //! mapping for the pair, so validate Y against the final, atomic edit.
 //!
-//! Version 1 uses four east-facing inputs spaced 30 circuit units apart.
-//! X and Y use their Pin widths (1–32). Buttons and valid use 5 and 1.
+//! Version 2 uses east-facing zero constants spaced 30 circuit units apart.
+//! Version 1 keeps its original Pin interface to avoid moving parent wires.
+//! X and Y use their widths (1–32). Buttons and valid use 5 and 1.
 //! On X, minX/maxX and minY/maxY are the inclusive start/end pairs from
 //! left to right and top to bottom. Defaults are 0 and 255. Either pair
 //! can be reversed. A negative endpoint selects two’s complement.
@@ -128,19 +129,34 @@ fn fits(left: i64, right: i64, bits: u8) -> bool {
     }
 }
 
-fn parse(raw: &str, attrs: &Attributes) -> Result<Port> {
-    if raw.len() > 1024
-        || attrs.get("output").is_some_and(|v| v != "false")
-        || attrs.get("facing").is_some_and(|v| v != "east")
-        || attrs.get("tristate").is_none_or(|v| v != "false")
-    {
+fn parse(name: &str, raw: &str, attrs: &Attributes) -> Result<Port> {
+    if raw.len() > 1024 || attrs.get("facing").is_some_and(|v| v != "east") {
         return Err(invalid());
     }
+    let expected = match name {
+        "Pin"
+            if attrs.get("output").is_none_or(|v| v == "false")
+                && attrs.get("tristate").is_some_and(|v| v == "false") =>
+        {
+            1
+        }
+        "Constant"
+            if !attrs.contains_key("tristate")
+                && !attrs.contains_key("output")
+                && attrs.get("value").is_some_and(|s| {
+                    let digits = s.strip_prefix("0x").unwrap_or(s);
+                    !digits.is_empty() && digits.bytes().all(|b| b == b'0')
+                }) =>
+        {
+            2
+        }
+        _ => return Err(invalid()),
+    };
     let bits = width(attrs)?;
     let port = serde_json::from_str(raw).map_err(|_| invalid())?;
     let valid = match &port {
         Port::X {
-            version: 1,
+            version,
             label,
             target,
             min_x,
@@ -150,7 +166,8 @@ fn parse(raw: &str, attrs: &Attributes) -> Result<Port> {
             pad,
             attachment,
         } => {
-            fits(*min_x, *max_x, bits)
+            *version == expected
+                && fits(*min_x, *max_x, bits)
                 && fits(*min_y, *max_y, 32)
                 && label
                     .as_ref()
@@ -170,23 +187,105 @@ fn parse(raw: &str, attrs: &Attributes) -> Result<Port> {
                         && a.y.checked_add(a.height).is_some()
                 })
         }
-        Port::Y { version: 1 } => true,
-        Port::Buttons { version: 1 } => bits == 5,
-        Port::Valid { version: 1 } => bits == 1,
-        _ => false,
+        Port::Y { version } => *version == expected,
+        Port::Buttons { version } => *version == expected && bits == 5,
+        Port::Valid { version } => *version == expected && bits == 1,
     };
     valid.then_some(port).ok_or_else(invalid)
 }
 
-/// Check one native Pin before asking the runtime to create it without
+/// Check one native source before asking the runtime to create it without
 /// metadata. The width of an omitted native width attribute is one.
 pub fn role(raw: &str, attrs: &Attributes) -> Result<Role> {
-    Ok(match parse(raw, attrs)? {
+    role_for("Pin", raw, attrs)
+}
+
+pub fn role_for(name: &str, raw: &str, attrs: &Attributes) -> Result<Role> {
+    Ok(match parse(name, raw, attrs)? {
         Port::X { .. } => Role::X,
         Port::Y { .. } => Role::Y,
         Port::Buttons { .. } => Role::Buttons,
         Port::Valid { .. } => Role::Valid,
     })
+}
+
+/// A complete bank in X, Y, buttons, valid order.
+pub struct Device<'a> {
+    pub indices: [usize; 4],
+    pub ports: [&'a crate::Component; 4],
+    pub widths: [u8; 4],
+}
+
+/// Only v2 banks are private sources. Real v1 Pins still belong to the
+/// public circuit interface and must be driven by the enclosing circuit.
+pub fn devices(parts: &[crate::Component], is_wiring: impl Fn(&str) -> bool) -> Vec<Device<'_>> {
+    banks(parts, is_wiring, false)
+}
+
+/// Share recognition between the two simulators and the standalone exporter.
+/// A fragment, a stack of ambiguous sources or a foreign library stays inert.
+pub fn banks(
+    parts: &[crate::Component],
+    is_wiring: impl Fn(&str) -> bool,
+    include_legacy: bool,
+) -> Vec<Device<'_>> {
+    let candidate = |part: &crate::Component| {
+        (part.name == "Constant" || include_legacy && part.name == "Pin")
+            && part.attributes.contains_key(KEY)
+    };
+    if !parts.iter().any(candidate) {
+        return vec![];
+    }
+    let mut at = HashMap::new();
+    for (i, part) in parts
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| matches!(p.name.as_str(), "Pin" | "Constant"))
+    {
+        at.entry(part.location)
+            .and_modify(|entry| *entry = None)
+            .or_insert(Some(i));
+    }
+    parts
+        .iter()
+        .filter_map(|first| {
+            let lib = first.library.as_deref()?;
+            if !candidate(first) || !is_wiring(lib) {
+                return None;
+            }
+            let source = |dy| {
+                let point = first.location.translated(Point { x: 0, y: dy }).ok()?;
+                let index = (*at.get(&point)?)?;
+                let part = &parts[index];
+                if part.name != first.name || part.library.as_deref()? != lib {
+                    return None;
+                }
+                let attrs = &part.attributes;
+                Some((
+                    index,
+                    parse(&part.name, attrs.get(KEY)?, attrs).ok()?,
+                    width(attrs).ok()?,
+                ))
+            };
+            let (x, Port::X { min_y, max_y, .. }, wx) = source(0)? else {
+                return None;
+            };
+            let (y, Port::Y { .. }, wy) = source(30)? else {
+                return None;
+            };
+            let (buttons, Port::Buttons { .. }, _) = source(60)? else {
+                return None;
+            };
+            let (valid, Port::Valid { .. }, _) = source(90)? else {
+                return None;
+            };
+            fits(min_y, max_y, wy).then_some(Device {
+                indices: [x, y, buttons, valid],
+                ports: [x, y, buttons, valid].map(|i| &parts[i]),
+                widths: [wx, wy, 5, 1],
+            })
+        })
+        .collect()
 }
 
 fn pin_attributes(tree: &Tree, node: usize) -> Result<Attributes> {
@@ -203,15 +302,15 @@ fn pin_attributes(tree: &Tree, node: usize) -> Result<Attributes> {
 }
 
 /// A change in the pointer mapping is electrically inert only on a
-/// native input Pin. The caller compares all other properties byte for byte.
+/// native source. The caller compares all other properties byte for byte.
 pub(crate) fn mapping(tree: &Tree, node: usize) -> Option<()> {
-    if tree.get(node, "name") != "Pin"
+    if !matches!(tree.get(node, "name").as_ref(), "Pin" | "Constant")
         || tree.attr(node, "lib")?.as_ref() != editing::builtin_id(tree, "#Wiring").ok()??
     {
         return None;
     }
     let attrs = pin_attributes(tree, node).ok()?;
-    (role(attrs.get(KEY)?, &attrs).ok()? == Role::X).then_some(())
+    (role_for(&tree.get(node, "name"), attrs.get(KEY)?, &attrs).ok()? == Role::X).then_some(())
 }
 
 /// Apply this check only to new or edited mouse metadata. Unrecognised pins
@@ -246,7 +345,7 @@ pub(crate) fn check_edit(tree: &Tree, circuit: &str, edit: &Edit) -> Result<()> 
     let sheet = editing::Sheet::new(tree, editing::find(tree, circuit)?)?;
     let mut pins = HashMap::new();
     for (node, id) in sheet.components() {
-        if tree.get(node, "name") != "Pin"
+        if !matches!(tree.get(node, "name").as_ref(), "Pin" | "Constant")
             || !tree.named(node, "a").any(|a| tree.get(a, "name") == KEY)
         {
             continue;
@@ -254,22 +353,31 @@ pub(crate) fn check_edit(tree: &Tree, circuit: &str, edit: &Edit) -> Result<()> 
         let point = Point::parse(&tree.get(node, "loc"))?;
         let touched = ids.contains(id) || placed.contains(&point);
         let attrs = pin_attributes(tree, node);
-        let port = attrs.and_then(|attrs| Ok((parse(&attrs[KEY], &attrs)?, width(&attrs)?)));
+        let port = attrs.and_then(|attrs| {
+            Ok((
+                parse(&tree.get(node, "name"), &attrs[KEY], &attrs)?,
+                width(&attrs)?,
+            ))
+        });
         let port = match port {
             Ok(p) => p,
             Err(e) if touched => return Err(e),
             Err(_) => continue,
         };
-        pins.insert((tree.get(node, "lib"), point), (touched, port));
+        pins.insert(
+            (tree.get(node, "lib"), tree.get(node, "name"), point),
+            (touched, port),
+        );
     }
-    for ((lib, point), (touched, (port, _))) in &pins {
+    for ((lib, name, point), (touched, (port, _))) in &pins {
         let Port::X { min_y, max_y, .. } = port else {
             continue;
         };
         let Ok(other) = point.translated(Point { x: 0, y: 30 }) else {
             continue;
         };
-        if let Some((y_changed, (Port::Y { .. }, bits))) = pins.get(&(lib.clone(), other))
+        if let Some((y_changed, (Port::Y { .. }, bits))) =
+            pins.get(&(lib.clone(), name.clone(), other))
             && (*touched || *y_changed)
             && !fits(*min_y, *max_y, *bits)
         {

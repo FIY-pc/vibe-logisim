@@ -772,7 +772,7 @@ export function Canvas({
       const whole = wholeCircuit
         ? [...circuit.components, ...circuit.wires].map((item) => item.id)
         : undefined;
-      const copy = snapshot(circuit, scene, whole ?? selectedParts);
+      const copy = snapshot(doc, circuit, scene, whole ?? selectedParts);
       if (copy) return capture(copy.bounds, undefined, whole);
     };
     return () => {

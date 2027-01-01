@@ -2,7 +2,9 @@
 //! A definition's bounding box and even the order of its ports can change
 //! without a single edit to the parent's wires.
 pub(super) mod drawing;
+mod mouse;
 use crate::{Error, Result, err};
+pub use mouse::verify_mouse_pins;
 use std::collections::{BTreeMap, BTreeSet};
 use vibe_circuit_document::{
     Component, Document, Edit,
@@ -24,6 +26,18 @@ struct Binding {
     width: u32,
 }
 type Ports = BTreeMap<String, Binding>;
+
+fn placements(doc: &Document, name: &str) -> Result<Vec<Instance>> {
+    let mut instances = Vec::new();
+    for sheet in doc.view()?.circuits {
+        for part in sheet.components {
+            if part.library.is_none() && part.name == name {
+                instances.push((sheet.name.clone(), part.location.x, part.location.y));
+            }
+        }
+    }
+    Ok(instances)
+}
 
 async fn bindings(
     native: &mut Native,
@@ -66,19 +80,11 @@ fn checked_bindings(
             return Err(conflict("无法唯一对应子电路接口"));
         }
     }
-    let mut count = 0;
-    for sheet in doc.view()?.circuits {
-        for part in sheet.components {
-            if part.library.is_none() && part.name == name {
-                count += 1;
-                let at = (sheet.name.clone(), part.location.x, part.location.y);
-                if !result.contains_key(&at) {
-                    return Err(conflict("运行时没有找到文件中的子电路实例"));
-                }
-            }
-        }
+    let instances = placements(doc, name)?;
+    if instances.iter().any(|at| !result.contains_key(at)) {
+        return Err(conflict("运行时没有找到文件中的子电路实例"));
     }
-    if count != result.len() {
+    if instances.len() != result.len() {
         return Err(conflict("运行时和文档中的实例数不一致"));
     }
     Ok(result)

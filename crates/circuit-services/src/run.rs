@@ -306,7 +306,7 @@ impl Run {
                 .ok_or_else(|| format!("找不到输入 {name}"))?;
             check_width(&name, value, *width)?;
             let (path, id) = drive.address()?;
-            if reset && (!path.is_empty() || !self.sim.is_input_pin(id)) {
+            if reset && (!path.is_empty() || !self.sim.accepts_initial(id)) {
                 return Err("只能为根电路输入引脚设定初值".into());
             }
             changes.push((path, id, value));

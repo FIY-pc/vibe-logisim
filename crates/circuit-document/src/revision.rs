@@ -3,6 +3,7 @@
 //! per-circuit difference between two revisions.
 
 mod impact;
+mod pins;
 
 use crate::{Point, Result, Source, Wire, editing::Sheet, splice::Tree};
 use std::{collections::HashMap, path::Path, sync::Arc};
@@ -228,16 +229,29 @@ impl Revision {
         wires: &WireEdit,
         ports: &[Point],
     ) -> Result<Option<crate::Circuit>> {
+        self.translated(name, ids, delta, wires, ports)?
+            .circuit_view(name)
+    }
+
+    /// A move preview that also includes the updated pin references in
+    /// custom appearances, for checking how existing instances will bind.
+    pub fn translated(
+        &self,
+        name: &str,
+        ids: &[String],
+        delta: Point,
+        wires: &WireEdit,
+        ports: &[Point],
+    ) -> Result<Self> {
         let Some((text, _)) =
             crate::editing::translate(&self.source.tree, name, ids, delta, wires, ports)?
         else {
-            return self.circuit_view(name);
+            return Ok(self.clone());
         };
-        let next = Self {
+        Ok(Self {
             source: Arc::new(self.source.derive(text.into_bytes())?),
             ..self.clone()
-        };
-        next.circuit_view(name)
+        })
     }
 
     /// Every circuit's ids, in file order.

@@ -63,6 +63,28 @@ class Peripherals(unittest.TestCase):
             run.set(B=0, X=71, Y=62)
             self.assertEqual([run.read(k) for k in ("B", "X", "Y")], [0, 71, 62])
 
+    def test_local_mouse_survives_reopening_without_adding_interface_pins(self):
+        with Project.new() as project, project.edit() as draft:
+            cell = draft.add_circuit("Pad")
+            cell.peripherals.mouse((160, 120))
+            for y in (100, 240):
+                draft.main.place(cell, (300, y))
+            project.apply(draft)
+            project.save(self.destination)
+        with Project.open(self.destination) as project:
+            first, second = project.main.find("Pad")
+            self.assertEqual(first.ports, ())
+            left = first.inside.peripherals.mice.one()
+            right = second.inside.peripherals.mice.one()
+            signals = {"left": left.x, "right": right.x, "mask": left.buttons}
+            for engine in ("rust", "compatibility"):
+                with self.subTest(engine=engine), project.simulate(
+                        drives=signals, observe=signals, engine=engine) as run:
+                    run.set(left=75, mask=31)
+                    self.assertEqual([run.read(k) for k in signals], [75, 0, 31])
+                    run.set(right=201, mask=0)
+                    self.assertEqual([run.read(k) for k in signals], [75, 201, 0])
+
     def test_from_blank_to_edit_and_return(self):
         with Project.new() as project, project.edit() as draft:
             sheet = draft.main

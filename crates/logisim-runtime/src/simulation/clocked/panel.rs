@@ -113,7 +113,7 @@ impl Panel {
             Peripheral::unique(root, id)?;
             let kind = sim.instrument(id).ok_or(Code::PeripheralInterface)?;
             let pin = PeripheralPin {
-                input: kind == "Input",
+                input: matches!(kind, "Input" | "Mouse"),
                 bits: None,
             };
             if state.pins.insert(id.clone(), pin).is_some() {
@@ -177,7 +177,7 @@ impl Panel {
         }
         for (id, pin) in &mut state.pins {
             pin.bits = sim
-                .input_value(id)
+                .panel_value(id)
                 .or_else(|| sim.port(&[], id, 0))
                 .map(bits);
         }
@@ -226,7 +226,7 @@ impl Panel {
                 if !self.state.pins.get(id).is_some_and(|pin| pin.input) {
                     return Err(Code::InputNotOperable.into());
                 }
-                let old = sim.input_value(id).ok_or(Code::InputNotOperable)?;
+                let old = sim.panel_value(id).ok_or(Code::InputNotOperable)?;
                 if bits.len() != usize::from(old.width()) {
                     return Err(Code::InputFormat.into());
                 }
@@ -239,7 +239,7 @@ impl Panel {
                         bit => char::from(bit),
                     })
                     .collect();
-                sim.pin_drive(id, &resolved).ok_or_else(|| {
+                sim.panel_drive(id, &resolved).ok_or_else(|| {
                     if resolved.contains('x') {
                         SimError::new(Code::InputFormat)
                             .with_message("此引脚不支持未知输入 x，请使用 0 或 1")

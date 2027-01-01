@@ -38,8 +38,7 @@ export async function verifyProjectInfoUI() {
     if ((await action!.run()) !== false) notices.getState().setDecision(null);
   };
   const exports = () => calls.filter((c) => c.op === "projectExport");
-  const reason =
-    "「main」中，子电路「控制器」的鼠标输入已接线。请先断开这些连接再导出原版，或选择 Vibe Logisim 保留接线";
+  const reason = "外部电路库中含自定义面板，仅支持转换同一文件内的外设";
   const source = {
     stamp: null,
     artwork: undefined as string | undefined,
@@ -92,10 +91,12 @@ export async function verifyProjectInfoUI() {
       return {
         libraryRevision: "checked-libraries",
         packageRevision: "reviewed-package",
-        logisim: ["included", "changed"].includes(request.revision)
+        logisim: ["included", "changed", "wired"].includes(request.revision)
           ? {
               status: "available",
               adjustedRefresh: request.revision === "changed",
+              retainedMouse:
+                request.revision === "wired" ? ["控制器"] : undefined,
             }
           : request.revision === "unavailable"
             ? { status: "unavailable", reason }
@@ -329,6 +330,14 @@ export async function verifyProjectInfoUI() {
     await changed.click(changed.original);
     await changed.click(changed.button());
     assert(changed.closed() && exports().at(-1).target === "logisim");
+    const wired = await showExport("wired");
+    assert(wired.original.checked && !wired.button().disabled);
+    assert.match(
+      wired.dialog.textContent!,
+      /「控制器」的旧版鼠标输入已由上层电路接线控制，原版中会保留这些接线/,
+    );
+    await wired.click(wired.button());
+    assert(wired.closed() && exports().at(-1).target === "logisim");
     const blocked = await showExport("unavailable");
     assert(blocked.original.disabled && !blocked.vibe.disabled);
     assert(!blocked.original.checked && !blocked.vibe.checked);
@@ -337,9 +346,9 @@ export async function verifyProjectInfoUI() {
     await blocked.click(blocked.button());
     await assert.rejects(
       start({ ...doc, revision: "unavailable" }, "logisim"),
-      /控制器/,
+      /外部电路库/,
     );
-    assert.equal(exports().length, count + 2);
+    assert.equal(exports().length, count + 3);
     await blocked.click(blocked.vibe);
     assert(!blocked.button().disabled);
     await blocked.click(blocked.button());
@@ -360,7 +369,7 @@ export async function verifyProjectInfoUI() {
     missing = false;
     await retry.click(retry.button());
     assert.doesNotMatch(retry.dialog.textContent!, /重新检查/);
-    assert.equal(exports().length, count + 4);
+    assert.equal(exports().length, count + 5);
     assert(retry.original.checked && !retry.closed());
     await act(async () => root.render(null));
 

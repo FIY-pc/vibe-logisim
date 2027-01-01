@@ -57,3 +57,27 @@ pub fn display_binding(
         ),
     ])
 }
+
+/// In private runtime copies only, replace validated passive constants with
+/// instance-local sources. Never infer a device from a component name alone.
+pub fn mouse_bindings(
+    sheet: &vibe_circuit_document::Circuit,
+    libraries: &[(String, String)],
+) -> impl Iterator<Item = [(&'static str, String); 5]> {
+    vibe_circuit_document::mouse::devices(&sheet.components, |lib| {
+        libraries
+            .iter()
+            .any(|(id, desc)| id == lib && desc == "#Wiring")
+    })
+    .into_iter()
+    .map(|device| {
+        let loc = device.ports[0].location;
+        [
+            ("circuit", sheet.name.clone()),
+            ("x", loc.x.to_string()),
+            ("y", loc.y.to_string()),
+            ("widthX", device.widths[0].to_string()),
+            ("widthY", device.widths[1].to_string()),
+        ]
+    })
+}

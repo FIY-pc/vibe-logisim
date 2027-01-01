@@ -18,8 +18,14 @@ const INVALID: &str = "无法确认工程中的交互元件";
 #[derive(Debug, serde::Serialize)]
 #[serde(tag = "status", rename_all = "camelCase")]
 pub enum Companion {
-    Included { entry: String },
-    Unavailable { reason: String },
+    Included {
+        entry: String,
+        #[serde(skip)]
+        retained_mouse: Vec<String>,
+    },
+    Unavailable {
+        reason: String,
+    },
 }
 
 struct Draft {
@@ -34,8 +40,20 @@ pub(super) struct Prepared {
     draft: Draft,
 }
 
+impl Prepared {
+    pub(super) fn retained_mouse(&self) -> Vec<String> {
+        self.draft
+            .sheets
+            .iter()
+            .filter(|(_, sheet)| !sheet.retained.is_empty())
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+}
+
 struct Converted {
     circuit: Vec<u8>,
+    uses_jar: bool,
     adjusted_refresh: bool,
 }
 
@@ -68,6 +86,7 @@ impl Package {
     /// Consume the frozen draft only after embedding artwork. Move its libraries
     /// to the root layout so the size limit applies to one deliverable.
     pub(super) fn into_logisim(mut self, ready: Prepared) -> Result<(Self, bool)> {
+        let retained = ready.retained_mouse();
         let Prepared { jar, draft } = ready;
         let converted = draft.convert()?;
         self.main = self
@@ -83,14 +102,16 @@ impl Package {
             }
         }
         self.add_entry(self.main.clone(), converted.circuit)?;
-        self.add_entry(LIBRARY.into(), jar)?;
-        self.add_logisim_guide(converted.adjusted_refresh)?;
+        if converted.uses_jar {
+            self.add_entry(LIBRARY.into(), jar)?;
+        }
+        self.add_logisim_guide(converted.adjusted_refresh, &retained, converted.uses_jar)?;
         Ok((self, converted.adjusted_refresh))
     }
 
     pub(super) fn companion(&mut self, library: Result<Prepared>) -> Companion {
         match library.and_then(|ready| self.add_copy(ready)) {
-            Ok(entry) => Companion::Included { entry },
+            Ok(copy) => copy,
             Err(reason) => {
                 // A failed conversion must never publish a half-populated entry.
                 self.entries.retain(|name, _| !name.starts_with("logisim/"));
@@ -99,11 +120,12 @@ impl Package {
         }
     }
 
-    fn add_copy(&mut self, ready: Prepared) -> Result<String> {
+    fn add_copy(&mut self, ready: Prepared) -> Result<Companion> {
         let entry = format!(
             "logisim/{}",
             self.main.strip_prefix("project/").ok_or(INVALID)?
         );
+        let retained = ready.retained_mouse();
         let Prepared { jar, draft } = ready;
         let converted = draft.convert()?;
         // Automatic SDK exports cannot ask the author to accept different timing.
@@ -111,7 +133,9 @@ impl Package {
             return Err("原版仅支持实时刷新，自定义面板使用信号更新".into());
         }
         self.add_entry(entry.clone(), converted.circuit)?;
-        self.add_entry(format!("logisim/{LIBRARY}"), jar)?;
+        if converted.uses_jar {
+            self.add_entry(format!("logisim/{LIBRARY}"), jar)?;
+        }
         let libraries: Vec<_> = self
             .entries
             .keys()
@@ -124,7 +148,10 @@ impl Package {
             // Keep the same relative layout, including nested library assets.
             self.add_entry(name.replacen("project/", "logisim/", 1), data.clone())?;
         }
-        Ok(entry)
+        Ok(Companion::Included {
+            entry,
+            retained_mouse: retained,
+        })
     }
 
     fn plan(&self) -> Result<Draft> {
@@ -179,7 +206,10 @@ impl Draft {
             id
         });
         let id = free.next().expect("finite library ids");
-        extra.push(lib(&id, &format!("jar#{LIBRARY}#{ENTRY}")));
+        let uses_jar = sheets.values().any(|sheet| !sheet.changes.is_empty());
+        if uses_jar {
+            extra.push(lib(&id, &format!("jar#{LIBRARY}#{ENTRY}")));
+        }
         let after_libs = root
             .children
             .iter()
@@ -200,6 +230,14 @@ impl Draft {
             let mut nodes = Vec::with_capacity(sheet.children.len());
             for mut child in std::mem::take(&mut sheet.children) {
                 if let Some(part) = child.as_mut_element().filter(|n| n.name == "comp") {
+                    if plan.retained.remove(&offset) {
+                        part.children.retain(|node| {
+                            !node.as_element().is_some_and(|a| {
+                                a.name == "a"
+                                    && attr(a, "name") == vibe_circuit_document::mouse::KEY
+                            })
+                        });
+                    }
                     let replacement = plan.changes.remove(&offset);
                     offset += 1;
                     if let Some(change) = replacement {
@@ -217,7 +255,7 @@ impl Draft {
                 }
                 nodes.push(child)
             }
-            if !plan.changes.is_empty() {
+            if !plan.changes.is_empty() || !plan.retained.is_empty() {
                 return Err(INVALID.into());
             }
             sheet.children = nodes;
@@ -254,6 +292,7 @@ impl Draft {
             .map_err(|_| INVALID)?;
         Ok(Converted {
             circuit: bytes,
+            uses_jar,
             adjusted_refresh,
         })
     }

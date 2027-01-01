@@ -279,6 +279,7 @@ export async function verifyPeripheralRecovery(base: Document) {
 
   const rect = { left: 10.25, top: 12.5, width: 360, height: 180 };
   const ports: MousePorts = {
+    version: 2,
     y: "y",
     buttons: "keys",
     valid: "valid",

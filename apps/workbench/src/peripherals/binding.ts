@@ -1,6 +1,7 @@
 import { isDisplay } from "../display/device";
 import { cleanLayout, movedLayout, type Layout } from "./viewLayout";
 import { uniqueParts, isInstrument } from "./parts";
+import { mouseIndex, mousePorts } from "./mouse";
 import type { Component, Document, Edit } from "../shared/types";
 import { command } from "../shared/transport";
 import { libraryDescriptor } from "../editor/componentLabels";
@@ -149,11 +150,11 @@ export function recover(
 }
 
 function valid(doc: Document, root: string, b: Binding) {
-  const parts = uniqueParts(
-    doc.circuits.find((c) => c.name === root)?.components ?? [],
-  );
+  const sheet = doc.circuits.find((c) => c.name === root);
+  if (!sheet) return false;
+  const parts = uniqueParts(sheet.components);
+  const mice = mouseIndex(doc, sheet.components);
   return (
-    doc.circuits.some((c) => c.name === root) &&
     b &&
     typeof b.commit === "string" &&
     (b.profile === null || typeof b.profile === "string") &&
@@ -161,7 +162,9 @@ function valid(doc: Document, root: string, b: Binding) {
     Array.isArray(b.pins) &&
     b.pins.length <= 32 &&
     new Set(b.pins).size === b.pins.length &&
-    b.pins.every((id) => parts.some((p) => p.id === id && isInstrument(doc, p)))
+    b.pins.every((id) =>
+      parts.some((p) => p.id === id && isInstrument(doc, p, mice.byId)),
+    )
   );
 }
 
@@ -172,10 +175,25 @@ function afterGesture(
   b: Binding,
   edit: Edit,
 ): Binding | null {
+  const old = before.circuits.find((c) => c.name === root)?.components;
+  const parts = after.circuits.find((c) => c.name === root)?.components;
+  if (!old || !parts) return null;
+  const mice = mouseIndex(before, old);
+  const updated = mouseIndex(after, parts);
+  const sameMouse = (id: string, moved?: Map<string, string>) => {
+    const mouse = mice.byId.get(id);
+    const target = (key: string) => moved?.get(key) ?? key;
+    const current = updated.byId.get(target(id));
+    if (!mouse || !current) return mouse === current;
+    return mousePorts.every(
+      ({ role }) => target(mouse[role].id) === current[role].id,
+    );
+  };
   // A wire, placement, or deletion elsewhere leaves the bound components
   // in place. Check every bound component and never follow a replacement.
   if (edit.kind !== "move") {
     const ids = [b.display, ...b.pins].filter(Boolean);
+    const terminals = mice.expand(ids);
     const changes = edit.kind === "batch" ? edit.edits : [edit];
     if (
       changes.some(
@@ -184,18 +202,15 @@ function afterGesture(
             change.kind,
           ) ||
           (change.kind === "delete" &&
-            ids.some((id) => change.ids.includes(id))),
+            terminals.some((id) => change.ids.includes(id))),
       )
     )
       return null;
-    const part = (doc: Document, id: string) =>
-      doc.circuits
-        .find((c) => c.name === root)
-        ?.components.find((p) => p.id === id);
     return ids.every((id) => {
-      const prev = part(before, id),
-        next = part(after, id);
-      if (!prev || !next) return false;
+      const prev = old.find((p) => p.id === id),
+        next = parts.find((p) => p.id === id);
+      if (!prev || !next || !sameMouse(id)) return false;
+      const mouse = mice.byId.get(id);
       if (JSON.stringify(prev) === JSON.stringify(next)) return true;
       // A label or colour change made to an existing native instrument
       // cannot move its terminal. Pin labels may be keyboard targets.
@@ -204,7 +219,7 @@ function afterGesture(
       );
       return (
         attrs.length > 0 &&
-        isInstrument(before, prev) &&
+        isInstrument(before, prev, mice.byId) &&
         prev.library === next.library &&
         prev.name === next.name &&
         prev.location.x === next.location.x &&
@@ -213,11 +228,10 @@ function afterGesture(
           (change) =>
             change.kind === "attributes" &&
             Object.keys(change.values).every((k) =>
-              prev.name === "Pin"
-                ? k === "vibeMouse" &&
-                  !!prev.attributes.vibeMouse &&
-                  !!next.attributes.vibeMouse
-                : [
+              mouse
+                ? k === "vibeMouse" || k === "width"
+                : prev.name !== "Pin" &&
+                  [
                     "label",
                     "labelfont",
                     "labelloc",
@@ -235,13 +249,11 @@ function afterGesture(
       ? b
       : null;
   }
-  const old = before.circuits.find((c) => c.name === root)?.components;
-  const parts = after.circuits.find((c) => c.name === root)?.components;
-  if (!old || !parts || old.length !== parts.length) return null;
+  if (old.length !== parts.length) return null;
   // Translate preserves component order. Check the precise gesture as well
   // as the unique destination. Never pair selection ids by return order.
   const ids = new Map<string, string>();
-  for (const id of [b.display, ...b.pins].filter(Boolean)) {
+  for (const id of mice.expand([b.display, ...b.pins].filter(Boolean))) {
     const i = old.findIndex((p) => p.id === id);
     const part = old[i],
       next = parts[i];
@@ -262,6 +274,7 @@ function afterGesture(
       return null;
     ids.set(id, next.id);
   }
+  if (b.pins.some((id) => !sameMouse(id, ids))) return null;
   return {
     ...b,
     ...(b.layout ? { layout: movedLayout(b.layout, ids) } : {}),

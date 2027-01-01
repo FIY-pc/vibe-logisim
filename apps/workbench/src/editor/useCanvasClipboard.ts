@@ -17,12 +17,17 @@ import type {
 } from "../shared/types";
 import { useClipboardMenu } from "../shared/useClipboardMenu";
 import { buttonAttributes, buttonData } from "../peripherals/button";
-import { mouseGroups } from "../peripherals/mouse";
+import { mouseGroups, mousePorts, mouseSource } from "../peripherals/mouse";
 import type { Scene } from "./paint";
 
 // Keep the selected values, not ids to resolve later. A revision can reuse a
 // wire id for an unrelated segment. Canvas is keyed by document and circuit.
-export function snapshot(circuit: Circuit, scene: Scene, selection: string[]) {
+export function snapshot(
+  doc: Document,
+  circuit: Circuit,
+  scene: Scene,
+  selection: string[],
+) {
   const ids = new Set(selection);
   const components = circuit.components.filter((c) => ids.has(c.id));
   const wires = circuit.wires.filter((w) => ids.has(w.id));
@@ -61,6 +66,11 @@ export function snapshot(circuit: Circuit, scene: Scene, selection: string[]) {
     anchor,
     bounds,
     displays,
+    // Validate in the original circuit. Omitting an overlapping pin from
+    // the selection must not turn an ambiguous bank into a new mouse.
+    mice: mouseGroups(doc, circuit.components).filter((group) =>
+      mousePorts.every(({ role }) => ids.has(group[role].id)),
+    ),
   };
 }
 
@@ -98,17 +108,30 @@ export function preparePaste(doc: Document, circuit: Circuit, copy: Copy) {
       });
     }
   }
-  for (const { x, data } of mouseGroups(doc, copy.components)) {
-    if (!data.attachment) continue;
-    const screenId = copiedDisplays.get(data.attachment.screenId);
-    changed.set(x.id, {
-      vibeMouse: JSON.stringify({
-        ...data,
-        attachment: screenId ? { ...data.attachment, screenId } : undefined,
-      }),
-    });
+  const sources = new Map<string, Component>();
+  for (const group of copy.mice) {
+    const { data } = group;
+    const screenId =
+      data.attachment && copiedDisplays.get(data.attachment.screenId);
+    const mapping = {
+      ...data,
+      attachment: screenId ? { ...data.attachment!, screenId } : undefined,
+    };
+    if (data.version === 1) {
+      for (const { role } of mousePorts) {
+        const part = group[role];
+        sources.set(part.id, {
+          ...part,
+          ...mouseSource(role, Number(part.attributes.width ?? 1), mapping),
+        });
+      }
+    } else if (data.attachment) {
+      changed.set(group.x.id, { vibeMouse: JSON.stringify(mapping) });
+    }
   }
   const components = copy.components.map((component) => {
+    const source = sources.get(component.id);
+    if (source) return source;
     const patch = changed.get(component.id);
     const c = patch
       ? { ...component, attributes: { ...component.attributes, ...patch } }
@@ -220,7 +243,7 @@ export function useCanvasClipboard({
     if (action === "copy" && pointedScreen) {
       const id = pointedScreen();
       if (!id) return false;
-      const screen = snapshot(circuit, scene, [id]);
+      const screen = snapshot(doc, circuit, scene, [id]);
       if (!screen || !copyReference(screen.bounds, id)) return false;
       buffer.current = screen;
       return true;
@@ -232,7 +255,7 @@ export function useCanvasClipboard({
         buffer.current = null;
         return true;
       }
-      buffer.current = snapshot(circuit, scene, selection);
+      buffer.current = snapshot(doc, circuit, scene, selection);
       if (!buffer.current) {
         cancel();
         onError("部分选中对象尚未绘制，无法复制整组选区", doc);

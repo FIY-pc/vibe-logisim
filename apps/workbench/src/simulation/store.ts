@@ -16,6 +16,7 @@ import type {
 } from "../../../../sdk/typescript/index.ts";
 import { simulationPath, type CircuitPage } from "../editor/circuitPages";
 import type { View } from "../app/view";
+import type { Component } from "../shared/types";
 import { field, type Update } from "../shared/setter";
 
 /** The memory component whose panel is open: its id survives the revisions a
@@ -240,6 +241,20 @@ export function ofView(
 /** The artwork remains attached to the same machine across page changes. */
 export function panelRoot(state: Pick<SimulationState, "run">, view: Shown) {
   return ofView(state, view) ? state.run?.rootCircuit : view.doc?.main;
+}
+
+/** Only legacy inputs are read from the artwork. Its ids are local to the
+ * launch root and may also occur on another sheet or in every instance. */
+export function mouseReading(
+  state: SimulationState,
+  view: Shown,
+  component: Component,
+) {
+  if (!live(state, view)) return;
+  const part = state.components[component.id];
+  if (component.name === "Constant") return part?.ports[0];
+  if (!view.instance.length && view.root === panelRoot(state, view))
+    return part?.input ?? state.peripheral?.pins[component.id]?.bits;
 }
 
 export function resolvedView(view: View, run: RunInfo | null) {

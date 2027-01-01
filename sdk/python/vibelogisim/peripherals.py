@@ -1,4 +1,4 @@
-"""Use workbench peripherals as their actual button, display or native pins."""
+"""Use workbench peripherals as circuit devices and instance-local signal sources."""
 from __future__ import annotations
 
 import base64
@@ -171,8 +171,9 @@ def _axis(value):
 
 
 class Mouse:
-    """A mouse backed by four input pins. Connect x, y, buttons and valid as ordinary ports
-    or bind them as simulation drives on the root definition.
+    """A local device with X, Y, buttons and valid outputs. Connect them as ordinary
+    ports or bind them as simulation drives on a selected instance. Older files can
+    still use input pins whose values are supplied by a parent circuit.
     """
 
     def __init__(self, pins):
@@ -333,19 +334,29 @@ class Peripherals:
 
     @property
     def mice(self) -> Matches[Mouse]:
-        """Complete mouse groups with four consecutive pins for X, Y, buttons and validity."""
+        """Complete mouse inputs, including legacy groups backed by interface pins."""
         by_position = {}
-        for pin in self._builtins("Pin", "#Wiring"):
-            if "vibeMouse" in pin.attributes:
-                by_position.setdefault(pin.location, []).append(pin)
+        for part in self.circuit.components:
+            if part.kind in ("Pin", "Constant"):
+                by_position.setdefault(part.location, []).append(part)
         groups = []
         for x, y in by_position:
-            pins = [by_position.get((x, y + 30*i), ()) for i in range(4)]
-            if all(len(group) == 1 for group in pins):
-                cluster = [group[0] for group in pins]
-                if all(_decode(pin.attributes["vibeMouse"]).get("role") == role
-                       for pin, role in zip(cluster, _ROLES)):
-                    groups.append(Mouse(cluster))
+            rows = [by_position.get((x, y + 30*i), ()) for i in range(4)]
+            if not all(len(row) == 1 for row in rows):
+                continue
+            parts = [row[0] for row in rows]
+            first = parts[0]
+            version = 1 if first.kind == "Pin" else 2
+            if not all(p.origin == "builtIn" and p.kind == first.kind and p.library == first.library
+                       and "vibeMouse" in p.attributes for p in parts):
+                continue
+            try:
+                markers = [_decode(p.attributes["vibeMouse"]) for p in parts]
+            except SDKError:
+                continue
+            if all(m.get("version") == version and m.get("role") == role
+                   for m, role in zip(markers, _ROLES)):
+                groups.append(Mouse(parts))
         return Matches(groups)
 
     def button(
@@ -387,7 +398,7 @@ class Peripherals:
         self, at: tuple[int, int], *, x: tuple[int, int, int] = (0, 255, 8),
         y: tuple[int, int, int] = (0, 255, 8), pad: dict[str, int] | None = None, label: str | None = None,
     ) -> Mouse:
-        """Place four pins starting at the X anchor. Give each axis as (start, end, bit
+        """Place a local mouse input starting at the X output. Give each axis as (start, end, bit
         width). Use Mouse.attach() to select a display region.
         """
         _require_edit(self.circuit)
@@ -398,14 +409,14 @@ class Peripherals:
         edits = []
         for i, (role, width) in enumerate(zip(_ROLES, (x_bits, y_bits, 5, 1))):
             loc = at[0], at[1] + i * 30
-            if self.circuit.find("Pin", at=loc):
-                raise SDKError(f"{loc} 已有引脚", code="AMBIGUOUS")
-            data = dict(version=1, role=role)
+            if any(self.circuit.find(kind, at=loc) for kind in ("Pin", "Constant")):
+                raise SDKError(f"{loc} 已有信号源", code="AMBIGUOUS")
+            data = dict(version=2, role=role)
             if role == "x":
                 data.update(minX=left, maxX=right, minY=top, maxY=bottom)
                 _patch(data, dict(pad=pad, label=label))
-            edits.append(dict(kind="place", name="Pin", library=library, location=_point(loc),
-                              attributes=dict(output="false", facing="east", width=str(width),
-                                              tristate="false", vibeMouse=_encode(data, compact=True))))
+            edits.append(dict(kind="place", name="Constant", library=library, location=_point(loc),
+                              attributes=dict(value="0x0", facing="east", width=str(width),
+                                              vibeMouse=_encode(data, compact=True))))
         self.circuit._edit(kind="batch", edits=edits)
         return Matches(m for m in self.mice if m.location == at).one()

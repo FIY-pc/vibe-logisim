@@ -122,10 +122,12 @@ export function instrumentGroups(doc: Document, catalog: CatalogGroup[]) {
   ];
   if (
     wiring &&
-    catalog.find((g) => g.id === wiring.id)?.tools.some((t) => t.name === "Pin")
+    catalog
+      .find((g) => g.id === wiring.id)
+      ?.tools.some((t) => t.name === "Constant")
   )
     tools.push({
-      name: "Pin",
+      name: "Constant",
       library: wiring.id,
       label: "鼠标输入",
       keywords: "鼠标 按键 坐标 Mouse Pointer X Y",

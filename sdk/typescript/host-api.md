@@ -1135,6 +1135,15 @@ type Command = {
         [key in string]: string;
     };
 } | {
+    "kind": "mouse";
+    rootCircuit: string;
+    instancePath: Array<string>;
+    componentId: string;
+    x: string;
+    y: string;
+    buttons: string;
+    valid: string;
+} | {
     "kind": "button";
     componentId: string;
     value: ButtonValue;

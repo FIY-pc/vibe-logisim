@@ -7,6 +7,27 @@ import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { Capture, Failure, Project, type ScreenPlacement } from "../node.ts";
 
+test("mouse drives are local to an instance and add no chip ports", async () => {
+  using p = await Project.new();
+  using draft = await p.edit();
+  const pad = await draft.addCircuit("Pad");
+  await pad.peripherals.mouse([160, 120]);
+  await draft.main.place(pad, [300, 100]);
+  await draft.main.place(pad, [300, 240]);
+  await p.apply(draft);
+  const [left, right] = p.main.find("Pad");
+  assert.deepEqual(await left.ports, []);
+  const signals = {
+    a: await left.inside.peripherals.mice[0].x,
+    b: await right.inside.peripherals.mice[0].x,
+  };
+  await using sim = await p.simulate({ drives: signals, observe: signals });
+  const first = await sim.set({ a: 13 });
+  assert.deepEqual([first.read("a"), first.read("b")], [13, 0]);
+  const second = await sim.set({ b: 244 });
+  assert.deepEqual([second.read("a"), second.read("b")], [13, 244]);
+});
+
 test("save a button, attached mouse and display, then drive them in either language", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "board-"));
   t.after(() => rm(root, { recursive: true, force: true }));

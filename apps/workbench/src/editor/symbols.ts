@@ -83,7 +83,7 @@ export function recordWidthErrors(
 const editorAttribute = (part: string) =>
   part === "DotMatrix"
     ? "vibePicture"
-    : part === "Pin"
+    : part === "Pin" || part === "Constant"
       ? "vibeMouse"
       : undefined;
 const keys = new WeakMap<object, string>();

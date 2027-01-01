@@ -20,6 +20,7 @@ mod rewire_test;
 pub mod run;
 
 pub use experiments::Experiments;
+pub use interface::verify_mouse_pins;
 pub use management::{LibraryConsent, circuit_library, jar_info, jar_library, usable_group};
 
 use serde::Serialize;

@@ -24,15 +24,19 @@ export interface Layout {
   positions: Record<string, Point>;
 }
 
-export const itemWidth = (p: Component) => (p.attributes.vibeMouse ? 100 : 48);
-export const itemHeight = (p: Component) => (p.attributes.vibeMouse ? 218 : 94);
-export function arrange(parts: Component[], previous?: Layout): Layout {
+export const itemWidth = (mouse: boolean) => (mouse ? 100 : 48);
+export const itemHeight = (mouse: boolean) => (mouse ? 218 : 94);
+export function arrange(
+  parts: Component[],
+  mice: ReadonlyMap<string, unknown>,
+  previous?: Layout,
+): Layout {
   const positions: Layout["positions"] = {};
   const items = parts
     .slice()
     .sort(
       (a, b) =>
-        Number(canPress(a)) - Number(canPress(b)) ||
+        Number(canPress(a, mice)) - Number(canPress(b, mice)) ||
         a.location.y - b.location.y ||
         a.location.x - b.location.x,
     );
@@ -42,8 +46,8 @@ export function arrange(parts: Component[], previous?: Layout): Layout {
     ...items.filter((p) => previous?.positions[p.id]),
     ...items.filter((p) => !previous?.positions[p.id]),
   ]) {
-    const width = itemWidth(p),
-      height = itemHeight(p);
+    const width = itemWidth(mice.has(p.id)),
+      height = itemHeight(mice.has(p.id));
     const rect = ({ x, y }: Point) => {
       const left = (x * (100 - width)) / 100;
       return { left, top: y, right: left + width, bottom: y + height };

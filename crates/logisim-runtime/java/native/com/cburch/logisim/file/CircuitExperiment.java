@@ -47,6 +47,7 @@ final class CircuitExperiment {
         revision = loaded.revision;
         circuit = loaded.file.getCircuit(init.getAttribute("circuit"));
         if (circuit == null) throw new IllegalArgumentException("找不到电路");
+        MouseSource.install(loaded.file, init, loaded.ids);
         clocked = hasClock(circuit, new HashSet<>());
         displays = new DisplayReceivers(loaded.file, init);
         NodeList drives = init.getElementsByTagName("drive");
@@ -55,8 +56,8 @@ final class CircuitExperiment {
             Probe drive = locate(item, 0);
             Component c = drive.component();
             if (!(drive.path().isEmpty() && c.getFactory() instanceof Pin && Pin.FACTORY.isInputPin(Instance.getInstanceFor(c)))
-                    && !c.getFactory().getName().equals("Button"))
-                throw new IllegalArgumentException("只能驱动根电路的输入引脚或按钮");
+                    && !(c.getFactory() instanceof MouseSource) && !c.getFactory().getName().equals("Button"))
+                throw new IllegalArgumentException("只能驱动根电路的输入引脚、按钮或鼠标输出");
             if (inputs.contains(drive)) throw new IllegalArgumentException("重复指定输入");
             inputs.add(drive);
         }
@@ -135,8 +136,9 @@ final class CircuitExperiment {
             Element item = (Element) values.item(i);
             Probe drive = inputs.get(Integer.parseInt(item.getAttribute("index")));
             Component c = drive.component();
-            if (reset && !(c.getFactory() instanceof Pin))
-                throw new IllegalArgumentException("只能为根电路输入引脚设定初值");
+            if (reset && !(c.getFactory() instanceof Pin)
+                    && !(drive.path().isEmpty() && c.getFactory() instanceof MouseSource))
+                throw new IllegalArgumentException("只能为根电路的输入引脚或鼠标输出设定初值");
             changes.put(drive, word(c.getEnd(0).getWidth().getWidth(), item.getAttribute("value")));
         }
         failed = true;

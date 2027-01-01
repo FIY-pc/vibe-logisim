@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     LibrarySnapshot, Native,
-    evaluation::clocked::{Clocked, Issue, OutputChange},
+    evaluation::clocked::{Clocked, Issue, MouseSource, OutputChange},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -157,6 +157,9 @@ pub(super) struct Session {
     panel: panel::Panel,
     trace: trace::Trace,
     held: BTreeSet<String>,
+    // Only the active canvas owns these buttons and validity signals.
+    // Explicit panel drives do not acquire a focus-dependent lifetime.
+    held_mice: BTreeMap<String, [MouseSource; 2]>,
     page: Option<MemoryPage>,
     pub sequence: u64,
 }
@@ -244,6 +247,7 @@ impl Session {
             panel: panel::Panel::default(),
             trace,
             held: BTreeSet::new(),
+            held_mice: BTreeMap::new(),
             page: None,
             sequence: 0,
         }
@@ -509,6 +513,7 @@ impl Session {
                 }
                 self.refresh_active();
                 self.held.clear();
+                self.held_mice.clear();
                 self.clock.ticks = 0;
                 self.clock.actual_frequency = 0.;
                 self.limit_reached = false;
@@ -563,6 +568,45 @@ impl Session {
                 }
                 self.running(true);
                 self.remaining = 1024;
+            }
+            Mouse {
+                root_circuit,
+                instance_path,
+                component_id,
+                x,
+                y,
+                buttons,
+                valid,
+            } => {
+                let sim = &mut self.machines[self.focus].sim;
+                if sim.sheet_name(&[]) != Some(root_circuit.as_str()) || instance_path != &self.path
+                {
+                    return Err(Code::InputNotOperable.into());
+                }
+                let ports = *sim
+                    .mouse(&self.path, component_id)
+                    .ok_or(Code::InputNotOperable)?;
+                if !self.clock.automatic
+                    || self.clock.pending
+                    || self.clock.oscillating
+                    || self.clock.failure.is_some()
+                {
+                    return Err(Code::PeripheralNotReady.into());
+                }
+                // Validate all four channels before scheduling any edge.
+                let drives = ports
+                    .into_iter()
+                    .zip([x, y, buttons, valid])
+                    .map(|(port, bits)| port.drive(bits).ok_or(Code::InputFormat))
+                    .collect::<Result<Vec<_>, _>>()?;
+                sim.set_drives(drives).map_err(failure)?;
+                if valid == "1" || buttons.contains('1') {
+                    self.held_mice
+                        .insert(component_id.clone(), [ports[2], ports[3]]);
+                } else {
+                    self.held_mice.remove(component_id);
+                }
+                self.capture("input");
             }
             Drive { generation, values } => {
                 let pins = self

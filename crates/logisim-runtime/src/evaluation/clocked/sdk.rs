@@ -74,7 +74,11 @@ pub(crate) fn receiver(
     Ok((spec, ids))
 }
 
-fn convert(sheet: Sheet, nets: Nets) -> Result<design::Sheet> {
+fn convert(
+    sheet: Sheet,
+    nets: Nets,
+    libraries: &BTreeMap<String, String>,
+) -> Result<design::Sheet> {
     let mut devices = BTreeMap::new();
     let mut receivers = BTreeMap::new();
     for part in &sheet.circuit.components {
@@ -124,6 +128,7 @@ fn convert(sheet: Sheet, nets: Nets) -> Result<design::Sheet> {
         devices,
         nets,
         receivers,
+        mice: design::mice(&sheet.circuit, libraries),
     })
 }
 
@@ -150,13 +155,14 @@ impl Clocked {
 
     fn builtin_sheets(source: &Revision, root: &str) -> Result<BTreeMap<String, design::Sheet>> {
         let design = Library::electrical_design(source, root)?;
+        let libraries = source.libraries().into_iter().collect();
         let mut sheets = BTreeMap::new();
         for (name, (sheet, nets)) in design
             .children
             .into_iter()
             .chain([(root.to_owned(), design.root)])
         {
-            sheets.insert(name, convert(sheet, nets)?);
+            sheets.insert(name, convert(sheet, nets, &libraries)?);
         }
         Ok(sheets)
     }

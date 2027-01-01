@@ -427,15 +427,11 @@ export class Peripherals {
       )
       .map((p) => new Display(p));
   }
-  /** Complete groups of mouse pins on this sheet or instance. */
+  /** Complete local and legacy mouse inputs on this sheet or instance. */
   get mice() {
     const pins = new Map<string, Component[]>();
     for (const p of this.circuit.components)
-      if (
-        p.kind === "Pin" &&
-        p.origin === "builtIn" &&
-        p.attributes.vibeMouse
-      ) {
+      if (p.kind === "Pin" || p.kind === "Constant") {
         const k = p.location.x + "," + p.location.y;
         const items = pins.get(k) ?? [];
         items.push(p);
@@ -446,11 +442,26 @@ export class Peripherals {
       const { x, y } = p.location;
       const group = roles.map((role, i) => {
         const row = pins.get(x + "," + (y + 30 * i));
+        if (row?.length !== 1) return;
+        const part = row[0];
+        const raw = part.attributes.vibeMouse;
         if (
-          row?.length === 1 &&
-          decode(row[0].attributes.vibeMouse).role === role
+          part.origin !== "builtIn" ||
+          part.kind !== p.kind ||
+          part.library !== p.library ||
+          !raw
         )
-          return row[0];
+          return;
+        try {
+          const marker = decode(raw);
+          if (
+            marker.version === (p.kind === "Pin" ? 1 : 2) &&
+            marker.role === role
+          )
+            return part;
+        } catch (e) {
+          if (!(e instanceof SDKError)) throw e;
+        }
       });
       if (group.every((v): v is Component => !!v))
         devices.push(new Mouse(group));
@@ -520,7 +531,7 @@ export class Peripherals {
     );
   }
   /**
-   * Create a four-pin mouse group in a draft, starting at the X pin. Each axis
+   * Create a local mouse input in a draft, starting at the X output. Each axis
    * defaults to `[0, 255, 8]`.
    */
   async mouse(
@@ -532,18 +543,21 @@ export class Peripherals {
     const pos = point(at);
     const edits = roles.map((role, i) => {
       const location = { x: pos.x, y: pos.y + 30 * i };
-      if (this.circuit.find("Pin", { at: location }).length)
-        throw new SDKError("AMBIGUOUS", "此处已有引脚");
+      if (
+        ["Pin", "Constant"].some(
+          (kind) => this.circuit.find(kind, { at: location }).length,
+        )
+      )
+        throw new SDKError("AMBIGUOUS", "此处已有信号源");
       const data = i
-        ? { version: 1, role }
-        : patch({ version: 1, role, minX, minY, maxX, maxY }, { pad, label });
-      return this.circuit.placement("Pin", location, {
+        ? { version: 2, role }
+        : patch({ version: 2, role, minX, minY, maxX, maxY }, { pad, label });
+      return this.circuit.placement("Constant", location, {
         library: "#Wiring",
         attributes: {
-          output: false,
+          value: "0x0",
           facing: "east",
           width: [xb, yb, 5, 1][i],
-          tristate: false,
           vibeMouse: encode(data, true),
         },
       });

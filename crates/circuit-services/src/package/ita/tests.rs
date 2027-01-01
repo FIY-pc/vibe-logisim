@@ -290,7 +290,7 @@ fn each_sheet_owns_its_own_component_indices() {
 
 #[tokio::test]
 #[ignore = "requires Logisim-ITA 2.16 and a JDK"]
-async fn nested_mouse_preserves_other_terminals_and_refuses_wired_instances() {
+async fn nested_mouse_preserves_other_terminals_and_keeps_wired_instances() {
     use vibe_logisim_runtime::{Launcher, RuntimeFacts};
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -384,13 +384,17 @@ async fn nested_mouse_preserves_other_terminals_and_refuses_wired_instances() {
         &format!(r#"{instances}<wire from="(390,180)" to="(440,180)"/>"#),
         &custom,
     );
+    let retained = package(&connected)
+        .deliver(&launcher, DeliveryMode::Logisim)
+        .await
+        .unwrap();
+    let xml = String::from_utf8_lossy(&retained.package.entries["board.circ"]);
+    assert!(xml.contains("#ffdd44") && xml.matches("<circ-port ").count() == 5);
+    assert!(!xml.contains("vibeMouse") && !xml.contains("VibeMouse"));
+    assert!(!retained.package.entries.contains_key(LIBRARY));
     assert!(
-        package(&connected)
-            .deliver(&launcher, DeliveryMode::Logisim)
-            .await
-            .err()
-            .unwrap()
-            .contains("鼠标输入已接线")
+        String::from_utf8_lossy(&retained.package.entries["libraries/README.txt"])
+            .contains("「controls」的旧版鼠标输入")
     );
 
     for connection in [
@@ -401,15 +405,37 @@ async fn nested_mouse_preserves_other_terminals_and_refuses_wired_instances() {
     ] {
         let driven = nested(&format!("{instances}{connection}"), &pins);
         let preview = package(&driven).preview_logisim(&launcher).await.unwrap();
-        let Some(LogisimPreview::Unavailable { reason }) = preview else {
-            panic!("missed {connection}")
+        let Some(LogisimPreview::Available { retained_mouse, .. }) = preview else {
+            panic!("blocked {connection}")
         };
+        assert_eq!(retained_mouse, ["controls"]);
+        let original = package(&driven)
+            .deliver(&launcher, DeliveryMode::Logisim)
+            .await
+            .unwrap();
+        let xml = String::from_utf8_lossy(&original.package.entries["board.circ"]);
+        assert_eq!(xml.matches("name=\"Pin\"").count(), 5);
+        assert!(!xml.contains("vibeMouse") && !xml.contains("VibeMouse"));
+        assert!(!xml.contains("vibe-peripherals.jar"));
+        let copy = package(&driven)
+            .deliver(
+                &launcher,
+                DeliveryMode::Automatic {
+                    always_include_guide: true,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(copy.logisim, Some(Companion::Included { .. })));
+        assert_eq!(
+            copy.package.entries["project/board.circ"],
+            driven.as_bytes()
+        );
         assert!(
-            reason.contains("「main」")
-                && reason.contains("子电路「controls」的鼠标输入已接线")
-                && reason.contains("断开")
-                && reason.contains("Vibe Logisim 保留接线"),
-            "{reason}"
+            !copy
+                .package
+                .entries
+                .contains_key("logisim/libraries/vibe-peripherals.jar")
         );
         let fallback = package(&driven)
             .deliver(&launcher, DeliveryMode::Vibe)
@@ -419,5 +445,58 @@ async fn nested_mouse_preserves_other_terminals_and_refuses_wired_instances() {
             fallback.package.entries["project/board.circ"],
             driven.as_bytes()
         );
+    }
+}
+
+fn private_mouse() -> String {
+    mouse_bank()
+        .replace("name=\"Pin\"", "name=\"Constant\"")
+        .replace(
+            "name=\"tristate\" val=\"false\"",
+            "name=\"value\" val=\"0x0\"",
+        )
+        .replace("\"version\":1", "\"version\":2")
+}
+
+#[test]
+fn private_mouse_has_no_symbol_ports_and_uses_the_standalone_spec() {
+    let bank = private_mouse();
+    let input = nested(
+        r#"<comp name="controls" loc="(300,200)"/><wire from="(260,200)" to="(300,200)"/>"#,
+        &format!(
+            r#"{bank}<comp lib="5" name="Pin" loc="(230,310)"><a name="label" val="EN"/></comp>"#
+        ),
+    );
+    let mut source = package(&input);
+    let info = Guide::inspect(&source);
+    assert!(info.needs_copy());
+    assert!(info.limitations().join("").contains("常量"));
+    let prepared = prepared(&source).unwrap();
+    assert!(prepared.draft.sheets["controls"].legacy.is_empty());
+    assert!(matches!(
+        source.companion(Ok(prepared)),
+        Companion::Included { .. }
+    ));
+    let root = Element::parse(source.entries["logisim/board.circ"].as_slice()).unwrap();
+    let sheet = elements(&root, "circuit")
+        .find(|c| attr(c, "name") == "controls")
+        .unwrap();
+    assert!(sheet.get_child("appear").is_none());
+    let parts: Vec<_> = elements(sheet, "comp").collect();
+    assert_eq!(parts.len(), 2);
+    assert_eq!(attr(parts[1], "name"), "Pin");
+    assert_eq!(attr(parts[0], "name"), "VibeMouse");
+    let spec: serde_json::Value =
+        serde_json::from_str(attr(parts[0].get_child("a").unwrap(), "val")).unwrap();
+    assert_eq!(spec["version"], 1);
+    assert_eq!(spec["widthX"], 9);
+    assert_eq!(spec["widthY"], 8);
+    assert_eq!(source.entries["project/board.circ"], input.as_bytes());
+    for broken in [
+        bank.replacen("0x0", "0x1", 1),
+        bank.replacen("Constant", "Pin", 1),
+        bank.replacen("\"version\":2", "\"version\":1", 1),
+    ] {
+        unavailable(&board(&broken), "四个引脚");
     }
 }

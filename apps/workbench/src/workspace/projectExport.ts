@@ -92,7 +92,11 @@ interface ExportPreview {
   libraryRevision: string;
   packageRevision: string;
   logisim:
-    | { status: "available"; adjustedRefresh: boolean }
+    | {
+        status: "available";
+        adjustedRefresh: boolean;
+        retainedMouse?: string[];
+      }
     | { status: "unavailable"; reason: string }
     | null;
 }

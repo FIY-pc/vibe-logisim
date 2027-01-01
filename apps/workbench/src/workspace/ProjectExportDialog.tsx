@@ -109,9 +109,15 @@ export function ProjectExportDialog({
               "原版 Logisim（2.16）",
               blocked
                 ? original.reason + "。"
-                : original.adjustedRefresh && target === "logisim"
-                  ? "自定义面板在原版中会实时刷新，不影响原工程。"
-                  : "解压后直接打开电路即可运行。",
+                : [
+                    original.adjustedRefresh && target === "logisim"
+                      ? "自定义面板在原版中会实时刷新，不影响原工程。"
+                      : "",
+                    ...(original.retainedMouse ?? []).map(
+                      (name) =>
+                        `「${name}」的旧版鼠标输入已由上层电路接线控制，原版中会保留这些接线。`,
+                    ),
+                  ].join("") || "解压后直接打开电路即可运行。",
               blocked,
             )}
             {option(

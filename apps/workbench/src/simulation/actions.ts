@@ -843,8 +843,10 @@ export function createSimulationActions(stores: Stores) {
       // its previous setting, so the user's toggle must still be sent.
       if (action === "toggle-propagation" && !had && !resuming) return true;
       // The host refuses panel writes once automatic propagation stops.
-      if (action === "step" || action === "toggle-propagation")
+      if (action === "step" || action === "toggle-propagation") {
+        await cancelMice(owner);
         await cancelPointer(owner);
+      }
       const accepted =
         (await send({ kind: action }, owner, false, () =>
           clockReady(view, owner),
@@ -877,6 +879,60 @@ export function createSimulationActions(stores: Stores) {
       surface?: symbol;
     }
   >();
+  // Unlike a drive on the artwork, an internal source belongs to the exact
+  // active instance. Leaving it also clears the input on the host. Remember
+  // which surface wrote last so delayed cleanup cannot release its successor.
+  type MouseInput = {
+    owner: RunInfo;
+    opening: symbol;
+    view: View;
+    surface: symbol;
+    ports: MousePorts;
+  };
+  const mice = new Map<string, MouseInput>();
+  const atPanelRoot = ({ owner, view }: MouseInput) =>
+    view.root === owner.rootCircuit && !view.instance.length;
+  const sendMouse = (
+    id: string,
+    word: PointerValue,
+    { owner, view, ports }: MouseInput,
+    valid: () => boolean,
+  ) => {
+    const values = pointerValues(id, word, ports);
+    return send(
+      {
+        kind: "mouse",
+        rootCircuit: view.root!,
+        instancePath: view.instance,
+        componentId: id,
+        x: values[id],
+        y: values[ports.y],
+        buttons: values[ports.buttons],
+        valid: values[ports.valid],
+      },
+      owner,
+      false,
+      valid,
+    );
+  };
+  const cancelMice = async (owner: RunInfo, surface?: symbol) => {
+    let result: number | null = null;
+    for (const [id, last] of mice) {
+      if (
+        !sameRun(last.owner, owner) ||
+        (surface !== undefined && last.surface !== surface)
+      )
+        continue;
+      const valid = () =>
+        mice.get(id) === last &&
+        documents.getState().opening(owner.documentId) === last.opening &&
+        sameRun(live(state(), last.view)?.run ?? null, owner) &&
+        !!state().frame?.clock.automatic;
+      if (valid()) result = await sendMouse(id, 0, last, valid);
+      if (mice.get(id) === last) mice.delete(id);
+    }
+    return result;
+  };
   const cancelPointer = async (
     owner: RunInfo,
     id?: string,
@@ -937,8 +993,11 @@ export function createSimulationActions(stores: Stores) {
       false,
       valid,
     );
-    if (sequence !== null && sameRun(state().run, owner))
+    if (sequence !== null && sameRun(state().run, owner)) {
+      const mouse = mice.get(id);
+      if (mouse && atPanelRoot(mouse)) mice.delete(id);
       pointers.set(id, { owner, generation, opening, ports, surface });
+    }
     return sequence;
   };
 
@@ -1017,7 +1076,7 @@ export function createSimulationActions(stores: Stores) {
 
   // A hover can aim in an existing run. Only an actual press may start one.
   // Reserve its place in the same queue as the release, clock and panel
-  // commands, including the time needed to bind the four root pins.
+  // commands, including the time needed to bind legacy root pins.
   const canvasPointer = (
     view: View,
     id: string,
@@ -1025,15 +1084,25 @@ export function createSimulationActions(stores: Stores) {
   ): WritePointer => {
     const opening = view.doc && documents.getState().opening(view.doc.id);
     const surface = Symbol();
+    const direct = ports.version === 2;
     const ids = [id, ports.y, ports.buttons, ports.valid];
     let gesture: Promise<RunInfo | null> | null = null;
+    let epoch = 0;
     const here = () =>
       !!view.doc &&
-      !view.instance.length &&
+      !!view.root &&
+      (direct ||
+        (!view.instance.length && view.root === panelRoot(state(), view))) &&
       documents.getState().opening(view.doc.id) === opening &&
       stillHere(view) &&
       canRun(view);
     const cancel = async () => {
+      if (direct) {
+        const last = mice.get(id);
+        return last?.surface === surface
+          ? cancelMice(last.owner, surface)
+          : null;
+      }
       const last = pointers.get(id);
       return last?.surface === surface
         ? cancelPointer(last.owner, id, surface)
@@ -1041,12 +1110,18 @@ export function createSimulationActions(stores: Stores) {
     };
     return async (word, press) => {
       if (!word) {
+        epoch++;
         gesture = null;
         return ordered(cancel);
       }
+      const ticket = epoch;
+      const navigation = editor.getState().navigation.current;
+      const active = () =>
+        ticket === epoch &&
+        navigation === editor.getState().navigation.current &&
+        here();
       const releasing = !!gesture && typeof word !== "number" && !word.buttons;
-      const available =
-        opening && here() && view.root === panelRoot(state(), view);
+      const available = opening && here();
       const other = state().run && !ofView(state(), view);
       if (!available || other) {
         if (press && available && other) askToReplace(view, "start", true);
@@ -1055,7 +1130,14 @@ export function createSimulationActions(stores: Stores) {
       }
       // The run announcement can precede its first frame. A quick release
       // in that interval still belongs to the very first press.
-      if (press) gesture = ensureRun(view);
+      if (press) {
+        if (!resolvedView(view, state().run)) {
+          toast("此电路有多个实例，请先在图名旁选择一个实例。");
+          return null;
+        }
+        if (explainUnavailable(view)) return null;
+        gesture = ensureRun(view);
+      }
       const target = gesture ?? live(state(), view)?.run;
       if (releasing) gesture = null;
       if (!target) return null;
@@ -1063,18 +1145,29 @@ export function createSimulationActions(stores: Stores) {
         const owner = await target;
         if (
           !owner ||
-          owner.rootCircuit !== view.root ||
-          !here() ||
+          (!direct && owner.rootCircuit !== view.root) ||
+          !active() ||
           !(await ready(view, owner))
-        )
+        ) {
+          if (press && active()) explainUnavailable(view);
           return null;
+        }
         const current = () =>
-          here() &&
+          active() &&
           sameRun(live(state(), view)?.run ?? null, owner) &&
           !!state().frame?.clock.automatic;
         if (!current()) {
-          if (press && here()) toast("请先开启自动传播，再操作鼠标。");
+          if (press && active()) toast("请先开启自动传播，再操作鼠标。");
           return null;
+        }
+        if (direct) {
+          const mouse = { owner, opening, view, surface, ports };
+          const sequence = await sendMouse(id, word, mouse, current);
+          if (sequence !== null && sameRun(state().run, owner)) {
+            if (atPanelRoot(mouse)) pointers.delete(id);
+            mice.set(id, mouse);
+          }
+          return sequence;
         }
         const panel = state().peripheral;
         if (!panel) return null;
@@ -1137,6 +1230,18 @@ export function createSimulationActions(stores: Stores) {
             ),
     });
   };
+  const explainUnavailable = (view: View) => {
+    if (
+      view.root &&
+      stillHere(view) &&
+      ofView(state(), view) &&
+      state().unavailableRoots.has(view.root)
+    ) {
+      patch({ explainPage: activePage(editor.getState().pages) });
+      return true;
+    }
+    return false;
+  };
   /** Sends an input command for a component of the shown circuit, making the
    * run first when there is none. */
   const operate = async (
@@ -1156,19 +1261,7 @@ export function createSimulationActions(stores: Stores) {
       toast("此电路有多个实例，请先在图名旁选择一个实例。");
       return null;
     }
-    const explain = () => {
-      if (
-        view.root &&
-        stillHere(view) &&
-        ofView(state(), view) &&
-        state().unavailableRoots.has(view.root)
-      ) {
-        patch({ explainPage: activePage(editor.getState().pages) });
-        return true;
-      }
-      return false;
-    };
-    if (explain()) return null;
+    if (explainUnavailable(view)) return null;
     const target = ensureRun(view);
     if (!target) return null;
     const marker = beginInput(component.id);
@@ -1176,7 +1269,7 @@ export function createSimulationActions(stores: Stores) {
       try {
         const owner = await target;
         if (!owner || !(await ready(view, owner))) {
-          if (owner && sameRun(state().run, owner)) explain();
+          if (owner && sameRun(state().run, owner)) explainUnavailable(view);
           return null;
         }
         const sequence = await sendHere(view, change, owner);
@@ -1751,6 +1844,7 @@ export function createSimulationActions(stores: Stores) {
             doc.revision === event.run.revision,
         );
       pointers.clear();
+      mice.clear();
       stimuli =
         pendingInputs ?? (source ? visibleStimuli(source, event.run) : null);
       patch({ ...initialRun(), run: event.run });
@@ -1772,6 +1866,7 @@ export function createSimulationActions(stores: Stores) {
         return;
       // A held button can already be waiting for a replacement run.
       // Its release stays paired to the ID of the actual press.
+      mice.clear();
       adopting = null;
       const view = currentView(stores);
       const clock = current.frame?.clock;
