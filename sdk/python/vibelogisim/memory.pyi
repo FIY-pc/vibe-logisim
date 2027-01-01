@@ -1,0 +1,6 @@
+from collections.abc import Iterable
+
+from .circuit import Component
+
+def words(component: Component) -> tuple[int, ...]: ...
+def load(component: Component, words: Iterable[int], *, at: int | None = None) -> None: ...
