@@ -1326,6 +1326,8 @@ impl Host {
                 let mut result = if let Some(moves) = moves {
                     self.commit_moves(&id, &revision, &circuit, &moves).await?
                 } else {
+                    self.check_mouse_edit(&id, &revision, &circuit, &edit)
+                        .await?;
                     let mut w = self.workspace.lock().await;
                     let d = w.get_mut(&id)?;
                     let outcome = {

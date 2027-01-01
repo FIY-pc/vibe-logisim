@@ -356,6 +356,16 @@ impl Program {
             v["receipt"] = json!({"state":"unchanged","dirty":ctx.doc.dirty(),"saved":false});
             return Ok(v);
         }
+        if request["op"] == "replace" {
+            self.host
+                .check_mouse_changes(
+                    &ctx.doc.snapshot(),
+                    &next.snapshot(),
+                    &next.changed_circuits_since(&ctx.doc),
+                )
+                .await
+                .map_err(|e| invalid(e.message))?;
+        }
         let mut receipt = self
             .host
             .editor_publish(

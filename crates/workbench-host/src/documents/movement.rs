@@ -60,6 +60,17 @@ impl Host {
         if let [step] = moves {
             let start = self.revision_at(id, revision).await?;
             let gesture = self.gesture(&start, circuit, step).await?;
+            if !start.only_circuit(circuit) && start.has_mouse_pins(circuit) {
+                let preview = start.translated(
+                    circuit,
+                    &step.ids,
+                    step.delta,
+                    &gesture.wires,
+                    &gesture.ports,
+                )?;
+                self.check_mouse_ports(&start, &preview, circuit, true)
+                    .await?;
+            }
             let mut workspace = self.workspace.lock().await;
             let current = workspace.get_mut(id)?;
             let outcome = {
@@ -85,8 +96,9 @@ impl Host {
             let workspace = self.workspace.lock().await;
             let doc = workspace.get(id)?;
             doc.check(revision)?;
-            doc.clone()
+            doc.fork()
         };
+        let before = doc.snapshot();
         let mut components = Vec::new();
         let mut wires = Vec::new();
         let mut unconnected = Vec::new();
@@ -104,6 +116,10 @@ impl Host {
             // Wire ids follow file order, which a later move may change.
             wires = moved.wires;
             unconnected.extend(gesture.unconnected);
+        }
+        if !before.only_circuit(circuit) && before.has_mouse_pins(circuit) {
+            self.check_mouse_ports(&before, &doc.snapshot(), circuit, true)
+                .await?;
         }
         let count: usize = moves.iter().map(|step| step.ids.len()).sum();
         let mut workspace = self.workspace.lock().await;

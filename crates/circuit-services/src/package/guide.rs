@@ -53,6 +53,7 @@ impl Guide {
                         if name != &source.main && guide.library_feature.is_none() {
                             guide.library_feature = sheet.features.iter().find_map(Feature::label);
                         }
+                        guide.legacy_mouse |= sheet.legacy_mouse;
                         guide.features.extend(sheet.features);
                     }
                     Err(_) => {
@@ -284,6 +285,20 @@ mod tests {
         let hints = guide.limitations().join("");
         assert!(hints.contains("键位") && hints.contains("普通引脚"));
         assert!(!hints.contains("自定义面板"));
+    }
+
+    #[test]
+    fn package_keeps_the_legacy_mouse_explanation() {
+        let xml = br##"<project version="1.0"><lib name="0" desc="#Wiring"/>
+            <main name="main"/><circuit name="main">
+              <comp lib="0" name="Pin" loc="(100,100)">
+                <a name="vibeMouse" val='{"version":1,"role":"x"}'/>
+              </comp>
+            </circuit></project>"##;
+        let doc = Document::from_bytes("input.circ".into(), None, xml.to_vec(), false).unwrap();
+        let package = Package::new(&doc, &Default::default()).unwrap();
+        let hints = Guide::inspect(&package).limitations().join("");
+        assert!(hints.contains("普通引脚") && !hints.contains("常量"));
     }
 
     #[test]

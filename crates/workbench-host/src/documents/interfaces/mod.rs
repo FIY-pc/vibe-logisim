@@ -1,4 +1,5 @@
 //! Frozen symbol drafts. Only a matching, natively checked preview may publish a revision.
+mod mouse;
 pub(crate) mod routing;
 use crate::{Host, Result, value};
 use serde::Serialize;
