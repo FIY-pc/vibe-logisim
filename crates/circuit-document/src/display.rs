@@ -66,6 +66,8 @@ struct Definition {
     inputs: Vec<Input>,
     update: Update,
     layers: Vec<serde::de::IgnoredAny>,
+    #[serde(default, deserialize_with = "crate::mouse::present")]
+    vram: Option<Vram>,
 }
 
 #[derive(Deserialize)]
@@ -84,7 +86,78 @@ enum Update {
     },
 }
 
+/// Bus displays share the same private, passive five-terminal carrier as
+/// custom artwork. Storage belongs to each running instance, never the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VramKind {
+    Pixel,
+    Text,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Vram {
+    pub kind: VramKind,
+    pub width: u16,
+    pub height: u16,
+    pub bits: u8,
+}
+
+impl Vram {
+    pub fn cells(self) -> usize {
+        usize::from(self.width) * usize::from(self.height)
+    }
+
+    pub fn address_bits(self) -> u8 {
+        self.cells().next_power_of_two().ilog2() as u8
+    }
+
+    pub fn label(self) -> &'static str {
+        match self.kind {
+            VramKind::Pixel => "显存像素屏",
+            VramKind::Text => "字符显存屏",
+        }
+    }
+
+    fn valid(self, inputs: &[Input], size: [u16; 2]) -> bool {
+        let dimensions = (self.width, self.height);
+        let supported = match self.kind {
+            VramKind::Pixel => {
+                matches!(dimensions, (32, 32) | (64, 64) | (128, 64) | (128, 96))
+                    && matches!(self.bits, 1 | 4 | 8 | 16)
+            }
+            VramKind::Text => {
+                matches!(dimensions, (32, 16) | (40, 25) | (80, 25)) && matches!(self.bits, 8 | 16)
+            }
+        };
+        if !supported {
+            return false;
+        }
+        let canvas = match self.kind {
+            VramKind::Text => [self.width * 8, self.height * 16],
+            VramKind::Pixel => {
+                let scale = match self.width {
+                    32 => 5,
+                    64 => 3,
+                    _ => 2,
+                };
+                [self.width * scale, self.height * scale]
+            }
+        };
+        size == canvas
+            && inputs.iter().map(|p| (p.name.as_str(), p.width)).eq([
+                ("Addr", self.address_bits()),
+                ("Data", self.bits),
+                ("WE", 1),
+                ("Clk", 1),
+                ("Clr", 1),
+            ])
+    }
+}
+
 pub struct Display {
+    pub vram: Option<Vram>,
     pub widths: Vec<u8>,
     pub trigger: Option<usize>,
 }
@@ -104,7 +177,8 @@ impl Display {
             size,
             inputs,
             update,
-            layers: _layers,
+            layers,
+            vram,
         } = serde_json::from_str(raw).map_err(|_| invalid())?;
         let mut names = BTreeSet::new();
         if version != 1
@@ -130,10 +204,20 @@ impl Display {
             ),
             _ => return Err(invalid()),
         };
+        if let Some(spec) = vram
+            && (!spec.valid(&inputs, size) || !layers.is_empty() || trigger.is_some())
+        {
+            return Err(Error::InvalidCommand("请检查显存屏的规格和总线端口".into()));
+        }
         Ok(Self {
+            vram,
             widths: inputs.iter().map(|p| p.width).collect(),
             trigger,
         })
+    }
+
+    pub fn label(&self) -> &'static str {
+        self.vram.map_or("自定义面板", Vram::label)
     }
 
     pub fn carrier(&self) -> String {
@@ -168,8 +252,12 @@ impl crate::Document {
             .filter_map(|part| {
                 attribute(tree, part).transpose().map(|a| {
                     let raw = tree.property(a?);
-                    if Display::parse(&raw)?.carrier() != tree.get(part, "name") {
-                        return Err(Error::InvalidCommand("自定义面板的端口定义不匹配".into()));
+                    let display = Display::parse(&raw)?;
+                    if display.carrier() != tree.get(part, "name") {
+                        return Err(Error::InvalidCommand(format!(
+                            "{}的端口定义不匹配",
+                            display.label()
+                        )));
                     }
                     Ok(raw)
                 })

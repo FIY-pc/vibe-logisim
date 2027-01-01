@@ -35,7 +35,10 @@ pub(super) enum Stimulus<'a> {
     Batch,
     /// Direct document expansion keeps native splitters in the simulator.
     /// These whole buses must never be mistaken for unconnected controls.
-    Clocked(&'a BTreeSet<u32>),
+    Clocked {
+        split: &'a BTreeSet<u32>,
+        displays_only: bool,
+    },
 }
 
 impl Timing {
@@ -66,7 +69,8 @@ impl Timing {
         let by_id: BTreeMap<_, _> = ids.iter().copied().zip(parts).collect();
         // Follow only the buffers inserted at child boundaries. User gates,
         // including nominally transparent buffers, have actual timing.
-        let split = |net| matches!(stimulus, Stimulus::Clocked(buses) if buses.contains(&net));
+        let split =
+            |net| matches!(stimulus, Stimulus::Clocked { split,.. } if split.contains(&net));
         let origin = |mut net, control: bool| -> Result<_> {
             for depth in 0..=64 {
                 if control && split(net) {
@@ -103,7 +107,30 @@ impl Timing {
                 })
                 .nth(1)
                 .is_some();
-        let mut domain = None;
+        let mut clocks = parts
+            .iter()
+            .filter(|p| p.component.kind == Kind::Clock)
+            .map(|p| {
+                (
+                    p.component.sequential.low_ticks,
+                    p.component.sequential.high_ticks,
+                )
+            });
+        let clock_count = clocks.clone().count();
+        // A repeated subcircuit may carry its own local oscillator. Prove
+        // that all clocks drive only screen Clk inputs and every screen
+        // samples locally. Keep the real oscillators separate for pokes.
+        let local_displays = matches!(
+            stimulus,
+            Stimulus::Clocked {
+                displays_only: true,
+                ..
+            }
+        ) && clock_count > 1
+            && clocks
+                .next()
+                .is_some_and(|first| clocks.all(|c| c == first));
+        let mut domains = BTreeSet::new();
         let (mut earliest, mut latest) = (usize::MAX, 0);
         for (&id, part) in &by_id {
             let component = &part.component;
@@ -129,11 +156,11 @@ impl Timing {
             // register/counter (8) and RAM (10). All samples must finish
             // before any updated data can arrive. External pins/buttons
             // can change data in the same batch and require equal depth.
-            if domain
-                .replace(source.port)
-                .is_some_and(|other| other != source.port)
+            domains.insert(source.port);
+            if (local_displays && (!oscillator || depth != 0))
+                || (!local_displays && domains.len() > 1)
                 || latest - earliest >= 5
-                || ((!oscillator || !matches!(stimulus, Stimulus::Clocked(_)))
+                || ((!oscillator || !matches!(stimulus, Stimulus::Clocked { .. }))
                     && earliest != latest)
             {
                 return Err(explain(
@@ -303,15 +330,10 @@ impl Timing {
                 }
             }
         }
-        if let Some(clock) = domain {
+        if !domains.is_empty() {
             // A second oscillator can change data on the same tick as
             // the sampling edge, even without driving a second register.
-            if parts
-                .iter()
-                .filter(|p| p.component.kind == Kind::Clock)
-                .count()
-                > 1
-            {
+            if clock_count > 1 && clock_count != domains.len() {
                 return Err("多个内置时钟需要原版仿真".into());
             }
             for part in parts {
@@ -328,7 +350,7 @@ impl Timing {
                         continue;
                     }
                     for &net in &end.bits {
-                        if origin(net, false)?.is_some_and(|(s, _, _)| s.port == clock) {
+                        if origin(net, false)?.is_some_and(|(s, _, _)| domains.contains(&s.port)) {
                             return Err("时钟同时参与数据计算，需要原版仿真".into());
                         }
                     }

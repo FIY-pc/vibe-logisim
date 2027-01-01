@@ -500,3 +500,63 @@ fn private_mouse_has_no_symbol_ports_and_uses_the_standalone_spec() {
         unavailable(&board(&broken), "四个引脚");
     }
 }
+
+#[test]
+fn identical_pinouts_keep_their_display_types_in_the_standalone_package() {
+    use vibe_circuit_document::{Edit, Point, display};
+    let xml = nested(r#"<comp name="controls" loc="(620,140)"/>"#, "");
+    let mut doc = Document::from_bytes("board.circ".into(), None, xml.into_bytes(), true).unwrap();
+    let base = json!({
+        "version":1,"size":[160,160],"layers":[],"update":"live",
+        "inputs":[{"name":"Addr","width":10},{"name":"Data","width":8},
+                  {"name":"WE","width":1},{"name":"Clk","width":1},{"name":"Clr","width":1}]
+    });
+    let mut pixels = base.clone();
+    pixels["vram"] = json!({"kind":"pixel","width":32,"height":32,"bits":8});
+    let mut text = base.clone();
+    text["size"] = json!([320, 400]);
+    text["vram"] = json!({"kind":"text","width":40,"height":25,"bits":8});
+    for (sheet, y, definition) in [
+        ("main", 100, &pixels),
+        ("main", 400, &base),
+        ("controls", 100, &text),
+    ] {
+        doc.edit(
+            &doc.revision(),
+            sheet,
+            Edit::Place {
+                name: "VibeDisplay_10_8_1_1_1".into(),
+                library: None,
+                location: Point { x: 180, y },
+                attributes: [(display::KEY.into(), definition.to_string())].into(),
+            },
+        )
+        .unwrap();
+    }
+    let p = Package::new(&doc, &Default::default()).unwrap();
+    let warnings = Guide::inspect(&p).limitations().join("");
+    for kind in ["显存像素屏", "字符显存屏", "自定义面板"] {
+        assert!(warnings.contains(kind), "{warnings}");
+    }
+    let ready = prepared(&p).unwrap();
+    let (delivered, adjusted) = p.into_logisim(ready).unwrap();
+    assert!(!adjusted);
+    assert!(String::from_utf8_lossy(&delivered.entries["libraries/README.txt"]).contains("显存"));
+    let root = Element::parse(delivered.entries["board.circ"].as_slice()).unwrap();
+    for (sheet, name, expected) in [
+        ("main", "VibeVram", pixels),
+        ("main", "VibePanel", base),
+        ("controls", "VibeVram", text),
+    ] {
+        let circuit = elements(&root, "circuit")
+            .find(|c| attr(c, "name") == sheet)
+            .unwrap();
+        let part = elements(circuit, "comp")
+            .find(|c| attr(c, "name") == name)
+            .unwrap();
+        let spec: serde_json::Value =
+            serde_json::from_str(attr(part.get_child("a").unwrap(), "val")).unwrap();
+        assert_eq!(spec["vram"], expected["vram"]);
+        assert_eq!(spec["inputs"], expected["inputs"]);
+    }
+}

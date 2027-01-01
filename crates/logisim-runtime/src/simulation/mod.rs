@@ -30,12 +30,12 @@ pub use registry::{RunDocument, SimulationRegistry, Subscription};
 pub fn display_binding(
     circuit: &str,
     part: &vibe_circuit_document::Component,
-) -> Option<[(&'static str, String); 6]> {
+) -> Option<Vec<(&'static str, String)>> {
     let display = vibe_circuit_document::display::Display::of(part)?;
     if display.widths.is_empty() {
         return None;
     }
-    Some([
+    let mut binding = vec![
         ("circuit", circuit.to_string()),
         ("factory", part.name.clone()),
         ("x", part.location.x.to_string()),
@@ -55,7 +55,21 @@ pub fn display_binding(
                 .collect::<Vec<_>>()
                 .join(","),
         ),
-    ])
+    ];
+    if let Some(spec) = display.vram {
+        use vibe_circuit_document::display::VramKind;
+        let kind = match spec.kind {
+            VramKind::Pixel => "pixel",
+            VramKind::Text => "text",
+        };
+        binding.extend([
+            ("vram", kind.to_string()),
+            ("cols", spec.width.to_string()),
+            ("rows", spec.height.to_string()),
+            ("bits", spec.bits.to_string()),
+        ]);
+    }
+    Some(binding)
 }
 
 /// In private runtime copies only, replace validated passive constants with

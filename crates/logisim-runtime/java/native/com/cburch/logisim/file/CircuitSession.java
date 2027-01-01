@@ -76,11 +76,11 @@ public final class CircuitSession {
         circuit = file.getCircuit(init.getAttribute("circuit"));
         if (circuit == null) throw new SessionError("UNKNOWN_CIRCUIT", "Unknown circuit");
         if (isolated == null) MouseSource.install(file, init, null);
+        displays = new DisplayReceivers(file, init, null);
         project = isolated == null ? new Project(file) : isolated;
         view = new CircuitSessionView(circuit, init);
         primary = new Camera(view);
         rootComponents = view.components;
-        displays = new DisplayReceivers(file, init);
         reset(init);
         // Resolve only after root inputs and clock phases have settled.
         Element restored = (Element) init.getElementsByTagName("view").item(0);
@@ -684,6 +684,7 @@ public final class CircuitSession {
         final CircuitSessionView view;
         final CircuitPaint paint = new CircuitPaint();
         final Map<String, String> sent = new HashMap<>();
+        final Map<String, String> sentMemory = new HashMap<>();
         long sentGeneration = -1;
         SymbolCache symbols;
 
@@ -692,7 +693,7 @@ public final class CircuitSession {
         CircuitPaint.Recorded capture(Element root, CircuitState state) {
             Document result = root.getOwnerDocument();
             boolean full = view.generation != sentGeneration;
-            if (full) { sentGeneration = view.generation; sent.clear(); symbols = null; }
+            if (full) { sentGeneration = view.generation; sent.clear(); sentMemory.clear(); symbols = null; }
             root.setAttribute("full", String.valueOf(full));
             if (view.root != circuit) root.setAttribute("rootCircuit", view.root.getName());
             for (String id : view.ids) {
@@ -720,12 +721,17 @@ public final class CircuitSession {
                 String text = ports.toString(), key = control == null ? text : control + "\n" + input + "\n" + text;
                 String display = settled ? displays.sample(state, c) : null;
                 if (display != null) key += "\n" + display;
-                if (key.equals(sent.put(entry.getKey(), key))) continue;
+                // A whole program may have run between two pictures with
+                // identical port values. Reuse the immutable image until a write.
+                String vram = displays.vram(state, c);
+                boolean changed = vram != null && !vram.equals(sentMemory.put(entry.getKey(), vram));
+                if (key.equals(sent.put(entry.getKey(), key)) && !changed) continue;
                 Element item = result.createElement("component");
                 item.setAttribute("id", entry.getKey());
                 if (control != null) item.setAttribute("control", control);
                 if (input != null) item.setAttribute("input", input);
                 if (display != null) item.setAttribute("display", display);
+                if (vram != null) item.setAttribute("vram", vram);
                 item.setTextContent(text);
                 root.appendChild(item);
             }

@@ -348,6 +348,7 @@ fn parts(reader: &mut Reader<&[u8]>, mut frame: RawFrame) -> Result<RawFrame, St
             (Some(Open::Frame | Open::Mirror), "component") => Open::Component {
                 id: attrs.text("id")?.into(),
                 live: LiveComponent {
+                    vram: attrs.get("vram").map(str::to_owned),
                     display: attrs.get("display").map(|wire| {
                         wire.split('|')
                             .map(|v| (!v.is_empty()).then(|| v.to_owned()))

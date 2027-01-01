@@ -52,10 +52,17 @@ try {
     "InputSurface",
     "Inputs",
     "Panel",
+    "VramPanel",
     "PeripheralLibrary",
   ])
     await verify(`src/${name}.java`, `${ext}/peripherals/${name}.java`);
+  await verify(
+    "src/Vram.java",
+    "crates/logisim-runtime/java/native/vibe/peripherals/Vram.java",
+  );
   assert(entries["vibe/peripherals/PeripheralLibrary.class"]);
+  assert(entries["vibe/peripherals/Vram.class"]);
+  assert(entries["vibe/peripherals/VramPanel.class"]);
   for (const [name, bytes] of Object.entries(entries)) {
     if (name === "META-INF/MANIFEST.MF") continue;
     assert.match(name, /^vibe\/peripherals\/[\w$]+\.class$/);

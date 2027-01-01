@@ -10,4 +10,4 @@ export type ComponentState = { id: string, control?: Control,
 /**
  * The value an input pin drives, as set by the user.
  */
-input?: Signal, display?: Array<string | null>, ports: Array<PortState>, };
+input?: Signal, display?: Array<string | null>, vram?: string, ports: Array<PortState>, };

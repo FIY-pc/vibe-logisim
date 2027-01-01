@@ -30,6 +30,7 @@ import java.util.function.Function;
 public final class PeripheralLibrary extends Library {
     private final List<Tool> tools = Arrays.<Tool>asList(
         new AddTool(new Factory("VibePanel", Panel::new)),
+        new AddTool(new Factory("VibeVram", VramPanel::new)),
         new AddTool(new Factory("VibeButton", Inputs.Button::new)),
         new AddTool(new Factory("VibeMouse", Inputs.Mouse::new)));
 

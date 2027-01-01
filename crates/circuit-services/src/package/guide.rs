@@ -10,6 +10,8 @@ const ITA_CONTROLS: &str = "请用手形工具点击画布，再操作键盘或�
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Feature {
     Screen,
+    Pixel,
+    Text,
     Button,
     Mouse,
     Unchecked,
@@ -19,6 +21,8 @@ impl Feature {
     fn label(&self) -> Option<&'static str> {
         match self {
             Self::Screen => Some("自定义面板"),
+            Self::Pixel => Some("显存像素屏"),
+            Self::Text => Some("字符显存屏"),
             Self::Button => Some("按钮外观和键位"),
             Self::Mouse => Some("鼠标输入"),
             Self::Unchecked => None,
@@ -92,7 +96,30 @@ impl Guide {
                 && name.starts_with("VibeDisplay_")
                 && (has(canvas::KEY) || has(canvas::LEGACY_KEY))
             {
-                self.features.insert(Feature::Screen);
+                let vram = part
+                    .children
+                    .iter()
+                    .filter_map(XMLNode::as_element)
+                    .find(|a| {
+                        a.name == "a"
+                            && matches!(
+                                a.attributes.get("name").map(String::as_str),
+                                Some(canvas::KEY | canvas::LEGACY_KEY)
+                            )
+                    })
+                    .and_then(|a| {
+                        a.attributes
+                            .get("val")
+                            .map(|v| v.as_str().into())
+                            .or_else(|| a.get_text())
+                    })
+                    .and_then(|text| canvas::Display::parse(&text).ok())
+                    .and_then(|display| display.vram);
+                self.features.insert(match vram.map(|spec| spec.kind) {
+                    Some(canvas::VramKind::Pixel) => Feature::Pixel,
+                    Some(canvas::VramKind::Text) => Feature::Text,
+                    None => Feature::Screen,
+                });
             } else if name == "Button" && lib.is_some_and(|id| io.contains(id)) && has(button::KEY)
             {
                 self.features.insert(Feature::Button);
@@ -117,6 +144,8 @@ impl Guide {
             .iter()
             .map(|item| match item {
                 Feature::Screen => "自定义面板只保留接线，看不到画面。",
+                Feature::Pixel => "显存像素屏只保留接线，无法写入或显示像素。",
+                Feature::Text => "字符显存屏只保留接线，无法写入或显示字符。",
                 Feature::Button => "按钮仍可用鼠标点击，自定义外观和键位不生效。",
                 Feature::Mouse if self.legacy_mouse => {
                     "鼠标输入无法跟踪鼠标，旧版鼠标输入会显示为普通引脚。"
@@ -125,6 +154,18 @@ impl Guide {
                 Feature::Unchecked => "有电路未能检查，请先用副本试开。",
             })
             .collect()
+    }
+}
+
+fn explain_devices(guide: &mut String, controls: bool, vram: bool) {
+    if controls {
+        guide.push_str(ITA_CONTROLS);
+    } else {
+        guide.push_str("查看子电路里的画面时，请用手形工具双击运行中的子电路，进入对应实例。\n");
+    }
+    if vram {
+        guide
+            .push_str("显存屏开始时为空。请运行电路并向屏幕写入数据，保存电路不会保存显存内容。\n");
     }
 }
 
@@ -141,21 +182,25 @@ impl Package {
         &mut self,
         adjusted_refresh: bool,
         retained: &[String],
-        uses_jar: bool,
+        devices: &BTreeSet<&str>,
     ) -> Result<()> {
         let mut guide = format!(
             "请完整解压，用 Logisim-ITA 2.16 打开根目录中的 {}。\n请保留旁边的 libraries 文件夹。\n",
             self.main
         );
         let external = self.libraries.iter().any(|lib| lib["kind"] == "jar");
-        if uses_jar || external {
+        if !devices.is_empty() || external {
             guide.push_str("仅打开来源可信的工程，其中的 Java 组件库会在本机运行。\n");
         }
         if external {
             guide.push_str("工程使用了第三方 JAR，请确认运行环境支持这些库。\n");
         }
-        if uses_jar {
-            guide.push_str(ITA_CONTROLS);
+        if !devices.is_empty() {
+            explain_devices(
+                &mut guide,
+                devices.contains("VibeButton") || devices.contains("VibeMouse"),
+                devices.contains("VibeVram"),
+            );
         }
         explain_wiring(&mut guide, retained);
         guide.push_str("另存时请选择同一目录。\n");
@@ -202,7 +247,13 @@ impl Package {
                 guide.push_str(
                     "请保留整个 logisim/ 文件夹，包括 libraries/。另存时请选择同一目录。\n",
                 );
-                guide.push_str(ITA_CONTROLS);
+                explain_devices(
+                    &mut guide,
+                    info.features.contains(&Feature::Button)
+                        || info.features.contains(&Feature::Mouse),
+                    info.features.contains(&Feature::Pixel)
+                        || info.features.contains(&Feature::Text),
+                );
             } else {
                 guide.push_str("请用 Logisim-ITA 2.16 打开此版本，保留整个 logisim/ 文件夹。\n");
             }

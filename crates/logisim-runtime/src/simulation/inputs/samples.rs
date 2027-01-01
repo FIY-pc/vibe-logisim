@@ -192,6 +192,7 @@ mod tests {
             "a".into(),
             LiveComponent {
                 display: None,
+                vram: None,
                 control: None,
                 input: None,
                 ports: vec!["1".into()],

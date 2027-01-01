@@ -130,6 +130,10 @@ pub struct LiveComponent {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub display: Option<Vec<Option<String>>>,
+    // Row-major fixed-width hexadecimal words, only for a bus display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub vram: Option<String>,
 }
 
 /// A value as Logisim displays it: binary digits grouped by four, `x` for
@@ -197,6 +201,10 @@ pub struct ComponentState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub display: Option<Vec<Option<String>>>,
+    // Row-major fixed-width hexadecimal words, only for a bus display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub vram: Option<String>,
     pub ports: Vec<PortState>,
 }
 
@@ -207,6 +215,7 @@ impl ComponentState {
             control: live.control,
             input: live.input.as_deref().map(Signal::of),
             display: live.display.clone(),
+            vram: live.vram.clone(),
             ports: (0..)
                 .zip(&live.ports)
                 .map(|(index, bits)| PortState {

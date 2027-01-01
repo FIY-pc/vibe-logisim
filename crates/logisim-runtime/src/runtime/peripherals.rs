@@ -92,7 +92,8 @@ impl Launcher {
 
     async fn development_library(&self) -> Result<Vec<u8>> {
         let root = self.facts().root();
-        let extensions = root.join("crates/logisim-runtime/java/extensions");
+        let java = root.join("crates/logisim-runtime/java");
+        let extensions = java.join("extensions");
         let license = read_file(&root.join("LICENSE")).map_err(|_| BUILD_FAILED)?;
         let guide =
             read_file(&extensions.join("peripherals-build.txt")).map_err(|_| BUILD_FAILED)?;
@@ -106,11 +107,17 @@ impl Launcher {
             "InputSurface",
             "Inputs",
             "Panel",
+            "Vram",
+            "VramPanel",
             "PeripheralLibrary",
         ] {
             let file = format!("{name}.java");
-            let bytes =
-                read_file(&extensions.join("peripherals").join(&file)).map_err(|_| BUILD_FAILED)?;
+            let dir = if name == "Vram" {
+                java.join("native/vibe/peripherals")
+            } else {
+                extensions.join("peripherals")
+            };
+            let bytes = read_file(&dir.join(&file)).map_err(|_| BUILD_FAILED)?;
             key.push_str(&digest(&bytes));
             sources.push((format!("META-INF/src/{file}"), bytes));
         }
@@ -257,6 +264,9 @@ mod tests {
         let root = temp.path().join("工作区 A");
         let source = Path::new("crates/logisim-runtime/java/extensions/peripherals");
         fs::create_dir_all(root.join(source)).unwrap();
+        let memory = "crates/logisim-runtime/java/native/vibe/peripherals/Vram.java";
+        fs::create_dir_all(root.join(memory).parent().unwrap()).unwrap();
+        fs::copy(repo.join(memory), root.join(memory)).unwrap();
         let guide = "crates/logisim-runtime/java/extensions/peripherals-build.txt";
         for file in ["LICENSE", guide] {
             fs::copy(repo.join(file), root.join(file)).unwrap();
@@ -303,6 +313,10 @@ mod tests {
         for name in [
             "vibe/peripherals/PeripheralLibrary.class",
             "META-INF/src/PeripheralLibrary.java",
+            "vibe/peripherals/Vram.class",
+            "vibe/peripherals/VramPanel.class",
+            "META-INF/src/Vram.java",
+            "META-INF/src/VramPanel.java",
             "META-INF/BUILD.txt",
             "META-INF/LICENSE",
         ] {

@@ -1211,6 +1211,7 @@ type ComponentState = {
      */
     input?: Signal;
     display?: Array<string | null>;
+    vram?: string;
     ports: Array<PortState>;
 };
 ```
@@ -2159,6 +2160,7 @@ type LiveComponent = {
      */
     ports: Array<string>;
     display?: Array<string | null>;
+    vram?: string;
 };
 ```
 

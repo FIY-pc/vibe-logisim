@@ -627,3 +627,89 @@ fn hand_drawn_receiver_can_change_artwork_without_replacing_its_pinout() {
         assert_eq!(damaged.revision(), rev);
     }
 }
+
+fn pixel_screen() -> serde_json::Value {
+    serde_json::json!({
+        "version":1, "size":[192,192], "update":"live", "layers":[],
+        "inputs":[{"name":"Addr","width":12},{"name":"Data","width":8},
+                  {"name":"WE","width":1},{"name":"Clk","width":1},{"name":"Clr","width":1}],
+        "vram":{"kind":"pixel","width":64,"height":64,"bits":8}
+    })
+}
+
+#[test]
+fn bus_screens_require_a_known_format_and_an_exact_port_layout() {
+    use serde_json::json;
+    let value = pixel_screen();
+    let good = Display::parse(&value.to_string()).unwrap();
+    assert_eq!(good.carrier(), "VibeDisplay_12_8_1_1_1");
+    assert_eq!(good.vram.unwrap().cells(), 4096);
+    for (field, new) in [
+        ("/inputs/0/width", json!(11)),
+        ("/inputs/1/width", json!(16)),
+        ("/inputs/2/name", json!("Load")),
+        ("/inputs/4/width", json!(3)),
+        ("/size/0", json!(128)),
+        ("/vram/height", json!(65535)),
+        ("/vram/width", json!(0)),
+        ("/vram/kind", json!("text")),
+        ("/vram/bits", json!(3)),
+        ("/vram", json!(null)),
+        ("/layers", json!([{}])),
+        ("/update", json!({"onChange":"Clk"})),
+    ] {
+        let mut bad = value.clone();
+        *bad.pointer_mut(field).unwrap() = new;
+        assert!(Display::parse(&bad.to_string()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn changing_a_wired_bus_width_is_atomic_and_moving_the_screen_is_visual() {
+    let mut doc = document("");
+    let mut value = pixel_screen();
+    let edit = Edit::Place {
+        name: "VibeDisplay_12_8_1_1_1".into(),
+        library: None,
+        location: Point { x: 300, y: 100 },
+        attributes: BTreeMap::from([(KEY.into(), value.to_string())]),
+    };
+    assert_eq!(
+        doc.edit(&doc.revision(), "main", edit).unwrap().title,
+        "放置显存像素屏"
+    );
+    for y in [100, 120] {
+        doc.edit(
+            &doc.revision(),
+            "main",
+            Edit::Wire {
+                points: vec![Point { x: 140, y }, Point { x: 300, y }],
+            },
+        )
+        .unwrap();
+    }
+    let before = doc.snapshot();
+    let rev = doc.revision();
+    let mut resize = value.clone();
+    resize["vram"]["width"] = 128.into();
+    resize["inputs"][0]["width"] = 13.into();
+    resize["size"] = serde_json::json!([256, 128]);
+    let mut color = value.clone();
+    color["vram"]["bits"] = 16.into();
+    color["inputs"][1]["width"] = 16.into();
+    for (port, new) in [("Addr", resize), ("Data", color)] {
+        let error = doc
+            .edit(&rev, "main", change_drawing("c300_100", new.to_string()))
+            .unwrap_err();
+        assert!(error.to_string().contains(port), "{error}");
+        assert_eq!(doc.revision(), rev);
+    }
+    value["screen"] = serde_json::json!({"x":60,"y":-20,"extent":384});
+    let change = doc
+        .edit(&rev, "main", change_drawing("c300_100", value.to_string()))
+        .unwrap();
+    assert_eq!(change.title, "显存像素屏 · 调整屏幕");
+    assert!(before.display_only_change(&doc.snapshot()));
+    doc.undo(&doc.revision()).unwrap();
+    assert_eq!(doc.view().unwrap().circuits[0].wires.len(), 2);
+}

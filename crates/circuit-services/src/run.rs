@@ -63,6 +63,7 @@ pub struct Device {
 pub enum DeviceKind {
     Memory { offset: u32, count: u32 },
     Display,
+    Vram,
     Registers,
     Matrix,
 }
@@ -241,6 +242,7 @@ impl Run {
                 }
                 Some(json!(words))
             }
+            DeviceKind::Vram => self.sim.vram(path, id).map(Value::String),
             DeviceKind::Display => self.sim.display_image(path, id).map(|image| {
                 json!(image.map(|values| {
                     values

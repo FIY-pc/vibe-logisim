@@ -2,16 +2,28 @@
 // Run with -Djava.awt.headless=true. No desktop or workbench is required.
 package vibe.peripherals;
 
+import com.cburch.logisim.circuit.Circuit;
+import com.cburch.logisim.circuit.CircuitMutation;
+import com.cburch.logisim.circuit.CircuitState;
+import com.cburch.logisim.circuit.Wire;
 import com.cburch.logisim.comp.Component;
+import com.cburch.logisim.comp.ComponentDrawContext;
 import com.cburch.logisim.comp.EndData;
 import com.cburch.logisim.data.AttributeSet;
 import com.cburch.logisim.data.BitWidth;
 import com.cburch.logisim.data.Location;
 import com.cburch.logisim.data.Value;
+import com.cburch.logisim.file.Loader;
+import com.cburch.logisim.file.LogisimFile;
+import com.cburch.logisim.instance.StdAttr;
+import com.cburch.logisim.proj.Project;
+import com.cburch.logisim.std.wiring.Pin;
 import com.cburch.logisim.tools.AddTool;
 import com.cburch.logisim.tools.Tool;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import java.awt.Graphics2D;
+import java.awt.geom.Rectangle2D;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
@@ -86,6 +98,134 @@ public final class PeripheralLibraryTest {
         check(f.caption("{word[12:4]:03x} {1/0}", samples).equals("000 —"), "slice and divide");
     }
 
+    private static String video(boolean text, int columns, int rows, int bits) {
+        int address = Integer.SIZE - Integer.numberOfLeadingZeros(columns * rows - 1);
+        int scale = columns == 32 ? 5 : columns == 64 ? 3 : 2;
+        int width = columns * (text ? 8 : scale), height = rows * (text ? 16 : scale);
+        return "{version:1,update:'live',screenId:'monitor',size:[" + width + "," + height + "],"
+            + "screen:{x:80,y:-100,extent:" + 2 * Math.max(width, height) + "},"
+            + "vram:{kind:'" + (text ? "text" : "pixel") + "',width:" + columns + ",height:" + rows
+            + ",bits:" + bits + "},inputs:[{name:'Addr',width:" + address + "},{name:'Data',width:" + bits
+            + "},{name:'WE',width:1},{name:'Clk',width:1},{name:'Clr',width:1}],layers:[]}";
+    }
+
+    private static final class Monitor {
+        final Component screen;
+        final Component[] pins = new Component[5];
+        final CircuitState state;
+
+        Monitor(boolean text, int bits) {
+            screen = component("VibeVram", video(text, text ? 40 : 32, text ? 25 : 32, bits));
+            LogisimFile file = LogisimFile.createNew(new Loader(null));
+            Circuit circuit = file.getMainCircuit();
+            CircuitMutation mutation = new CircuitMutation(circuit);
+            mutation.add(screen);
+            for (int i = 0; i < pins.length; i++) {
+                AttributeSet attrs = Pin.FACTORY.createAttributeSet();
+                attrs.setValue(StdAttr.WIDTH, screen.getEnd(i).getWidth());
+                attrs.setValue(Pin.ATTR_TRISTATE, true);
+                pins[i] = Pin.FACTORY.createComponent(Location.create(400, 200 + 20 * i), attrs);
+                mutation.add(pins[i]);
+                mutation.add(Wire.create(pins[i].getLocation(), screen.getEnd(i).getLocation()));
+            }
+            mutation.execute(null);
+            Project project = new Project(file);
+            project.getSimulator().shutDown();
+            state = new CircuitState(project, circuit);
+            drive(0, 0, 1, 0, 0);
+        }
+
+        void drive(int... words) {
+            for (int i = 0; i < words.length; i++) {
+                Component pin = pins[i];
+                BitWidth width = pin.getEnd(0).getWidth();
+                Value value = words[i] < 0 ? Value.createUnknown(width) : Value.createKnown(width, words[i]);
+                Pin.FACTORY.setValue(state.getInstanceState(pin), value);
+                state.markComponentAsDirty(pin);
+            }
+            state.getPropagator().propagate();
+        }
+
+        void write(int address, int data) {
+            drive(address, data, 1, 0, 0);
+            drive(address, data, 1, 1, 0);
+        }
+
+        BufferedImage paint() {
+            BufferedImage image = new BufferedImage(32, 32, BufferedImage.TYPE_INT_ARGB);
+            Graphics2D g = image.createGraphics();
+            try {
+                g.translate(-580, -100);
+                screen.draw(new ComponentDrawContext(null, state.getCircuit(), state, g, g));
+            } finally {
+                g.dispose();
+            }
+            return image;
+        }
+
+        void pixel(int expected) {
+            int actual = paint().getRGB(5, 5);
+            check(actual == (0xff000000 | expected), "screen pixel " + Integer.toHexString(actual));
+        }
+    }
+
+    private static void videoMemory() {
+        for (int[] size : new int[][]{{32, 32, 10}, {64, 64, 12}, {128, 64, 13}, {128, 96, 14},
+                {32, 16, 9}, {40, 25, 10}, {80, 25, 11}}) {
+            boolean text = size[1] < 32;
+            for (int bits : new int[]{1, 4, 8, 16}) {
+                if (text && bits < 8) continue;
+                ports(component("VibeVram", video(text, size[0], size[1], bits)), true, 20, size[2], bits, 1, 1, 1);
+            }
+        }
+        ports(component("VibeVram", video(false, 32, 32, 8).replace("'WE'", "'Other'")), true, 20);
+        Monitor pixels = new Monitor(false, 8);
+        Inputs.Mouse mouse = (Inputs.Mouse) Inputs.device(component("VibeMouse",
+            "{version:1,widthX:8,widthY:8,attachment:{screenId:'monitor',x:5,y:10,width:35,height:25}}"));
+        Rectangle2D target = mouse.target(pixels.state.getCircuit(), Location.create(0, 0));
+        check(target.equals(new Rectangle2D.Double(590, 120, 70, 50)), "scaled video mouse crop " + target);
+        pixels.pixel(0);
+        pixels.write(0, 0xe0);
+        pixels.pixel(0xff0000);
+        pixels.drive(0, 0x1c, 1, 1, 0);
+        pixels.pixel(0xff0000);
+        // Unknown clock, address, data, enable and connected clear never write.
+        for (int i = 0; i < 5; i++) {
+            pixels.drive(0, 3, 1, 0, 0);
+            int[] command = {0, 3, 1, 1, 0};
+            command[i] = -1;
+            pixels.drive(command);
+            pixels.drive(0, 3, 1, 1, 0);
+            pixels.pixel(0xff0000);
+        }
+        pixels.drive(0, 3, 1, 1, 1);
+        pixels.pixel(0);
+        pixels.write(0, 0x25);
+        pixels.pixel(0x242455);
+        for (int[] mode : new int[][]{{1, 1, 0xffffff}, {4, 6, 0xaa5500}, {16, 0x07e0, 0x00ff00}}) {
+            Monitor screen = new Monitor(false, mode[0]);
+            screen.write(0, mode[1]);
+            screen.pixel(mode[2]);
+        }
+        for (int bits : new int[]{8, 16}) {
+            Monitor text = new Monitor(true, bits);
+            text.write(0, bits == 8 ? 0x41 : 0x1e41);
+            text.write(1000, 0);
+            int foreground = bits == 8 ? 0xffaaaaaa : 0xffffff55;
+            int background = bits == 8 ? 0xff000000 : 0xff0000aa;
+            BufferedImage image = text.paint();
+            int ink = 0;
+            for (int y = 0; y < 32; y++) for (int x = 0; x < 16; x++) {
+                int color = image.getRGB(x, y);
+                if (color == foreground) ink++;
+                else check(color == background, "text background");
+            }
+            check(ink > 0 && image.getRGB(16, 0) == 0xff000000, "text glyph and cell width");
+            text.write(0, bits == 8 ? 0x7f : 0x4fff);
+            text.pixel(bits == 8 ? 0 : 0xaa0000);
+        }
+    }
+
     private static void images() throws Exception {
         BufferedImage image = new BufferedImage(4, 3, BufferedImage.TYPE_INT_RGB);
         image.setRGB(1, 1, 0xffbb2355);
@@ -105,8 +245,9 @@ public final class PeripheralLibraryTest {
 
     public static void main(String[] args) throws Exception {
         topology();
+        videoMemory();
         formulas();
         images();
-        System.out.println("Peripheral topology, pointer mapping, expressions and bitmap checks passed.");
+        System.out.println("Peripheral topology, video memory, pointer mapping, expressions and bitmap checks passed.");
     }
 }

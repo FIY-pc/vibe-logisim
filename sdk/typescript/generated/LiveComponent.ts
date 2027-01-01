@@ -14,4 +14,4 @@ input?: string,
 /**
  * One value per port, in port order.
  */
-ports: Array<string>, display?: Array<string | null>, };
+ports: Array<string>, display?: Array<string | null>, vram?: string, };
