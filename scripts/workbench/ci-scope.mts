@@ -1,15 +1,16 @@
 import { appendFileSync } from "node:fs";
 
-// A candidate is built on demand. A tag rebuilds the same four targets before
-// publishing. Ordinary pushes and PRs only run the Linux checks.
-export function desktopScope(
+// An explicit SDK-only run skips the desktop suites. Tags always build both.
+export function packageScope(
   event: string | undefined,
   ref: string | undefined,
+  wheelsOnly = false,
 ) {
+  const tag = event === "push" && Boolean(ref?.startsWith("refs/tags/v"));
+  const manual = event === "workflow_dispatch";
   return {
-    desktop:
-      event === "workflow_dispatch" ||
-      (event === "push" && Boolean(ref?.startsWith("refs/tags/v"))),
+    desktop: tag || (manual && !wheelsOnly),
+    wheels: tag || manual,
     matrix: {
       include: [
         { os: "ubuntu-24.04", target: "linux-x64" },
@@ -22,13 +23,20 @@ export function desktopScope(
 }
 
 if (import.meta.main) {
-  const { desktop, matrix } = desktopScope(
+  const { desktop, wheels, matrix } = packageScope(
     process.env.GITHUB_EVENT_NAME,
     process.env.GITHUB_REF,
+    process.env.WHEELS_ONLY === "true",
   );
   appendFileSync(
     process.env.GITHUB_OUTPUT!,
-    `desktop=${desktop}\nmatrix=${JSON.stringify(matrix)}\n`,
+    `desktop=${desktop}\nwheels=${wheels}\nmatrix=${JSON.stringify(matrix)}\n`,
   );
-  console.log(desktop ? "All desktop platforms" : "Linux checks only");
+  console.log(
+    desktop
+      ? "Desktop and wheels"
+      : wheels
+        ? "Wheels only"
+        : "Linux checks only",
+  );
 }

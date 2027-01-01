@@ -131,6 +131,14 @@ Windows 打包时用短程序核对两个仿真引擎的结果。完整的 [Wind
 
 `VIBE_WORKBENCH_INSTALL_CHECK` 只供上述检查使用，并要求显式绝对状态路径。正常启动不运行合成电路检查。
 
+## 独立 Python SDK 与命令行
+
+四个 wheel 都提供 Python 3.10+ 的 `vibelogisim` 包与同名命令，内置匹配平台的 `vibe-sdk`。普通逻辑电路可以直接用 Rust 检查和仿真。原版兼容运行时和画面编辑的额外要求见 [Python 工程手册](../sdk/python/projects.md)。桌面程序继续使用自己的资源和语言绑定。
+
+构建方法见 [Workbench 的 python-wheel 任务](../.github/workflows/native-workbench.yml)。使用 `--features standalone` 编译 release 服务，再用 `scripts/sdk/build-wheel.py` 从已跟踪的源码和指定二进制构建。平台标签为 `win_amd64`、`macosx_11_0_arm64`、`macosx_11_0_x86_64` 和 `manylinux_2_28_x86_64`。Linux 构建以 glibc 2.28 为目标，用 auditwheel 核对 ELF 依赖和符号版本后生成分发文件。
+
+每个平台在新建的虚拟环境里从本地 wheel 离线安装，移除 Java、Node 与开发目录的查找路径，执行建图、检查、仿真、CLI、保存和重开。把四个文件下载到同一目录后，可在仓库根目录运行 `python scripts/sdk/verify-wheel.py dist 版本号` 校验文件集合和元数据，输出每个文件的 SHA-256。
+
 ## CI 与发布
 
 [Workbench 工作流](../.github/workflows/native-workbench.yml) 负责检查、打包与发布。日常检查在 Linux 上并行执行 Rust 与契约、工作台与模型运行时、TypeScript SDK 与文档、Python SDK 与工具、原生集成五组测试，不使用付费模型。
@@ -138,10 +146,11 @@ Windows 打包时用短程序核对两个仿真引擎的结果。完整的 [Wind
 | 触发方式 | 检查和产物 |
 | --- | --- |
 | PR 或推送到 `main` | 日常检查，不生成安装包 |
-| 在 Actions 中选择 Workbench → Run workflow，指定候选分支 | 日常检查、Windows 回归与长路径检查，以及 Windows x64、Linux x64、macOS ARM 和 Intel 四平台打包与实包检查，保留可下载产物和报告 |
+| 在 Actions 中选择 Workbench → Run workflow，指定候选分支 | 日常检查、Windows 回归与长路径检查，以及 Windows x64、Linux x64、macOS ARM 和 Intel 四平台的桌面包和 wheel 实装检查，保留可下载产物和报告 |
+| 手动运行并勾选 `wheels_only` | 只构建和实装四个 wheel，跳过桌面打包与回归 |
 | 推送 `v*` 标签 | 日常检查、Windows 回归和四平台打包与实包检查，全部通过后发布 |
 
-发布前在候选分支上手动运行一次，确认成功的运行对应待发布的提交。手动运行不会发布版本。同一 PR 的新提交会取消过期运行，主分支、发布与手动运行不会被自动取消。
+发布前在候选分支上手动运行一次完整构建（不勾选 `wheels_only`），确认成功的运行对应待发布的提交。手动运行不会发布版本。同一 PR 的新提交会取消过期运行，主分支、发布与手动运行不会被自动取消。
 
 Linux 日常检查只在临时工作目录关闭 Rust 开发构建的调试信息、增量编译和第三方依赖优化，缩短冷构建时间。本地开发和桌面包的编译设置保持不变。
 
@@ -157,8 +166,10 @@ npm run release:version -- 26.11.1
 npm run release:version -- --check
 ```
 
-该命令统一更新所有 npm 工作区、npm/Cargo 锁文件、Rust 工作区和 Tauri 配置。发布说明以最近一次发行版为比较基线，按“新增、改进、修复、升级说明”组织；没有内容的栏目省略。说明用户可见的变化、适用范围和必要的升级操作，避免内部实现过程、未经验证的效果描述及宣传用语。
+该命令统一更新所有 npm 工作区、npm/Cargo 锁文件、Rust 工作区、Tauri 配置和 Python 包的 `pyproject.toml`。发布说明以最近一次发行版为比较基线，按“新增、改进、修复、升级说明”组织；没有内容的栏目省略。说明用户可见的变化、适用范围和必要的升级操作，避免内部实现过程、未经验证的效果描述及宣传用语。
 
-版本提交合入主分支后，推送指向该提交的 `v<版本>` 标签。工作流检查版本一致性和发布说明，在集成、桌面启动、重启与安装升级检查通过后发布八个安装/归档产物与 `SHA256SUMS`。只有标签推送触发发布，手动运行工作流只构建和检查。已发布的标签和同名附件不覆盖，后续修复使用新版本。
+推送指向已验证提交的 `v<版本>` 标签会触发发布。工作流检查版本一致性和发布说明，在集成、桌面启动、重启、安装升级和 Python 检查通过后发布八个桌面包、四个 wheel 与覆盖全部十二项的 `SHA256SUMS`。已发布的标签和同名附件不覆盖，后续修复使用新版本。
+
+GitHub Release 成功后，由独立的 `publish-pypi` 任务通过 [PyPI Trusted Publishing](https://docs.pypi.org/trusted-publishers/using-a-publisher/) 发布同一批 wheel。首次发布前，在 PyPI 将项目 `vibelogisim` 绑定到发行仓库的 `native-workbench.yml` 和 `pypi` 环境，在 GitHub 将此环境限制为发行标签。只有该任务可以申请 OIDC 身份，无需配置长期上传密钥。如果这一步失败，先比对 Release 的校验清单和 PyPI 已有文件，再决定如何补发缺项。
 
 每个安装包和便携包都包含 Logisim 对应源码与依赖许可证，详见 [第三方组件](../THIRD_PARTY.md)。历史版本的实现与说明保存在对应 Git 标签。
