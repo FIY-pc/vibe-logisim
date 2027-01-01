@@ -41,6 +41,12 @@ await screen.updateLayer("caption", {content: "Active = {B}"});
 
 `await io.mouse([180, 240])` 返回具有 x、y、buttons、valid 四个输出的鼠标。它只向所在实例提供信号，不会增加子电路的外部引脚。用 `await mouse.attach(screen)` 选择操作区域，输出仍通过普通导线接入电路。图片用 `await io.importImage(path)` 加入草稿并取得相对路径。ROM 元件用 `await rom.load(words)` 替换内容，传入 `{ at: 0 }` 可从指定字地址局部更新。按钮状态和时钟在实验中改变，保存工程只写入定义。
 
+### 把数据写入显存
+
+在草稿里用 `await io.pixelScreen([300, 100])` 放置 64×64 的 RGB332 像素屏，或用 `await io.textScreen([300, 100], { bits: 16 })` 放置 40×25 彩色字符屏。返回对象的 `signals` 给出 Addr、Data、WE、Clk、Clr 五个接线点。地址从左上角开始，按行排列。
+
+在像素屏上试一次写入。让 Clr 保持 0，把 Addr 设为 64，Data 设为 `0xE0`，WE 置 1，然后让 Clk 从 0 变为 1。第二行第一个像素应变红。回到 WE 为 0 后改变数据，像素保持原色。将 Clr 拉高会立即清屏。仿真时从已应用的工程取得对应实例的屏幕，用 `(await sim.vram(screen))[64]` 核对该像素的存储值。保存工程只保留屏幕规格与接线。
+
 ## 从文件或桌面指出一处电路
 
 下面的函数可同时用于独立文件和桌面文档。图片只写入新文件，`highlight` 和 `mark` 接受单个元件、端口、导线或这些对象的数组，须来自同一份工程的同一实例。端口查询需要运行时，返回 Promise。

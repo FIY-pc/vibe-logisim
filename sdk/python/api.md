@@ -4,7 +4,7 @@
 
 从 `vibelogisim` 导入
 
-[Bit](#bit) · [BitReading](#bitreading) · [Capture](#capture) · [Circuit](#circuit) · [CircuitTest](#circuittest) · [Client](#client) · [Component](#component) · [Desktop](#desktop) · [Draft](#draft) · [Failure](#failure) · [Port](#port) · [Probe](#probe) · [Project](#project) · [Record](#record) · [SDKError](#sdkerror) · [Sample](#sample) · [ScreenPlacement](#screenplacement) · [Sequence](#sequence) · [Simulation](#simulation) · [Source](#source) · [Transition](#transition) · [Vectors](#vectors) · [WaitTimeout](#waittimeout) · [Wire](#wire)
+[Bit](#bit) · [BitReading](#bitreading) · [Capture](#capture) · [Circuit](#circuit) · [CircuitTest](#circuittest) · [Client](#client) · [Component](#component) · [Desktop](#desktop) · [Draft](#draft) · [Failure](#failure) · [Port](#port) · [Probe](#probe) · [Project](#project) · [Record](#record) · [SDKError](#sdkerror) · [Sample](#sample) · [ScreenPlacement](#screenplacement) · [Sequence](#sequence) · [Simulation](#simulation) · [Source](#source) · [Transition](#transition) · [Vectors](#vectors) · [Vram](#vram) · [WaitTimeout](#waittimeout) · [Wire](#wire)
 
 通过方法返回的对象。InspectedProject 指 `Project.inspect()` 的结果，Routes 指 `Circuit.route()` 上下文中的对象。
 
@@ -304,7 +304,7 @@ Start a private run from this definition at power-on. Project.simulate()
 describes automatic pin bindings, drive aliases and initial values. Follow
 Component.inside from here for nested observations.
 
-Use read() for observed ports and memory(), received(), registers() or matrix()
+Use read() for observed ports and memory(), vram(), received(), registers() or matrix()
 for device state at the current settled instant. A display can hold earlier
 inputs after its wires change.
 
@@ -1526,7 +1526,7 @@ the drawing and any running desktop simulation untouched. engine reports the
 selected runtime. clocked indicates whether a native clock can advance.
 
 read() and bits() report observed ports. To inspect a device at the current stable
-instant, call memory(), received(), registers() or matrix() before the next action.
+instant, call memory(), vram(), received(), registers() or matrix() before the next action.
 Select nested devices through Component.inside from the run root. Unsupported
 devices or layouts raise UNSUPPORTED_DEVICE.
 
@@ -1591,9 +1591,9 @@ Read a bound port as an unsigned integer without advancing. Use bits() if the
 signal has unknown or error bits (UNKNOWN).
 
 A display input can change while the previous frame is held. Use
-received(display) to check the last accepted inputs, memory(component) for RAM
-or ROM words, registers(component) for a register bank and matrix(component) for
-LED rows.
+received(display) for the last accepted panel inputs, vram(display) for
+stored screen words, memory(component) for RAM or ROM words, registers(component)
+for a register bank and matrix(component) for LED rows.
 
 ### Simulation.received
 
@@ -1605,7 +1605,7 @@ received value.
 
 With an onChange update, observe=display.signals and read() can show new wire
 values while this result holds the previous frame. This method does not render
-pixels.
+pixels. For a pixel or character screen use vram(display).
 
 ### Simulation.registers
 
@@ -1679,6 +1679,15 @@ WaitTimeout leaves the run at the deadline.
 
 Wait up to limit ticks for a change in raw bits. WaitTimeout leaves the last
 sample available.
+
+### Simulation.vram
+
+`Simulation.vram(display: Display) -> tuple[int, ...]`
+
+Read all unsigned pixel or character words from this instance without
+advancing time. Address zero is the top left. For cell (x, y) read
+sim.vram(display)[y * display.vram["width"] + x]. The initial image and
+cleared cells contain zero. Use display.signals to observe the bus.
 
 ### Simulation.watch
 
@@ -1838,6 +1847,27 @@ Export to a new file, or replace a generated file with overwrite=True.
 
 Return detached inputs and expectations suitable for JSON or a fresh Vectors
 object.
+
+## Vram
+
+Video memory format. Width and height count cells, and bits is the width
+of each pixel or character word.
+
+### Vram.bits
+
+`Vram.bits: Literal[1, 4, 8, 16]`
+
+### Vram.height
+
+`Vram.height: int`
+
+### Vram.kind
+
+`Vram.kind: Literal['pixel', 'text']`
+
+### Vram.width
+
+`Vram.width: int`
 
 ## WaitTimeout
 
@@ -2784,10 +2814,34 @@ Complete mouse inputs, including legacy groups backed by interface pins.
 Place a local mouse input starting at the X output. Give each axis as (start, end, bit
 width). Use Mouse.attach() to select a display region.
 
+### Peripherals.pixel_screen
+
+`Peripherals.pixel_screen(at: tuple[int, int], *, width: int = 64, height: int = 64, bits: Literal[1, 4, 8, 16] = 8, screen: ScreenPlacement | None = None) -> Display`
+
+Place Addr at the given position. Choose 32×32, 64×64, 128×64 or 128×96
+cells and 1-bit black/white, 4-bit VGA, 8-bit RGB332 or 16-bit RGB565.
+Defaults to 64×64 RGB332. screen controls placement in circuit units.
+
+Wire signals in order Addr, Data, WE, Clk, Clr. A rising Clk with WE high
+writes Data at Addr. Clr high clears immediately. Read the stored pixel
+at (x, y) with sim.vram(display)[y * width + x].
+
+### Peripherals.text_screen
+
+`Peripherals.text_screen(at: tuple[int, int], *, width: int = 40, height: int = 25, bits: Literal[8, 16] = 8, screen: ScreenPlacement | None = None) -> Display`
+
+Place a 32×16, 40×25 or 80×25 character screen with Addr at the given
+position. Each cell covers 8×16 pixels. The default is 40×25 ASCII. Use 16-bit words
+with ASCII in bits 0–7 and VGA foreground and background in bits 8–11
+and 12–15. Nonprinting codes leave the cell blank.
+
+With WE high, a rising Clk stores Data at Addr. Clr high clears immediately.
+Address zero is the top left. sim.vram(display) returns words in row order.
+
 ## Display
 
-One display placement from Circuit.peripherals. Route wires through signals and call
-Simulation.received() for the most recent accepted inputs.
+One screen on this circuit or instance. Wire signals, then call Simulation.vram()
+for stored pixel or character words or Simulation.received() for panel inputs.
 
 ### Display.__getitem__
 
@@ -2848,7 +2902,8 @@ changes in the draft.
 
 Edit a copy with display.edit() as drawing. Normal exit validates and applies
 one change to the draft. Keep input names, widths and order unchanged.
-Set drawing["update"] = "live" for immediate refresh, or use
+Move or scale a memory screen with drawing["screen"]. For a layer panel,
+set drawing["update"] = "live" for immediate refresh, or use
 {"onChange": "Mark"} to accept a frame on either change of the Mark input.
 Reopen the saved copy and check sim.received(display) with Mark held.
 
@@ -2947,7 +3002,8 @@ Query native fields for this configuration, including defaults and choices.
 
 Map display input names to ports for wiring or observe=display.signals. These
 wires may change while the screen holds an older frame. Call
-Simulation.received(display) to check what it accepted.
+Simulation.vram(display) for stored words or Simulation.received(display) for
+the latest inputs accepted by a layer panel.
 
 ### Display.specialize
 
@@ -2971,6 +3027,13 @@ editable fields and valid choices. Reacquire ports after changes.
 `Display.update_layer(layer_id: str, **changes: object) -> None`
 
 Change one layer, including a member of a group, by stable id.
+
+### Display.vram
+
+`Display.vram: Vram | None`
+
+Return the stored kind, width, height and bits, or None for a layer panel.
+Width and height count addressable cells. drawing["size"] is the pixel canvas.
 
 ### Display.words
 

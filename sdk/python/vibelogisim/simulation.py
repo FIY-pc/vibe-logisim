@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+import re
 from threading import current_thread
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal
@@ -190,7 +191,7 @@ class Simulation:
     selected runtime. clocked indicates whether a native clock can advance.
 
     read() and bits() report observed ports. To inspect a device at the current stable
-    instant, call memory(), received(), registers() or matrix() before the next action.
+    instant, call memory(), vram(), received(), registers() or matrix() before the next action.
     Select nested devices through Component.inside from the run root. Unsupported
     devices or layouts raise UNSUPPORTED_DEVICE.
     """
@@ -288,9 +289,9 @@ class Simulation:
         signal has unknown or error bits (UNKNOWN).
 
         A display input can change while the previous frame is held. Use
-        received(display) to check the last accepted inputs, memory(component) for RAM
-        or ROM words, registers(component) for a register bank and matrix(component) for
-        LED rows.
+        received(display) for the last accepted panel inputs, vram(display) for
+        stored screen words, memory(component) for RAM or ROM words, registers(component)
+        for a register bank and matrix(component) for LED rows.
         """
         return self.sample.read(name)
 
@@ -317,6 +318,23 @@ class Simulation:
         """
         return tuple(self._device(component, "memory", offset=_unsigned(offset), count=_unsigned(count)))
 
+    def vram(self, display: Display) -> tuple[int, ...]:
+        """Read all unsigned pixel or character words from this instance without
+        advancing time. Address zero is the top left. For cell (x, y) read
+        sim.vram(display)[y * display.vram["width"] + x]. The initial image and
+        cleared cells contain zero. Use display.signals to observe the bus.
+        """
+        spec = display.vram
+        if spec is None:
+            raise SDKError("普通面板请用 received() 读取输入", code="UNSUPPORTED_DEVICE")
+        raw = self._device(display, "vram")
+        digits = (spec["bits"] + 3) // 4
+        pattern = "[01]+" if spec["bits"] == 1 else "[0-9a-f]+"
+        if (not isinstance(raw, str) or len(raw) != spec["width"] * spec["height"] * digits
+                or not re.fullmatch(pattern, raw)):
+            raise SDKError("显存数据与屏幕格式不符", code="PROTOCOL")
+        return tuple(int(raw[i:i+digits], 16) for i in range(0, len(raw), digits))
+
     def received(self, display: Display) -> dict[str, str | None] | None:
         """Read the last input bits accepted by this display, keyed by input name. None
         means no frame. A None entry means an unconnected input. A zero bit string is a
@@ -324,9 +342,12 @@ class Simulation:
 
         With an onChange update, observe=display.signals and read() can show new wire
         values while this result holds the previous frame. This method does not render
-        pixels.
+        pixels. For a pixel or character screen use vram(display).
         """
-        names = [pin["name"] for pin in display.drawing["inputs"]]
+        drawing = display.drawing
+        if "vram" in drawing:
+            raise SDKError("显存屏请用 vram() 读取已写入的内容", code="UNSUPPORTED_DEVICE")
+        names = [pin["name"] for pin in drawing["inputs"]]
         data = self._device(display, "display")
         return None if data is None else dict(zip(names, data, strict=True))
 
