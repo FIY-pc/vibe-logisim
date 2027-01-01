@@ -152,3 +152,18 @@ class ComponentBuilder(unittest.TestCase):
             with self.assertRaisesRegex(SDKError, "内置 Java"):
                 self.build()
         self.assertFalse(self.output.exists())
+
+    def test_installed_sdk_explains_and_accepts_a_user_supplied_toolchain(self):
+        filename = self.root / "site-packages/vibelogisim/components.py"
+        jar = self.root / "Logisim-ITA.jar"
+        compiler = self.root / "bin" / ("javac.exe" if os.name == "nt" else "javac")
+        with patch.object(components, "__file__", str(filename)), patch.object(sys, "prefix", str(self.root)), \
+                patch.dict(os.environ, PATH="", JAVA_HOME=str(self.root), VIBE_LOGISIM_JAR=str(jar)):
+            with self.assertRaisesRegex(SDKError, "VIBE_LOGISIM_JAR"):
+                components._toolchain()
+            jar.touch()
+            with self.assertRaisesRegex(SDKError, "JAVA_HOME"):
+                components._toolchain()
+            compiler.parent.mkdir()
+            compiler.touch(mode=0o755)
+            self.assertEqual(components._toolchain(), (compiler, jar))

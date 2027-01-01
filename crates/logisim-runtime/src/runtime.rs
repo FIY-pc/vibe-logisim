@@ -215,6 +215,21 @@ impl RuntimeFacts {
         let file = self.0.root.join("native").join(name);
         file.is_file().then_some(file)
     }
+    fn missing_reader(&self, kind: RuntimeKind) -> String {
+        if self.0.policy == Policy::Compatibility {
+            let (reader, variable) = match kind {
+                RuntimeKind::Current => ("Logisim-ITA 2.16", "VIBE_LOGISIM_JAR"),
+                RuntimeKind::Legacy => ("Logisim 2.15", "VIBE_LOGISIM_LEGACY_JAR"),
+            };
+            return format!(
+                "这项操作需要原版 {reader}。请将 {variable} 设为可信的运行文件的完整路径，保留原文件名和扩展名，并将 JDK 17 或更高版本的 java 和 javac 加入 PATH。"
+            );
+        }
+        match kind {
+            RuntimeKind::Legacy => LEGACY_HELP.into(),
+            RuntimeKind::Current => "尚未安装 Logisim 兼容运行时，请检查安装目录。".into(),
+        }
+    }
     pub fn runtime(&self) -> Result<PathBuf> {
         if let Some(reason) = self.disabled() {
             return Err(reason.into());
@@ -233,10 +248,7 @@ impl RuntimeFacts {
             .into_iter()
             .flatten()
             .find(|p| p.is_file())
-            .ok_or_else(|| {
-                "尚未安装 Logisim 兼容运行时；开发环境请运行 npm run setup，或设置 VIBE_LOGISIM_JAR"
-                    .into()
-            })
+            .ok_or_else(|| self.missing_reader(RuntimeKind::Current))
     }
     fn legacy_runtime(&self) -> Option<PathBuf> {
         self.0.legacy.clone().filter(|path| path.is_file())
@@ -257,7 +269,7 @@ impl RuntimeFacts {
             return self
                 .legacy_runtime()
                 .map(|path| (path, RuntimeKind::Legacy))
-                .ok_or_else(|| LEGACY_HELP.into());
+                .ok_or_else(|| self.missing_reader(RuntimeKind::Legacy));
         }
         Ok((self.runtime()?, RuntimeKind::Current))
     }
@@ -362,6 +374,9 @@ impl Launcher {
             vec![base.join("native"), base.join("observer/src")]
         };
         for folder in folders {
+            if !folder.is_dir() {
+                return Err("缺少 Logisim 兼容模块源码。请重新安装开发库，或将 VIBE_WORKBENCH_RESOURCES 指向完整的工作台资源目录。".into());
+            }
             collect_java(&folder, &mut sources)?
         }
         sources.sort();
@@ -392,8 +407,13 @@ impl Launcher {
             command.creation_flags(CREATE_NO_WINDOW);
             let output = tokio::time::timeout(Duration::from_secs(90), command.output())
                 .await
-                .map_err(|_| "Logisim 兼容模块编译超时")?
-                .map_err(|e| format!("需要 JDK 17 或更新版本: {e}"))?;
+                .map_err(|_| "Logisim 兼容模块编译超时".to_string())
+                .and_then(|output| output.map_err(|e| format!(
+                    "无法启动 javac 编译 Logisim 兼容模块。请将 JDK 17 或更高版本的 bin 目录加入 PATH。{e}"
+                )))
+                .inspect_err(|_| {
+                    let _ = std::fs::remove_dir_all(&scratch);
+                })?;
             if !output.status.success() {
                 let _ = std::fs::remove_dir_all(&scratch);
                 return Err(String::from_utf8_lossy(&output.stderr)

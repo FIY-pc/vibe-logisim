@@ -26,9 +26,20 @@ impl Experiments {
                 let mut runtime = native();
                 // Use the same reader and runtime guard as the workbench.
                 // A rejected request must never be replayed on another engine.
-                if runtime.verify_builtin_simulation(&doc.snapshot()).is_ok() {
+                let revision = doc.snapshot();
+                if runtime.verify_builtin_simulation(&revision).is_ok() {
                     match self.runs.request(doc, req) {
-                        Err(e) if e.starts_with(run::UNSUPPORTED) => {}
+                        Err(e) if e.starts_with(run::UNSUPPORTED) => {
+                            // Explain what required the original reader before
+                            // suggesting how to install an unavailable one.
+                            if let Err(help) = runtime
+                                .facts()
+                                .runtime_for_version(revision.source_version().as_deref())
+                            {
+                                let reason = e[run::UNSUPPORTED.len()..].trim_end_matches('。');
+                                return Err(format!("{reason}。{help}"));
+                            }
+                        }
                         result => return result,
                     }
                 }

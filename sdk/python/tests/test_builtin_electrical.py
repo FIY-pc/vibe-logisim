@@ -75,6 +75,24 @@ class BuiltinElectrical(unittest.TestCase):
                 with self.assertRaises(SDKError):
                     p.simulate(engine="compatibility")
 
+    def test_missing_original_reader_identifies_version_and_does_not_break_builtin(self):
+        resources = self.root / "vibelogisim"
+        resources.mkdir()
+        example = Path(__file__).resolve().parents[1] / "examples/inverter.circ"
+        xml = example.read_text(encoding="utf-8")
+        with patch.dict(os.environ, PATH=str(resources), VIBE_WORKBENCH_RESOURCES=str(resources)):
+            for variable in ("VIBE_LOGISIM_JAR", "VIBE_LOGISIM_LEGACY_JAR"):
+                os.environ.pop(variable, None)
+            for version, variable in (("2.16.2.2.jar", "VIBE_LOGISIM_JAR"),
+                                      ("2.15.0.2.exe", "VIBE_LOGISIM_LEGACY_JAR")):
+                self.path.write_text(xml.replace("2.16.2.2.jar", version), encoding="utf-8")
+                with self.subTest(version=version), Project.open(self.path) as p:
+                    with self.assertRaisesRegex(SDKError, rf"{version[:4]}.*{variable}.*JDK.*PATH"):
+                        p.simulate(engine="compatibility")
+                    with p.simulate() as run:
+                        self.assertEqual(run.engine, "rust")
+                        self.assertEqual([run.set(A=a).read("Y") for a in (0, 1)], [1, 0])
+
     def test_local_rewire_on_an_unfinished_sheet_does_not_enable_simulation(self):
         with self.standalone(), Project.new() as p, p.edit() as draft:
             c = draft.main
