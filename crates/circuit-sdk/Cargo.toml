@@ -8,6 +8,9 @@ license.workspace = true
 name = "vibe-sdk"
 path = "src/main.rs"
 
+[features]
+standalone = ["vibe-circuit-services/standalone"]
+
 [dependencies]
 vibe-circuit-services = { path = "../circuit-services" }
 serde.workspace = true

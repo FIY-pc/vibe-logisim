@@ -224,6 +224,36 @@ async fn batch_admission_keeps_direct_data_and_rejects_delayed_data_in_explicit_
 }
 
 #[tokio::test]
+async fn auto_explains_missing_fallback_only_for_unsupported_simulation() {
+    use vibe_logisim_runtime::{Launcher, Native, RuntimeFacts};
+    let dir = tempfile::tempdir().unwrap();
+    let launch = Launcher::new(
+        RuntimeFacts::standalone(dir.path().into()),
+        dir.path().into(),
+    );
+    let native = || Native::with_launcher(launch.clone());
+    let mut runs = crate::Experiments::default();
+    let (doc, spec) = pin_clock(true);
+    let message = runs.start(&doc, &spec, native).await.unwrap_err();
+    assert!(
+        message.contains("延迟输入") && message.contains("完整版"),
+        "{message}"
+    );
+    let (doc, mut spec) = pin_clock(false);
+    spec["drives"]["bad"] = json!("missing");
+    let message = runs.start(&doc, &spec, native).await.unwrap_err();
+    assert!(
+        message.contains("bad") && !message.contains("完整版"),
+        "{message}"
+    );
+    spec["drives"].as_object_mut().unwrap().remove("bad");
+    assert_eq!(
+        runs.start(&doc, &spec, native).await.unwrap()["engine"],
+        "rust"
+    );
+}
+
+#[tokio::test]
 #[ignore = "starts a JVM"]
 async fn auto_selects_compatibility_before_sampling_simultaneous_data_and_clock() {
     let (doc, spec) = pin_clock(true);

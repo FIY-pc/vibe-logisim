@@ -24,11 +24,18 @@ def _toolchain():
                 raise SDKError("缺少内置 Java 编译器或 Logisim-ITA.jar，请检查完整安装目录。", code="BACKEND")
             return javac, ita
         ita = root / ".workbench-cache/Logisim-ITA.jar"
+        if not ita.is_file():
+            raise SDKError("找不到 Logisim-ITA.jar。开发仓请先运行 npm run setup。", code="BACKEND")
     else:
-        ita = Path(sys.prefix) / "share/vibelogisim/native/Logisim-ITA.jar"
-    if not ita.is_file():
-        raise SDKError("找不到 Logisim-ITA.jar。开发仓请先运行 npm run setup。", code="BACKEND")
-    # Only development installs need a system JDK. Do not search the current project.
+        supplied = os.environ.get("VIBE_LOGISIM_JAR")
+        ita = Path(supplied) if supplied else Path(sys.prefix) / "share/vibelogisim/native/Logisim-ITA.jar"
+        if not ita.is_absolute() or not ita.is_file():
+            raise SDKError(
+                "编译自定义元件需要 Logisim-ITA 2.16 和 JDK 17 或更高版本。"
+                "请将 VIBE_LOGISIM_JAR 设为可信的 Logisim-ITA.jar 的完整路径。",
+                code="BACKEND",
+            )
+    # The desktop ships its own JDK. Never search the current project for a compiler.
     folders = [Path(p) for p in os.get_exec_path()]
     if home := os.environ.get("JAVA_HOME"):
         folders.insert(0, Path(home) / "bin")
@@ -36,7 +43,7 @@ def _toolchain():
         javac = folder / compiler
         if folder.is_absolute() and javac.is_file() and os.access(javac, os.X_OK):
             return javac, ita
-    raise SDKError("开发环境需要 JDK 17 或以上版本，请设置 JAVA_HOME。", code="BACKEND")
+    raise SDKError("编译自定义元件需要 JDK 17 或更高版本，请设置 JAVA_HOME 或将 javac 加入 PATH。", code="BACKEND")
 
 
 def _files(root, *, sources):

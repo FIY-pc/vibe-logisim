@@ -132,7 +132,11 @@ impl Worker {
             .arg(java_path(runtime))
             .arg(hash)
             .arg(java_path(classes));
-        let mut child = command.spawn().map_err(|e| e.to_string())?;
+        let mut child = command.spawn().map_err(|e| {
+            format!(
+                "无法启动 Logisim 兼容运行时。请检查 JDK 17 或更高版本的 java 是否在 PATH 中。{e}"
+            )
+        })?;
         let input = child.stdin.take().ok_or("Logisim stdin 不可用")?;
         let stderr = StderrCapture::start(child.stderr.take().ok_or("Logisim stderr 不可用")?);
         let lines = BufReader::new(child.stdout.take().ok_or("Logisim stdout 不可用")?).lines();

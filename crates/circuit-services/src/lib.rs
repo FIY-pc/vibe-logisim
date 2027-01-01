@@ -71,21 +71,65 @@ fn text<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
         .filter(|s| !s.is_empty())
         .ok_or_else(|| invalid(format!("缺少 {k}")))
 }
+
+fn installed_resources(exe: &Path) -> Option<PathBuf> {
+    let bin = exe.parent()?;
+    let prefix = bin.parent()?;
+    // A wheel owns its resources even if the optional bridge is missing.
+    // Never fall through to a JAR in the checkout that built the binary.
+    if bin.ends_with("vibelogisim/bin") {
+        return Some(prefix.to_owned());
+    }
+    let share = prefix.join("share/vibelogisim");
+    share.join("native/src").is_dir().then_some(share)
+}
+
+#[test]
+fn installed_resources_follow_the_binary_even_without_bridge_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let package = dir.path().join("site-packages/vibelogisim");
+    let share = dir.path().join("share/vibelogisim");
+    assert_eq!(installed_resources(&dir.path().join("bin/vibe-sdk")), None);
+    std::fs::create_dir_all(share.join("native/src")).unwrap();
+    assert_eq!(
+        installed_resources(&dir.path().join("bin/vibe-sdk")),
+        Some(share)
+    );
+    assert_eq!(
+        installed_resources(&package.join("bin/vibe-sdk.exe")),
+        Some(package)
+    );
+}
+
+fn resource_root() -> PathBuf {
+    if let Some(root) = std::env::var_os("VIBE_WORKBENCH_RESOURCES") {
+        return root.into();
+    }
+    let exe = std::env::current_exe().ok();
+    if let Some(root) = exe.as_deref().and_then(installed_resources) {
+        return root;
+    }
+    // Distributable binaries must not embed the build machine's source path.
+    // A bare binary can use adjacent resources but never the caller's directory.
+    #[cfg(feature = "standalone")]
+    {
+        exe.as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_owned)
+            .unwrap_or_else(|| std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()))
+    }
+    #[cfg(not(feature = "standalone"))]
+    {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(2)
+            .unwrap()
+            .into()
+    }
+}
+
 fn native() -> Native {
-    let installed = std::env::current_exe().ok().and_then(|exe| {
-        let dir = exe.parent()?.parent()?.join("share/vibelogisim");
-        dir.join("native/src").is_dir().then_some(dir)
-    });
-    let root = std::env::var_os("VIBE_WORKBENCH_RESOURCES")
-        .map(PathBuf::from)
-        .or(installed)
-        .unwrap_or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .ancestors()
-                .nth(2)
-                .unwrap()
-                .into()
-        });
+    let root = resource_root();
     let cache = [
         "VIBE_SDK_CACHE",
         "LOCALAPPDATA",
