@@ -1,6 +1,6 @@
 {
   "name": "@vibe-logisim/agent-runtime",
-  "version": "27.1.1",
+  "version": "27.1.2",
   "private": true,
   "type": "module",
   "dependencies": {
