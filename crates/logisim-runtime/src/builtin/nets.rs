@@ -64,11 +64,11 @@ pub(crate) struct Nets {
 
 impl Sheet {
     pub fn width_errors(&self) -> Result<Vec<At>> {
-        if !self
-            .parts
-            .values()
-            .any(|p| p.spec.bits > 1 || p.spec.interface.ports.iter().any(|p| p.bits > 1))
-        {
+        if !self.parts.values().any(|p| {
+            p.spec.bits > 1
+                || p.editor_ports.iter().any(|port| port.width > 1)
+                || p.spec.interface.ports.iter().any(|p| p.bits > 1)
+        }) {
             return Ok(vec![]);
         }
         let nets = self.nets()?;

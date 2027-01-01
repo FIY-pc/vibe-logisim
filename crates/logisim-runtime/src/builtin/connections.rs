@@ -71,9 +71,6 @@ impl Part {
     // The unpainted project uses an estimated text box for tunnels.
     // The canvas instead uses font metrics when drawing a symbol.
     fn connection_bounds(&self) -> [i32; 4] {
-        if self.spec.kind == Kind::Button {
-            return [-20, -10, 20, 20];
-        }
         if vibe_circuit_document::display::definition(&self.attrs).is_some() {
             let (min, max) = (self.spec.interface.min, self.spec.interface.max);
             return [min.x, min.y, max.x - min.x, max.y - min.y];
@@ -165,7 +162,9 @@ impl Sheet {
                 {
                     end["runtimeTooltip"] = port.label.clone().into();
                 }
-                if part.spec.kind == Kind::Pin {
+                if let Some(role) = part.editor_role(index) {
+                    end["semanticRole"] = role.into();
+                } else if part.spec.kind == Kind::Pin {
                     end["semanticRole"] = if part.spec.output {
                         "circuitOutput"
                     } else {
@@ -182,6 +181,9 @@ impl Sheet {
                     } else {
                         format!("input[{}]", index - 1).into()
                     };
+                }
+                if let Some(tip) = part.editor_tooltip(index) {
+                    end["runtimeTooltip"] = tip.into();
                 }
                 ends.push(end);
             }

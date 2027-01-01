@@ -3,7 +3,6 @@
 use crate::{Document, Edit, Result, err, invalid, text};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::fmt::Write;
 use vibe_circuit_document::Component;
 
 struct Rom {
@@ -59,26 +58,6 @@ impl Rom {
         values.resize(1 << self.address, 0);
         Ok(values)
     }
-
-    fn encode(&self, words: &[u32]) -> String {
-        let count = words.iter().rposition(|&v| v != 0).map_or(1, |i| i + 1);
-        let mut out = format!("addr/data: {} {}", self.address, self.width);
-        for (index, run) in words[..count].chunk_by(|x, y| x == y).enumerate() {
-            out.push(if index % 8 == 0 { '\n' } else { ' ' });
-            if run.len() >= 4 {
-                write!(out, "{}*{:x}", run.len(), run[0]).unwrap();
-            } else {
-                for (i, value) in run.iter().enumerate() {
-                    if i != 0 {
-                        out.push(' ');
-                    }
-                    write!(out, "{value:x}").unwrap();
-                }
-            }
-        }
-        out.push('\n');
-        out
-    }
 }
 
 pub(super) fn read(doc: &Document, req: &Value) -> Result<Value> {
@@ -113,7 +92,7 @@ pub(super) fn load(doc: &Document, req: &Value) -> Result<Document> {
     if rom.words().is_ok_and(|old| old == image) && rom.part.attributes.contains_key("contents") {
         return Ok(doc.clone());
     }
-    let contents = rom.encode(&image);
+    let contents = vibe_logisim_runtime::encode_rom(&image, rom.address, rom.width);
     doc.preview(
         text(req, "revision")?,
         text(req, "circuit")?,

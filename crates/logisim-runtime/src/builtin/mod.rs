@@ -9,6 +9,7 @@ mod hierarchy;
 mod moves;
 mod nets;
 mod observation;
+mod standard;
 #[cfg(test)]
 mod tests;
 
@@ -31,6 +32,13 @@ const WIRING: &[Kind] = &[
     Kind::Power,
     Kind::Ground,
 ];
+
+fn valid_label(value: &str) -> bool {
+    value.chars().count() <= 256
+        && !value
+            .chars()
+            .any(|c| (c < ' ' && c != '\t') || matches!(c, '\u{fffe}' | '\u{ffff}'))
+}
 
 fn number(s: &str) -> Option<u32> {
     if let Some(value) = s.strip_prefix("0x") {
@@ -119,6 +127,17 @@ impl Library {
         attrs: &Attrs,
         classic: bool,
     ) -> Result<Part> {
+        // Only the standalone editor without an original reader asks for these
+        // layouts. Keep rendering, engine admission and the solver's net order
+        // independent of the editable subset.
+        if let (Some(id), Some(reason)) = (library, &self.unavailable_reader)
+            && let Some(group) = self.names.get(id)
+            && let Some(kind) = crate::evaluation::clocked::standard_kind(group, name)
+        {
+            return self
+                .standard_part(group, kind, name, attrs)
+                .map_err(|error| format!("「{name}」{error}。{reason}"));
+        }
         let child = library.is_none().then(|| self.child(name)).transpose()?;
         let mut spec = if let Some(child) = &child {
             child.component()
@@ -217,7 +236,12 @@ impl Library {
                     }
                     "size" => matches!(value.as_str(), "30" | "50" | "70"),
                     "output" | "tristate" => matches!(value.as_str(), "true" | "false"),
-                    "label" => value.chars().count() <= 256 && !value.contains(['\r', '\n']),
+                    "label" => valid_label(value),
+                    "labelfont" | "labelcolor"
+                        if kind == Kind::Clock && self.unavailable_reader.is_some() =>
+                    {
+                        standard::valid_style(key, value)
+                    }
                     "value" => number(value).is_some(),
                     "xor" => matches!(value.as_str(), "odd" | "1"),
                     "lowDuration" | "highDuration" => value
@@ -258,6 +282,7 @@ impl Library {
             child_pins,
             legacy: self.legacy,
             attrs: values,
+            editor_ports: vec![],
         })
     }
 
@@ -329,19 +354,29 @@ pub(crate) struct Part {
     pub spec: Component,
     pub child_pins: Vec<String>,
     pub attrs: Attrs,
+    pub(crate) editor_ports: Vec<crate::evaluation::clocked::EditorPort>,
 }
 
 impl Part {
     pub fn ports(&self) -> Vec<Offset> {
+        if !self.editor_ports.is_empty() {
+            return self.editor_ports.iter().map(|p| p.offset).collect();
+        }
         self.spec.ports()
     }
     pub fn width(&self, index: usize) -> u8 {
+        if let Some(p) = self.editor_ports.get(index) {
+            return p.width;
+        }
         match self.spec.kind {
             Kind::Subcircuit(_) => self.spec.interface.ports[index].bits,
             _ => self.spec.bits,
         }
     }
     pub fn direction(&self, index: usize) -> &'static str {
+        if let Some(p) = self.editor_ports.get(index) {
+            return if p.output { "output" } else { "input" };
+        }
         match self.spec.kind {
             Kind::Subcircuit(_) => {
                 if self.spec.interface.ports[index].output {

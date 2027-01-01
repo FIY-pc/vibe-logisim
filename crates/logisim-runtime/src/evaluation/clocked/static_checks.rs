@@ -101,7 +101,7 @@ fn check_orientation(device: &Device) -> Result<()> {
 
 // Ports are addressed in native order. Drive roles and resolved buses are
 // indexed in simulator order, even after a permutation of the endpoints.
-fn ordered_ports(device: &Device) -> impl Iterator<Item = (usize, super::Terminal)> {
+pub(super) fn ordered_ports(device: &Device) -> impl Iterator<Item = (usize, super::Terminal)> {
     let pins = device.terminals();
     let mut order: Vec<_> = (0..pins.len()).collect();
     if let Device::Part(c) = device {

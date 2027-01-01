@@ -141,6 +141,7 @@ impl Library {
         // An I/O button drives exactly one bit. The keycap has no independent
         // terminal. Read its definition only to validate the metadata.
         if c.name == "Button"
+            && (self.unavailable_reader.is_none() || c.attributes.contains_key(button::KEY))
             && c.library
                 .as_ref()
                 .and_then(|id| self.names.get(id))
@@ -162,6 +163,7 @@ impl Library {
                 attrs: c.attributes.clone(),
                 child_pins: vec![],
                 legacy: self.legacy,
+                editor_ports: vec![],
             });
         }
         if c.library.is_none() && display::definition(&c.attributes).is_some() {
@@ -171,6 +173,7 @@ impl Library {
                 child_pins,
                 attrs: c.attributes.clone(),
                 legacy: self.legacy,
+                editor_ports: vec![],
             });
         }
         self.placed(c)

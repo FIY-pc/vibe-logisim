@@ -20,27 +20,37 @@ impl Native {
         self.evaluation_runtime(revision).ok()
     }
 
+    /// A standalone SDK has no desktop palette or original reader. Moves on
+    /// both sides of a change must resolve the same pins, including display
+    /// and button carriers. Preserve the desktop editor's normal fallback.
+    pub(crate) fn without_reader(&self, revision: &Revision, reason: String) -> Result<Library> {
+        if self.facts().prefer_builtin() {
+            return Library::new(revision);
+        }
+        let mut library =
+            Library::electrical_library(revision).or_else(|_| Library::new(revision))?;
+        library.unavailable_reader = Some(reason);
+        Ok(library)
+    }
+
     pub(crate) fn editor_read<T>(
         &mut self,
         revision: &Revision,
         read: impl FnOnce(&Library) -> Result<T>,
     ) -> Option<Result<T>> {
-        let unavailable = self
+        if let Err(reason) = self
             .facts()
             .runtime_for_version(revision.source_version().as_deref())
-            .err();
-        let exclusive = unavailable.is_some();
-        if !exclusive {
-            self.builtin_digest(revision)?;
+        {
+            return Some(
+                self.without_reader(revision, reason)
+                    .and_then(|library| read(&library)),
+            );
         }
-        let result = Library::new(revision).and_then(|mut library| {
-            library.compatibility = !exclusive;
-            if !self.facts().prefer_builtin() {
-                library.unavailable_reader = unavailable;
-            }
-            read(&library)
-        });
-        (exclusive || result.is_ok()).then_some(result)
+        self.builtin_digest(revision)?;
+        let mut library = Library::new(revision).ok()?;
+        library.compatibility = true;
+        read(&library).ok().map(Ok)
     }
 
     pub(crate) fn packaged_catalog(&mut self, revision: &Revision, circuit: &str) -> Option<Value> {

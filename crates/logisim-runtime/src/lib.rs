@@ -11,7 +11,7 @@ mod process;
 pub use placement::{Placements, component_attributes, component_values, serialized_component};
 pub mod rewire;
 mod rom;
-pub use rom::rom_words;
+pub use rom::{encode_rom, rom_words};
 pub mod interface_change;
 pub mod routing;
 mod runtime;
@@ -931,8 +931,11 @@ impl Native {
         Element::parse(bytes.as_slice()).map_err(|e| e.to_string())
     }
     pub async fn catalog(&mut self, revision: &Revision, circuit: &str) -> Result<Value> {
-        if self.builtin(revision) {
-            return Ok(builtin::Library::new(revision)?.catalog(circuit));
+        if let Err(reason) = self
+            .facts()
+            .runtime_for_version(revision.source_version().as_deref())
+        {
+            return Ok(self.without_reader(revision, reason)?.catalog(circuit));
         }
         if let Some(catalog) = self.packaged_catalog(revision, circuit) {
             return Ok(catalog);

@@ -41,6 +41,50 @@ fn rom(text: &str, address: u8, data: u8) -> Result<logisim_core::MemoryContents
     super::super::model::memory_image(&words, data)
 }
 
+/// These factories have both a clocked solver model and an SDK edit schema.
+/// Adding a new solver model alone must not opt it into editing.
+pub(crate) fn standard_tools(group: &str) -> &'static [Kind] {
+    match group {
+        "#Memory" => &[
+            Kind::Register,
+            Kind::Counter,
+            Kind::Rom,
+            Kind::Ram,
+            Kind::FlipFlop(FlipFlop::D),
+            Kind::FlipFlop(FlipFlop::T),
+            Kind::FlipFlop(FlipFlop::Jk),
+            Kind::FlipFlop(FlipFlop::Sr),
+        ],
+        "#Arithmetic" => &[
+            Kind::Arithmetic(Arithmetic::Adder),
+            Kind::Arithmetic(Arithmetic::Subtractor),
+            Kind::Arithmetic(Arithmetic::Multiplier),
+            Kind::Arithmetic(Arithmetic::Divider),
+            Kind::Arithmetic(Arithmetic::Negator),
+            Kind::Arithmetic(Arithmetic::Comparator),
+            Kind::Arithmetic(Arithmetic::Shifter),
+            Kind::Arithmetic(Arithmetic::BitAdder),
+            Kind::Arithmetic(Arithmetic::BitFinder),
+        ],
+        "#I/O" => &[Kind::Button],
+        _ => &[],
+    }
+}
+
+pub(crate) fn factory_name(k: Kind) -> &'static str {
+    match k {
+        Kind::Arithmetic(a) => a.file_name(),
+        _ => k.name(),
+    }
+}
+
+pub(crate) fn standard_kind(group: &str, name: &str) -> Option<Kind> {
+    standard_tools(group)
+        .iter()
+        .copied()
+        .find(|&k| factory_name(k) == name)
+}
+
 pub(super) fn read(
     p: &Placed,
     library: &str,
@@ -79,26 +123,8 @@ pub(super) fn read(
         ("#Wiring", "Constant") => Kind::Constant,
         ("#Wiring", "Splitter") => Kind::Splitter,
         ("#Wiring", "Bit Extender") => Kind::BitExtender,
-        ("#Memory", "Register") => Kind::Register,
-        ("#Memory", "Counter") => Kind::Counter,
-        ("#Memory", "D Flip-Flop") => Kind::FlipFlop(FlipFlop::D),
-        ("#Memory", "T Flip-Flop") => Kind::FlipFlop(FlipFlop::T),
-        ("#Memory", "J-K Flip-Flop") => Kind::FlipFlop(FlipFlop::Jk),
-        ("#Memory", "S-R Flip-Flop") => Kind::FlipFlop(FlipFlop::Sr),
-        ("#Memory", "ROM") => Kind::Rom,
-        ("#Memory", "RAM") => Kind::Ram,
-        ("#Arithmetic", name) => Kind::Arithmetic(match name {
-            "Comparator" => Arithmetic::Comparator,
-            "Shifter" => Arithmetic::Shifter,
-            "Adder" => Arithmetic::Adder,
-            "Subtractor" => Arithmetic::Subtractor,
-            "Multiplier" => Arithmetic::Multiplier,
-            "Divider" => Arithmetic::Divider,
-            "Negator" => Arithmetic::Negator,
-            "BitAdder" => Arithmetic::BitAdder,
-            "BitFinder" => Arithmetic::BitFinder,
-            _ => return Err("不支持的算术元件".into()),
-        }),
+        ("#Memory", _) => standard_kind(library, &p.name).ok_or("高速引擎暂不支持此元件")?,
+        ("#Arithmetic", _) => standard_kind(library, &p.name).ok_or("不支持的算术元件")?,
         ("#Gates", "Controlled Buffer") => Kind::ControlledBuffer,
         ("#Gates", "Controlled Inverter") => Kind::ControlledInverter,
         ("#Gates", "Odd Parity") => Kind::Parity(Parity::Odd),
