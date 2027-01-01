@@ -126,6 +126,41 @@ with Project.open(package / "_docs/sdk/python/examples/register.circ") as projec
     except SDKError as e:
         assert "Register" in str(e) and "VIBE_LOGISIM_JAR" in str(e) and "JDK" in str(e), e
 """, version)
+        run(python, "-I", "-c", """
+from vibelogisim import Project
+with Project.new() as project, project.edit() as draft:
+    c = draft.main
+    io = c.peripherals
+    pixels = io.pixel_screen((300, 100), width=32, height=32)
+    text = io.text_screen((300, 400), bits=16)
+    for screen, word in ((pixels, 0xe0), (text, 0x1e41)):
+        with screen.edit() as drawing:
+            drawing["screen"] = dict(x=80, y=-20, extent=180)
+        io.mouse((40, screen.location[1])).attach(screen)
+        for name, pin in screen.signals.items():
+            at = (180, pin.location[1])
+            if name == "Clk":
+                driver = c.place("Clock", at, library="#Wiring")
+            else:
+                value = {"Addr": 9, "Data": word, "WE": 1, "Clr": 0}[name]
+                driver = c.place("Constant", at, library="#Wiring", width=str(pin.width), value=hex(value))
+            c.connect(driver.out, pin)
+    project.apply(draft)
+    project.save("screens.circ")
+with Project.open("screens.circ") as project:
+    io = project.main.peripherals
+    pixels, text = io.displays
+    assert len(io.mice) == 2
+    for mouse, screen in zip(io.mice, (pixels, text)):
+        assert screen.drawing["screen"]["extent"] == 180
+        assert mouse.mapping["attachment"]["screenId"] == screen.drawing["screenId"]
+    with project.simulate() as sim:
+        assert sim.engine == "rust"
+        assert sim.vram(pixels)[9] == sim.vram(text)[9] == 0
+        sim.tick()
+        assert sim.vram(pixels)[9] == 0xe0
+        assert sim.vram(text)[9] == 0x1e41
+""")
         design = "直连.circ"
         query("check", design)
         query("inspect", design)
@@ -141,7 +176,7 @@ with Project.open(package / "_docs/sdk/python/examples/register.circ") as projec
         run(cli, "guide", "Project.check")
         for example in ("inverter", "repair", "clock"):
             run(cli, "run", "--example", example)
-        print("Installed SDK, CLI, static diagnostics, Rust simulation and save/reopen passed.")
+        print("Installed SDK, CLI, static diagnostics, Rust simulation, VRAM screens and save/reopen passed.")
 
 
 if __name__ == "__main__":

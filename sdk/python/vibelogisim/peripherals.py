@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Literal, TypedDict
 from uuid import uuid4
 
-from ._display import validate
+from ._display import validate, validate_vram_options
 from .circuit import Circuit, Component, Matches, Port, _point
 from .errors import SDKError
 
@@ -127,10 +127,10 @@ def _checked(drawing):
     text = _encode(drawing)
     if len(text.encode()) > 2 * 1024 * 1024:
         text = _encode(drawing, compact=True)
-    # The layer editor accepts ordinary panels only. Check the fixed video
-    # layout first, then use its normal placement and screen ID checks.
+    # The presence of a valid VRAM specification distinguishes a memory
+    # screen from a custom panel, even if both have the same pins and no layers.
     if _vram(drawing, "DISPLAY") is not None:
-        validate(_encode({k: v for k, v in drawing.items() if k != "vram"}))
+        validate_vram_options(drawing)
     else:
         validate(text)
     return text
