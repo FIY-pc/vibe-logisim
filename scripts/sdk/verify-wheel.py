@@ -116,6 +116,13 @@ with Project.open("直连.circ") as project:
         reg = draft.main.place("Register", (400, 120), library="#Memory", width="4")
         assert reg["d"].width == 4 and reg["q"].width == 4
         reg.update(trigger="falling")
+        c = draft.main
+        split = c.place("Splitter", (240, 120), library="#Wiring", incoming="10", fanout="2",
+                        **{f"bit{i}": "0" if i < 8 else "1" for i in range(10)})
+        assert [p.width for p in split.ports] == [10, 8, 2]
+        mux = c.place("Multiplexer", (500, 150), library="#Plexers", select="2", enable="false")
+        assert mux["select"].width == 2
+        assert c.place("Probe", (580, 150), library="#Wiring")[0].width is None
         before = draft.source()
         try:
             draft.main.place("RAM", (600, 120), library="#Memory", bus="combined")

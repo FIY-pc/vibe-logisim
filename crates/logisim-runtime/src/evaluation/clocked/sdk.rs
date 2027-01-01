@@ -14,7 +14,7 @@ use xmltree::Element;
 /// The solver uses a different ordering, including a separate RAM load pin.
 pub(crate) struct EditorPort {
     pub offset: Point,
-    pub width: u8,
+    pub width: Option<u8>,
     pub output: bool,
 }
 
@@ -23,21 +23,32 @@ pub(crate) fn editor_layout(
     part: &Placed,
     library: &str,
 ) -> Result<(Component, Vec<EditorPort>)> {
-    let device = super::parts::read(part, library, None, super::parts::Reader::of(source)?)?;
+    let device = super::parts::read_layout(part, library, None, super::parts::Reader::of(source)?)?;
     let ordered: Vec<_> = super::static_checks::ordered_ports(&device).collect();
     let Device::Part(component) = device else {
         return Err("无法确定元件端口".into());
     };
-    let ports = ordered
+    let mut ports: Vec<_> = ordered
         .into_iter()
         .map(|(i, (offset, bits))| {
-            Ok(EditorPort {
+            EditorPort {
                 offset,
-                width: bits.ok_or("无法确定端口位宽")?,
+                // Probes do not impose a width. Unassigned splitter branches
+                // have no data bits and appear with an unknown width in ITA.
+                width: bits.filter(|n| *n != 0),
                 output: component.drives_port(i),
-            })
+            }
         })
-        .collect::<Result<_>>()?;
+        .collect();
+    // Row/column selection needs no address for a one-cell axis. With
+    // a single row and column, the remaining terminal is Columns.
+    if component.kind == Kind::DotMatrix
+        && component.io.matrix_input == logisim_core::MatrixInput::Select
+        && (component.io.matrix_rows == 1 || component.io.matrix_columns == 1)
+    {
+        ports.truncate(1);
+        ports[0].width = Some(component.io.matrix_rows.max(component.io.matrix_columns));
+    }
     Ok((*component, ports))
 }
 

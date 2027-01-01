@@ -104,6 +104,10 @@ impl Library {
     // The 2.7.1 reader supplies historical sizes only for parts read
     // from the file. New tools in that same drawing use current defaults.
     fn placed(&self, c: &vibe_circuit_document::Component) -> Result<Part> {
+        self.loaded(c, &Attrs::new())
+    }
+
+    fn loaded(&self, c: &vibe_circuit_document::Component, changes: &Attrs) -> Result<Part> {
         // Native Logisim ignores pointer mappings on loaded pins. Keep
         // strict template validation and all electrical attributes intact.
         let mut attrs;
@@ -117,7 +121,7 @@ impl Library {
         } else {
             &c.attributes
         };
-        self.resolve(c.library.as_deref(), &c.name, attributes, self.classic)
+        self.resolve(c.library.as_deref(), &c.name, attributes, Some(changes))
     }
 
     fn resolve(
@@ -125,8 +129,11 @@ impl Library {
         library: Option<&str>,
         name: &str,
         attrs: &Attrs,
-        classic: bool,
+        // None for a new template. A saved part may have dormant indexed
+        // fields which must not be mistaken for freshly requested edits.
+        changes: Option<&Attrs>,
     ) -> Result<Part> {
+        let classic = self.classic && changes.is_some();
         // Only the standalone editor without an original reader asks for these
         // layouts. Keep rendering, engine admission and the solver's net order
         // independent of the editable subset.
@@ -135,7 +142,7 @@ impl Library {
             && let Some(kind) = crate::evaluation::clocked::standard_kind(group, name)
         {
             return self
-                .standard_part(group, kind, name, attrs)
+                .standard_part(group, kind, name, attrs, changes.unwrap_or(attrs))
                 .map_err(|error| format!("「{name}」{error}。{reason}"));
         }
         let child = library.is_none().then(|| self.child(name)).transpose()?;
@@ -364,9 +371,19 @@ impl Part {
         }
         self.spec.ports()
     }
+    pub(super) fn has_editor_layout(&self) -> bool {
+        // Text is editable even though it has no contacts.
+        !self.editor_ports.is_empty() || self.spec.kind == Kind::Text
+    }
+    pub(super) fn declared_width(&self, index: usize) -> Option<u8> {
+        match self.editor_ports.get(index) {
+            Some(port) => port.width,
+            None => Some(self.width(index)),
+        }
+    }
     pub fn width(&self, index: usize) -> u8 {
         if let Some(p) = self.editor_ports.get(index) {
-            return p.width;
+            return p.width.unwrap_or(0);
         }
         match self.spec.kind {
             Kind::Subcircuit(_) => self.spec.interface.ports[index].bits,
@@ -374,6 +391,9 @@ impl Part {
         }
     }
     pub fn direction(&self, index: usize) -> &'static str {
+        if self.spec.kind == Kind::Splitter {
+            return "inout";
+        }
         if let Some(p) = self.editor_ports.get(index) {
             return if p.output { "output" } else { "input" };
         }

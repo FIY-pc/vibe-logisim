@@ -63,7 +63,7 @@ impl Library {
     fn bindings(&self, name: &str) -> Result<(Vec<SymbolPort>, Vec<SymbolUse>)> {
         // Ask the normal loader for the default symbol. It refuses custom
         // appearances, ambiguous definitions and duplicate pin positions.
-        let symbol = self.resolve(None, name, &BTreeMap::new(), self.classic)?;
+        let symbol = self.resolve(None, name, &BTreeMap::new(), Some(&BTreeMap::new()))?;
         let circuit = |name: &str| {
             self.revision
                 .circuit_view(name)
@@ -196,10 +196,12 @@ impl Sheet {
         for (&location, contact) in &nets.points {
             for (id, index) in &contact.pins {
                 let net = nets.ports[id][*index];
-                if nets.widths[&net] == 0 {
+                if nets.widths.get(&net) == Some(&0)
+                    && let Some(width) = self.parts[id].declared_width(*index)
+                {
                     conflicts.entry(net).or_default().push(json!({
                         "location": super::nets::point(location),
-                        "width": self.parts[id].width(*index),
+                        "width": width,
                     }));
                 }
             }
@@ -234,7 +236,9 @@ impl Sheet {
             let part = &self.parts[id];
             // Only passive parts require a factory discriminator. Do not
             // invent a Java class for a component we loaded entirely in Rust.
-            component["factoryClass"] = if part.spec.kind == Kind::Tunnel {
+            component["factoryClass"] = if part.spec.kind == Kind::Splitter {
+                "com.cburch.logisim.circuit.SplitterFactory".into()
+            } else if part.spec.kind == Kind::Tunnel {
                 let peers = &labels[part.spec.label.as_str()];
                 tunnels
                     .push(json!({"componentId":id,"sameLabelPeers":peers,"width":part.width(0)}));

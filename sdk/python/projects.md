@@ -51,8 +51,20 @@ wheel 含可执行服务和本机手册。查看工程、静态检查、用 Rust
 - 寄存器、计数器、D / T / J-K / S-R 触发器支持上升沿或下降沿。旧格式的计数器和触发器沿用原文件的布局。
 - ROM 和 RAM 支持 2 到 16 位地址、1 到 32 位数据。RAM 必须显式指定 `bus="separate"`，让读写各走一组数据线。用 `rom.load(words)` 写入 ROM 内容。具体接法见 [RAM 示例](examples/ram.py)。
 - 算术库支持 Adder、Subtractor、Multiplier、Divider、Negator、Comparator、Shifter、BitAdder 和 BitFinder。普通按钮用 `library="#I/O"` 放置 Button。显存像素屏和字符显存屏见[按地址写入](peripherals.md#逐个写入像素或字符)。
+- `#Wiring` 支持 Splitter、Probe 和 Bit Extender。Probe 从连接的信号取得位宽，静态端口的 `width` 为 `None`，可用 `c.wire(source.location, probe[0].location)` 沿直线接入。
+- `#Plexers` 支持 Multiplexer、Demultiplexer、Decoder、Priority Encoder 和 BitSelector。`#Gates` 还可放置 Controlled Buffer、Controlled Inverter、Odd Parity 和 Even Parity。
+- `#I/O` 支持 LED、Hex Digit Display、7-Segment Display 和普通 DotMatrix。`#Base` 中的 Text 按原样保存文字与字体。无界面时文字外框为估算值，留白请以目标机器上的字体为准。
 
-能运行已有电路，也可能需要额外环境才能编辑。例如，Rust 能仿真分线器和多路选择器，新放置这些元件、修改合并总线 RAM 或使用其他未支持的布局需要原版。遇到陌生的变体，先检查库名和属性拼写。保存前请用目标版本核对端口。编辑图中已有的复杂元件也可能需要完整的端口信息。
+拆指令总线时，建议逐位指定分支。原版读入省略的位映射时会套用默认值，结果可能和预期的连续分组不同。例如，下面把低 8 位分给数据口，高 2 位分给操作码。
+
+```python
+split = c.place("Splitter", (240, 120), library="#Wiring", incoming="10", fanout="2",
+                **{f"bit{i}": "0" if i < 8 else "1" for i in range(10)})
+data, opcode = split.branch(0), split.branch(1)
+assert (data.width, opcode.width) == (8, 2)
+```
+
+建图和仿真的支持范围有区别。例如，按行输入、行列选择或带余辉的点阵，以及三态奇偶校验门都可以编辑，运行时仍需原版。合并总线 RAM、自定义工具默认值或尚未支持的布局可能在编辑时就需要原版。遇到陌生的变体，先检查库名和属性拼写。
 
 需要原版编辑或仿真时，将 `VIBE_LOGISIM_JAR` 设为可信的 Logisim-ITA 2.16 运行文件的绝对路径，保留原文件名和扩展名，并确保系统能找到 JDK 17 或更高版本的 `java` 和 `javac`。2.15 文件需要原版时使用 `VIBE_LOGISIM_LEGACY_JAR` 指向相应版本。查看工作台里未保存的改动需要连接桌面版。
 

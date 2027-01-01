@@ -123,6 +123,23 @@ impl Sheet {
         if !wanted.is_empty() {
             return Err("导线不存在".into());
         }
+        // A splitter joins individual bits, not entire bundles. The same
+        // physical bit must have the same identity from either side, even
+        // when only one contact was requested.
+        let aliases = crate::evaluation::clocked::splitter_aliases(
+            self.parts.iter().map(|(id, p)| (id, &p.spec)),
+            &nets.ports,
+        );
+        let roots: BTreeSet<_> = aliases
+            .iter()
+            .filter(|((net, _), _)| focus.contains(net))
+            .map(|(_, root)| *root)
+            .collect();
+        for (&(net, _), root) in &aliases {
+            if roots.contains(root) {
+                focus.insert(net);
+            }
+        }
         let tunnels: BTreeSet<_> = self
             .parts
             .iter()
@@ -130,9 +147,21 @@ impl Sheet {
             .map(|(id, _)| nets.ports[id][0])
             .filter(|net| focus.contains(net))
             .collect();
-        let names = identities(nets, &focus, &tunnels);
+        let mut names = identities(nets, &focus, &tunnels);
         if names.len() != focus.len() {
             return Err("未能确认全部连接点".into());
+        }
+        for (&(net, bit), &(group, pos)) in &aliases {
+            if (net, bit) == (group, pos) || !roots.contains(&(group, pos)) {
+                continue;
+            }
+            if let Some(id) = names[&group].nets.get(usize::from(pos)).cloned()
+                && let Some(slot) = names
+                    .get_mut(&net)
+                    .and_then(|v| v.nets.get_mut(usize::from(bit)))
+            {
+                *slot = id;
+            }
         }
         let mut components = Vec::new();
         let mut contacts: BTreeMap<u32, Vec<_>> = BTreeMap::new();
@@ -153,9 +182,17 @@ impl Sheet {
                     continue;
                 }
                 contacts.entry(net).or_default().push((&c.id, index, at));
-                let mut end = json!({"index":index,"location":point(at),"width":part.width(index),"direction":part.direction(index)});
+                let mut end = json!({"index":index,"location":point(at),"width":part.declared_width(index),"direction":part.direction(index)});
+                if let Some(site) = nets.points.get(&at) {
+                    end["localOccupants"] =
+                        json!(site.pins.len() + site.ends.len() + 2 * site.through.len());
+                }
                 if !partial {
-                    end["netBits"] = names[&net].bits();
+                    end["netBits"] = if part.declared_width(index).is_some() {
+                        names[&net].bits()
+                    } else {
+                        json!([])
+                    };
                 }
                 if let Some(port) = part.spec.interface.ports.get(index)
                     && !port.label.is_empty()
@@ -193,7 +230,15 @@ impl Sheet {
                 } else {
                     part.connection_bounds()
                 };
-                let bounds = json!({"x":i64::from(c.location.x)+i64::from(x),"y":i64::from(c.location.y)+i64::from(y),"width":width,"height":height});
+                let (x, y) = if part.spec.kind == Kind::Text && width == 0 {
+                    (0, 0)
+                } else {
+                    (
+                        i64::from(c.location.x) + i64::from(x),
+                        i64::from(c.location.y) + i64::from(y),
+                    )
+                };
+                let bounds = json!({"x":x,"y":y,"width":width,"height":height});
                 let mut component = json!({"componentId":c.id,"factoryName":c.name,
                     "location":c.location,"bounds":bounds,"ends":ends});
                 if partial {
@@ -280,12 +325,13 @@ impl Sheet {
                 bundle
             })
             .collect();
-        let mut bit_nets = BTreeMap::new();
+        let mut bit_nets = BTreeMap::<_, Vec<Value>>::new();
         for (net, mut ends) in contacts {
             ends.sort_unstable();
             for (bit, key) in names[&net].nets.iter().enumerate() {
                 let terminals: Vec<_> = ends
                     .iter()
+                    .filter(|(id, index, _)| self.parts[*id].declared_width(*index).is_some())
                     .map(|(id, index, at)| {
                         let mut contact = json!({"componentId":id,"endIndex":index,"bit":bit});
                         if full_sheet {
@@ -295,10 +341,13 @@ impl Sheet {
                         contact
                     })
                     .collect();
-                bit_nets.insert(key, json!({"netId":key,"contacts":terminals}));
+                bit_nets.entry(key).or_default().extend(terminals);
             }
         }
-        let nets: Vec<_> = bit_nets.into_values().collect();
+        let nets: Vec<_> = bit_nets
+            .into_iter()
+            .map(|(key, contacts)| json!({"netId":key,"contacts":contacts}))
+            .collect();
         Ok(
             json!({"focus":{"components":components,"wires":wires,"wireBundles":bundles,"bitNets":nets}}),
         )

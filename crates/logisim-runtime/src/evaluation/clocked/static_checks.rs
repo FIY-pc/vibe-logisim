@@ -34,15 +34,27 @@ fn error(code: &'static str, message: String, part: Option<&Placed>) -> Diagnost
 
 type Bit = (u32, u8);
 
-/// Every splitter connection joins exactly two bit positions. Multiple
-/// paths to one output must still count as a single driving contact.
 fn aliases(
     devices: &BTreeMap<String, Device>,
     ports: &BTreeMap<String, Vec<u32>>,
 ) -> BTreeMap<Bit, Bit> {
+    splitter_aliases(
+        devices.iter().filter_map(|(id, device)| match device {
+            Device::Part(c) => Some((id, c.as_ref())),
+            _ => None,
+        }),
+        ports,
+    )
+}
+
+/// Every splitter connection joins exactly two bit positions. Multiple
+/// paths to one output must still count as a single driving contact.
+pub(crate) fn splitter_aliases<'a>(
+    parts: impl Iterator<Item = (&'a String, &'a Component)>,
+    ports: &BTreeMap<String, Vec<u32>>,
+) -> BTreeMap<Bit, Bit> {
     let mut links: BTreeMap<Bit, Vec<Bit>> = BTreeMap::new();
-    for (id, device) in devices {
-        let Device::Part(c) = device else { continue };
+    for (id, c) in parts {
         if c.kind != Kind::Splitter {
             continue;
         }

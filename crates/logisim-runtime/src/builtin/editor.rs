@@ -150,13 +150,11 @@ impl Library {
                         library,
                         name,
                         attributes,
-                    } => self.resolve(library.as_deref(), name, attributes, false),
+                    } => self.resolve(library.as_deref(), name, attributes, None),
                 };
                 match part {
                     // A checked electrical layout does not supply the reader's artwork.
-                    Ok(p) if !p.editor_ports.is_empty() => {
-                        Ok(json!({"error": self.unavailable_reader}))
-                    }
+                    Ok(p) if p.has_editor_layout() => Ok(json!({"error": self.unavailable_reader})),
                     Ok(p) => Ok(p.symbol()),
                     Err(error) if self.compatibility => Err(error),
                     Err(error) if self.legacy => {
@@ -209,8 +207,8 @@ impl Library {
                         .is_some_and(|i| i >= count)
             });
         }
-        c.attributes.extend(values);
-        let part = self.placed(&c)?;
+        c.attributes.extend(values.clone());
+        let part = self.loaded(&c, &values)?;
         let mut children = if list { part.fields(self) } else { vec![] };
         children.push(part.element(&[]));
         Ok(xml_json(&xml("result", &[], children)))
@@ -223,7 +221,7 @@ impl Library {
         placement: Option<(&Revision, &str, Point)>,
         attrs: &Attrs,
     ) -> Result<Value> {
-        let part = self.resolve(library, name, attrs, false)?;
+        let part = self.resolve(library, name, attrs, None)?;
         let [x, y, w, h] = part.bounds();
         let mut children = vec![xml(
             "bounds",
@@ -256,10 +254,10 @@ impl Library {
                     .insert("runtimeTooltip".into(), pin.label.clone());
             }
             if let Some(role) = part.editor_role(index) {
-                port.attributes.insert("semanticRole".into(), role.into());
+                port.attributes.insert("semanticRole".into(), role);
             }
             if let Some(tip) = part.editor_tooltip(index) {
-                port.attributes.insert("runtimeTooltip".into(), tip.into());
+                port.attributes.insert("runtimeTooltip".into(), tip);
             }
             children.push(port);
         }
@@ -288,8 +286,11 @@ impl Library {
             element.push(("lib", lib.into()));
         }
         children.push(part.element(&element));
-        let mut options = vec![("factory", name.into()), ("snap", "true".into())];
-        if part.editor_ports.is_empty() || part.spec.kind == Kind::Button {
+        let mut options = vec![
+            ("factory", name.into()),
+            ("snap", (part.spec.kind != Kind::Text).to_string()),
+        ];
+        if part.attrs.contains_key("facing") {
             options.push(("facingAttribute", "facing".into()));
         }
         Ok(xml_json(&xml("result", &options, children)))
@@ -364,7 +365,7 @@ impl Part {
     }
 
     fn fields(&self, library: &Library) -> Vec<Element> {
-        if !self.editor_ports.is_empty() {
+        if self.has_editor_layout() {
             return self.standard_fields(library.classic);
         }
         let extended = library.compatibility
