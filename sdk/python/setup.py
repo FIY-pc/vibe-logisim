@@ -39,6 +39,8 @@ class SDKFiles(build_py):
 
         name = "vibe-sdk.exe" if sys.platform == "win32" else "vibe-sdk"
         include(binary, Path("bin") / name).chmod(0o755)
+        for name in ("vibe-peripherals.jar", "peripherals.json"):
+            include(root / "native" / name, Path("native") / name)
         # Optional features use the same sources as a development install.
         # No JRE, Logisim JAR, Node installation or desktop resources are required.
         java = root / "crates/logisim-runtime/java"
