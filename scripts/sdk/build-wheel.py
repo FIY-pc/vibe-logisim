@@ -15,7 +15,7 @@ SDK = Path("sdk/python")
 SOURCES = [
     SDK.as_posix(), "crates/logisim-runtime/java/native", "crates/logisim-runtime/java/observer/src",
     "apps/workbench/src-tauri/src/external/protocol.md",
-    "apps/workbench/src/display/screenLayout.ts", "apps/workbench/src/display/studio",
+    "apps/workbench/src/display/studio/README.md",
 ]
 NOTICES = ("logisim-rs", "logisim-sim-dependencies", "zerocopy")
 

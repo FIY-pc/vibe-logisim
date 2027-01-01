@@ -45,10 +45,13 @@ def verify_files(folder, version, targets):
                 raise ValueError(f"Service is not executable in {name}")
             if any(f.endswith((".jar", ".class", ".pdb")) for f in files):
                 raise ValueError(f"Unexpected runtime or debug symbols in {name}")
+            if any(f.endswith((".ts", ".mjs", ".js")) for f in files):
+                raise ValueError(f"Unexpected JavaScript or TypeScript in {name}")
             for notice in ("LICENSE", "LICENSE-logisim-rs.txt", "LICENSE-logisim-sim-dependencies.txt",
                            "LICENSE-zerocopy.txt"):
                 archive.getinfo(f"{package}/licenses/{notice}")
-            for required in ("py.typed", "project.pyi", "_docs/sdk/python/examples/inverter.circ",
+            for required in ("py.typed", "project.pyi", "_display.py", "_display_formula.py",
+                             "_docs/apps/workbench/src/display/studio/README.md", "_docs/sdk/python/examples/inverter.circ",
                              "_docs/apps/workbench/src-tauri/src/external/protocol.md"):
                 archive.getinfo("vibelogisim/" + required)
         print(hashlib.sha256(wheel.read_bytes()).hexdigest(), name, sep="  ", flush=True)
@@ -175,10 +178,15 @@ with Project.open("screens.circ") as project:
         if query("check", "broken.circ", code=1)["diagnostics"][0]["code"] != "MISSING_SUBCIRCUIT":
             raise ValueError("Missing subcircuit was not reported")
         run(cli, "guide", "Project.check")
-        for example in ("inverter", "repair", "clock", "rows", "continuity", "handshake", "ram", "reuse"):
+        for example in ("inverter", "repair", "clock", "rows", "continuity", "handshake", "ram", "reuse", "peripherals"):
             run(cli, "run", "--example", example)
         run(cli, "run", "--example", "register_bank", "bank.circ", "--count", "3", "--falling", "2")
-        print("Installed SDK, CLI, static diagnostics, Rust simulation, memory, VRAM and save/reopen passed.")
+        cases = {"circuit": "main", "cases": [{"inputs": {"A": bit}, "expected": {"Y": bit}} for bit in (0, 1)]}
+        (working / "direct.json").write_text(json.dumps(cases), encoding="utf-8")
+        batch = json.loads(run(cli, "run", "--example", "batch", "direct.json", design))
+        if batch["status"] != "passed" or batch["passed"] != 2:
+            raise ValueError(f"Unexpected batch result: {batch}")
+        print("Installed SDK, CLI, static diagnostics, Rust simulation, memory, VRAM, panels and save/reopen passed.")
 
 
 if __name__ == "__main__":

@@ -41,6 +41,7 @@ const modules = [
   "_contract",
   "_coverage",
   "_display",
+  "_display_formula",
   "_fragment_nets",
   "_guide",
   "_reuse",
@@ -88,14 +89,8 @@ for (const name of [
   "examples/reuse.py",
 ])
   files[name] = directory + "/" + name;
-for (const name of [
-  "screenLayout.ts",
-  "studio/definition.ts",
-  "studio/formula.ts",
-  "studio/text.ts",
-  "studio/README.md",
-])
-  files["display/" + name] = "apps/workbench/src/display/" + name;
+files["display/studio/README.md"] =
+  "apps/workbench/src/display/studio/README.md";
 files["protocol.md"] = "apps/workbench/src-tauri/src/external/protocol.md";
 
 // Relocate local documentation links from the source tree with their targets.

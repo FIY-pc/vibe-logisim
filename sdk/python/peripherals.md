@@ -1,6 +1,6 @@
 # 接线、驱动鼠标并检查显示器刷新
 
-这里的显示器对应工作台「外设」里的「自定义面板」（Custom Panel）。用 `devices.display(...)` 创建，独立包需要 Node.js 24 校验画面定义。要从电路里按地址写入数据，可直接用[显存像素屏或字符显存屏](#逐个写入像素或字符)，两者都无需 Node.js。
+这里的显示器对应工作台「外设」里的「自定义面板」（Custom Panel）。用 `devices.display(...)` 创建。要从电路里按地址写入数据，可直接用[显存像素屏或字符显存屏](#逐个写入像素或字符)。这三种画面都能用独立 Python 包创建和编辑，无需安装 Node.js。
 
 鼠标坐标变了，显示器还停在原处。先查 `sim.read("X")`，确认新坐标已经到达显示器的输入端。再查 `sim.received(screen)`，确认显示器最近一次刷新收下了哪些输入。若前后接收内容完全相同，仅凭读数无法判断刷新次数。图层表达式、颜色和最终像素需要另看画面。
 
@@ -93,7 +93,7 @@ with Project.open("pad.circ") as project:
 
 ## 改画面
 
-`screen.drawing` 返回当前 `.circ` 中的显示定义副本。改一层用 `screen.update_layer(id, ...)`，组内成员也按 ID 查找。批量改画面可一次编辑原生定义。保留已有输入的顺序、名称与位宽。退出编辑块时用工作台同一套[图层和表达式规则](../../apps/workbench/src/display/studio/README.md)校验，失败时保留原画面。源码安装请使用 `install.py` 以带上校验器，另需提供 Node.js 24。桌面发行包使用随包提供的 Node 和校验器。读工程、改按钮或运行仿真无需启动 Node。
+`screen.drawing` 返回当前 `.circ` 中的显示定义副本。改一层用 `screen.update_layer(id, ...)`，组内成员也按 ID 查找。批量改画面可一次编辑原生定义。保留已有输入的顺序、名称与位宽。退出编辑块时，SDK 按工作台的[图层和表达式规则](../../apps/workbench/src/display/studio/README.md)在本地校验。输入名拼错、位段越界或引用未声明素材时，会指出出错的图层并保留原画面。表达式在绘制时才求值，仍需在画面上检查实际显示效果。
 
 ```python
 with project.edit() as draft:
