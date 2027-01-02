@@ -63,6 +63,8 @@ with Project.open("board.circ") as project:
 
 写出 ZIP 前，SDK 会先解压到空目录，逐份核对文件，重开每个电路，按相对路径查找库和图片。缺件或内容不符时不写出工程包。
 
+系统临时目录不可用时，SDK 会在目标 ZIP 旁创建临时文件夹来完成检查。请选择允许新建文件和文件夹的导出位置。
+
 根目录 `project-version.json` 的 `files` 列出除清单自身以外每个文件的 SHA-256。`receipt["verification"]["files"]` 是这些文件的数量。摘要有助于核对文件是否改变，无法证明来源可信。
 
 清单和回执中的 `sourceRevision` 记录导出前的电路修订，`artifactSha256` 是包内主文件的 SHA-256。重写库路径后两者可能不同。复验时请打开解压后的电路。

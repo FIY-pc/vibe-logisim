@@ -2,9 +2,11 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.sax.saxutils import quoteattr
+from unittest.mock import patch
 from zipfile import ZipFile
 import hashlib
 import json
+import os
 import shutil
 import unittest
 
@@ -106,6 +108,29 @@ class PortableExport(unittest.TestCase):
                 p.export(self.target)
             self.assertEqual(raised.exception.code, "LIBRARIES")
             self.assertFalse(self.target.exists())
+
+    def test_read_only_temp_root_still_verifies_the_zip_beside_its_destination(self):
+        # A regular file is never a usable temp directory, even for a privileged runner.
+        source = self.logic.read_bytes()
+        out = self.root / "delivery"
+        out.mkdir()
+        zip_path = out / "circuit.zip"
+        env = {name: str(self.logic) for name in ("TEMP", "TMP", "TMPDIR")}
+        with patch.dict(os.environ, env), Project.open(self.logic) as project:
+            receipt = project.export(zip_path)
+            self.assertEqual(receipt["verification"], {"files": 1, "trial": "completed"})
+            original = zip_path.read_bytes()
+            with self.assertRaises(SDKError) as rejected:
+                project.export(zip_path)
+            self.assertEqual(rejected.exception.code, "ALREADY_EXISTS")
+            self.assertEqual(zip_path.read_bytes(), original)
+        self.assertEqual(list(out.iterdir()), [zip_path])
+        self.assertEqual(list(self.folder.iterdir()), [self.logic])
+        self.assertEqual(self.logic.read_bytes(), source)
+        with ZipFile(zip_path) as archive:
+            archive.extractall(self.root / "reopened")
+        with Project.open(self.root / "reopened" / receipt["entry"]) as reopened:
+            self.assertEqual(reopened.main.name, "Unit")
 
     def test_unsaved_changes_are_packaged_without_overwriting_files(self):
         with Project.new() as project:

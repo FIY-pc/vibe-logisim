@@ -295,6 +295,10 @@ impl Package {
         Ok((format!("{kind}#{reference}{suffix}"), info))
     }
     pub fn archive(&self) -> Result<Archive> {
+        self.archive_for(None)
+    }
+
+    fn archive_for(&self, output_dir: Option<&Path>) -> Result<Archive> {
         if !self.issues.is_empty() {
             return Err(self.issues.join("\n"));
         }
@@ -309,7 +313,8 @@ impl Package {
             zip.write_all(bytes).map_err(|_| "无法写入工程包")?;
         }
         let bytes = zip.finish().map_err(|_| "无法完成工程包")?.into_inner();
-        let verification = self.verify(&bytes, &record)?;
+        let scratch = verification::scratch(&tempfile::env::temp_dir(), output_dir)?;
+        let verification = self.verify(&bytes, &record, scratch)?;
         Ok(Archive {
             bytes,
             verification,
@@ -402,6 +407,15 @@ impl Package {
     /// An explicit target produces exactly one version. Never publish an
     /// editable archive in place of a failed conversion.
     pub async fn deliver(self, launcher: &Launcher, mode: DeliveryMode) -> Result<Delivery> {
+        self.deliver_to(launcher, mode, None).await
+    }
+
+    async fn deliver_to(
+        self,
+        launcher: &Launcher,
+        mode: DeliveryMode,
+        output_dir: Option<PathBuf>,
+    ) -> Result<Delivery> {
         let info = guide::Guide::inspect(&self);
         let (mut source, library) = if matches!(mode, DeliveryMode::Vibe) {
             (self, None)
@@ -443,7 +457,7 @@ impl Package {
                     (source, copy, hint)
                 }
             };
-            let archive = package.archive()?;
+            let archive = package.archive_for(output_dir.as_deref())?;
             Ok(Delivery {
                 package,
                 archive,
@@ -465,14 +479,15 @@ pub(super) async fn export(
 ) -> crate::Result<Value> {
     let storage = file.storage.as_ref().ok_or_else(crate::host_owned)?;
     let target = Path::new(crate::text(req, "path")?);
-    if !target.is_absolute()
-        || target
-            .extension()
-            .is_none_or(|ext| !ext.eq_ignore_ascii_case("zip"))
-    {
-        return Err(invalid("请选择 ZIP 文件"));
-    }
-    let parent = target.parent().ok_or_else(|| invalid("请选择 ZIP 文件"))?;
+    let parent = target
+        .parent()
+        .filter(|_| {
+            target.is_absolute()
+                && target
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        })
+        .ok_or_else(|| invalid("Choose an absolute output path ending in .zip."))?;
     let package = Package::new(&file.doc, &storage.images).map_err(|e| err("EXPORT", e))?;
     let Delivery {
         package,
@@ -483,11 +498,12 @@ pub(super) async fn export(
         },
         ..
     } = package
-        .deliver(
+        .deliver_to(
             launcher,
             DeliveryMode::Automatic {
                 always_include_guide: false,
             },
+            Some(parent.to_owned()),
         )
         .await
         .map_err(|e| err("EXPORT", e))?;
@@ -500,9 +516,10 @@ pub(super) async fn export(
     staged
         .persist_noclobber(target)
         .map_err(|e| match e.error.kind() {
-            std::io::ErrorKind::AlreadyExists => {
-                err("ALREADY_EXISTS", "目标文件已存在，请另选新文件名")
-            }
+            std::io::ErrorKind::AlreadyExists => err(
+                "ALREADY_EXISTS",
+                "The ZIP already exists. Choose a new file name.",
+            ),
             _ => err("EXPORT", e),
         })?;
     Ok(
