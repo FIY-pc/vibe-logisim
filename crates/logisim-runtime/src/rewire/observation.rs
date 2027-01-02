@@ -78,6 +78,7 @@ pub fn uncertain_nets(observation: &Value) -> Result<Vec<String>, String> {
 /// The checked scene and its electrical diagnostics are from one revision.
 pub struct Observation {
     scene: Scene,
+    pub(super) sdk_errors: bool,
     protected: Protected,
     uncertain: HashSet<String>,
 }
@@ -258,13 +259,32 @@ impl Observation {
         }
         Ok(Self {
             scene,
+            sdk_errors: false,
             protected,
             uncertain,
         })
     }
 
+    pub(super) fn diagnostic(&self, desktop: &str, sdk: &str) -> String {
+        if self.sdk_errors { sdk } else { desktop }.to_owned()
+    }
+
+    pub(super) fn connection_error(&self, number: usize, reason: String) -> String {
+        if self.sdk_errors {
+            format!("Connection {number}: {reason}")
+        } else {
+            format!("第 {number} 条连接：{reason}")
+        }
+    }
+
     pub(super) fn require_known(&self, part: &Component, end: &End) -> Result<(), String> {
         if self.protected.contains(part, end) || nets(end).any(|n| self.uncertain.contains(n)) {
+            if self.sdk_errors {
+                return Err(format!(
+                    "Port {}.{} at ({}, {}) has an unresolved width or bit mapping. Check the wire widths and splitter assignments.",
+                    part.id, end.index, end.location.x, end.location.y
+                ));
+            }
             return Err(format!(
                 "端口 {}.{} ({},{}) 的位宽或逐位连接不确定",
                 part.id, end.index, end.location.x, end.location.y

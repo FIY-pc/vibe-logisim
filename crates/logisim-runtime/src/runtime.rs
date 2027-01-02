@@ -117,11 +117,27 @@ struct Facts {
     observed_version: Mutex<Option<String>>,
 }
 
+#[derive(Clone, Copy)]
+enum Caller {
+    Workbench,
+    Sdk,
+}
+
 /// Which runtimes are installed and the last version one reported.
 #[derive(Clone)]
-pub struct RuntimeFacts(Arc<Facts>);
+pub struct RuntimeFacts(Arc<Facts>, Caller);
 
 impl RuntimeFacts {
+    /// Standalone SDK sessions use the same discovery rules as the workbench
+    /// but report installation problems in the language of the SDK.
+    pub fn sdk(root: PathBuf) -> Self {
+        let mut facts = Self::new(root, None);
+        facts.1 = Caller::Sdk;
+        facts
+    }
+    pub(crate) fn is_sdk(&self) -> bool {
+        matches!(self.1, Caller::Sdk)
+    }
     pub fn new(root: PathBuf, runtime: Option<PathBuf>) -> Self {
         // A packaged editor must not pick up JARs from a different installation.
         if runtime.is_none()
@@ -185,13 +201,16 @@ impl RuntimeFacts {
                 legacy = None;
             }
         }
-        Self(Arc::new(Facts {
-            root,
-            runtime,
-            legacy,
-            policy,
-            observed_version: Mutex::new(None),
-        }))
+        Self(
+            Arc::new(Facts {
+                root,
+                runtime,
+                legacy,
+                policy,
+                observed_version: Mutex::new(None),
+            }),
+            Caller::Workbench,
+        )
     }
     pub(crate) fn prefer_builtin(&self) -> bool {
         self.0.policy != Policy::Compatibility
@@ -221,6 +240,11 @@ impl RuntimeFacts {
                 RuntimeKind::Current => ("Logisim-ITA 2.16", "VIBE_LOGISIM_JAR"),
                 RuntimeKind::Legacy => ("Logisim 2.15", "VIBE_LOGISIM_LEGACY_JAR"),
             };
+            if self.is_sdk() {
+                return format!(
+                    "This operation requires the original {reader} reader. Set {variable} to the full path of a trusted copy, keeping its original filename and extension. Add java and javac from JDK 17 or later to PATH."
+                );
+            }
             return format!(
                 "这项操作需要原版 {reader}。请将 {variable} 设为可信的运行文件的完整路径，保留原文件名和扩展名，并将 JDK 17 或更高版本的 java 和 javac 加入 PATH。"
             );
@@ -375,6 +399,9 @@ impl Launcher {
         };
         for folder in folders {
             if !folder.is_dir() {
+                if self.facts().is_sdk() {
+                    return Err("The Logisim compatibility bridge sources are missing. Reinstall the SDK or point VIBE_WORKBENCH_RESOURCES to a complete workbench resources directory.".into());
+                }
                 return Err("缺少 Logisim 兼容模块源码。请重新安装开发库，或将 VIBE_WORKBENCH_RESOURCES 指向完整的工作台资源目录。".into());
             }
             collect_java(&folder, &mut sources)?
@@ -407,10 +434,16 @@ impl Launcher {
             command.creation_flags(CREATE_NO_WINDOW);
             let output = tokio::time::timeout(Duration::from_secs(90), command.output())
                 .await
-                .map_err(|_| "Logisim 兼容模块编译超时".to_string())
-                .and_then(|output| output.map_err(|e| format!(
-                    "无法启动 javac 编译 Logisim 兼容模块。请将 JDK 17 或更高版本的 bin 目录加入 PATH。{e}"
-                )))
+                .map_err(|_| if self.facts().is_sdk() {
+                    "Timed out compiling the Logisim compatibility bridge.".to_string()
+                } else {
+                    "Logisim 兼容模块编译超时".to_string()
+                })
+                .and_then(|output| output.map_err(|e| if self.facts().is_sdk() {
+                    format!("Could not start javac to compile the Logisim compatibility bridge. Add the bin directory of JDK 17 or later to PATH. {e}")
+                } else {
+                    format!("无法启动 javac 编译 Logisim 兼容模块。请将 JDK 17 或更高版本的 bin 目录加入 PATH。{e}")
+                }))
                 .inspect_err(|_| {
                     let _ = std::fs::remove_dir_all(&scratch);
                 })?;

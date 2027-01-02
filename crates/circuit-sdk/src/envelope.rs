@@ -12,11 +12,17 @@ pub(crate) fn check(req: &mut Value) -> Result<bool, Value> {
     };
     let reject = |code: &str, message: &str| json!({"sdkVersion":VERSION,"error":{"code":code,"message":message}});
     if version != VERSION {
-        return Err(reject("PROTOCOL", "电路服务和开发库的版本不一致"));
+        return Err(reject(
+            "PROTOCOL",
+            "The circuit service and SDK versions do not match.",
+        ));
     }
     let spec = req["op"].as_str().and_then(|op| OPS.get(op));
     if spec.is_none_or(|s| s.required.iter().any(|k| req.get(k).is_none())) {
-        return Err(reject("INVALID_REQUEST", "未知操作或缺少参数"));
+        return Err(reject(
+            "INVALID_REQUEST",
+            "Unknown operation or missing arguments.",
+        ));
     }
     Ok(true)
 }

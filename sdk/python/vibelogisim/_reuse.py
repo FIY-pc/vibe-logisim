@@ -12,7 +12,7 @@ def import_circuit(self, path, circuit=None, *, name=None, rename=None):
         path._check()
         doc = path._owner
         if path._path or circuit is not None or doc._draft is not None or doc.dirty or doc.path is None:
-            raise SDKError("请从已保存的源工程中选择电路定义", code="REFERENCE")
+            raise SDKError("Select a circuit definition from a saved source project.", code="REFERENCE")
         source_revision = doc.revision
         path, circuit = doc.path, path.name
     imported = self._change(

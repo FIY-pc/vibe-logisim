@@ -32,7 +32,7 @@ use std::{
 use vibe_circuit_document::{
     Document, Edit, FileStamp, PreparedEdit, RevisionIdentity, SourceStatus,
 };
-use vibe_logisim_runtime::{Launcher, LibraryPaths, LibrarySnapshot, Native, rewire};
+use vibe_logisim_runtime::{Launcher, LibraryPaths, LibrarySnapshot, Native, RuntimeFacts, rewire};
 
 #[derive(Debug, Serialize)]
 pub struct Error {
@@ -69,7 +69,21 @@ impl From<vibe_circuit_document::Error> for Error {
 fn text<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
     v[k].as_str()
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| invalid(format!("缺少 {k}")))
+        .ok_or_else(|| invalid(format!("Missing {k}")))
+}
+
+fn open_document(path: &Path) -> Result<Document> {
+    Document::open(path).map_err(|error| match error {
+        vibe_circuit_document::Error::InvalidFile(issue) => {
+            let detail = issue.english_detail;
+            let message = match issue.xml_line {
+                Some(line) => format!("Malformed XML on line {line}. {detail}"),
+                None => detail,
+            };
+            err("INVALID_DOCUMENT", message)
+        }
+        other => other.into(),
+    })
 }
 
 fn installed_resources(exe: &Path) -> Option<PathBuf> {
@@ -145,7 +159,7 @@ fn native() -> Native {
         _ => path.join("vibe-logisim/sdk"),
     })
     .unwrap_or_else(|| root.join(".workbench-cache/sdk"));
-    Native::new(root, cache, None)
+    Native::with_launcher(Launcher::new(RuntimeFacts::sdk(root), cache))
 }
 
 struct Draft {
@@ -172,12 +186,15 @@ struct Project {
 }
 
 fn host_owned() -> Error {
-    err("HOST_OWNED", "工作台管理工程文件。请将改动应用到工作台。")
+    err(
+        "HOST_OWNED",
+        "The workbench manages project files. Apply your changes to the workbench.",
+    )
 }
 fn dependencies(doc: &Document) -> Result<LibrarySnapshot> {
     let libraries = LibrarySnapshot::read(&doc.snapshot()).map_err(|e| err("LIBRARIES", e))?;
     if !libraries.complete() {
-        return Err(err("LIBRARIES", "工程依赖不完整"));
+        return Err(err("LIBRARIES", "Some project dependencies are missing."));
     }
     Ok(libraries)
 }
@@ -189,10 +206,16 @@ impl Project {
                 || FileStamp::at(path).ok() != storage.source
                 || !matches!(self.doc.source_status(), SourceStatus::Unchanged { .. }))
         {
-            return Err(err("EXTERNAL_CHANGE", "源文件已改变，请重新打开后核对"));
+            return Err(err(
+                "EXTERNAL_CHANGE",
+                "The source file has changed. Reopen it and review the changes.",
+            ));
         }
         if dependencies(&self.doc)? != self.libraries {
-            return Err(err("LIBRARIES", "外部库已改变，请重新打开后核对"));
+            return Err(err(
+                "LIBRARIES",
+                "An external library has changed. Reopen the project and review the changes.",
+            ));
         }
         Ok(())
     }
@@ -206,7 +229,7 @@ impl Project {
             interface::new_from_circuit(req)?
         } else {
             (
-                Document::open(Path::new(text(req, "path")?))?,
+                open_document(Path::new(text(req, "path")?))?,
                 LibraryPaths::default(),
             )
         };
@@ -218,7 +241,7 @@ impl Project {
         {
             return Err(err(
                 "UNTRUSTED_LIBRARY",
-                "工程引用外部库，可能执行 Java 代码。请先核实来源，再指定 trust_libraries=True",
+                "This project references external libraries that may execute Java code. Verify their source before setting trust_libraries=True.",
             ));
         }
         let source = doc
@@ -314,7 +337,7 @@ impl Workspace {
         let project = self
             .project
             .as_ref()
-            .ok_or_else(|| invalid("尚未打开工程"))?;
+            .ok_or_else(|| invalid("No project is open."))?;
         project.verify()?;
         Ok(project)
     }
@@ -337,13 +360,13 @@ impl Workspace {
     /// original document, using the host's own history and save policy.
     pub fn prepared(&self, req: &Value) -> Result<(Document, PreparedEdit)> {
         if req["op"] != "apply" {
-            return Err(invalid("需要提交草稿"));
+            return Err(invalid("Submit a draft."));
         }
         let project = self.project()?;
         let draft = project
             .drafts
             .get(text(req, "draft")?)
-            .ok_or_else(|| invalid("草稿已关闭"))?;
+            .ok_or_else(|| invalid("The draft is closed."))?;
         draft.doc.check(text(req, "revision")?)?;
         Ok(project
             .doc
@@ -387,14 +410,14 @@ impl Workspace {
             );
         }
         if op == "inspect" && self.project.is_none() {
-            let doc = Document::open(Path::new(text(req, "path")?))?;
+            let doc = open_document(Path::new(text(req, "path")?))?;
             let mut result = view(&doc)?;
             result["dependencies"] = Value::Null;
             return Ok(result);
         }
         if matches!(op, "open" | "new" | "newFromCircuit") {
             if self.project.is_some() {
-                return Err(invalid("已打开工程"));
+                return Err(invalid("A project is already open."));
             }
             let project = Project::open(req)?;
             let result = project.view()?;
@@ -404,7 +427,7 @@ impl Workspace {
         let f = self
             .project
             .as_mut()
-            .ok_or_else(|| invalid("尚未打开工程"))?;
+            .ok_or_else(|| invalid("No project is open."))?;
         if op == "importCircuit" && f.storage.is_none() {
             return Err(host_owned());
         }
@@ -429,7 +452,7 @@ impl Workspace {
             &mut f
                 .drafts
                 .get_mut(id)
-                .ok_or_else(|| invalid("草稿已关闭"))?
+                .ok_or_else(|| invalid("The draft is closed."))?
                 .doc
         } else {
             &mut f.doc
@@ -452,7 +475,10 @@ impl Workspace {
             .and_then(|s| s.bindings.get(&management::key(doc)));
         let binding = pinned.unwrap_or(&f.libraries);
         if pinned.is_some() && dependencies(doc)? != *binding {
-            return Err(err("LIBRARIES", "草稿引用的外部库已改变"));
+            return Err(err(
+                "LIBRARIES",
+                "An external library referenced by the draft has changed.",
+            ));
         }
         match op {
             "definitionHashes" => Ok(json!(doc.definition_hashes()?)),
@@ -464,10 +490,11 @@ impl Workspace {
                 Ok(data)
             }
             "source" if draft.is_none() => Ok(json!(
-                std::str::from_utf8(doc.bytes()).map_err(|_| invalid("原文件不是 UTF-8"))?
+                std::str::from_utf8(doc.bytes())
+                    .map_err(|_| invalid("The source file is not UTF-8."))?
             )),
             "draftSource" if draft.is_some() => Ok(json!(
-                std::str::from_utf8(doc.bytes()).map_err(|_| invalid("草稿不是 UTF-8"))?
+                std::str::from_utf8(doc.bytes()).map_err(|_| invalid("The draft is not UTF-8."))?
             )),
             "picture" | "draftPicture" if (op == "draftPicture") == draft.is_some() => {
                 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -475,7 +502,10 @@ impl Workspace {
                 let trial = picture::trial(req)?;
                 let revision = doc.snapshot();
                 if self.runtime.refresh_snapshot(&revision).map_err(invalid)? != *binding {
-                    return Err(err("LIBRARIES", "外部库已改变，请重新打开后核对"));
+                    return Err(err(
+                        "LIBRARIES",
+                        "An external library has changed. Reopen the project and review the changes.",
+                    ));
                 }
                 let (mut info, png) = match req.get("focus") {
                     Some(focus) => {
@@ -637,7 +667,10 @@ impl Workspace {
                         .or_insert_with(|| libraries.clone())
                         != libraries
                     {
-                        return Err(err("LIBRARIES", "外部库已改变，请重新打开后核对"));
+                        return Err(err(
+                            "LIBRARIES",
+                            "An external library has changed. Reopen the project and review the changes.",
+                        ));
                     }
                     result["dependencies"] = json!(libraries.fingerprint());
                 }
@@ -658,7 +691,10 @@ impl Workspace {
                     .and_then(|s| s.bindings.get(&management::key(&candidate)))
                 {
                     if dependencies(&candidate)? != *binding {
-                        return Err(err("LIBRARIES", "撤销或重做将引用已改变的外部库"));
+                        return Err(err(
+                            "LIBRARIES",
+                            "Undo or redo would reference an external library that has changed.",
+                        ));
                     }
                     f.libraries = binding.clone();
                 }
@@ -681,14 +717,19 @@ impl Workspace {
                 if let Some(target) = new_target {
                     if !matches!(target.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
                     {
-                        return Err(err("EXTERNAL_CHANGE", "另存目标已存在或无法核对"));
+                        return Err(err(
+                            "EXTERNAL_CHANGE",
+                            "The save destination already exists or could not be checked.",
+                        ));
                     }
                     if doc
                         .path
                         .as_ref()
                         .is_some_and(|p| p.parent() != target.parent())
                     {
-                        return Err(invalid("另存仅限同一目录，不自动搬移外部素材"));
+                        return Err(invalid(
+                            "Save the copy in the same directory. External assets are not moved automatically.",
+                        ));
                     }
                     storage
                         .origin
@@ -704,7 +745,10 @@ impl Workspace {
                 )
                 .map_err(|e| err("IMAGE", e))?;
                 if !storage.images.is_empty() && dependencies(doc)? != f.libraries {
-                    return Err(err("LIBRARIES", "保存素材会改变电路库引用"));
+                    return Err(err(
+                        "LIBRARIES",
+                        "Saving assets would change circuit library references.",
+                    ));
                 }
                 if let Some(target) = new_target {
                     if doc.path.is_none() {
@@ -718,14 +762,16 @@ impl Workspace {
                         storage
                             .source
                             .as_ref()
-                            .ok_or_else(|| invalid("请选择保存文件"))?,
+                            .ok_or_else(|| invalid("Choose a file to save to."))?,
                     )?;
                 }
                 publication.commit(&mut storage.images);
                 storage.source = doc.last_write().cloned();
                 f.view()
             }
-            _ => Err(invalid("操作不适用于当前工程或草稿")),
+            _ => Err(invalid(
+                "This operation does not apply to the current project or draft.",
+            )),
         }
     }
 }

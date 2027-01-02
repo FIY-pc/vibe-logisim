@@ -530,6 +530,36 @@ async fn automatic_branch_skirts_text_but_explicit_bends_can_pass_through_it() {
 }
 
 #[tokio::test]
+async fn workbench_routing_keeps_the_original_diagnostics() {
+    let doc = drawing(
+        r#"
+        <comp lib="0" name="Pin" loc="(165,150)"/>
+        <comp lib="0" name="Pin" loc="(160,210)"><a name="width" val="2"/></comp>
+        <comp lib="0" name="Pin" loc="(260,150)"><a name="output" val="true"/></comp>
+        "#,
+    );
+    let state = tempfile::tempdir().unwrap();
+    let mut native = local(&state);
+    for (source, reason) in [
+        ("c165_150", "端口不在 10 单位布线网格上"),
+        ("c160_210", "源端口和目标端口位宽不一致或未知"),
+    ] {
+        let route = serde_json::from_value(json!({
+            "action":"connect",
+            "source":{"component":source,"port":0},
+            "target":{"component":"c260_150","port":0}
+        }))
+        .unwrap();
+        let error = route_intents(&mut native, &doc, "main", vec![route])
+            .await
+            .err()
+            .expect("invalid route");
+        assert_eq!(error.code, "REWIRE");
+        assert_eq!(error.message, format!("第 1 条连接：{reason}"));
+    }
+}
+
+#[tokio::test]
 async fn automatic_route_respects_pin_label_geometry_without_a_jvm() {
     let doc = drawing(
         r#"

@@ -43,6 +43,21 @@ async fn check_session(connection: Option<String>) {
             output.next_line().await.unwrap().unwrap(),
             r#"{"result":[]}"#
         );
+        let missing = json!({"op":"reference","id":"a01234567890","sdkVersion":1});
+        input
+            .write_all(format!("{missing}\n").as_bytes())
+            .await
+            .unwrap();
+        let line = output.next_line().await.unwrap().unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["sdkVersion"], 1);
+        assert_eq!(reply["error"]["code"], "NOT_FOUND");
+        assert!(
+            reply["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("copy the reference again")
+        );
         assert!(!registry.exists());
         fs::create_dir_all(&registry).unwrap();
         #[cfg(unix)]
@@ -67,7 +82,11 @@ async fn check_session(connection: Option<String>) {
                 assert_eq!(reply["error"]["code"], "ACCESS_DENIED");
                 assert!(reply.get("result").is_none());
                 let reason = reply["error"]["message"].as_str().unwrap();
-                assert!(reason.contains("当前进程") && reason.contains("只读查询"));
+                assert!(
+                    reason.contains("This process")
+                        && reason.contains("read-only query")
+                        && reason.contains("Do not retry writes")
+                );
             }
             fs::set_permissions(&registry, fs::Permissions::from_mode(0o700)).unwrap();
         }

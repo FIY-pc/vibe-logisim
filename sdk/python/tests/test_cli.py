@@ -72,6 +72,14 @@ class Commands(unittest.TestCase):
             self.assertEqual(fault.exception.code, "NOT_FOUND")
         self.assertEqual(json.loads(self.call("inspect", path, "--json"))["circuits"][0]["pins"], [])
 
+    def test_open_without_a_desktop_explains_how_to_supply_the_app(self):
+        with patch.dict(os.environ, VIBE_SDK_APP=""):
+            result = subprocess.run([sys.executable, "-B", "-m", "vibelogisim", "open", "设计.circ"],
+                                    text=True, encoding="utf-8", capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("absolute path to the app with --app", result.stderr)
+
     def test_open_pins_one_explicit_file_and_requires_trust_before_starting_the_app(self):
         from vibelogisim.__main__ import main
         path, _, _ = self.build()
@@ -113,6 +121,35 @@ class Commands(unittest.TestCase):
         bad = json.loads(self.call(*args, "--json", code=2))
         self.assertIn("Duplicate JSON field", bad["error"]["message"])
         self.assertIn("error", json.loads(self.call("inspect", self.home / "missing.circ", "--json", code=2)))
+
+    def test_check_errors_are_english_and_preserve_user_supplied_names(self):
+        path, _, _ = self.build()
+        self.put({})
+        invalid = json.loads(self.call("check", path, self.cases, "--json", code=2))
+        self.assertFalse(invalid["ok"])
+        self.assertEqual(invalid["error"]["code"], "ERROR")
+        self.assertIn("sequence fields", invalid["error"]["message"])
+        self.assertIn("ticks", invalid["error"]["message"])
+        missing = json.loads(self.call("check", path, "--circuit", "计数器", "--json", code=2))
+        self.assertEqual(missing, {"ok": False, "error": {
+            "code": "NOT_FOUND", "message": "Could not find circuit 计数器."}})
+
+    def test_malformed_xml_keeps_the_line_number_and_original_cause(self):
+        path = self.home / "损坏.circ"
+        path.write_text("<project>\n<计数器>", encoding="utf-8")
+        for args in (("inspect", path), ("check", path), ("diff", path, path)):
+            with self.subTest(command=args[0]):
+                result = json.loads(self.call(*args, "--json", code=2))
+                self.assertEqual(result, {"ok": False, "error": {
+                    "code": "INVALID_DOCUMENT",
+                    "message": "Malformed XML on line 2. Missing closing tag for <计数器>."}})
+        path.write_text("<project>\n<foo>\n</bar>", encoding="utf-8")
+        result = json.loads(self.call("inspect", path, "--json", code=2))
+        self.assertEqual(result["error"]["code"], "INVALID_DOCUMENT")
+        message = result["error"]["message"]
+        self.assertIn("Malformed XML on line 3", message)
+        self.assertIn("foo", message)
+        self.assertIn("bar", message)
 
     def test_help_is_in_english_including_nested_commands(self):
         commands = ["", "inspect", "diff", "components", "open", "check", "connect", "guide", "run", "live",

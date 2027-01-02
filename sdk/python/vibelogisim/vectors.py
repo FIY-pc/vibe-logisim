@@ -25,7 +25,7 @@ def _save_json(path, data, *, compact=False, overwrite=False):
     text = json.dumps(data, ensure_ascii=False, allow_nan=False, **style)
     path = Path(path)
     if not isinstance(overwrite, bool):
-        raise TypeError("overwrite 必须是布尔值")
+        raise TypeError("overwrite must be a boolean.")
     if not overwrite:
         with path.open("x", encoding="utf-8") as file:
             file.write(text + "\n")
@@ -42,7 +42,7 @@ def _values(items):
         not isinstance(k, str) or not k.strip() or type(v) is not int or not 0 <= v <= 0xFFFFFFFF
         for k, v in items.items()
     ):
-        raise ValueError("每个信号都需要名称和 0 到 2³²−1 的整数")
+        raise ValueError("Each signal requires a name and an unsigned 32-bit integer value.")
     return MappingProxyType(dict(items))
 
 
@@ -211,11 +211,11 @@ class Report:
         """Require an actual matching sample for every vector, including after edits."""
         for index, row in enumerate(self.rows, 1):
             if row.sample is None:
-                raise SDKError(f"第 {index} 行未实测 ({row.error})，输入 {dict(row.inputs)}",
+                raise SDKError(f"Row {index} was not measured ({row.error}) for inputs {dict(row.inputs)}.",
                                code="UNAVAILABLE")
             if row.failed_outputs:
-                raise SDKError(f"第 {index} 行输入 {dict(row.inputs)}，预期 {dict(row.expected)}，"
-                               f"实测 {dict(row.actual)}", code="MISMATCH")
+                raise SDKError(f"Row {index} with inputs {dict(row.inputs)} expected {dict(row.expected)}, "
+                               f"observed {dict(row.actual)}.", code="MISMATCH")
 
     def to_dict(self) -> dict:
         """Serialize all rows with the measured design version, dependencies and actual
@@ -256,22 +256,22 @@ class Vectors:
         try:
             rows = iter(rows)
         except TypeError as exc:
-            raise ValueError("请提供输入和预期组成的向量表") from exc
+            raise ValueError("Provide a table of input vectors and expected outputs.") from exc
         for row in rows:
             if not isinstance(row, Mapping) or row.keys() != {"inputs", "expected"}:
-                raise ValueError("每行都需要 inputs 和 expected")
+                raise ValueError("Each row requires inputs and expected.")
             inputs, expected = _values(row["inputs"]), _values(row["expected"])
             if not expected or inputs.keys() & expected.keys():
-                raise ValueError("请指定至少一个与输入不同的预期输出")
+                raise ValueError("Specify at least one expected output and keep output names distinct from input names.")
             if cases and cases[0][0].keys() != inputs.keys():
-                raise ValueError("每行应提供同一组输入")
+                raise ValueError("Each row must provide the same set of inputs.")
             key = _key(inputs)
             if key in seen:
-                raise ValueError(f"输入向量重复 {dict(inputs)}")
+                raise ValueError(f"Duplicate input vector {dict(inputs)}.")
             seen.add(key)
             cases.append((inputs, expected))
         if not cases:
-            raise ValueError("至少需要一组输入与预期")
+            raise ValueError("Provide at least one input vector and its expected outputs.")
         self._cases = tuple(cases)
 
     @classmethod

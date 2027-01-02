@@ -17,7 +17,7 @@ impl Rom {
         let part = doc
             .circuit_view(text(req, "circuit")?)?
             .and_then(|c| c.components.into_iter().find(|part| part.id == id))
-            .ok_or_else(|| invalid("找不到元件"))?;
+            .ok_or_else(|| invalid("Component not found."))?;
         if part.name != "ROM"
             || !doc
                 .snapshot()
@@ -25,17 +25,19 @@ impl Rom {
                 .iter()
                 .any(|(id, name)| part.library.as_ref() == Some(id) && name == "#Memory")
         {
-            return Err(invalid("请选择存储器库里的 ROM"));
+            return Err(invalid("Select a ROM from the Memory library."));
         }
         let width = |name| -> Result<u8> {
-            part.attributes
-                .get(name)
-                .map_or(Ok(8), |s| s.parse().map_err(|_| invalid("ROM 位宽无效")))
+            part.attributes.get(name).map_or(Ok(8), |s| {
+                s.parse().map_err(|_| invalid("Invalid ROM bit width."))
+            })
         };
         let address = width("addrWidth")?;
         let width = width("dataWidth")?;
         if !(2..=16).contains(&address) || !(1..=32).contains(&width) {
-            return Err(invalid("当前支持 2 至 16 位地址和 1 至 32 位数据的 ROM"));
+            return Err(invalid(
+                "ROM addresses must be 2 to 16 bits wide and data words must be 1 to 32 bits wide.",
+            ));
         }
         Ok(Self {
             part,
@@ -66,13 +68,17 @@ pub(super) fn read(doc: &Document, req: &Value) -> Result<Value> {
 
 pub(super) fn load(doc: &Document, req: &Value) -> Result<Document> {
     let rom = Rom::selected(doc, req)?;
-    let words =
-        Vec::<u32>::deserialize(&req["words"]).map_err(|_| invalid("ROM 需要无符号整数"))?;
-    let at = Option::<usize>::deserialize(&req["at"]).map_err(|_| invalid("起始地址无效"))?;
+    let words = Vec::<u32>::deserialize(&req["words"])
+        .map_err(|_| invalid("ROM words must be unsigned integers."))?;
+    let at = Option::<usize>::deserialize(&req["at"])
+        .map_err(|_| invalid("Invalid starting address."))?;
     let start = at.unwrap_or(0);
     let capacity = 1usize << rom.address;
     if start >= capacity || words.len() > capacity - start {
-        return Err(err("ROM", format!("写入超出 ROM 的 {capacity} 个地址")));
+        return Err(err(
+            "ROM",
+            format!("The write exceeds the ROM capacity of {capacity} words."),
+        ));
     }
     if let Some(i) = words
         .iter()
@@ -80,7 +86,11 @@ pub(super) fn load(doc: &Document, req: &Value) -> Result<Document> {
     {
         return Err(err(
             "ROM",
-            format!("地址 {} 的数据超出 {} 位", start + i, rom.width),
+            format!(
+                "The value at address {} exceeds the {}-bit data width.",
+                start + i,
+                rom.width
+            ),
         ));
     }
     let mut image = if at.is_some() {

@@ -33,7 +33,7 @@ class Sample:
 
     def _origin(self):
         if self.source is None:
-            raise SDKError("该样本没有运行来源", code="REFERENCE")
+            raise SDKError("This sample has no associated run.", code="REFERENCE")
         return self.source
 
     def port(self, doc: Project | Draft | AttachedProject | DesktopSnapshot, name: str) -> Port:
@@ -52,7 +52,10 @@ class Sample:
         """
         origin = self._origin()
         if origin.responders:
-            raise SDKError("记录未保存外部响应程序的内部状态，请重新运行原实验", code="EXTERNAL_STATE")
+            raise SDKError(
+                "The recording does not include the response handler's internal state. "
+                "Rerun the original experiment.",
+                code="EXTERNAL_STATE")
         return origin._replay(doc, self.ticks, self.signals, limit, max_batches)
 
     def failure(self, name: str, expected: int) -> Failure:
@@ -85,7 +88,7 @@ class Sample:
         observations raise NOT_FOUND. Use select_bits() to retain positions when reordering.
         """
         if name not in self.signals:
-            raise SDKError(f"未观察信号 {name}", code="NOT_FOUND")
+            raise SDKError(f"Signal {name} was not observed.", code="NOT_FOUND")
         return self.signals[name]
 
     def read(self, name: str) -> int:
@@ -95,7 +98,7 @@ class Sample:
         """
         bits = self.bits(name)
         if not bits or set(bits) - {"0", "1"}:
-            raise SDKError(f"T{self.ticks} 的 {name} 为 {bits}，含未知或错误位", code="UNKNOWN")
+            raise SDKError(f"At T{self.ticks}, {name} = {bits} contains unknown or error bits.", code="UNKNOWN")
         return int(bits, 2)
 
 
@@ -113,12 +116,12 @@ class BitReading:
     def __post_init__(self):
         word = self.sample.bits(_text(self.signal))
         if type(self.index) is not int:
-            raise TypeError("位号必须是整数")
+            raise TypeError("The bit index must be an integer.")
         if not 0 <= self.index < len(word):
             raise IndexError(self.index)
         value = word[-1 - self.index]
         if value not in "01xe":
-            raise SDKError("无法识别信号位读数", code="PROTOCOL")
+            raise SDKError("Unrecognized signal bit reading.", code="PROTOCOL")
         object.__setattr__(self, "value", value)
 
     def resolve(self, doc: Project | Draft | AttachedProject | DesktopSnapshot) -> Bit:
@@ -151,7 +154,7 @@ class Transition:
         # samples so that a reply-driven clock sees the action's new inputs.
         a, b = self.before.bits(name), self.after.bits(name)
         if len(a) != 1 or len(b) != 1:
-            raise ValueError("边沿只能用于单位信号")
+            raise ValueError("Edge detection requires a one-bit signal.")
         if not self.restarted:
             if (a, b) == pair:
                 return self.before
@@ -173,14 +176,14 @@ class Transition:
         Simulation.memory() or Simulation.received().
         """
         if not signals or any(len(self.before.bits(s)) != 1 for s in signals):
-            raise ValueError("请选择一个或多个单位使能信号")
+            raise ValueError("Select one or more one-bit enable signals.")
         start = self._before_edge(clock, ("0", "1"))
         return start is not None and all(start.bits(s) == "1" for s in signals)
 
 
 def _unsigned(value):
     if not isinstance(value, int) or not 0 <= value <= 0xFFFFFFFF:
-        raise ValueError("需要 0 到 2³²−1 范围的整数")
+        raise ValueError("Expected an unsigned 32-bit integer.")
     return int(value)
 
 
@@ -228,16 +231,18 @@ class Simulation:
 
     def _check_owner(self):
         if current_thread() is not self._owner:
-            raise SDKError("请由启动实验的线程推进时钟，可跨线程传递样本", code="RUN_OWNER")
+            raise SDKError(
+                "Advance the clock on the thread that started the experiment. Samples can be shared across threads.",
+                code="RUN_OWNER")
         if self._dispatching:
-            raise SDKError("回调不能控制正在派发的实验", code="RUN_OWNER")
+            raise SDKError("A callback cannot control the experiment that invoked it.", code="RUN_OWNER")
 
     def _check_open(self):
         self._check_owner()
         if self._id is None:
-            raise SDKError("仿真已关闭", code="CLOSED")
+            raise SDKError("The simulation is closed.", code="CLOSED")
         if self._incomplete:
-            raise SDKError("本轮响应未完成，请重新启动实验", code="RESPONSE_FAILED")
+            raise SDKError("The response did not finish. Restart the experiment.", code="RESPONSE_FAILED")
 
     def close(self) -> None:
         """Release this run. Previously captured samples remain readable."""
@@ -261,7 +266,7 @@ class Simulation:
             self._source = self._source._reset(args.get("initial", self._initial))
         sample = self._update(frame)
         if frame.get("timeout"):
-            raise WaitTimeout(f"等待 {args['signal']} 超时，已到 T{sample.ticks}")
+            raise WaitTimeout(f"Timed out waiting for {args['signal']} at T{sample.ticks}.")
         return sample
 
     @property
@@ -301,14 +306,15 @@ class Simulation:
         circuit = component.circuit
         self._source._check(circuit._owner)
         if circuit._root != self._source.circuit:
-            raise SDKError("请从本次仿真入口沿实例路径选取设备", code="REFERENCE")
+            raise SDKError("Follow the instance path from the simulation root to select a device.", code="REFERENCE")
         target = dict(component=component.id, path=circuit._path, kind=kind, **options)
         frame = self._pipe.request("device", run=self._id, target=target)
         if (frame["run"] != self._id or frame["engine"] != self.engine
                 or frame["revision"] != self.revision or frame["ticks"] != self.ticks):
-            raise SDKError("设备值与当前仿真不一致", code="PROTOCOL")
+            raise SDKError("The device reading does not match the current simulation.", code="PROTOCOL")
         if not frame["supported"]:
-            raise SDKError(f"{self.engine} 无法读取该元件的 {kind}", code="UNSUPPORTED_DEVICE")
+            raise SDKError(f"The {self.engine} engine cannot read {kind} from this component.",
+                           code="UNSUPPORTED_DEVICE")
         return frame["values"]
 
     def memory(self, component: Component, offset: int = 0, count: int = 1) -> tuple[int, ...]:
@@ -326,13 +332,13 @@ class Simulation:
         """
         spec = display.vram
         if spec is None:
-            raise SDKError("普通面板请用 received() 读取输入", code="UNSUPPORTED_DEVICE")
+            raise SDKError("Use received() to read the inputs of a standard panel.", code="UNSUPPORTED_DEVICE")
         raw = self._device(display, "vram")
         digits = (spec["bits"] + 3) // 4
         pattern = "[01]+" if spec["bits"] == 1 else "[0-9a-f]+"
         if (not isinstance(raw, str) or len(raw) != spec["width"] * spec["height"] * digits
                 or not re.fullmatch(pattern, raw)):
-            raise SDKError("显存数据与屏幕格式不符", code="PROTOCOL")
+            raise SDKError("The VRAM data does not match the display format.", code="PROTOCOL")
         return tuple(int(raw[i:i+digits], 16) for i in range(0, len(raw), digits))
 
     def received(self, display: Display) -> dict[str, str | None] | None:
@@ -346,7 +352,7 @@ class Simulation:
         """
         drawing = display.drawing
         if "vram" in drawing:
-            raise SDKError("显存屏请用 vram() 读取已写入的内容", code="UNSUPPORTED_DEVICE")
+            raise SDKError("Use vram() to read the stored contents of a VRAM display.", code="UNSUPPORTED_DEVICE")
         names = [pin["name"] for pin in drawing["inputs"]]
         data = self._device(display, "display")
         return None if data is None else dict(zip(names, data, strict=True))
@@ -370,7 +376,7 @@ class Simulation:
         """
         self._check_open()
         if not callable(callback):
-            raise TypeError("请提供观察函数")
+            raise TypeError("Provide an observation callback.")
         self._observers.append(callback)
 
     def respond(
@@ -385,10 +391,10 @@ class Simulation:
         """
         self._check_open()
         if not callable(callback):
-            raise TypeError("请提供响应函数")
+            raise TypeError("Provide a response callback.")
         names = frozenset([drives] if isinstance(drives, str) else drives)
         if not names or not names <= self._source.drives.keys():
-            raise SDKError("响应程序需要绑定到已有输入", code="REFERENCE")
+            raise SDKError("Bind the response handler to existing inputs.", code="REFERENCE")
         self._check_free(names)
         self._reserved.update(names)
         self._responders.append((names, callback))
@@ -398,7 +404,7 @@ class Simulation:
 
     def _check_free(self, names):
         if clash := self._reserved.intersection(names):
-            raise SDKError(f"输入 {sorted(clash)} 已由响应程序驱动", code="DRIVE_CONFLICT")
+            raise SDKError(f"A response handler already drives inputs {sorted(clash)}.", code="DRIVE_CONFLICT")
 
     @contextmanager
     def _callback(self):
@@ -415,9 +421,10 @@ class Simulation:
             for names, callback in self._responders:
                 updates = callback(event)
                 if not isinstance(updates, Mapping):
-                    raise TypeError("响应应返回输入名与数值的映射，保持原值请返回 {}")
+                    raise TypeError("Return a mapping from input names to values. Return {} to keep the current values.")
                 if not updates.keys() <= names:
-                    raise SDKError("响应程序写入了未绑定的输入", code="DRIVE_CONFLICT")
+                    raise SDKError("The response handler wrote to an input outside its bindings.",
+                                   code="DRIVE_CONFLICT")
                 values.update({k: _unsigned(v) for k, v in updates.items()})
         return values
 
@@ -450,9 +457,9 @@ class Simulation:
     def _inputs(values, kwargs):
         updates = {} if values is None else dict(values)
         if any(not isinstance(key, str) for key in updates):
-            raise TypeError("输入名称必须为字符串")
+            raise TypeError("Input names must be strings.")
         if updates.keys() & kwargs.keys():
-            raise ValueError("同一输入重复指定")
+            raise ValueError("The same input was specified twice.")
         updates.update(kwargs)
         return {k: _unsigned(v) for k, v in updates.items()}
 
@@ -468,7 +475,7 @@ class Simulation:
 
     def _budget(self, count):
         if _unsigned(count) > getattr(self._pipe, "max_ticks", 0xFFFFFFFF):
-            raise SDKError("超过单次推进上限", code="LIMIT")
+            raise SDKError("The requested tick count exceeds the limit for one advance.", code="LIMIT")
         return count
 
     def tick(self, count: int = 1) -> Sample:
@@ -489,7 +496,7 @@ class Simulation:
         while self.ticks < ticks:
             stop = min(self.ticks + step, ticks)
             if self.tick(stop - self.ticks).ticks != stop:
-                raise SDKError("重放未停在指定时刻", code="REPLAY_MISMATCH")
+                raise SDKError("Replay did not stop at the specified tick.", code="REPLAY_MISMATCH")
 
     def until(self, signal: str, value: int, *, limit: int) -> Sample:
         """Test the observed signal now and after each settled tick through limit.
@@ -514,7 +521,7 @@ class Simulation:
         target = None
         if value is not None:
             if value.bit_length() > len(initial):
-                raise ValueError("等待的数值超出信号位宽")
+                raise ValueError("The target value does not fit the signal width.")
             target = format(value, f"0{len(initial)}b")
             if initial == target:
                 return self.sample
@@ -523,7 +530,7 @@ class Simulation:
             bits = sample.bits(signal)
             if bits == target or (target is None and bits != initial):
                 return sample
-        raise WaitTimeout(f"等待 {signal} 超时，已到 T{self.ticks}")
+        raise WaitTimeout(f"Timed out waiting for {signal} at T{self.ticks}.")
 
     def next_event(
         self, *, limit: int, steps: Iterable[Mapping[str, int] | None] | None = None,
@@ -535,7 +542,7 @@ class Simulation:
         deadline raises WaitTimeout.
         """
         if not conditions or not all(callable(test) for test in conditions.values()):
-            raise ValueError("请提供至少一个事件条件")
+            raise ValueError("Provide at least one event condition.")
         return self._next(conditions, limit, steps)
 
     def _next(self, conditions, limit, steps=None):
@@ -550,16 +557,16 @@ class Simulation:
                     try:
                         action = next(actions)
                     except StopIteration:
-                        raise SDKError("输入序列已结束", code="NO_STIMULUS") from None
+                        raise SDKError("The input sequence has ended.", code="NO_STIMULUS") from None
             if action is None:
                 event = self._action("tick", conditions=conditions, count=1)
             elif isinstance(action, Mapping):
                 event = self._action("set", conditions=conditions, values=self._inputs(action, {}))
             else:
-                raise TypeError("每步应为一组输入或 None")
+                raise TypeError("Each step must be a set of inputs or None.")
             if event.matches:
                 return event
-        raise WaitTimeout(f"等待事件超时，已到 T{self.ticks}")
+        raise WaitTimeout(f"Timed out waiting for an event at T{self.ticks}.")
 
     def next_edge(self, *signals: str, edge: Literal["rising", "falling"] = "rising", limit: int) -> Transition:
         """Advance up to limit ticks to the first matching one-bit edge. matches lists
@@ -567,12 +574,12 @@ class Simulation:
         batches.
         """
         if not signals or len(set(signals)) != len(signals):
-            raise ValueError("请选择一个或多个不同信号")
+            raise ValueError("Select one or more distinct signals.")
         if edge not in ("rising", "falling"):
-            raise ValueError("edge 应为 rising 或 falling")
+            raise ValueError("Set edge to rising or falling.")
         for signal in signals:
             if len(self.bits(signal)) != 1:
-                raise ValueError("边沿只能用于单位信号")
+                raise ValueError("Edge detection requires a one-bit signal.")
         check = Transition.rising if edge == "rising" else Transition.falling
         return self._next({s: lambda e, s=s: check(e, s) for s in signals}, limit)
 
@@ -585,7 +592,7 @@ class Simulation:
         if initial is not None:
             values = self._inputs(initial, {})
             if not values.keys() <= self._source.drives.keys():
-                raise SDKError("初值只能指定已绑定的输入引脚", code="REFERENCE")
+                raise SDKError("Set initial values only for bound input pins.", code="REFERENCE")
             self._check_free(values)
             options["initial"] = values
         if self._responders or self._observers:

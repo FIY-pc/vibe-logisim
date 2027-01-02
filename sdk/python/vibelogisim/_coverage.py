@@ -15,7 +15,7 @@ def coverage(segments):
         elif y == v and x != u:
             runs["y", y].append((x, u))
         else:
-            raise SDKError("不能核对零长度导线或斜线", code="UNRESOLVED")
+            raise SDKError("Cannot verify a zero-length or diagonal wire.", code="UNRESOLVED")
     for axis, spans in runs.items():
         merged = []
         for a, b in sorted(spans):
@@ -62,13 +62,13 @@ class Branches:
 
     def path(self, at):
         if self._ports[at] != 1 or len(self._adjacent.get(at, ())) > 1:
-            raise SDKError(f"端口 {at} 处有分叉或其他端口", code="AMBIGUOUS")
+            raise SDKError(f"Another port or a branch meets the port at {at}.", code="AMBIGUOUS")
         path = []
         seen = set()
         previous = None
         while True:
             if at in seen:
-                raise SDKError("支线形成回路", code="UNRESOLVED")
+                raise SDKError("The branch forms a loop.", code="UNRESOLVED")
             seen.add(at)
             if previous is not None and (self._ports[at] or len(self._adjacent[at]) != 2):
                 break
@@ -76,7 +76,7 @@ class Branches:
             if not next_points and previous is None:
                 break
             if len(next_points) != 1:
-                raise SDKError(f"无法确定 {at} 处的支线", code="UNRESOLVED")
+                raise SDKError(f"Could not identify the branch at {at}.", code="UNRESOLVED")
             previous, at = at, next_points[0]
             path.append((previous, at))
         return tuple(path)

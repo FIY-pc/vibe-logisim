@@ -90,10 +90,10 @@ def _with_test_pins(before, after):
     for key, signature in parts.items():
         matches = [k for k in candidates[signature[2]] if after[1][k] == signature]
         if len(matches) != 1:
-            raise SDKError(f"添加输入后无法唯一对应 {key}", code="UNRESOLVED")
+            raise SDKError(f"Could not uniquely match {key} after adding the inputs.", code="UNRESOLVED")
         names[key] = matches[0]
     if len(set(names.values())) != len(names):
-        raise SDKError("添加输入后多个元件重合", code="UNRESOLVED")
+        raise SDKError("Components overlap after adding the inputs.", code="UNRESOLVED")
     translated = ({(names[k], i, b): n for (k, i, b), n in bits.items()},
                   {names[k]: sig for k, sig in parts.items()})
     native.verify(translated, after, translated[1], allow_cuts=False)
@@ -121,21 +121,22 @@ class Fragment:
         self._version = self._owner._version
         self.revision = self._owner.revision
         if not components or not all(isinstance(c, Component) for c in components):
-            raise TypeError("请选择同一张图上的元件，导线用 wires 指定")
+            raise TypeError("Select components from a single circuit and pass wires separately using wires.")
         for part in components:
             circuit._require(part)
         self.components = tuple(components)
         self._selected = {c.id for c in components}
         focus = getattr(self._owner, "_fragment_focus", self._owner._focus)(circuit.name)
         if "wireBundles" not in focus or "uncertainNets" not in focus:
-            raise SDKError("片段分析需要完整的原生接线和位宽诊断", code="UNSUPPORTED")
+            raise SDKError("Fragment analysis requires complete wiring and bit-width diagnostics from the runtime.",
+                           code="UNSUPPORTED")
         if wires is None:
             ids = native.private_wires(focus, self._selected)
             wires = (w for w in circuit.wires if w.id in ids)
         self.wires = tuple(wires)
         for wire in self.wires:
             if not isinstance(wire, Wire):
-                raise TypeError("wires 需要当前电路的导线")
+                raise TypeError("Pass wires from the current circuit.")
             circuit._require(wire)
         ids = {w.id for w in self.wires}
         self._keep = sorted(self._selected | ids)
@@ -155,7 +156,7 @@ class Fragment:
     def _check(self):
         self.circuit._check()
         if self._owner._version is not self._version:
-            raise SDKError("图纸已变化，请重新选取片段", code="STALE_REVISION")
+            raise SDKError("The circuit changed. Select the fragment again.", code="STALE_REVISION")
 
     def _request(self, **kwargs):
         self._check()
@@ -165,18 +166,18 @@ class Fragment:
         """Find one terminal bit in this selection, retaining its original binding."""
         self._check()
         if not isinstance(bit, Bit):
-            raise TypeError("请指定端口上的一位")
+            raise TypeError("Select one bit of a port.")
         self.circuit._require(bit.port)
         if _key(bit) not in self._by_bit:
-            raise SDKError("这个端口不在片段内", code="REFERENCE")
+            raise SDKError("This port is outside the fragment.", code="REFERENCE")
         return self._by_bit[_key(bit)]
 
     def _port(self, port):
         if not isinstance(port, Port):
-            raise TypeError("请指定所选元件上的端口")
+            raise TypeError("Select a port on one of the selected components.")
         self.circuit._require(port)
         if port.component.id not in self._selected:
-            raise SDKError("这个端口不在片段内", code="REFERENCE")
+            raise SDKError("This port is outside the fragment.", code="REFERENCE")
         return port
 
     def extract(
@@ -190,11 +191,11 @@ class Fragment:
         """
         self._check()
         if self.circuit._path or self._owner._draft is None:
-            raise SDKError("请在同一草稿的电路定义中选取片段", code="READ_ONLY")
+            raise SDKError("Select a fragment from a circuit definition in the same draft.", code="READ_ONLY")
         if not isinstance(name, str) or not name.strip() or name.strip() != name or not name.isprintable():
-            raise SDKError("请给新定义指定名称", code="INVALID_REQUEST")
+            raise SDKError("Provide a name for the new circuit definition.", code="INVALID_REQUEST")
         if any(n.direction in ("unresolved", "inout", "shared") for n in self.connections):
-            raise SDKError("无法确认片段中的位网或驱动方向", code="UNRESOLVED")
+            raise SDKError("Could not resolve the bit nets or driver directions in the fragment.", code="UNRESOLVED")
         pins = []
         labels = {part.label for part in self.components if part.kind == "Pin"}
         driven, exposed = set(), set()
@@ -203,29 +204,31 @@ class Fragment:
                 continue
             for label, points in bindings.items():
                 if not isinstance(label, str) or not label.strip() or label in labels:
-                    raise SDKError("引脚名称不能为空或重复", code="INVALID_REQUEST")
+                    raise SDKError("Pin names must be nonempty and unique.", code="INVALID_REQUEST")
                 labels.add(label)
                 first, *route = points
                 port = self._port(first)
                 if not route:
-                    raise TypeError("请给边界端口指定新引脚坐标")
+                    raise TypeError("Specify new pin coordinates for the boundary port.")
                 for i in range(port.width or 0):
                     net = self.net(port[i])
                     key = _key(net.inside[0])
                     exposed.add(key)
                     if not is_output:
                         if net.drivers or key in driven:
-                            raise SDKError(f"{port} 第 {i} 位已有驱动", code="DRIVER")
+                            raise SDKError(f"Bit {i} of {port} already has a driver.", code="DRIVER")
                         driven.add(key)
                 pins.append(dict(label=label, output=is_output, route=[_point(p) for p in route],
                                  **port._address()))
         if replace_at is not None:
             internal = native.private_wires(self.circuit._info, self._selected)
             if internal != {w.id for w in self.wires} or self.through:
-                raise SDKError("原位替换只支持完整保留片段内部线", code="INTERFACE")
+                raise SDKError("Replacing a fragment in place requires preserving all its internal wires.",
+                               code="INTERFACE")
             if any((n.outside or n.landings) and _key(n.inside[0]) not in exposed
                    for n in self.connections):
-                raise SDKError("请为每处跨界连接指定引脚", code="INTERFACE")
+                raise SDKError("Assign a pin to every connection that crosses the fragment boundary.",
+                               code="INTERFACE")
         self._owner._change("extract", name=name, circuit=self.circuit.name, keep=self._keep,
                             replaceAt=None if replace_at is None else _point(replace_at),
                             preview=self._preview["revision"], pins=pins)
@@ -241,28 +244,29 @@ class Fragment:
         """
         self._check()
         if not all(isinstance(alias, str) for aliases in (drives, observe) for alias in aliases):
-            raise TypeError("信号名称必须为字符串")
+            raise TypeError("Signal names must be strings.")
         pins, bound, used = {}, {}, set()
         for name, port in drives.items():
             self._port(port)
             if not port.width:
-                raise SDKError("无法确定端口位宽", code="UNRESOLVED")
+                raise SDKError("Could not determine the port width.", code="UNRESOLVED")
             attached = [self.net(port[i]) for i in range(port.width)]
             part = port.component
             existing = (part.origin == "builtIn" and part.kind in ("Pin", "Button")
                         and port.index == 0 and port.direction == "output")
             for bit, net in enumerate(attached):
                 if net.direction == "unresolved":
-                    raise SDKError(f"无法核对 {port} 的接线", code="UNRESOLVED")
+                    raise SDKError(f"Could not verify the wiring of {port}.", code="UNRESOLVED")
                 if existing:
                     if [_key(b) for b in net.drivers] != [_key(port[bit])]:
-                        raise SDKError("片段内还有其他驱动", code="DRIVER")
+                        raise SDKError("Another driver is present inside the fragment.", code="DRIVER")
                 elif net.direction not in ("input", "passive"):
-                    raise SDKError("只能给片段内无驱动的输入接测试引脚", code="DRIVER")
+                    raise SDKError("Test pins can drive only inputs with no driver inside the fragment.",
+                                   code="DRIVER")
                 # All bits on one net have the same representative contact.
                 representative = _key(net.inside[0])
                 if representative in used:
-                    raise SDKError("片段内同一位不能重复驱动", code="DRIVER")
+                    raise SDKError("Each bit in the fragment can have only one driver.", code="DRIVER")
                 used.add(representative)
             if existing:
                 bound[name] = part.id
@@ -284,7 +288,7 @@ class Fragment:
                 if len(matches) != 1 or any(
                         new[0].get((matches[0], 0, bit)) != new[0][names[port.component.id], port.index, bit]
                         for bit in range(port.width)):
-                    raise SDKError(f"无法单独驱动 {port}", code="UNRESOLVED")
+                    raise SDKError(f"Could not drive {port} independently.", code="UNRESOLVED")
                 bound[name] = matches[0]
         probes = {k: dict(component=names[self._port(v).component.id], port=v.index, path=[])
                   for k, v in observe.items()}

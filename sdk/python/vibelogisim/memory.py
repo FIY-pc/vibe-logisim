@@ -9,10 +9,10 @@ from .errors import SDKError
 def _rom(component):
     component._check()
     if component.kind != "ROM":
-        raise SDKError("请选择存储器库里的 ROM", code="REFERENCE")
+        raise SDKError("Select a ROM from the Memory library.", code="REFERENCE")
     owner = component.circuit._owner
     if "libraries" not in owner._view:
-        raise SDKError("桌面只读连接不共享程序内容", code="READ_ONLY")
+        raise SDKError("Read-only desktop connections do not expose ROM contents.", code="READ_ONLY")
     return owner
 
 
@@ -33,14 +33,14 @@ def load(component: Component, words: Iterable[int], *, at: int | None = None) -
     """
     owner = _rom(component)
     if component.circuit._path:
-        raise SDKError("请在电路定义中装入 ROM", code="REFERENCE")
+        raise SDKError("Load the ROM on the circuit definition.", code="REFERENCE")
     if at is not None and (type(at) is not int or not 0 <= at < 65536):
-        raise ValueError("起始地址应是非负的 ROM 字地址")
+        raise ValueError("The starting ROM word address must be an integer from 0 to 65535.")
     if isinstance(words, (bytes, bytearray, str, dict, set)):
-        raise TypeError("请先把镜像解码为按地址排列的无符号整数")
+        raise TypeError("Decode the image into unsigned integers in address order first.")
     data = list(islice(words, 65537))
     if len(data) > 65536:
-        raise ValueError("ROM 镜像不能超过 65536 个字")
+        raise ValueError("A ROM image can contain at most 65536 words.")
     if any(type(v) is not int or not 0 <= v <= 0xFFFFFFFF for v in data):
-        raise ValueError("每个 ROM 字都应为 0 至 2³²−1 的整数")
+        raise ValueError("Each ROM word must be an unsigned 32-bit integer.")
     owner._change("loadRom", circuit=component.circuit.name, component=component.id, words=data, at=at)

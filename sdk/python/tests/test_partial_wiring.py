@@ -237,9 +237,9 @@ class PartialWiringTests(unittest.TestCase):
             c = d.main
             a, y = c.pin("A")[0], c.pin("Y")[0]
             self.assertTrue(c.same_net(a, y))
-            self.assertIn("驱动", self.rejected(d, lambda: c.connect(a, y)))
-            self.assertIn("驱动", self.rejected(d, lambda: c.replace_input(y, a)))
-            self.assertIn("驱动", self.rejected(d, lambda: c.connect(a, c.pin("Free")[0])))
+            self.assertIn("multiple drivers", self.rejected(d, lambda: c.connect(a, y)))
+            self.assertIn("multiple drivers", self.rejected(d, lambda: c.replace_input(y, a)))
+            self.assertIn("multiple drivers", self.rejected(d, lambda: c.connect(a, c.pin("Free")[0])))
 
     def test_repeated_edit_produces_no_history_entry(self):
         with Project.new() as p:

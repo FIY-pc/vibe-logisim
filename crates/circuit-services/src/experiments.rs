@@ -18,7 +18,7 @@ impl Experiments {
         native: impl FnOnce() -> Native,
     ) -> std::result::Result<Value, String> {
         if req["op"] != "start" {
-            return Err("需要启动实验".into());
+            return Err("Start an experiment first.".into());
         }
         let runtime = match req["engine"].as_str().unwrap_or("auto") {
             "rust" => return self.runs.request(doc, req),
@@ -46,7 +46,7 @@ impl Experiments {
                 runtime
             }
             "compatibility" => native(),
-            _ => return Err("未知运行时".into()),
+            _ => return Err("Unknown simulation engine.".into()),
         };
         self.java.start(doc, req, runtime).await
     }
@@ -56,9 +56,9 @@ impl Experiments {
         doc: &Document,
         req: &Value,
     ) -> std::result::Result<Value, String> {
-        let id = req["run"].as_str().ok_or("缺少实验编号")?;
+        let id = req["run"].as_str().ok_or("Missing experiment ID.")?;
         if req["op"] == "start" {
-            return Err("实验已启动".into());
+            return Err("This experiment has already started.".into());
         }
         if self.java.contains(id) {
             self.java.command(req).await

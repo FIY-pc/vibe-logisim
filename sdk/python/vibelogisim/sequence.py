@@ -19,12 +19,12 @@ from .vectors import Comparison, _compare, _load_json, _save_json, _values
 def _record(obj, *required, optional=()):
     if (not isinstance(obj, dict) or not set(required) <= obj.keys()
             or obj.keys() - set(required) - set(optional)):
-        raise ValueError(f"请核对时序检查的字段 {', '.join(required + optional)}")
+        raise ValueError(f"Check the sequence fields {', '.join(required + optional)}.")
 
 
 def _array(items, limit):
     if not isinstance(items, list) or len(items) > limit:
-        raise ValueError(f"需要至多 {limit} 项的列表")
+        raise ValueError(f"Provide a list of at most {limit} items.")
     return items
 
 
@@ -46,7 +46,7 @@ class _Action:
             _record(item, "tick", "input", "value")
             values = _values({_text(item["input"]): item["value"]})
         if not values:
-            raise ValueError("每批至少需要一个输入")
+            raise ValueError("Each batch requires at least one input.")
         return cls(_uint(item["tick"]), values, grouped)
 
     def to_dict(self):
@@ -66,20 +66,20 @@ def _first_difference(left, right):
 
 def _check_size(ticks, count):
     if not 0 <= ticks <= 2048 or not 1 <= count <= 128 or (ticks + 1) * count > 8192:
-        raise ValueError("需要 0–2048 步、1–128 个端口，含第 0 步最多 8192 个采样值")
+        raise ValueError("Use 0 to 2048 steps and 1 to 128 ports, with at most 8192 samples including step 0.")
 
 
 def _count_changes(count, values):
     count += len(values)
     if count > 4096:
-        raise ValueError("输入变化总共至多 4096 次")
+        raise ValueError("A sequence can contain at most 4096 input changes.")
     return count
 
 
 def _initial_inputs(values):
     inputs = _values(values)
     if len(inputs) > 128 or any(len(k.encode("utf-8")) > 128 for k in inputs):
-        raise ValueError("至多 128 个输入引脚，每个标签至多 128 字节")
+        raise ValueError("Use up to 128 input pins with labels of at most 128 UTF-8 bytes each.")
     return inputs
 
 
@@ -93,19 +93,19 @@ def _validate(plan):
     def step(item):
         tick = _uint(item["tick"])
         if tick > ticks or _uint(item["value"]) > 0xFFFFFFFF:
-            raise ValueError("请核对步数和 32 位无符号整数值")
+            raise ValueError("Check the step number and the unsigned 32-bit value.")
         return tick
 
     changes, actions = set(), []
     for item in _array(plan.get("events", []), 4096):
         action = _Action.parse(item)
         if action.tick > ticks:
-            raise ValueError("输入变化不能超过用例的结束步")
+            raise ValueError("An input change cannot occur after the last step.")
         _count_changes(len(changes), action.values)
         for name in action.values:
             key = action.tick, name
             if key in changes or name not in inputs:
-                raise ValueError("要改变的输入必须有初值，每步每个输入只能改变一次")
+                raise ValueError("Give each changed input an initial value and change it at most once per step.")
             changes.add(key)
         actions.append(action)
     ports = set()
@@ -115,21 +115,21 @@ def _validate(plan):
             _record(watch, kind, optional=("expected",))
             key = (kind, _text(watch[kind]))
             if len(key[1].encode("utf-8")) > 128:
-                raise ValueError("输出引脚名称最多 128 字节")
+                raise ValueError("Output pin names can contain at most 128 UTF-8 bytes.")
         else:
             _record(watch, "component", "port", optional=("expected",))
             key = _text(watch["component"]), _uint(watch["port"])
             if key[1] > 255:
-                raise ValueError("观察端口编号为 0–255")
+                raise ValueError("Observed port indices must be between 0 and 255.")
         if key in ports:
-            raise ValueError("观察端口不可重复")
+            raise ValueError("Each observed port can appear only once.")
         ports.add(key)
         expected = set()
         for item in _array(watch.get("expected", []), ticks + 1):
             _record(item, "tick", "value")
             tick = step(item)
             if tick in expected:
-                raise ValueError("同一端口每步只能有一个预期")
+                raise ValueError("Specify at most one expected value per port per step.")
             expected.add(tick)
     return tuple(sorted(actions, key=lambda a: a.tick))
 
@@ -190,7 +190,7 @@ class Check:
     def failure(self) -> Failure:
         """Preserve the exact batches leading up to this mismatch, including external clocks."""
         if self.sample is None:
-            raise ValueError("未读到该步的信号")
+            raise ValueError("No signals were recorded at this step.")
         return self.sample.failure(self.signal, self.expected)
 
     def to_dict(self) -> dict:
@@ -278,9 +278,9 @@ class _Trace:
         key = _watch_key(_new_watch(target))
         watch = next((w for w in self.targets if _watch_key(w) == key), None)
         if watch is None:
-            raise SDKError(f"未观察 {target!r}", code="NOT_FOUND")
+            raise SDKError(f"Target {target!r} was not observed.", code="NOT_FOUND")
         if not self.completed:
-            raise SDKError(f"时序检查未完成 ({self.error})", code="UNAVAILABLE")
+            raise SDKError(f"The sequence check did not finish ({self.error}).", code="UNAVAILABLE")
         name = _signal(watch)
         readings = (sample.bits(name) for sample in self.samples)
         return tuple(readings) if bits else tuple(map(_value, readings))
@@ -311,7 +311,8 @@ class Record(_Trace):
         measurement time or raises NOT_RECORDED.
         """
         if self._frames is None:
-            raise SDKError("本次只记录了步末，请在运行时指定 actions=True", code="NOT_RECORDED")
+            raise SDKError("Only end-of-step readings were recorded. Run again with actions=True.",
+                           code="NOT_RECORDED")
         names = self._names()
         frames = iter(self._frames)
         previous = Readings(next(frames), names)
@@ -341,22 +342,23 @@ class Record(_Trace):
         expectations raise SDKError. Use Sequence.run() for a new experiment.
         """
         if case.ticks > self.ticks:
-            raise SDKError(f"只记录到第 {self.ticks} 步，需要第 {case.ticks} 步", code="DURATION")
+            raise SDKError(f"The recording ends at step {self.ticks}. This check needs step {case.ticks}.",
+                           code="DURATION")
         if case.initial != self._initial():
-            raise SDKError("初始输入与记录不同", code="INPUTS")
+            raise SDKError("The initial inputs differ from the recording.", code="INPUTS")
         difference = _first_difference(self._prefix(case.ticks), case._events)
         if difference is not None:
-            raise SDKError(f"第 {difference} 步的输入或批次顺序与记录不同", code="INPUTS")
+            raise SDKError(f"The inputs or batch order at step {difference} differ from the recording.", code="INPUTS")
         measured = {_watch_key(w): w for w in self.targets}
         watches = case.to_dict()["watches"]
         for watch in watches:
             key = _watch_key(watch)
             if key not in measured:
-                raise SDKError(f"本次未观察 {key!r}", code="NOT_OBSERVED")
+                raise SDKError(f"Target {key!r} was not observed in this run.", code="NOT_OBSERVED")
             watch.update(measured[key])
             width = _exceeded_width(watch, self._ports[_signal(watch)].width, self.samples)
             if width is not None:
-                raise SDKError(f"{key!r} 的预期超出 {width} 位", code="WIDTH")
+                raise SDKError(f"The expected value for {key!r} does not fit in {width} bits.", code="WIDTH")
         return self._grade(case, watches)
 
     def _grade(self, case, watches):
@@ -401,7 +403,8 @@ class Report(_Trace):
         run the revised report.sequence on it.
         """
         if self.record is None:
-            raise SDKError("没有完整测量，无法用原读数复判", code="UNAVAILABLE")
+            raise SDKError("The measurement is incomplete. Run the sequence again before rechecking.",
+                           code="UNAVAILABLE")
         return self.record.check(self.sequence.with_expected(target, changes))
 
     @property
@@ -640,7 +643,7 @@ def _events_at(tick, batches):
     if isinstance(batches, Mapping):
         batches = (batches,)
     if not isinstance(batches, (list, tuple)):
-        raise ValueError("每步需要一个输入字典或按先后顺序排列的一组字典")
+        raise ValueError("Provide one input dictionary or an ordered sequence of dictionaries per step.")
     for batch in batches:
         values = _values(batch)
         yield _Action(tick, values, grouped=len(values) != 1).to_dict()
@@ -661,7 +664,7 @@ def _new_watch(target):
     if isinstance(target, str):
         return dict(pin=_text(target))
     if not isinstance(target, tuple) or len(target) != 2:
-        raise ValueError("请用输出引脚名称或二元组指定观察端口")
+        raise ValueError("Use a pin name, ('driver', name) or a (component ID, port index) pair.")
     part, port = target
     if part == "driver" and isinstance(port, str):
         return dict(driver=_text(port))
@@ -671,13 +674,13 @@ def _new_watch(target):
 def _observed_name(names, target):
     key = _watch_key(_new_watch(target))
     if key not in names:
-        raise SDKError(f"未观察 {target!r}", code="NOT_FOUND")
+        raise SDKError(f"Target {target!r} was not observed.", code="NOT_FOUND")
     return names[key]
 
 
 def _add_observations(watches, targets, ticks):
     if isinstance(targets, str):
-        raise ValueError("请用列表指定观察目标")
+        raise ValueError("Provide observation targets as a list.")
     seen = {_watch_key(w) for w in watches}
     for target in targets:
         watch = _new_watch(target)
@@ -704,12 +707,12 @@ def _find_watch(plan, target):
     for watch in plan["watches"]:
         if all(watch.get(k) == v for k, v in fields.items()):
             return watch
-    raise ValueError(f"用例没有观察端口 {target!r}")
+    raise ValueError(f"This test does not observe {target!r}.")
 
 
 def _update_expected(watch, changes):
     if not isinstance(changes, Mapping):
-        raise ValueError("请按步号提供预期值")
+        raise ValueError("Provide expected values by step number.")
     values = {e["tick"]: e["value"] for e in watch.get("expected", [])}
     values.update((_uint(tick), value) for tick, value in changes.items())
     watch["expected"] = [dict(tick=tick, value=v) for tick, v in values.items()]
@@ -778,13 +781,13 @@ class StepResult:
         """
         key = _watch_key(_new_watch(target))
         if key not in self._checks:
-            raise SDKError(f"第 {self.tick} 步没有 {target!r} 的预期", code="NOT_FOUND")
+            raise SDKError(f"No expected value for {target!r} at step {self.tick}.", code="NOT_FOUND")
         return self._checks[key]
 
     def _reading(self, target):
         name = _observed_name(self._names, target)
         if self.sample is None:
-            raise SDKError(f"未读到第 {self.tick} 步的信号", code="UNAVAILABLE")
+            raise SDKError(f"No signals were recorded at step {self.tick}.", code="UNAVAILABLE")
         return self.sample, name
 
     def bits(self, target: _Target) -> str:
@@ -848,7 +851,7 @@ class Step:
             if name in batch:
                 return MappingProxyType(state)
             state.update(batch)
-        raise ValueError(f"第 {self.tick} 步没有给 {name} 赋值")
+        raise ValueError(f"Step {self.tick} does not assign a value to {name}.")
 
     def rising(self, name: str) -> bool:
         """Did this input change from 0 to 1 during this step?"""
@@ -909,13 +912,13 @@ class Sequence:
             elif isinstance(row, (tuple, list)) and len(row) == 2 and isinstance(row[1], Mapping):
                 inputs, expected = row
             else:
-                raise ValueError(f"第 {tick} 步需要完整输入字典或一对输入与预期字典")
+                raise ValueError(f"At step {tick}, supply all inputs or a pair of input and expected-output dictionaries.")
             if tick == 0:
                 current = initial = _initial_inputs(inputs)
             else:
                 current = _values(inputs)
                 if current.keys() != initial.keys():
-                    raise ValueError(f"第 {tick} 步的输入名称必须与第 0 步完全相同")
+                    raise ValueError(f"The input names at step {tick} must match those at step 0.")
                 changes = {k: v for k, v in current.items() if v != previous[k]}
                 if changes:
                     changes_count = _count_changes(changes_count, changes)
@@ -923,7 +926,7 @@ class Sequence:
             previous = current
             _add_expected_row(watches, tick, expected, tick)
         if tick < 0:
-            raise ValueError("请至少提供一行初始输入")
+            raise ValueError("Provide at least one row of initial inputs.")
         targets = list(watches.values())
         _add_observations(targets, observe, tick)
         return cls(dict(ticks=tick, inputs=dict(initial), events=events, watches=targets))
@@ -948,12 +951,12 @@ class Sequence:
         ticks = 0
         for ticks, batches in enumerate(steps, 1):
             if ticks > 2048:
-                raise ValueError("时序用例至多 2048 步")
+                raise ValueError("A sequence can contain at most 2048 steps.")
             events.extend(_events_at(ticks, batches))
         if expected is None:
             expected = {}
         if not isinstance(expected, Mapping):
-            raise ValueError("请按观察端口提供各步的预期值")
+            raise ValueError("Provide expected values for each step by observation target.")
         watches = []
         for target, checks in expected.items():
             watch = _new_watch(target)
@@ -1011,14 +1014,14 @@ class Sequence:
         for tick in range(self.ticks + 1):
             row = next(rows, missing)
             if row is missing:
-                raise ValueError(f"参考程序缺少第 {tick} 步的预期")
+                raise ValueError(f"The reference program did not provide expectations for step {tick}.")
             if not isinstance(row, Mapping):
-                raise ValueError(f"第 {tick} 步需要提供预期字典，跳过时请给空字典")
+                raise ValueError(f"Provide an expectation dictionary for step {tick}. Use an empty dictionary to skip it.")
             if tick < start:
                 continue
             _add_expected_row(watches, tick, row, self.ticks)
         if next(rows, missing) is not missing:
-            raise ValueError(f"参考程序的预期超出第 {self.ticks} 步")
+            raise ValueError(f"The reference program supplied expectations beyond step {self.ticks}.")
         plan["watches"] = list(watches.values())
         return Sequence(plan)
 
@@ -1026,7 +1029,7 @@ class Sequence:
         """Return a new plan with initial inputs added or changed."""
         updates = {} if values is None else dict(_values(values))
         if updates.keys() & kwargs.keys():
-            raise ValueError("同一输入重复指定")
+            raise ValueError("The same input was specified twice.")
         plan = self.to_dict()
         plan["inputs"] = {**self.initial, **updates, **kwargs}
         return Sequence(plan)
@@ -1044,7 +1047,7 @@ class Sequence:
         predictions are used. All old checks up to and including tick survive.
         """
         if _uint(tick) > self.ticks:
-            raise ValueError("截点超出用例范围")
+            raise ValueError("The cutoff step is outside the test sequence.")
         plan = self.to_dict()
         plan["ticks"] = tick
         if "events" in plan:
@@ -1066,7 +1069,7 @@ class Sequence:
         plan.setdefault("events", []).extend(_events_at(tick, batches))
         if expected is not None:
             if not isinstance(expected, Mapping):
-                raise ValueError("请按观察端口提供这一步的预期值")
+                raise ValueError("Provide expected values for this step by observation target.")
             for target, value in expected.items():
                 _update_expected(_find_watch(plan, target), {tick: value})
         return Sequence(plan)
@@ -1115,7 +1118,7 @@ class Sequence:
             watch.pop("expected", None)
         result = self._measure(circuit, engine, watches, actions)
         if isinstance(result, Report):
-            raise SDKError(f"无法开始时序测量 ({result.error})", code=result.error)
+            raise SDKError(f"Could not start the sequence measurement ({result.error}).", code=result.error)
         return result
 
     def check(
@@ -1155,10 +1158,12 @@ class Sequence:
             source = run.sample.source
             if (source.revision != identity["revision"] or source.document != identity["document"]
                     or source.dependencies != identity["dependencies"] or source.circuit != identity["circuit"]):
-                raise SDKError("电路在绑定端口和启动仿真之间发生变化", code="STALE_REVISION")
+                raise SDKError("The circuit changed between binding the ports and starting the simulation.",
+                               code="STALE_REVISION")
             actual_engine, clocked = run.engine, run.clocked
             if type(clocked) is not bool:
-                raise SDKError("无法核对电路时钟，请检查实验程序版本", code="PROTOCOL")
+                raise SDKError("Could not verify the circuit clock. Check the simulation service version.",
+                               code="PROTOCOL")
             # Retain references to existing settled samples only on request.
             frames = [run.sample] if actions else None
             # A slot does not create a clock in an externally driven circuit.

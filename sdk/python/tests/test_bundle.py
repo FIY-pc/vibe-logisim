@@ -17,7 +17,7 @@ class PlatformWheel(unittest.TestCase):
             with patch.object(_transport, "__file__", str(package / "_transport.py")), \
                     patch.dict(os.environ, VIBE_SDK_BIN=""), \
                     patch("shutil.which", side_effect=AssertionError("unexpected PATH lookup")):
-                with self.assertRaisesRegex(SDKError, "重新安装"):
+                with self.assertRaisesRegex(SDKError, "Reinstall vibelogisim"):
                     _transport.executable()
                 binary.touch()
                 self.assertEqual(_transport.executable(), binary.resolve())
@@ -50,10 +50,10 @@ class DesktopBundle(unittest.TestCase):
             package = root / "sdk/python"
             (package / "display").mkdir(parents=True)
             with patch.object(_transport, "__file__", str(package / "vibelogisim/_transport.py")):
-                with self.assertRaisesRegex(SDKError, "资源清单"):
+                with self.assertRaisesRegex(SDKError, "resource manifest"):
                     _transport.bundled_host()
                 (root / "product.json").write_text("{}")
-                with self.assertRaisesRegex(SDKError, "桌面程序"):
+                with self.assertRaisesRegex(SDKError, "desktop app"):
                     _transport.bundled_host()
                 app = _transport.packaged_app(root)
                 app.parent.mkdir(parents=True, exist_ok=True)
@@ -77,6 +77,6 @@ class DesktopBundle(unittest.TestCase):
         with patch("shutil.which", side_effect=AssertionError("unexpected PATH lookup")), \
                 patch("subprocess.Popen", side_effect=AssertionError("unexpected process")):
             _display.validate('{"version":1,"size":[1,1],"inputs":[],"update":"live","layers":[]}')
-            with self.assertRaisesRegex(SDKError, "需要版本 1") as error:
+            with self.assertRaisesRegex(SDKError, "version 1") as error:
                 _display.validate("{}")
             self.assertEqual(error.exception.code, "DISPLAY")

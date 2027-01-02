@@ -157,7 +157,7 @@ impl From<vibe_circuit_document::Error> for HostError {
     fn from(error: vibe_circuit_document::Error) -> Self {
         use vibe_circuit_document::Error as E;
         let code = match &error {
-            E::InvalidDocument(_) => ErrorCode::InvalidDocument,
+            E::InvalidDocument(_) | E::InvalidFile(_) => ErrorCode::InvalidDocument,
             E::InvalidCommand(_) => ErrorCode::InvalidCommand,
             E::StaleRevision => ErrorCode::StaleRevision,
             E::ExternalChange => ErrorCode::ExternalChange,
@@ -221,6 +221,26 @@ mod tests {
             "DOCUMENT_NOT_FOUND"
         );
         assert_eq!(serde_json::to_value(ErrorCode::Io).unwrap(), "IO");
+    }
+    #[test]
+    fn file_parse_errors_keep_the_document_and_host_wire_formats() {
+        let invalid = vibe_circuit_document::Document::from_bytes(
+            "test.circ".into(),
+            None,
+            "<project>\n<计数器>".as_bytes().to_vec(),
+            true,
+        )
+        .err()
+        .expect("the second tag is not closed");
+        let message = "XML 格式错误（第 2 行）：<计数器> 没有结束标签";
+        assert_eq!(
+            serde_json::to_value(&invalid).unwrap(),
+            serde_json::json!({"code":"INVALID_DOCUMENT","message":message})
+        );
+        assert_eq!(
+            serde_json::to_value(HostError::from(invalid)).unwrap(),
+            serde_json::json!({"code":"INVALID_DOCUMENT","message":message,"retryable":false})
+        );
     }
     #[test]
     fn text_errors_keep_their_message() {

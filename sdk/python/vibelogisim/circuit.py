@@ -32,27 +32,28 @@ class Matches(tuple[_Item, ...]):
         """Return the sole match. An empty selection raises NOT_FOUND and several matches
         raise AMBIGUOUS.
         """
-        if len(self) != 1:
-            raise SDKError(f"需要唯一结果，实际找到 {len(self)} 个 {self[:4]}",
-                           code="AMBIGUOUS" if self else "NOT_FOUND")
+        if not self:
+            raise SDKError("No matches found.", code="NOT_FOUND")
+        if len(self) > 1:
+            raise SDKError(f"Expected one match, found {len(self)}. First matches · {self[:4]}", code="AMBIGUOUS")
         return self[0]
 
 
 def _point(p):
     x, y = p
     if type(x) is not int or type(y) is not int:
-        raise TypeError("坐标需要两个整数")
+        raise TypeError("Coordinates must be a pair of integers.")
     return {"x": x, "y": y}
 
 
 def _pin_attrs(name, width, output, labels, facing, labelloc):
     if not isinstance(name, str) or not name.strip() or name in labels:
-        raise SDKError("引脚名称不能为空或重复", code="INVALID_REQUEST")
+        raise SDKError("Pin names must be nonempty and unique.", code="INVALID_REQUEST")
     if type(width) is not int or not 1 <= width <= 32:
-        raise SDKError("位宽需要 1–32 之间的整数", code="INVALID_REQUEST")
+        raise SDKError("Bit width must be an integer from 1 to 32.", code="INVALID_REQUEST")
     directions = ("north", "south", "east", "west")
     if facing not in directions or (labelloc is not None and labelloc not in directions):
-        raise SDKError("引脚方向和标签位置请用 north、south、east 或 west", code="INVALID_REQUEST")
+        raise SDKError("Use north, south, east or west for pin facing and label position.", code="INVALID_REQUEST")
     attrs = dict(label=name, width=str(width), facing=facing,
                  tristate="false", output="true" if output else "false")
     if labelloc is not None:
@@ -79,7 +80,7 @@ def _targets(value):
     if isinstance(value, (Component, Port, Wire)):
         return (value,)
     if isinstance(value, (str, bytes, dict)):
-        raise TypeError("请使用电路中的元件、端口或导线")
+        raise TypeError("Select a component, port or wire in the circuit.")
     return tuple(value)
 
 
@@ -99,7 +100,7 @@ class Circuit(_Handle):
         self._root = instance.circuit._root if instance else name
         self._path = instance.circuit._path + (instance.id,) if instance else ()
         if name not in owner._sheets:
-            raise SDKError(f"找不到电路 {name}", code="NOT_FOUND")
+            raise SDKError(f"Could not find circuit {name}.", code="NOT_FOUND")
 
         self._sheet_id = owner._sheet_ids[name]
         self._identity = (owner, name, instance, self._sheet_id)
@@ -109,7 +110,7 @@ class Circuit(_Handle):
         if self._instance:
             self._instance._check()
         if self._owner._sheet_ids.get(self.name) is not self._sheet_id:
-            raise SDKError("电路定义已失效", code="STALE_REVISION")
+            raise SDKError("This circuit definition is no longer valid.", code="STALE_REVISION")
 
     @property
     def _info(self):
@@ -154,7 +155,7 @@ class Circuit(_Handle):
         self._check()
         row = self._owner._rows[self.name].get(id)
         if row is None:
-            raise SDKError(f"找不到元件 {self.name}/{id}", code="NOT_FOUND")
+            raise SDKError(f"Could not find component {self.name}/{id}.", code="NOT_FOUND")
         return Component(self, row)
 
     def find(
@@ -202,7 +203,7 @@ class Circuit(_Handle):
         other = obj.circuit
         if (other._owner is not self._owner or other.name != self.name
                 or other._path != self._path or other._root != self._root):
-            raise SDKError("对象不属于同一个电路或草稿", code="REFERENCE")
+            raise SDKError("The objects must belong to the same circuit and draft.", code="REFERENCE")
 
     def _point_at(self, highlight, mark):
         """Resolve one drawing and its exact placement, without following a net."""
@@ -211,7 +212,7 @@ class Circuit(_Handle):
         for targets, marked in ((highlight, False), (mark, True)):
             for target in targets:
                 if not isinstance(target, (Component, Port, Wire)):
-                    raise TypeError("请使用电路中的元件、端口或导线")
+                    raise TypeError("Select a component, port or wire in the circuit.")
                 self._require(target)
                 if target not in items:
                     if isinstance(target, Port):
@@ -224,7 +225,7 @@ class Circuit(_Handle):
         if not items:
             return None
         if len(items) > 128 or len(self._path) > 64:
-            raise ValueError("每次最多指出 128 个对象，实例路径最多 64 层")
+            raise ValueError("Select up to 128 objects and use an instance path no deeper than 64 levels.")
         return dict(root=self._root, instance=list(self._path), items=list(items.values()))
 
     def picture(
@@ -277,7 +278,7 @@ class Circuit(_Handle):
     def _edit(self, **edit):
         self._check()
         if self._path:
-            raise SDKError("请在电路定义中编辑，实例路径只用于观察", code="REFERENCE")
+            raise SDKError("Edit the circuit definition. Instance paths are for observation only.", code="REFERENCE")
         self._owner._change("edit", circuit=self.name, edit=edit)
 
     def fragment(self, *components: Component, wires: Iterable[Wire] | None = None) -> Fragment:
@@ -305,10 +306,10 @@ class Circuit(_Handle):
     def insert_after(self, source: Port, *, entry: Port, output: Port) -> None:
         """Insert an unwired device at the source, keeping all old branches."""
         if self._path:
-            raise SDKError("请在电路定义中改接", code="REFERENCE")
+            raise SDKError("Rewire the circuit definition directly.", code="REFERENCE")
         for port in (source, entry, output):
             if not isinstance(port, Port):
-                raise TypeError("请选择原输出及新元件的输入和输出端口")
+                raise TypeError("Select the original output and the input and output ports of the new component.")
             self._require(port)
         self._owner._change("insertAfter", circuit=self.name, source=source._address(),
                             input=entry._address(), output=output._address())
@@ -319,16 +320,16 @@ class Circuit(_Handle):
     ) -> Component:
         """Insert a new device on one input branch. Keep other loads on the old source."""
         if self._path:
-            raise SDKError("请在电路定义中改接", code="REFERENCE")
+            raise SDKError("Rewire the circuit definition directly.", code="REFERENCE")
         if not isinstance(target, Port):
-            raise TypeError("请选择原接收端口")
+            raise TypeError("Select the original receiving port.")
         self._require(target)
         if any(type(i) is not int or i < 0 for i in (entry, output)) or entry == output:
-            raise ValueError("请指定新元件不同的输入和输出端口序号")
+            raise ValueError("Use different input and output port indices for the new component.")
         at = tuple(at)
         item = self._placement(kind, at, library, attributes)
         if self.find(item["name"], at=at):
-            raise SDKError(f"{at} 处已有同类元件", code="AMBIGUOUS")
+            raise SDKError(f"A component of the same type already exists at {at}.", code="AMBIGUOUS")
         self._owner._change("insertBefore", circuit=self.name, target=target._address(),
                             edit=item, entry=entry, output=output)
         return self.one(item["name"], at=at)
@@ -361,13 +362,13 @@ class Circuit(_Handle):
         """
         if any(isinstance(p, Port) for p in (source, target, *points)):
             if points:
-                raise TypeError("端口连接需要两个端口，分支点用 tap，拐点用 via")
+                raise TypeError("Select two ports to connect. Use tap for a branch and via for bends.")
             from ._routing import connection
             request = connection(self, source, target, tap=tap, via=via, tap_x=tap_x,
                                  tap_y=tap_y, x=x, y=y, first=first)
             return self._owner._change("route", circuit=self.name, connections=[request])
         if via or any(v is not None for v in (tap, tap_x, tap_y, x, y, first)):
-            raise TypeError("按坐标画线时请直接给出全部拐点")
+            raise TypeError("Supply all bend points explicitly when drawing wires by coordinates.")
         self.wire(source, target, *points)
 
     def route(self) -> AbstractContextManager[_Routes]:
@@ -389,7 +390,7 @@ class Circuit(_Handle):
         items = [objects] if isinstance(objects, (Component, Wire)) else list(objects)
         for item in items:
             if not isinstance(item, (Component, Wire)):
-                raise TypeError("只能移动元件或导线")
+                raise TypeError("Only components and wires can be moved.")
             self._require(item)
         self._edit(kind="move", ids=[item.id for item in items], delta=_point(delta), detach=detach)
 
@@ -399,7 +400,7 @@ class Circuit(_Handle):
         """
         for item in objects:
             if not isinstance(item, (Component, Wire)):
-                raise TypeError("只能删除元件或导线")
+                raise TypeError("Only components and wires can be removed.")
             self._require(item)
         self._edit(kind="delete", ids=[item.id for item in objects])
 
@@ -413,7 +414,7 @@ class Circuit(_Handle):
     def _placement(self, kind, at, library, attributes):
         if isinstance(kind, Circuit):
             if library is not None or kind._owner is not self._owner or kind._path:
-                raise SDKError("请选择同一草稿内的电路定义", code="REFERENCE")
+                raise SDKError("Select a circuit definition from the same draft.", code="REFERENCE")
             kind._check()
             kind = kind.name
         if library is not None:
@@ -433,11 +434,11 @@ class Circuit(_Handle):
         """
         self._check()
         if self._owner._draft is None:
-            raise SDKError("只能在可编辑的草稿中放置元件", code="READ_ONLY")
+            raise SDKError("Place components in an editable draft.", code="READ_ONLY")
         at = tuple(at)
         item = self._placement(kind, at, library, attributes)
         if self.find(item["name"], at=at):
-            raise SDKError(f"{at} 处已有同类元件", code="AMBIGUOUS")
+            raise SDKError(f"A component of the same type already exists at {at}.", code="AMBIGUOUS")
         self._edit(**item)
         return self.one(item["name"], at=at)
 
@@ -489,7 +490,7 @@ class _Object(_Handle):
 
     def _check(self):
         if self._version is not self.circuit._owner._version:
-            raise SDKError(f"{self.id} 来自旧修订，请重新选取", code="STALE_REVISION")
+            raise SDKError(f"{self.id} belongs to an earlier revision. Select it again.", code="STALE_REVISION")
 
 
 class Wire(_Object):
@@ -531,7 +532,7 @@ class Component(_Object):
         self.circuit._check()
         keys = self.circuit._owner._keys[self.circuit.name].get(self.id)
         if not keys or keys[0] is not self._key:
-            raise SDKError(f"{self.id} 已失效，请重新选取", code="STALE_REVISION")
+            raise SDKError(f"{self.id} is no longer valid. Select it again.", code="STALE_REVISION")
 
     @property
     def attributes(self) -> Mapping[str, str]:
@@ -580,7 +581,7 @@ class Component(_Object):
         """
         self._check()
         if self.library is not None:
-            raise SDKError(f"{self} 不是本文件内的子电路", code="REFERENCE")
+            raise SDKError(f"{self} is not a subcircuit defined in this file.", code="REFERENCE")
         return Circuit(self.circuit._owner, self.kind, instance=self)
 
     @property
@@ -591,7 +592,7 @@ class Component(_Object):
         """
         self._check()
         if self.library is not None:
-            raise SDKError(f"{self} 不是本文件内的子电路", code="REFERENCE")
+            raise SDKError(f"{self} is not a subcircuit defined in this file.", code="REFERENCE")
         return self.circuit._owner.circuit(self.kind)
 
     def specialize(self, name: str) -> Component:
@@ -603,7 +604,7 @@ class Component(_Object):
         """
         self._check()
         if self.library is not None:
-            raise SDKError("请在父图定义中选择本文件内的子电路实例", code="REFERENCE")
+            raise SDKError("Select a local subcircuit instance in its parent circuit definition.", code="REFERENCE")
         if self.circuit._path:
             from ._reuse import specialize_path
             return specialize_path(self, name)
@@ -629,7 +630,7 @@ class Component(_Object):
             if row["componentId"] == self.id:
                 box = row["bounds"]
                 return box["x"], box["y"], box["width"], box["height"]
-        raise SDKError(f"无法定位 {self} 的外形", code="NOT_FOUND")
+        raise SDKError(f"Could not locate the bounds of {self}.", code="NOT_FOUND")
 
     def port(self, name_or_index: str | int) -> Port:
         """Select exactly one terminal by role, native tooltip or zero-based index.
@@ -676,7 +677,7 @@ class Component(_Object):
         Simulation.memory().
         """
         if self.origin != "builtIn" or self.kind not in ("RAM", "ROM"):
-            raise SDKError("请选择 RAM 或 ROM 的地址端", code="REFERENCE")
+            raise SDKError("Select the address port of a RAM or ROM.", code="REFERENCE")
         return self.port("address")
 
     def branch(self, index: int) -> Port:
@@ -684,7 +685,7 @@ class Component(_Object):
         1.
         """
         if self.origin != "builtIn" or self.kind != "Splitter" or index < 0:
-            raise SDKError("请选择分线器支路", code="REFERENCE")
+            raise SDKError("Select a splitter branch.", code="REFERENCE")
         return self.port(index + 1)
 
     def move(self, delta: tuple[int, int], *, detach: bool = False) -> Component:
@@ -737,7 +738,7 @@ class Port(_Handle):
     def _check(self):
         self.component._check()
         if self._config != self.component._configuration():
-            raise SDKError(f"{self} 的接口可能已改变，请重新选取端口", code="STALE_REVISION")
+            raise SDKError(f"The interface of {self} may have changed. Select the port again.", code="STALE_REVISION")
 
     def _address(self):
         self._check()
@@ -750,13 +751,13 @@ class Port(_Handle):
         data = next((e for e in ends if e["index"] == self.index), {})
         bits = {b["bit"]: b.get("netId") for b in data.get("netBits", ())}
         if self.location in owner._conflicts[self.circuit.name]:
-            raise SDKError(f"{self} 所在接点有位宽冲突", code="UNRESOLVED")
+            raise SDKError(f"Conflicting bit widths at the connection to {self}.", code="UNRESOLVED")
         uncertain = owner._uncertain[self.circuit.name]
         if not self.width or data.get("width") != self.width:
-            raise SDKError(f"无法确定 {self} 的位宽", code="UNRESOLVED")
+            raise SDKError(f"Could not determine the width of {self}.", code="UNRESOLVED")
         for i in indices:
             if not bits.get(i) or bits[i] in uncertain:
-                raise SDKError(f"无法确定 {self} 第 {i} 位的连接", code="UNRESOLVED")
+                raise SDKError(f"Could not determine the connection for bit {i} of {self}.", code="UNRESOLVED")
         return tuple(bits[i] for i in indices)
 
     @property
@@ -791,9 +792,10 @@ class Port(_Handle):
         ends = self.circuit._owner._ends(self.circuit.name, self.component.id, networks=True)
         end = next(e for e in ends if e["index"] == self.index)
         if "wholeSource" not in end:
-            raise SDKError("当前服务未提供整组驱动信息", code="PROTOCOL")
+            raise SDKError("The service did not provide whole-bus driver information.", code="PROTOCOL")
         if not (source := end["wholeSource"]):
-            raise SDKError(f"{self} 没有唯一的整组同序驱动，请检查 drivers", code="UNRESOLVED")
+            raise SDKError(f"No single driver supplies all bits of {self} in order. Inspect drivers.",
+                           code="UNRESOLVED")
         return self.circuit.component(source["component"]).port(source["port"])
 
     def __getitem__(self, bit: int) -> Bit:

@@ -29,9 +29,24 @@ class VideoScreens(unittest.TestCase):
                                           content="{Data:02X}", color="#123456")]
             self.assertIsNone(pixels.vram)
             revision = draft.revision
-            with self.assertRaisesRegex(SDKError, "未定义输入 Unknown"):
+            with self.assertRaisesRegex(SDKError, "Undefined input Unknown"):
                 pixels.update_layer("value", content="{Unknown}")
             self.assertEqual(draft.revision, revision)
+
+    def test_display_coordinates_are_checked_before_placement(self):
+        with Project.new() as project, project.edit() as draft:
+            io = draft.main.peripherals
+            revision = draft.revision
+            for make, at, options in (
+                (io.pixel_screen, (265, 150), {}),
+                (io.text_screen, (260, 155), {}),
+                (io.display, (-35, 150), dict(inputs=dict(A=1))),
+            ):
+                with self.subTest(at=at), self.assertRaisesRegex(SDKError, "10-unit grid") as err:
+                    make(at, **options)
+                self.assertEqual(err.exception.code, "INVALID_COMMAND")
+                self.assertIn(str(at), str(err.exception))
+                self.assertEqual(draft.revision, revision)
 
     def test_invalid_memory_screen_options_leave_the_draft_intact(self):
         with Project.new() as project, project.edit() as draft:

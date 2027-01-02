@@ -166,6 +166,21 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(self.adapter.stopped)
         self.assert_error("DISCONNECTED", desk.inspect)
 
+    def test_known_desktop_replies_use_english_but_preserve_unknown_details(self):
+        for message, code, phrase in [
+            (PENDING, "APPROVAL_PENDING", "Approve this request"),
+            (STALE, "STALE", "desk.inspect()"),
+            ("文件、工程或依赖已改变，连接已关闭。", "DISCONNECTED", "dependencies changed"),
+            ("连接已关闭，请从工作台重新连接。", "DISCONNECTED", "Reconnect from the workbench"),
+            ("电路「计数器」不可读", "DESKTOP_REJECTED", "电路「计数器」不可读"),
+        ]:
+            with self.subTest(message=message), self.connect(page(), message) as desk:
+                with self.assertRaises(SDKError) as failure:
+                    desk.inspect()
+                self.assertEqual(failure.exception.code, code)
+                self.assertIn(phrase, str(failure.exception))
+                self.assertEqual(len(self.adapter.calls), 2)
+
     def test_denied_expired_and_unknown_responses_fail_closed(self):
         for result, code in [(PENDING, "APPROVAL_TIMEOUT"), (b"", "DISCONNECTED"),
                              ("已拒绝", "DESKTOP_REJECTED"), (b'{"id":99}', "PROTOCOL"),

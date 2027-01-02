@@ -85,8 +85,11 @@ class BuiltinElectrical(unittest.TestCase):
                                       ("2.15.0.2.exe", "VIBE_LOGISIM_LEGACY_JAR")):
                 self.path.write_text(xml.replace("2.16.2.2.jar", version), encoding="utf-8")
                 with self.subTest(version=version), Project.open(self.path) as p:
-                    with self.assertRaisesRegex(SDKError, rf"{version[:4]}.*{variable}.*JDK.*PATH"):
+                    with self.assertRaisesRegex(SDKError, rf"{version[:4]}.*{variable}.*JDK.*PATH") as caught:
                         p.simulate(engine="compatibility")
+                    self.assertEqual(caught.exception.code, "SIMULATION")
+                    self.assertIn("requires the original", str(caught.exception))
+                    self.assertNotRegex(str(caught.exception), r"[\u4e00-\u9fff]")
                     with p.simulate() as run:
                         self.assertEqual(run.engine, "rust")
                         self.assertEqual([run.set(A=a).read("Y") for a in (0, 1)], [1, 0])

@@ -74,7 +74,8 @@ def check(project: Draft | Project, circuit: str | None) -> CheckReport:
         # Older services may silently ignore the mode and return a layout.
         if (result.get("circuit") != name or result.get("revision") != revision
                 or not isinstance(result.get("diagnostics"), list)):
-            raise SDKError("无法核对静态检查的电路和修订，请检查 SDK 版本。", code="PROTOCOL")
+            raise SDKError("Could not verify the circuit and revision in the static check. Check your SDK version.",
+                           code="PROTOCOL")
         for item in result["diagnostics"]:
             try:
                 if (not isinstance(item, dict) or item.get("severity") not in ("error", "warning")
@@ -86,5 +87,5 @@ def check(project: Draft | Project, circuit: str | None) -> CheckReport:
                     "bits": tuple(item["bits"]),
                 }))
             except (KeyError, TypeError, ValueError):
-                raise SDKError("静态检查返回了不完整的诊断。", code="PROTOCOL") from None
+                raise SDKError("The static check returned incomplete diagnostics.", code="PROTOCOL") from None
     return CheckReport(revision, names, tuple(diagnostics))
