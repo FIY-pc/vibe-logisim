@@ -1,12 +1,24 @@
-# 时序仿真，复用一次测量、观察步内动作与编写参考程序
+# Plan a timing test and reuse its readings
 
-[寄存器短例](sequence.md) · [入门](README.md) · [API](api.md)
+[中文](zh/timing.md)
 
-单个要求用 `report = case.check(circuit)`。如果运行完成，事后还能用 `report.record.check(other)` 核对另一套预期。即使原要求有失败项，读数仍然可用。
+Start with the [two clock orders](sequence.md) for a short register example. A `Sequence` runs from power-on and keeps state between steps.
 
-## 沿用自己的表格
+| Task | Call |
+| --- | --- |
+| Run a test and check expectations | `report = case.check(circuit)` |
+| Measure without grading | `data = case.run(circuit)` |
+| Check other expectations after a completed run | `report.record.check(other)` |
+| Inspect values between writes | `case.run(circuit, actions=True)` |
+| Start fresh on every row | [Vectors](continuity.md#compare-two-versions-by-input) |
 
-例如表里有工位名、输入和预期。把每行的输入和预期交给 `from_rows`，工位名留在原表。把[反相器](examples/inverter.circ)放在脚本旁。
+A failed check can still have a complete set of readings. Look at `report.completed` before reusing them.
+
+## Use your own table
+
+Copy [inverter.circ](examples/inverter.circ) into an empty working directory. Run `vibelogisim guide --json` to locate the installed examples. The circuit sits next to `inverter.py`.
+
+Keep the row names in your own table. Pass only inputs and expectations to `Sequence.from_rows`. The second row repeats the first input but deliberately expects a different output.
 
 ```python
 from vibelogisim import Project, Sequence
@@ -24,15 +36,26 @@ assert report.by_step()[1].check("Y").status == "failed"
 assert report.record is data
 ```
 
-只需读数时，可以直接写 `Sequence.from_rows([{"A": 0}, {"A": 1}], observe=["Y"])`，执行到 `run` 即可。只需判定时直接用 `plan.check(doc.main)`。同一份读数还可以用 `data.check(other)` 核对另一套预期。
+The readings are `start 1`, `hold 1` and `end 0`. The `hold` check fails. If you only need readings, build `Sequence.from_rows([{"A": 0}, {"A": 1}], observe=["Y"])` and call `run`. If you only need the verdict, call `plan.check(doc.main)` while the project is open.
 
-每行给出相同的完整输入列。第 0 行设初值，后续各行先推进一次内置时钟（如有），再同时施加变化的输入。重复行仍占一步。独立运行支持 1–2049 行，行间保留状态。单行只读初态。交给工作台的时序计划至少需要两行。要分批赋值用 `from_steps`，每行独立上电用 `Vectors`。
+### Match steps to rows
 
-`by_step()` 按本次计划返回全部步骤，包括不判分或未测到的步骤。用 `step.tick` 找本次的行，`step.inputs` 是计划输入。判定后 `step.checks` 只列这一步要求的项，`step.check(target)` 查具体判定。缺少该项会抛 `NOT_FOUND`，有预期但未测到的项状态为 `unreached`。先看 `report.completed` 再统计。用 `step.bits(target)` 保留未知位和错误位。
+Give every row the same complete set of inputs. Row 0 sets the power-on values. Each later row advances the built-in clock once if present, applies the changed inputs together, then samples. Repeating the input still takes a step.
 
-### 把计划放进自己的文件
+A standalone sequence accepts 1–2,049 rows. One row measures only the initial state. A desktop timing plan needs at least two rows. Use [separate batches](#make-several-writes-in-one-step) to control the order of writes within a step.
 
-如果收到的是表格，按上面的方法读取即可。若能自定格式，可将计划和工位名一起存进 JSON 文件。Python 和 Node 都能读取这个文件。名字按这份计划的顺序排列，换序时一起更新。
+`by_step()` includes every planned step, even those with no checks or no sample.
+
+| Field or call | Meaning |
+| --- | --- |
+| `step.tick`, `step.inputs` | Row index and planned inputs at the end of that step |
+| `step.read(target)`, `step.bits(target)` | Unsigned reading or raw bits, including unknown `x` and error `e` |
+| `step.checks` | Checks requested at this step, empty before grading |
+| `step.check(target)` | One requested check. An unmeasured check has status `unreached`. A missing expectation raises `NOT_FOUND` |
+
+### Save the plan with your row names
+
+Append this to the first script. Keep the names and plan in the same order if you rearrange rows. Use a fresh filename because `write_text` replaces existing files.
 
 ```python
 import json
@@ -42,7 +65,7 @@ packet = {"test": plan.to_dict(), "names": [r[0] for r in rows]}
 Path("job.json").write_text(json.dumps(packet), encoding="utf-8")
 ```
 
-另一个程序只需取出 `test`，其余字段仍归调用方处理。
+A second Python script can read the plan from `test`. The Node SDK can consume the same data. The surrounding fields belong to your application.
 
 ```python
 import json
@@ -58,9 +81,11 @@ for name, step in zip(job["names"], report.by_step(), strict=True):
     print(name, step.check("Y").status)
 ```
 
-## 改一项，其余照旧
+The receiver prints `start passed`, `hold failed` and `end passed`.
 
-把 [反相器](examples/inverter.circ) 放在脚本旁。第 0 步的预期也有误。更正第 1 步时，这个错误应当还在。
+## Change one expectation
+
+Use the same [inverter](examples/inverter.circ). Both expectations start out wrong. Correct only step 1 and verify that the failure at step 0 remains.
 
 ```python
 from vibelogisim import Project, Sequence
@@ -75,13 +100,17 @@ assert revised.record is report.record
 assert report.compare(revised).incomparable[0].reason == "EXPECTATION"
 ```
 
-如果只关心第 1 步，用 `data = report.record` 和 `data.check(data.sequence.with_expected("Y", {1: 0}))`，这次只查一项。原报告不变。测量未完成时没有可复用的记录，直接改报告会抛出 `UNAVAILABLE`。
+`report.with_expected` returns a new report, preserving the other checks and the original readings. An incomplete measurement has no reusable record and raises `UNAVAILABLE` here.
 
-`revised.sequence` 包含这份判定用到的输入和全部要求。用 `revised.sequence.save("plan.json")` 交给 Node 的 `await Sequence.load("plan.json")`，可以对新电路重测。单独的 `revised.to_dict()` 不导出输入过程。要在原文件上复现一处偏差，见[失败记录](evidence.md)。
+To check **only** step 1, start with `data = report.record` and call `data.check(data.sequence.with_expected("Y", {1: 0}))`. A record's sequence has no expectations.
 
-### 接收方如何查出哪些预期变了
+`revised.sequence` contains all inputs and checks used for that verdict. Save it with `revised.sequence.save("plan.json")` to test another circuit. Node can load it with `await Sequence.load("plan.json")`. The summary from `revised.to_dict()` omits the input history. For a mismatch tied to the original file, [save a failure](evidence.md#save-one-reproducible-failure).
 
-如果发件人已经选好了要复核的项，可[随计划附上](#把计划放进自己的文件)对应的步号和观察目标。若接收者要自行比较两版，把 `report.sequence` 和 `revised.sequence` 分别存成 `before.json` 和 `after.json`。接收端只测一次，在同一份读数上比两份表。
+### Find what changed in two plans
+
+If you know which steps and targets need review, [include them alongside the plan](#save-the-plan-with-your-row-names). To let another reader find the differences, add `report.sequence.save("before.json")` and `revised.sequence.save("after.json")` to the previous script.
+
+Run the next script in that directory. It measures once and checks both plans against the same readings.
 
 ```python
 from vibelogisim import Project, Sequence
@@ -97,11 +126,17 @@ print(current.passed, current.total)
 print(sum(row.status == "passed" for row in edited), len(edited))
 ```
 
-这里仅改同一组输入下已有项的预期。新添或删除的项另计。即便改完预期后通过，也不能据此说电路修好了。
+The first line, `1 2`, means one of two checks passed. The second, `1 1`, means the only edited expectation now matches. Added and removed checks have separate reasons. To verify a circuit repair, measure the edited circuit.
 
-## 同一组输入只跑一次
+## Test two edge choices with one run
 
-例如有两种寄存器设计要求，分别在上升沿和下降沿收数据。先对电路施加一次输入，在关闭工程后按两套预期判断。
+Create a [register bank](examples/register_bank.py) once in a fresh working directory. Keep `bank.circ` for the remaining register examples.
+
+```sh
+vibelogisim run --example register_bank bank.circ
+```
+
+Use the definition behind R16. Set D to 6 before the rising edge and to 9 before the falling edge. Check the two possible requirements even after closing the project.
 
 ```python
 from vibelogisim import Project, Sequence
@@ -111,10 +146,10 @@ stimulus = Sequence.from_steps(
     steps=[{"Clock": 1}, {"D": 9}, {"Clock": 0}],
     observe=["Q"],
 )
-with Project.open("cell.circ") as project:
-    actual = stimulus.run(project.main)
+with Project.open("bank.circ") as project:
+    actual = stimulus.run(project.main.one(label="R16").definition)
 
-print(actual.trace("Q"))  # 从第 0 步到第 3 步
+print(actual.trace("Q"))  # Steps 0 through 3
 rise = stimulus.with_expected("Q", {3: 6})
 fall = stimulus.with_expected("Q", {3: 9})
 for case in (rise, fall):
@@ -122,22 +157,36 @@ for case in (rise, fall):
     print(report.status, report.passed, report.total, report.failed[:1])
 ```
 
-- 手里已有用例时，直接用 `actual = case.run(circuit)`。它采集所有声明的目标，忽略预期。`from_steps` 的 `expected` 键已自动观察，额外目标才需要写进 `observe`。
-- `actual` 是只读的 `Record`。每步的全部输入批次生效并稳定后采一次，包含没有预期的步骤。按步号取 `actual.samples[step]`。外部时钟下样本的硬件时钟计数可以一直为 0。`actual.sequence` 返回不带预期的用例副本。
-- `actual.check(case)` 只使用这次读数。可检查较短的相同前缀和部分目标，`report.trace` 和 `report.to_dict()` 只列本次核对的范围。`report.samples` 保留这段时间的原样本及其所有信号，`report.record` 仍是完整记录。初值、动作次序或同批边界改变会抛出 `SDKError`（`INPUTS`），超过末步为 `DURATION`，目标未测为 `NOT_OBSERVED`，预期越界为 `WIDTH`。观察引脚和观察其驱动端是不同查询。
-- 记录属于启动时的工程修订和依赖。若运行中修改电路，报告仍引用当初的版本。自动位宽探针按实测位串判断宽度，未接线且无法取得位串时为 `UNRESOLVED`。
-- 想再看 Q 的驱动端，用 `more = case.with_observed(("driver", "Q"))` 后显式运行 `more.run(circuit)`。每次 `run(circuit)` 和 `check(circuit)` 都重新仿真。改图后要验证新版本，也要再测。无法取得完整记录时 `run` 抛出 `SDKError`，单次 `check` 的未完成报告没有记录（`report.record is None`）。
+The trace is `(0, 6, 6, 6)`. The rising-edge check passes. The falling-edge check fails.
 
-## 一个步骤里有多次赋值
+### Decide when to measure again
 
-这个例子在空工程中搭一个寄存器。`actual.check(case)` 只核对步末，随后单独确认恰好发生一次写入。时钟上升时 D 是 6，同一步稍后变为 9。参考程序只用输入推导 Q。实测还可以看见清零前锁存的值。
+- `case.run(circuit)` measures all declared targets and ignores expectations. Targets in `expected` are observed automatically. Use `observe` for additional ones.
+- A read-only `Record` keeps one settled sample per step, even with no checks. Read `actual.samples[step]` or use `actual.sequence` for a copy of the plan without expectations. The record belongs to the revision and dependencies at startup.
+- `actual.check(case)` can check the same inputs or a shorter matching prefix and a subset of targets. `report.trace` and `report.to_dict()` cover that selection. `report.samples` keeps all original signals for that interval. `report.record` keeps the full run.
+- To include the driver of Q, build `more = case.with_observed(("driver", "Q"))` and run `more.run(circuit)`. Observing a pin and observing its driver are separate queries. Each `run(circuit)` and `check(circuit)` starts a fresh simulation. Rerun after editing the circuit.
+
+| Error from `actual.check(case)` | What to check |
+| --- | --- |
+| `INPUTS` | Startup inputs, write order and grouping must match |
+| `DURATION` | The requested plan extends beyond the recording |
+| `NOT_OBSERVED` | The recording lacks that target |
+| `WIDTH` | The expected value is too wide |
+
+If a measurement cannot complete, `run` raises `SDKError`. A binding problem in `check` produces an incomplete report with `report.record is None`. Automatic-width probes use the measured bits to determine width. An unconnected probe without a bit string gives `UNRESOLVED`.
+
+## Make several writes in one step
+
+This script builds a register in a blank project. The clock rises while D is 6. Then D changes to 9 and reset clears Q, all in one step. The reference function predicts Q using only the inputs.
+
+Check the end of the step first. Then confirm that the single rising edge really stored 6 before reset erased it.
 
 ```python
 from vibelogisim import Project, Sequence
 
 def reference(steps):
     q = 0
-    for step in steps:                        # 从第 0 步开始
+    for step in steps:                        # Include step 0
         for action in step.actions():
             if action.rising("C"):
                 q = action.before["D"]
@@ -167,13 +216,16 @@ assert (edge.drive.tick, edge.drive.index) == (1, 1)
 assert edge.drive.before["D"] == edge.after["Q"] == 6
 ```
 
-- 单独遍历 `plan.actions()` 可以找到第一次满足条件的输入变化。每个动作提供步号 `tick`、本步从 1 起的批次号 `index`、赋值 `values` 和前后全部输入 `before`、`after`。`step.actions()` 只列本步。一个字典里的输入同时赋值，同批只有一对前后状态。若数据和时钟同批改变，沿前值未必是寄存器实际收到的值。
-- `with_reference(fn)` 在创建新用例时调用一次普通 Python 函数。它收到按顺序的步骤，`step.expected` 为空，每步产出一份预期字典，跳过用 `{}`。**替换全部旧预期**，保留原观察目标并加入新目标。只想改几个值可用 `with_expected`。保存与加载的 JSON 只含数据。需要换输入重算时保留并重新调用这个函数。
-- `run(c, actions=True)` 或 `check(c, actions=True).record` 在同一轮多保留动作前后的稳定样本。`edge.before["Q"]` 和 `edge.after["Q"]` 按原观察目标取整数，含未知或错误位时抛出 `UNKNOWN`，用 `.bits("Q")` 查位串，`.sample` 取原样本。有内置时钟时，实测会在每个非零步的外部赋值前多一项原生推进，`index == 0` 且 `values is None`。记录不含传播中间态。普通记录遍历动作会报 `NOT_RECORDED`。要边运行边处理，可用[仿真观察器](events.md)。
+### Inspect the plan and the measured actions
 
-### 保留已经验收过的部分
+- `plan.actions()` lists external input batches. `step.actions()` restricts them to one step. Each action has a step number `tick`, a batch number `index` starting at 1, the assigned `values` and all inputs `before` and `after`. A simultaneous batch has one pair of states.
+- `with_reference(fn)` calls the function once to create a new plan. It sees steps with empty `step.expected` and yields one dictionary per step, including step 0. Use `{}` to skip a check. It **replaces all expectations**, retains observed targets and adds new targets. JSON stores the results. Keep the function to recalculate after changing inputs.
+- `run(c, actions=True)` or `check(c, actions=True).record` also keeps the stable samples on each side of a tick or write. A built-in clock adds an action before external writes at each nonzero step, with `index == 0` and `values is None`. Intermediate propagation is excluded. Without `actions=True`, iterating measured actions raises `NOT_RECORDED`.
+- Read `edge.before["Q"]` and `edge.after["Q"]` as integers. On `UNKNOWN`, inspect `edge.after.bits("Q")` for raw bits. Use `edge.after.sample` for the original sample. For decisions during a run, use [events and responders](events.md).
 
-如果旧用例只在部分步骤检查 Q，可保留第一次上升沿所在的**整步**，从下一步开始换输入并补新检查。沿后的赋值也保留，截点可以是第 0 步。下面继续用前面的寄存器和参考函数。
+### Keep earlier checks when extending a plan
+
+Continue with `plan` and `reference` above. Keep the entire step containing the first rising edge, including the later reset. Add two steps that release reset and capture 9.
 
 ```python
 old = plan.with_expected("Q", {1: 0})
@@ -186,11 +238,11 @@ continued = old.replace_after(
 assert [dict(s.expected) for s in continued.steps()] == [{}, {"Q": 0}, {"Q": 0}, {"Q": 9}]
 ```
 
-`replace_after` 生成新用例。参考函数仍从第 0 步开始计算，前段用于恢复状态，只有新增步骤采用它的预期。省略 `reference` 就只增加输入。若只需原样截取，使用 `prefix`。最终用例至少需要第 0 步和第 1 步。
+`replace_after` preserves the checks through the chosen step, including a cut at step 0. The reference runs from step 0 to rebuild its state. Only new steps receive its predictions. Omit `reference` to add just the inputs, or use `prefix(t)` to stop at step `t`.
 
-## 按输出名称核对
+## Check an output by name
 
-写时序要求时可以直接指定本定义内唯一同名的输出引脚。下面检查在第 1 步拉高外部时钟时，寄存器是否把输入 D 的 6 送到 Q。第 2 步改变 D，Q 仍应保持。可用后面的寄存器组示例中的单元复验。
+A saved JSON plan can refer to a uniquely labeled output in the selected circuit. This one expects Q to take 6 at the rising edge and hold it when D changes.
 
 ```json
 {
@@ -204,11 +256,19 @@ assert [dict(s.expected) for s in continued.steps()] == [{}, {"Q": 0}, {"Q": 0},
 }
 ```
 
-输出引脚移动后仍按名称解析。改名、歧义、缺失或改成输入引脚会让检查不能完成。每个端口只能出现一次。要观察 Q 接到哪个实际驱动端，把上面的 `"pin": "Q"` 改为 `"driver": "Q"`。每次检查都会从当前图的 Q 重新找唯一、整组同序的驱动端，悬空、多驱动、位序不符等情况返回 `UNRESOLVED`。读其他内部端口可以直接写 `component` 和 `port`。三种目标写法互斥。在 `check` 中用 `--circuit` 指定目标定义，在桌面进入这张图后使用「核对用例」。
+Choose one target form per watch. Each resolved port can appear only once.
 
-## 核对内部寄存器并重现反例
+| Target | How it resolves |
+| --- | --- |
+| `"pin": "Q"` | Follows a moved output by name. A missing, renamed, ambiguous or input pin prevents completion |
+| `"driver": "Q"` | Finds the current unique driver of the entire bus in order. Floating, multiply driven or reordered wires can give `UNRESOLVED` |
+| `"component": "c230_100", "port": 0` | Reads the specified internal terminal in this definition |
 
-[寄存器组示例](examples/register_bank.py) 默认生成的第 17 路在下降沿收数据。要核对它是否在上升沿收下 6、随后保持，可以准备一份 JSON。先在一个空目录生成 `bank.circ`，再运行下面的代码。
+Select the definition with `--circuit` on the command line or open it in the desktop and choose the case checker.
+
+## Reproduce a failure inside a register
+
+Use `bank.circ` from the [register bank example](#test-two-edge-choices-with-one-run). R17 samples on the falling edge. Test the requirement that it store 6 on the rising edge and hold it. Save the plan, replay the first mismatch and try changing the trigger in a draft.
 
 ```python
 from vibelogisim import Project, Sequence
@@ -245,15 +305,23 @@ with Project.open("bank.circ") as project:
         assert after.status == "passed" and not changes.regressed
 ```
 
-草稿退出时丢弃，原文件保持不变。再次验证时，在目标工程中选中相同的电路定义。这里核对第 17 路使用的定义，整个寄存器组的接线需另外验证。
+The original readings are 0, 0 and 9. All three checks pass in the draft. Closing the draft discards the change and leaves `bank.circ` unchanged. This checks the definition used by R17. Test the whole bank separately to verify its wiring.
 
-`case.save(path)` 默认创建新文件，已有文件会触发 `FileExistsError`。反复生成同一份用例时，用 `case.save(path, overwrite=True)` 在写完后替换指定文件。此选项同样适用于 `Vectors` 和 `CircuitTest`。`Sequence.load(path)` 读取 UTF-8 JSON，拒绝重复字段、额外字段、越界值和重复事件。文件只含输入、观察地址和预期。调用者指定工程和入口电路。`case.to_dict()` 返回可单独修改的副本。
+### Run the saved plan elsewhere
 
-同一份对象可传给 [桌面](desktop.md) 的 `desk.inspect(cell.name).check_timing(case)`。在已获准的快照上可以用 `case.check(doc.circuit(cell.name))` 获得能定位和[复验](evidence.md)的样本。命令行 `python -m vibelogisim check bank.circ rise.json --circuit Falling4 --json` 使用同一份文件，电路名以实际的 `cell.name` 为准。另给 `--before old.circ` 可比较两版。
+Run the following command against the original file. It reports the original failures and exits with status 1. Replace `Falling4` with the actual `cell.name` for another definition. Add `--before old.circ` to compare revisions.
 
-## 续写用例，单独改预期
+```sh
+vibelogisim check bank.circ rise.json --circuit Falling4 --json
+```
 
-要检查寄存器在两次上升沿之间是否保持原值，先写固定的输入动作和预期。这里第一次写入 6，中途两次改数据，第二次写入 9。
+- `case.save(path)` creates a file or raises `FileExistsError`. To replace a generated file after writing succeeds, use `overwrite=True`. The same applies to `Vectors` and `CircuitTest`.
+- `Sequence.load(path)` reads UTF-8 JSON. Duplicate fields, extra fields, out-of-range values and duplicate assignments are rejected. A sequence stores the inputs, observations and expectations. Choose the project and circuit when running it. `case.to_dict()` returns an editable copy.
+- On a [desktop connection](desktop.md), use `desk.inspect(cell.name).check_timing(case)`. For samples you can locate and [replay](evidence.md), use `case.check(doc.circuit(cell.name))` on an authorized snapshot.
+
+## Extend a plan or edit its checks
+
+Test whether Q holds 6 between two rising edges while D changes twice. The second edge should store 9. Then try a shorter sequence and an alternate expectation for the original five steps.
 
 ```python
 from vibelogisim import Project, Sequence
@@ -270,50 +338,90 @@ trial = case.prefix(edge.tick).append({"D": 2}, expected=edge.expected)
 trial = trial.append({"Clock": 0}, expected={"Q": 6}).append({"Clock": 1}, expected={"Q": 2})
 assert [p.tick for p in trial.steps() if p.rising("Clock")] == [1, 4]
 
-# 若另一个要求是 Q 始终跟随 D，沿用原来五步的所有动作。
+# Reuse all five steps to test whether Q follows D.
 follow = case.with_expected("Q", {2: 8, 3: 9, 4: 9})
 assert follow.to_dict()["events"] == case.to_dict()["events"]
 ```
 
-- `case.initial` 是初值，`case.ticks` 是最后一步的步号。`case.steps()` 从第 0 步开始，包含没有输入动作的采样点。`p.before` 和 `p.inputs` 是这一步全部动作前后的输入，`p.batches` 按执行顺序列出每次写入。判断边沿到来前的使能和清零，请读 `p.before_change("Clock")`。例如一步内依次写入 `({"EN": 1}, {"Clock": 1}, {"CLR": 0})`，时钟前已写 EN，还没改 CLR。这个方法排除与时钟同批的赋值，该步没写时钟会报错。它只能回答程序先后写了什么，实际锁存值要看仿真。若数据在时钟后再次改变，步末的组合输出预期也随之改变。推算寄存器应收下的值时，需按写入沿对应的数据单独计算。
-- `p.rising(name)` 检查该输入从 0 变到 1，`p.falling(name)` 检查从 1 变到 0。它们只查用例中的外部输入。查看电路内部时钟或根据电路响应决定下一步动作，可用[事件与应答](events.md)。
-- `p.expected` 只列出作者为这一步写下的预期。按输出名称 `"Q"`、驱动端 `("driver", "Q")` 或内部地址 `(reg.id, reg.out.index)` 取值。`from_steps` 中写 `observe=["Q"]` 可以只记录 Q。用 `case.run(circuit).trace("Q")` 读出各步的值。
-- `case.with_initial(Enable=1)` 添加或改变初值。`prefix(t)` 保留第 0 到第 t 步，t 在 1 和 `case.ticks` 之间。`append(..., expected={...})` 增加一步，可省略预期，`with_expected` 只写指定端口和步号的预期。两者都在已有观察目标中按名称或地址查找。每次修改都返回新用例，原用例仍可核对。
+| Method | What changes |
+| --- | --- |
+| `case.with_initial(Enable=1)` | Adds or updates a startup input |
+| `case.prefix(t)` | Keeps steps 0 through `t`, where `0 <= t <= case.ticks` |
+| `case.append(..., expected={...})` | Adds one step with optional expectations |
+| `case.with_expected("Q", {2: 8})` | Sets the selected checks and keeps the other expectations |
 
-## 一步里发生什么
+Each method returns a new sequence. `append` and `with_expected` use targets already observed by the plan.
 
-1. `inputs` 给出所有具名输入引脚的初值，首次传播前同时写入。没有输入时可以省去。外部时钟初值为 1 时不会凭空多出一次上升沿。
-2. 第 0 步处理标为 0 的事件，`from_steps` 可用 `at_zero` 单独指定。从第 1 步起先让内置时钟推进一次，再处理该步的事件。同一步多个事件按列表顺序各自传播至稳定。每个事件中的 `values` 一次同时写入所有列出的输入，对应一次 [`sim.set(...)`](events.md)。字典内的键顺序不影响结果。
-3. 每步全部事件结束后读取一次，`report.samples[0]` 到 `report.samples[case.ticks]` 都保留。`sample.bits("c230_100:0")` 按元件 ID 和端口取位串。未知位和错误位保留为 `x` 和 `e`，在检查行中对应 `value=None`，无法满足整数预期。
+### Inspect the inputs at an edge
 
-同一步里，数据和时钟同时写入、先改数据、先送时钟可能出现三种不同的锁存结果。
+`case.initial` gives the startup values. `case.ticks` is the last step number. `case.steps()` includes step 0 and steps without writes. For a step `p`, inspect `p.before`, `p.batches` and `p.inputs` for the inputs before, during and after the step.
 
-| 动作 | `from_steps` 的 `steps` 中的一项 | 续写一步 |
+For `({"EN": 1}, {"Clock": 1}, {"CLR": 0})`, `p.before_change("Clock")` includes the EN write and excludes the later CLR write. It also excludes assignments in the clock's own batch and raises an error if the step never sets Clock.
+
+`p.rising(name)` and `p.falling(name)` test external changes from 0 to 1 and 1 to 0. If data changes after the clock edge, combinational outputs may follow the newer data while a register retains the earlier value. For simultaneous writes, verify the actual stored value in simulation.
+
+`p.expected` contains only declared checks for that step. Index by `"Q"`, `("driver", "Q")` or `(reg.id, reg.out.index)`. To observe without checking, set `observe=["Q"]` and use `case.run(circuit).trace("Q")`.
+
+## How one step runs
+
+1. Set all named input pins together before the first propagation. For a circuit with no inputs the JSON may omit `inputs`. An external clock starting high does not create a rising edge.
+2. At step 0, apply any `at_zero` batches. At later steps, advance the built-in clock once if present, then apply the batches in order. Each batch is one [sim.set](events.md) and settles before the next. Key order inside a batch has no effect.
+3. Sample after the last batch. `report.samples[0]` through `report.samples[case.ticks]` include every completed step. Use `sample.bits("c230_100:0")` for an observed component ID and port.
+
+| Order | One item in `steps` | Equivalent extension |
 | --- | --- | --- |
-| 同时写入 | `{"D": 9, "Clock": 1}` | `case.append({"D": 9, "Clock": 1})` |
-| 先改数据，再送时钟 | `({"D": 9}, {"Clock": 1})` | `case.append({"D": 9}, {"Clock": 1})` |
-| 先送时钟，再改数据 | `({"Clock": 1}, {"D": 9})` | `case.append({"Clock": 1}, {"D": 9})` |
-| 不改输入 | `()` | `case.append()` |
+| Together | `{"D": 9, "Clock": 1}` | `case.append({"D": 9, "Clock": 1})` |
+| Data first | `({"D": 9}, {"Clock": 1})` | `case.append({"D": 9}, {"Clock": 1})` |
+| Clock first | `({"Clock": 1}, {"D": 9})` | `case.append({"Clock": 1}, {"D": 9})` |
+| No writes | `()` | `case.append()` |
 
-在 JSON 的 `events` 里，同时写入用一条 `{"tick": 1, "values": {"D": 9, "Clock": 1}}`。分两次写入用两条 `{"tick": 1, "input": "D", "value": 9}` 和 `{"tick": 1, "input": "Clock", "value": 1}`。一个事件只能选一种写法。`values` 不能为空。即使混合两种写法，同一步也不能重复指定同一输入。每个键各占一次输入变化额度。
+In JSON, use one event `{"tick": 1, "values": {"D": 9, "Clock": 1}}` to write both together. For two writes, use `{"tick": 1, "input": "D", "value": 9}` followed by `{"tick": 1, "input": "Clock", "value": 1}`. Each event uses one form. `values` must be nonempty.
 
-没有内置时钟时，采样步数仍然前进，`report.clocked` 为假。此时只有事件能改变输入，`row.tick` 是检查步号，`row.sample.ticks` 一直是 0。上面失败的第 1 步因此可以用 `limit=0` 复验。反例保留初值和各批输入的顺序。
+Without a built-in clock, `report.clocked` is false. `row.tick` advances with the plan while `row.sample.ticks` stays at 0. That is why `limit=0` can replay the R17 failure. The initial values and ordered input batches still matter.
 
-## 怎样读结果
+## Read the results
+
+Use `trial` from the [extended plan](#extend-a-plan-or-edit-its-checks) and the original `bank.circ`.
 
 ```python
 with Project.open("bank.circ") as project:
     report = trial.check(project.main.one(label="R16").definition)
-# 从第 0 步开始，包括没有写预期的步。按步号切片即可。
+# Include step 0 and steps without expectations. Slice by step index.
 q = report.trace("Q")
 assert q[1:5] == (6, 6, 6, 2)
 ```
 
-- `report.trace(target)` 使用与 `from_steps` 相同的目标。例如观察的是 `{"driver":"Q"}` 时用 `report.trace(("driver", "Q"))`。整数轨迹中含未知或错误位的值为 `None`，传 `bits=True` 获得保留 `x` 和 `e` 的原始位串。没有观察该目标或未完成时会报错。
+`report.trace(target)` begins at step 0. Use the same target as in the plan, such as `("driver", "Q")`. Unknown or erroneous bits give `None` in integer traces and fail integer checks. Use `bits=True` to retain `x` and `e`. An unobserved target or incomplete run raises an error.
 
-- `report.rows` 每项核对一个端口在一个步骤的预期，包含 `tick`、作者指定的 `pin` 或 `driver`、实际解析的 `component` 和 `port`、`expected`、`bits`、`value`、`status` 和对应的 `sample`。`passed`、`total` 为计数，`failed` 和 `unavailable` 列出失败和未核对的项。
-- 省略某个观察的 `expected` 就只记录该信号。全部省略时 `report.status` 为 `unchecked`。缺少输入、端口或位宽不匹配时为 `incomplete`，`report.error` 给出原因。传播失败等运行错误抛出 `SDKError`，不会继续使用旧读数。
-- `before.compare(after)` 按步骤和原始查询配对。具名输出或其驱动端移动后仍按名称查找。修复、退步、保持、仍失败分别在 `fixed`、`regressed`、`kept`、`still_failed` 中。到该步为止的输入或事件顺序、预期、观察目标的种类与端口位置等信息、依赖或引擎不同会归入 `incomparable`。每项提供 `before`、`after` 和 `reason`。删掉的检查不会算作修复。跨修订比较原始地址时，端口还应接在同一组具名引脚的完整总线上。缺少这一依据时归入 `ADDRESS`。若问题就限定在固定位置，可用 `before.compare(after, by_address=True)` 跳过该项检查，仍核对元件类型、标签、端口等。
-- `report.to_dict()` 给出 `checks` 与 `samples`，`targets` 列出查询和实际找到的元件与端口，`changes.to_dict()` 给出逐项差异。需要交回特定修订的一次失败时用 `row.failure().to_json()`。要核对新版本则重新执行用例。
+| `report.status` | Meaning |
+| --- | --- |
+| `passed` | Every requested check matched |
+| `failed` | At least one measured value disagreed |
+| `unchecked` | The measurement completed without any expectations |
+| `incomplete` | Check `report.error` for missing inputs, ports or a width mismatch |
 
-独立 `Sequence` 支持 0–2048 步，工作台本地文件支持 1–2048 步、1–128 个不同端口、4096 次输入变化。含第 0 步在内，步数乘端口数最多 8192。工作台读取的 JSON 最多 512 KiB。通过连接直接交给工作台检查或展示的短用例限 1–128 步、1–12 个不同端口、512 个采样值、64 次输入变化和 64 个预期。每步每个输入至多改变一次，每个端口至多一个预期。值是符合位宽的无符号整数。输入引脚最多 128 个，标签至多 128 个 UTF-8 字节。独立输入组合见 [Vectors](continuity.md)。工作台用例检查要求每个观察的端口都有预期。随修改建议提交时，限 4 个端口、16 次输入变化和 16 个预期。
+Propagation errors raise `SDKError`. Each item in `report.rows` has a step, query, resolved component and port, expected value, raw bits, integer value, status and sample. `passed` and `total` are counts. `failed` and `unavailable` list mismatches and missing measurements.
+
+### Compare two reports
+
+`before.compare(after)` pairs checks by step and original query. Named output and driver queries follow moved pins. Check `fixed`, `regressed`, `kept` and `still_failed` for outcomes. Each change has `before`, `after` and `reason`.
+
+Inspect `incomparable` for added or removed checks, changed expectations, different input histories through that step, circuit or port changes, different dependencies or different engines. Removing a failing check cannot count as a fix.
+
+Across revisions, a raw terminal address also needs the same whole-bus connections to named pins. A missing or changed connection gives `ADDRESS`. When you explicitly want to compare a fixed location, `before.compare(after, by_address=True)` skips that wiring check while still checking the component type, label and port.
+
+`report.to_dict()` exports `checks`, `samples` and `targets` with the queries and their resolved ports. `changes.to_dict()` exports paired results. Use `row.failure().to_json()` to share one mismatch from a specific revision.
+
+## Plan limits
+
+| Where the plan runs | Steps after 0 | Ports | Sampled values | Input changes |
+| --- | --- | --- | --- | --- |
+| Standalone `Sequence` | 0–2,048 | 1–128 | 8,192 | 4,096 |
+| Desktop JSON file, up to 512 KiB | 1–2,048 | 1–128 | 8,192 | 4,096 |
+| Direct desktop check or display | 1–128 | 1–12 | 512 | 64 |
+
+Count samples as `(ticks + 1) × ports`. Each input key in a batch counts as one change. Assign an input at most once per step and give at most one expectation per port per step. Use unsigned values that fit their widths. A plan accepts up to 128 input pins and pin labels up to 128 UTF-8 bytes.
+
+Desktop case checks require an expectation for each watched port. A direct request allows up to 64 expectations. With an edit proposal, use at most 4 ports, 16 input changes and 16 expectations.
+
+[Clock example](sequence.md) · [Events and devices](events.md) · [Getting started](README.md) · [API reference](api.md)

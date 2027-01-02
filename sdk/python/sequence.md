@@ -1,19 +1,21 @@
-# 连续仿真时，先写输入还是先走时钟？
+# When does a register see new input?
 
-同一个[上升沿寄存器](examples/register.circ)，第 1 次推进时可以读到 0，也可以读到 9。两段程序各自从上电开始。若表中每行都需独立上电，用 [Vectors](continuity.md)。
+[中文](zh/sequence.md)
 
-在便携版根目录运行（Python 3.10+）。Windows PowerShell 用 `.\vibelogisim.cmd`，源码版[构建后](projects.md#从源码安装)用 `python3 sdk/python/vibe.py` 替换 `./vibelogisim`。
+Run both examples from your Python 3.10+ environment with `vibelogisim` installed. Each starts the same [rising-edge register](examples/register.circ) from power-on. The first reads 0 at the first tick. The second reads 9.
 
 ```sh
-./vibelogisim run --example rows
-./vibelogisim run --example clock
+vibelogisim run --example rows
+vibelogisim run --example clock
 ```
 
-要改示例，将脚本和 `register.circ` 复制到便携版根目录，用 `./vibelogisim run rows.py` 运行副本。
+To experiment, run `vibelogisim guide --json` to find the installed examples. Copy [rows.py](examples/rows.py), [clock.py](examples/clock.py) and `register.circ` into one folder. Edit a copy and run `vibelogisim run rows.py` from that folder.
 
-## 沿用自己的表格
+## Tick before setting inputs
 
-[rows.py](examples/rows.py) 每行给齐输入，可附预期。第 0 行设初值，之后每行先推进内置时钟一个 tick（如有），再一起改变输入，最后取样。一个 tick 未必是完整周期。重复行也占一步。外部时钟引脚和其他输入一起写。
+In `Sequence.from_rows`, give every row the same set of input names. Row 0 supplies the power-on values. Each later row advances the built-in clock by one tick if present, applies all changed inputs together, then samples the circuit.
+
+A tick can be shorter than a full cycle. Repeating a row still takes a step. A clock driven through an input pin changes with the other inputs. For a fresh start on each row, use [Vectors](continuity.md#compare-two-versions-by-input).
 
 ```python
 # Tick before writing D. Compare clock.py in ../sequence.md.
@@ -37,13 +39,15 @@ for step in report.by_step():
 1 0 failed
 ```
 
-三列是步号、Q 和判定。第 0 步只观察，`checks` 为空。第 1 步故意预期 9，但上升沿到来时 D 仍是 0。`completed` 表示测量完成。有多个目标时，逐项读 `step.checks` 中的 `status`（`passed`、`failed` 或 `unreached`）。用 `step.bits("Q")` 保留未知位。
+The columns are step, Q and check status. Step 0 only observes Q, so `step.checks` is empty. Step 1 deliberately expects 9. The register still sees D = 0 on the rising edge, so the check fails.
 
-把 `plan.to_dict()` 存入 JSON，取出后用 `Sequence(data)` 还原计划，再对打开的电路执行 `check`。只更正预期时，`report.with_expected("Q", {1: 0})` 复用本次读数。
+- `report.completed` means that all steps were measured. Check each item in `step.checks` for `passed`, `failed` or `unreached`.
+- Use `step.bits("Q")` to keep unknown and error bits.
+- `report.with_expected("Q", {1: 0})` checks a corrected expectation against the same readings. To repeat the test later, save `plan.to_dict()` as JSON, reconstruct `Sequence(data)` and call `check` on the circuit.
 
-## 先设置，再推进
+## Set inputs before ticking
 
-[clock.py](examples/clock.py) 用 `simulate` 自行决定每次写入、推进和读取的顺序。
+Use `simulate` to choose the order of writes, ticks and reads. Write D first, advance once, then assert and release reset without advancing the clock again.
 
 ```python
 # Write D before ticking. Compare rows.py in ../sequence.md.
@@ -68,12 +72,14 @@ with Project.open(Path(__file__).with_name("register.circ")) as doc:
 1 0
 ```
 
-两列是内置时钟推进次数和 Q。上升沿先收下 9，拉高复位后读到 0，释放后仍为 0。若复位只遮住输出，释放后就会重新读到 9。三次读数在同一拍，首尾输入也相同，按采样顺序保留每一次。
+Each line shows the built-in tick count and Q. The rising edge stores 9. Reset clears Q to 0, and releasing reset leaves it at 0. If reset only masked the output, 9 would reappear.
 
-## 接着做
+Keep all three readings in order. They share a tick, and the first and last have the same inputs.
 
-- [从选出的位查回接线](evidence.md#从选出的位查回接线)
-- [保存多次读数、定位与复验](evidence.md#把同一拍的三次读数交给另一个程序)
-- [保留行名，把计划放进自己的 JSON](timing.md#沿用自己的表格) · [改一项，其余照旧](timing.md#改一项其余照旧)
-- [一个步骤里有多次赋值](timing.md#一个步骤里有多次赋值) · [等待应答](events.md) · [怎样读结果](timing.md#怎样读结果)
-- [直接导入与安装](projects.md) · [完整时序指南](timing.md) · [API](api.md) · [入门](README.md)
+## Next steps
+
+- [Save the three readings](evidence.md#share-three-readings-at-the-same-tick) or [trace a bit to its wire](evidence.md#trace-a-bit-to-its-wire).
+- [Keep your own row names](timing.md#use-your-own-table) or [change one expectation](timing.md#change-one-expectation).
+- [Make several writes in one step](timing.md#make-several-writes-in-one-step), [wait for a transfer](events.md) or [read the results](timing.md#read-the-results).
+
+[Getting started](README.md) · [Install from source](projects.md#install-from-source) · [Timing guide](timing.md) · [API reference](api.md)

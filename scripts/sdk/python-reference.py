@@ -110,18 +110,55 @@ def entries(name, cls):
         yield full, sig, inspect.getdoc(member) or ""
 
 
+# Keep the index short enough to skim. Returned handles are documented alongside
+# the classes that produce them, but only public exports can be imported by name.
+INDEX = {
+    "Open and edit a project": "Project Draft Circuit InspectedProject Drawing Matches Fragment",
+    "Connect components": "Component Port Wire Bit Connection Link Routes",
+    "Check wiring and review edits": "CheckReport Diagnostic SheetSnapshot SheetDiff Part DriverChange",
+    "Test input combinations": "CircuitTest Vectors Row vectors.Report vectors.Change Comparison",
+    "Test a sequence": "Sequence Drive Check Step StepResult sequence.Report sequence.Change",
+    "Run a simulation": "Simulation Probe Sample Transition WaitTimeout Failure",
+    "Record and replay": "Capture Record Source Readings BitReading Observation",
+    "Add peripherals": "ScreenPlacement Vram Peripherals Display Button Mouse",
+    "Use the desktop": "Client AttachedProject Desktop DesktopPage DesktopSnapshot DesktopCandidate",
+    "Handle errors": "SDKError",
+}
+
+
 def render():
-    out = ["# Python API 参考", "",
-           "从 [Python 指南](README.md) 开始。按类名或方法名查阅，例如 `vibelogisim guide Simulation.read`。"
-           "用 `help(type(obj))` 查看已有对象。签名中的 `...` 代表省略该参数。", "",
-           "从 `vibelogisim` 导入", ""]
+    out = [
+        "# Python API reference", "",
+        "New to the SDK? [Open a circuit](projects.md) or [run a timing test](sequence.md).", "",
+        "Look up a class or method offline.", "",
+        "```sh",
+        "vibelogisim guide Project",
+        "vibelogisim guide Simulation.read",
+        "```", "",
+        "In a Python session, use `help(type(obj))` to inspect an object you already have.", "",
+        "| Task | Import from `vibelogisim` | Returned by the SDK |",
+        "| --- | --- | --- |",
+    ]
     objects = dict(public_objects())
-    for exported in (True, False):
-        if not exported:
-            out += ["", "通过方法返回的对象。InspectedProject 指 `Project.inspect()` 的结果，Routes 指 `Circuit.route()` 上下文中的对象。", ""]
-        out += [" · ".join(f"[{n}](#{n.lower().replace('.', '')})" for n in objects if (n in sdk.__all__) == exported)]
-    out += ["", "签名中的 `_Drawing` 和 `_Routes` 分别对应 InspectedProject 和 Routes。"
-            "`_Item` 是集合元素的类型。`_Target`、`_Batches` 和 `_Reference` 的取值见 [Sequence](#sequence)。"]
+    indexed = set()
+    for task, names in INDEX.items():
+        columns = [[], []]
+        for name in names.split():
+            if name in indexed or name not in objects:
+                raise ValueError(f"Duplicate or unknown index entry {name}")
+            indexed.add(name)
+            column = 0 if name in sdk.__all__ else 1
+            columns[column].append(f"[{name}](#{name.lower().replace('.', '')})")
+        out.append(f"| {task} | " + " | ".join(", ".join(items) for items in columns) + " |")
+    if missing := objects.keys() - indexed:
+        raise ValueError(f"Add these entries to the reference index: {sorted(missing)}")
+    out += [
+        "", "**Reading signatures**", "",
+        "- `...` means you can omit that argument. `_Item` is the element type of a collection.",
+        "- `_Drawing` is the [InspectedProject](#inspectedproject) returned by `Project.inspect()`.",
+        "- `_Routes` is the [Routes](#routes) object inside a `Circuit.route()` block.",
+        "- See [Sequence](#sequence) for the accepted values of `_Target`, `_Batches` and `_Reference`.",
+    ]
     for name, cls in objects.items():
         out.extend(("", "## " + name))
         doc = cls.__doc__

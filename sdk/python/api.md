@@ -1,16 +1,35 @@
-# Python API 参考
+# Python API reference
 
-从 [Python 指南](README.md) 开始。按类名或方法名查阅，例如 `vibelogisim guide Simulation.read`。用 `help(type(obj))` 查看已有对象。签名中的 `...` 代表省略该参数。
+New to the SDK? [Open a circuit](projects.md) or [run a timing test](sequence.md).
 
-从 `vibelogisim` 导入
+Look up a class or method offline.
 
-[Bit](#bit) · [BitReading](#bitreading) · [Capture](#capture) · [Circuit](#circuit) · [CircuitTest](#circuittest) · [Client](#client) · [Component](#component) · [Desktop](#desktop) · [Draft](#draft) · [Failure](#failure) · [Port](#port) · [Probe](#probe) · [Project](#project) · [Record](#record) · [SDKError](#sdkerror) · [Sample](#sample) · [ScreenPlacement](#screenplacement) · [Sequence](#sequence) · [Simulation](#simulation) · [Source](#source) · [Transition](#transition) · [Vectors](#vectors) · [Vram](#vram) · [WaitTimeout](#waittimeout) · [Wire](#wire)
+```sh
+vibelogisim guide Project
+vibelogisim guide Simulation.read
+```
 
-通过方法返回的对象。InspectedProject 指 `Project.inspect()` 的结果，Routes 指 `Circuit.route()` 上下文中的对象。
+In a Python session, use `help(type(obj))` to inspect an object you already have.
 
-[Matches](#matches) · [Drawing](#drawing) · [Routes](#routes) · [Link](#link) · [Part](#part) · [DriverChange](#driverchange) · [SheetSnapshot](#sheetsnapshot) · [SheetDiff](#sheetdiff) · [CheckReport](#checkreport) · [Diagnostic](#diagnostic) · [InspectedProject](#inspectedproject) · [Connection](#connection) · [Fragment](#fragment) · [DesktopPage](#desktoppage) · [DesktopSnapshot](#desktopsnapshot) · [DesktopCandidate](#desktopcandidate) · [AttachedProject](#attachedproject) · [Peripherals](#peripherals) · [Display](#display) · [Mouse](#mouse) · [Button](#button) · [Check](#check) · [sequence.Change](#sequencechange) · [sequence.Report](#sequencereport) · [Drive](#drive) · [Readings](#readings) · [Observation](#observation) · [Step](#step) · [StepResult](#stepresult) · [vectors.Change](#vectorschange) · [Row](#row) · [vectors.Report](#vectorsreport) · [Comparison](#comparison)
+| Task | Import from `vibelogisim` | Returned by the SDK |
+| --- | --- | --- |
+| Open and edit a project | [Project](#project), [Draft](#draft), [Circuit](#circuit) | [InspectedProject](#inspectedproject), [Drawing](#drawing), [Matches](#matches), [Fragment](#fragment) |
+| Connect components | [Component](#component), [Port](#port), [Wire](#wire), [Bit](#bit) | [Connection](#connection), [Link](#link), [Routes](#routes) |
+| Check wiring and review edits |  | [CheckReport](#checkreport), [Diagnostic](#diagnostic), [SheetSnapshot](#sheetsnapshot), [SheetDiff](#sheetdiff), [Part](#part), [DriverChange](#driverchange) |
+| Test input combinations | [CircuitTest](#circuittest), [Vectors](#vectors) | [Row](#row), [vectors.Report](#vectorsreport), [vectors.Change](#vectorschange), [Comparison](#comparison) |
+| Test a sequence | [Sequence](#sequence) | [Drive](#drive), [Check](#check), [Step](#step), [StepResult](#stepresult), [sequence.Report](#sequencereport), [sequence.Change](#sequencechange) |
+| Run a simulation | [Simulation](#simulation), [Probe](#probe), [Sample](#sample), [Transition](#transition), [WaitTimeout](#waittimeout), [Failure](#failure) |  |
+| Record and replay | [Capture](#capture), [Record](#record), [Source](#source), [BitReading](#bitreading) | [Readings](#readings), [Observation](#observation) |
+| Add peripherals | [ScreenPlacement](#screenplacement), [Vram](#vram) | [Peripherals](#peripherals), [Display](#display), [Button](#button), [Mouse](#mouse) |
+| Use the desktop | [Client](#client), [Desktop](#desktop) | [AttachedProject](#attachedproject), [DesktopPage](#desktoppage), [DesktopSnapshot](#desktopsnapshot), [DesktopCandidate](#desktopcandidate) |
+| Handle errors | [SDKError](#sdkerror) |  |
 
-签名中的 `_Drawing` 和 `_Routes` 分别对应 InspectedProject 和 Routes。`_Item` 是集合元素的类型。`_Target`、`_Batches` 和 `_Reference` 的取值见 [Sequence](#sequence)。
+**Reading signatures**
+
+- `...` means you can omit that argument. `_Item` is the element type of a collection.
+- `_Drawing` is the [InspectedProject](#inspectedproject) returned by `Project.inspect()`.
+- `_Routes` is the [Routes](#routes) object inside a `Circuit.route()` block.
+- See [Sequence](#sequence) for the accepted values of `_Target`, `_Batches` and `_Reference`.
 
 ## Bit
 
@@ -1677,7 +1696,7 @@ without advancing native ticks. A driven clock pin can still produce an edge.
 
 Advance by count native ticks and return the final settled sample. One tick need
 not be a full clock cycle. Use next_edge() to stop on a particular edge.
-See [setting inputs before a tick](sequence.md#先设置再推进) or `vibelogisim guide clock`.
+See [setting inputs before a tick](sequence.md#set-inputs-before-ticking) or `vibelogisim guide clock`.
 
 ### Simulation.ticks
 

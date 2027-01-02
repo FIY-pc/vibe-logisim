@@ -1,8 +1,12 @@
-# 从已有信号接出支路，保留原图
+# Add a branch to an existing signal
 
-例如在 [反相器](examples/inverter.circ) 下方加一个与 A 同相的输出。对打开的工作台也可以将 `Project.open` 换成 `Project.attach`。退出时未应用的草稿会丢弃。工程和草稿都可用 `source()` 读各自修订的 .circ 文本，用 `picture(path)` 查看图面。
+[中文](zh/construction.md)
 
-修改元件前，用 `component.properties()` 查询当前配置下的属性名、实际值（含默认值）、能否编辑和可选值。例如寄存器的 `width` 有 `value`、`editable` 和 `choices` 三项。值按文件中的字符串格式返回。空的 `choices` 表示没有列出选项，写入仍要经过校验。原文件中未识别的属性会保留在 `attributes` 中。
+Give an inverter a second output, `Copy`, that follows `A`. Check that `Y` still inverts `A` and save the result as a new file.
+
+## Try it on an inverter
+
+Copy [inverter.circ](examples/inverter.circ) into an empty working directory. With the installed package, `vibelogisim guide examples/inverter --json` gives the path to `inverter.py`. The circuit is next to that script.
 
 ```python
 from vibelogisim import Project
@@ -24,36 +28,52 @@ with Project.open("inverter.circ") as doc, doc.edit() as draft:
             sample = run.set(A=a)
             assert sample.read("Copy") == a
             assert sample.read("Y") == 1 - a
-    draft.picture("branch.png")
-    # 要提交这一版时调用 doc.apply(draft)，磁盘工程另用 doc.save()
+    doc.apply(draft)
+    doc.save("branch.circ")
 ```
 
-## 找来源，保留端口
+To preview the change, omit `apply` and `save`. Closing the draft discards unapplied edits. On a file project or draft, `source()` returns the XML for that revision. If you have the [Java compatibility runtime](projects.md#when-you-need-java), call `draft.picture("branch.png")` before applying to inspect the layout.
 
-- `c.signal("A")` 返回这条信号可用于接线的端口。输入、已接好的输出都能按唯一引脚标签查找。`c.signal("Data", bit=2)` 查第 2 位。逐位要求确定的单一驱动。优先选匹配宽度和位序的驱动端，否则找同序的分线器或隧道端口，同一导线上优先靠近指定引脚的位置。没有单独的取位端口时，请先放置分线器。
-- 若要检查实际驱动，`c.pin("Data")[0].drivers` 给出端口及位映射，`.source` 只接受一个完整同序的驱动端。元件可用 `source.component` 取得。`part.bounds` 为实体的 x、y、宽、高。`part.ports` 逐个提供 index、role、tooltip、direction、width、location。
-- `c.input` 与 `c.output` 直接返回内部端口，`c.place` 返回元件。例如 `gate = c.place("AND Gate", (420, 200), library="#Gates", inputs="2")`，随后用 `gate.inputs[0]` 和 `gate.out`。有名称的端口可用 `part["名称"]`。改元件配置后重新取端口。
+For an [authorized desktop window](desktop.md), use `Project.attach` and check the result of `doc.apply(draft)`. The window controls saving. Omit the file project's `doc.save(...)` call.
 
-## 只写自己要决定的行列
+## Find a source port
 
-在上面的函数里任选一种接法。坐标以 10 为一格，允许负数。
+- `c.signal("A")` finds a usable port by a unique input or connected output pin label. Each bit needs one driver. The SDK prefers a driver with matching width and bit order, then a matching splitter or tunnel port. On the same wire, it prefers a port near the named pin.
+- `c.signal("Data", bit=2)` selects bit 2. Add a splitter first if no port exposes just that bit.
+- `c.pin("Data")[0].drivers` shows drivers and bit mappings. `.source` requires a single full-width driver in the same order. Use `src.component` to inspect the component at the chosen port.
+
+`c.input` and `c.output` return ports inside the definition. `c.place` returns a component. For example, after `gate = c.place("AND Gate", (420, 200), library="#Gates", inputs="2")`, use `gate.inputs[0]` and `gate.out`. A named port can be selected with `part["D"]`.
+
+`part.ports` gives each port's `index`, `role`, `tooltip`, `direction`, `width` and `location`. Before editing, check `part.properties()` for the effective `value`, `editable` flag and `choices` of each property, including defaults. Values use the file's string format. An empty choice list still requires valid input. Unrecognized fields from the original remain in `part.attributes`. Select ports again after reconfiguring the component.
+
+## Choose a branch point or bend
+
+Use **one** of these lines in `monitor`. The first lets the router choose, the second branches at x = 130, and the third also bends at y = 150 and x = 240. Use multiples of 10, including negative coordinates.
 
 ```python
-c.connect(src, copy)                             # 自动选路，也能从旧线分支
-c.connect(src, copy, tap_x=130)                  # 在第 130 列分出，竖走到目标高度，再横入
-c.connect(src, copy, tap_x=130, y=150, x=240)    # 先竖到 150 行，横到 240 列，再转向目标
+c.connect(src, copy)
+c.connect(src, copy, tap_x=130)
+c.connect(src, copy, tap_x=130, y=150, x=240)
 ```
 
-- `tap_x` 找源线上穿过该列的横线，`tap_y` 找穿过该行的竖线，随后垂直于原线出发。多个交点时用 `tap=(x, y)` 指定一个。明确给出 `tap` 可以从已有 T 形接点空着的一侧引线。端口、未连接的十字交点和四面已有线的接点不能作分支点。
-- 从端口或明确的 `tap` 出发，`first="horizontal"` 先横后竖，`first="vertical"` 先竖后横。用 `x=...` 在指定列转向，或 `y=...` 在指定行转向。两者都有时用 first 指定先后。已有 tap_x 时先走到 y 行，已有 tap_y 时先走到 x 列。目标坐标从端口读取，移动元件后重新运行构建函数即可按新位置计算。若所有折点都退化成直线，剩余路径按自动连接处理。
-- 多条线可以共用一个 Python 变量，如 `column = c.pin("Y").location[0] - 20`。需要完全指定折线时仍可用 `c.connect(src, copy, tap=(130, 100), via=[(130, 180)])`。单给 tap 仍会自动选后续路径。不要将 via 与行列参数混用。
-- `src.wires` 是通过实际接点可达的线段，各有 start 和 end。不会跟到十字交叉的另一根线或隧道另一端。按坐标画折线用 `c.wire((130, 100), (130, 180), (280, 180))`。改接已有输入见[局部接线](partial.md)。
+| Option | How it routes |
+| --- | --- |
+| `tap_x` or `tap_y` | Select a horizontal wire crossing the given column or a vertical wire crossing the given row. The branch starts perpendicular to the wire. With `tap_x` the first bend goes to `y`, with `tap_y` to `x`. |
+| `tap=(x, y)` | Choose one point if several match. An existing T-junction can use its free side. Ports, unconnected crossings and four-way junctions are unavailable. The remaining path is automatic unless specified. |
+| `first="horizontal"` or `first="vertical"` | Set the first direction from a port or an explicit `tap`. Use this to order `x` and `y` when you specify both. Omit it with `tap_x` or `tap_y`. |
+| `x` or `y` | Choose a column or row for a turn. The target still follows its port when you rerun the function. If all bends collapse to a straight line, the router handles the remaining path. |
 
-## 几条线一起安排
+Reuse a coordinate such as `column = c.pin("Y").location[0] - 20` across several routes. For a complete path, give bends from source to target, for example `c.connect(src, copy, tap=(130, 100), via=[(130, 180)])`. Use `via` without `first`, `x`, `y`, `tap_x` or `tap_y`.
 
-放好元件和文字后，相关的线可以放在同一批。仍用相同的接线参数。
+`src.wires` follows physical junctions. It stops at the local side of a tunnel and stays on the same wire at unconnected crossings. Each segment has `start` and `end`. You can draw directly by coordinates with `c.wire((130, 100), (130, 180), (280, 180))`.
+
+## Route several wires together
+
+Place components and text before routing. This example previews two branches on the original circuit.
 
 ```python
+from vibelogisim import Project
+
 with Project.open("inverter.circ") as doc, doc.edit() as draft:
     c = draft.main
     a, b = c.signal("A"), c.signal("Y")
@@ -65,11 +85,15 @@ with Project.open("inverter.circ") as doc, doc.edit() as draft:
     assert c.same_net(a, p) and c.same_net(b, q)
 ```
 
-退出时统一安排，先留出指定路径，再为自动连接尝试多种顺序。每批最多 128 条，新增线合计最多 100 万格。端口与分支均取自进入时的图，需从新画的线分支时另起一批。批次内用 `r.connect(source, target)` 排队。已有线路需要换接时，可在同一批中调用 [`r.replace_input(target, source)`](partial.md#改接和追加一起检查)，两者接受相同的走线参数。接线失败不会留下部分连线。自动避让已有文字是尽力而为，仍需在草稿看图。
+The router reserves specified paths first and tries several orders for automatic connections when the block exits normally. A failure leaves none of the batch's wiring behind.
 
-## 在已有图的下方加一块电路
+- Queue up to 128 connections and a total of 1,000,000 grid steps of new wire. Use ports and taps from the start of the batch. Start another batch to branch from a new wire.
+- For an occupied input, queue [`r.replace_input(target, source)`](partial.md#replace-and-add-in-one-batch) alongside `r.connect(source, target)`. Both accept the same routing options.
+- Check the resulting layout. Automatic routing tries to avoid text but can still cross it.
 
-将位置留给项目中的函数。在放置新元件之前取一次下沿，把新区域的坐标相对于它来写。下面以 10 为一格，留出至少四格。
+## Make room below the circuit
+
+Before adding components, find the lowest edge of any body or wire and leave at least four grid steps below it. `part.bounds` gives x, y, width and height.
 
 ```python
 edges = [y + h for _, y, _, h in (part.bounds for part in c.components)]
@@ -77,10 +101,12 @@ edges.extend(y for w in c.wires for _, y in (w.start, w.end))
 top = ((max(edges, default=0) + 9) // 10 + 4) * 10
 ```
 
-例如用 `monitor(c, "A", (280, top + 40))` 放置输出。自动走线只看当时的图面，想避让的文字应先摆好。如果某一根线有特定的走法，只给那一根指定分支或拐点。
+For example, place the extra output with `monitor(c, "A", (280, top + 40))`. Constrain only the routes that need a particular path.
 
-## 核对增量
+## Check the original drawing
 
-[在原线上插入元件、检查改接](changes.md)可用 `c.insert_before(...)`、`before.diff(c)` 和 `before.assert_preserved(c, rewire=target)`。
+`before.assert_preserved(c)` checks the same named sheet for changes to existing components, properties, wire coverage, bit connections, drivers and dependencies. Subdividing a wire, adding a load or branch, and building a separate circuit region are allowed. Take the snapshot after any intentional text edits or moves.
 
-`before.assert_preserved(c)` 针对同名的一张电路，检查旧元件及属性、导线路径覆盖、旧端口之间逐位连接和是否引入新驱动。增加接收端、分段、分支或增加独立区域均可。故意改动已有文字或位置时可以先做这些改动再取快照。含未决位网或位宽冲突时整图核对会拒绝。同时核对依赖版本。要保护文件其他定义，用 `c.snapshot(other_definitions=True)`。外观可读性和电路行为需另行验证。可用 `draft.picture("preview.png", row=report.rows[0])` 画当前草稿的实测行，文件名须未占用。
+For file projects, `c.snapshot(other_definitions=True)` also protects sibling definitions. See [insert a gate and compare versions](changes.md) for `before.diff(c)` and `before.assert_preserved(c, rewire=target)`. If bit connections are unresolved or widths conflict, use [local checks](partial.md) first.
+
+Check behavior with distinct inputs and review readability separately. With the Java runtime and a measured row from this draft revision, `draft.picture("preview.png", row=report.rows[0])` renders the readings. Choose an unused filename.

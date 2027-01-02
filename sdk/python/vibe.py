@@ -6,7 +6,7 @@ import sys
 
 def main():
     if sys.version_info < (3, 10):
-        raise SystemExit("请使用 Python 3.10 或更高版本。")
+        raise SystemExit("Use Python 3.10 or later.")
     # Keep a writable, signed app intact even when called without -B.
     sys.dont_write_bytecode = True
     # Pipes and files on Windows may otherwise default to an ANSI code page.
@@ -22,7 +22,7 @@ def main():
     app = None
     if sys.argv[1:2] == ["--app"]:
         if len(sys.argv) < 3 or not Path(sys.argv[2]).is_absolute():
-            raise SystemExit("请指定桌面程序的绝对路径。")
+            raise SystemExit("Specify the absolute path to the desktop executable.")
         app = Path(sys.argv[2])
         del sys.argv[1:3]
     else:
@@ -34,7 +34,7 @@ def main():
             app, resources = bundled
     if app is not None:
         if not app.is_file():
-            raise SystemExit("找不到配套的桌面程序，请保持完整的安装或解压目录。")
+            raise SystemExit("Desktop executable not found. Keep the installation or extracted folder intact.")
         os.environ["VIBE_SDK_APP"] = str(app)
         os.environ["VIBE_WORKBENCH_RESOURCES"] = str(resources)
     from vibelogisim.__main__ import main as cli

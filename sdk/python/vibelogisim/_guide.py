@@ -6,20 +6,23 @@ import sys
 from .errors import SDKError
 
 
-GUIDES = ("README", "projects", "api", "changes", "components", "construction", "partial", "reuse", "fragments",
-          "peripherals", "events", "sequence", "timing", "continuity", "evidence", "export", "desktop")
+TOPICS = (
+    "projects", "construction", "changes", "partial", "reuse", "fragments", "components",
+    "sequence", "timing", "events", "continuity", "evidence", "peripherals", "export", "desktop",
+)
+GUIDES = ("README", *TOPICS, "api")
 EXAMPLES = {
-    "rows": "按表先走时钟再写输入，第 1 步读到 0，预期 9 有意失败",
-    "clock": "先写输入再走时钟，读到 9，同一拍复位后读到 0",
-    "batch": "将同一份用例逐份用于多张电路，输出结果与首个反例",
-    "inverter": "给已有反相器换两组输入",
-    "repair": "搭好电路，再从磁盘接手并改接一个分支",
-    "peripherals": "接按钮和鼠标，比较显示器输入与条件刷新后收到的值",
-    "ram": "检查两个实例中 RAM 的实际写入和读回",
-    "register_bank": "搭 32 路寄存器，只改第 17 路",
-    "reuse": "跨文件复用定义，再分开一处嵌套实例",
-    "handshake": "让接收器等待，检查 A、A、B 确实到达三次",
-    "continuity": "找出总分没变但被改坏的输入组合",
+    "inverter": ("Try both inputs on an inverter", "测试反相器的两种输入"),
+    "rows": ("Tick first and see why the register still reads 0", "先走时钟，观察寄存器为何仍为 0"),
+    "clock": ("Set the input first, then reset in the same tick", "先设输入再走时钟，随后在同一拍复位"),
+    "repair": ("Reopen a file and reconnect one branch", "重开电路并改接一条支路"),
+    "reuse": ("Reuse a circuit and customize one nested instance", "跨文件复用电路，单独修改一个嵌套实例"),
+    "register_bank": ("Build a register bank and change one register", "搭建寄存器组并修改其中一路"),
+    "ram": ("Read and write two independent RAM instances", "分别读写两个 RAM 实例"),
+    "peripherals": ("Test buttons, mouse input and panel refresh", "测试按钮、鼠标输入和面板刷新"),
+    "handshake": ("Check three transfers while the receiver waits", "检查接收端等待期间的三次传输"),
+    "continuity": ("Find a regression hidden by an unchanged score", "找出总分不变时退步的用例"),
+    "batch": ("Run one test suite on several circuits", "用同一份用例核对多张电路"),
 }
 
 
@@ -37,13 +40,13 @@ def _file(relative):
     base = _directory().resolve()
     path = base / relative
     if not path.is_file() or path.resolve() != path:
-        raise SDKError(f"未安装 {relative}，请核对本地开发库。", code="NOT_FOUND")
+        raise SDKError(f"Missing installed file {relative}. Reinstall vibelogisim.", code="NOT_FOUND")
     return path
 
 
 def example(topic):
     if topic not in EXAMPLES:
-        raise ValueError("请从 vibelogisim guide 选择示例")
+        raise ValueError("Unknown example. Run vibelogisim guide to list the examples.")
     return _file(f"examples/{topic}.py")
 
 
@@ -70,7 +73,7 @@ def _section(content, name):
             short.append(heading)
     matches = exact or short
     if not matches:
-        raise ValueError("请用 vibelogisim guide 查看主题，或用 guide api 查类名和方法名")
+        raise ValueError("Unknown topic. Run vibelogisim guide to list topics or vibelogisim guide api to find API names.")
     sections = []
     for start, level, title in matches:
         end = next((i for i, mark, _ in headings if i > start and len(mark) <= len(level)), len(lines))
@@ -85,41 +88,62 @@ def _section(content, name):
     return "\n\n".join(sections) + "\n"
 
 
+def _guide_file(name, lang):
+    # Resolve only registered topics. API entries and example sources are shared.
+    if lang == "zh":
+        if name in TOPICS:
+            return _file(f"zh/{name}.md")
+        if name == "README" and (_directory() / "README.zh.md").is_file():
+            return _file("README.zh.md")
+    return _file(name + ".md")
+
+
 def show(args):
-    if args.topic is not None:
+    topic = args.topic
+    chinese = args.lang == "zh"
+    if topic is not None:
         section = None
-        if args.topic in GUIDES:
-            target = _file(args.topic + ".md")
-        elif args.topic.startswith("examples/"):
-            target = example(args.topic[9:])
-        elif args.topic in EXAMPLES:
-            target = example(args.topic.casefold())
+        if topic in GUIDES:
+            target = _guide_file(topic, args.lang)
+        elif topic.startswith("examples/"):
+            target = example(topic[9:])
+        elif topic in EXAMPLES:
+            target = example(topic)
         else:
-            section = args.topic
             target = _file("api.md")
+            section = topic
         content = target.read_text(encoding="utf-8")
         if section is not None:
             content = _section(content, section)
         if args.json:
-            print(json.dumps(dict(path=str(target), content=content), ensure_ascii=False))
+            print(json.dumps(dict(path=str(target), content=content)))
         else:
             print(content, end="")
         return
+
     docs = {}
     for name in GUIDES:
-        path = _file(name + ".md")
+        path = _guide_file(name, args.lang)
         with path.open(encoding="utf-8") as f:
             docs[name] = dict(path=str(path), title=f.readline().lstrip("# ").strip())
-    samples = {k: dict(path=str(example(k)), title=title) for k, title in EXAMPLES.items()}
+    samples = {k: dict(path=str(example(k)), title=labels[1 if chinese else 0]) for k, labels in EXAMPLES.items()}
     if args.json:
-        print(json.dumps(dict(guides=docs, examples=samples), ensure_ascii=False))
+        print(json.dumps(dict(guides=docs, examples=samples)))
         return
-    print("按对象查阅  vibelogisim guide Simulation.read")
-    print("按题查阅    vibelogisim guide sequence")
+
+    if chinese:
+        print("中文指南    vibelogisim guide projects --lang zh")
+        print("英文 API    vibelogisim guide Simulation.read")
+    else:
+        print("Read a guide   vibelogisim guide projects")
+        print("Find a method  vibelogisim guide Simulation.read")
+        print("Chinese        vibelogisim guide --lang zh")
+    print("\n指南" if chinese else "\nGuides")
     for name, item in docs.items():
-        print(f"  {name:18} {item['title']}")
-    print("\n查看示例    vibelogisim guide examples/repair")
-    print("运行示例    vibelogisim run --example repair")
+        print(f"  {name:16} {item['title']}")
+    print("\n示例" if chinese else "\nExamples")
+    print("  vibelogisim guide examples/inverter")
+    print("  vibelogisim run --example inverter\n")
     for name, item in samples.items():
-        print(f"  {name:18} {item['title']}")
+        print(f"  {name:16} {item['title']}")
     print(f"\n{_directory()}")

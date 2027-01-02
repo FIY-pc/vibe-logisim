@@ -40,7 +40,7 @@ class DesktopTarget(TestCase):
                 with self.assertRaises(SDKError) as missing:
                     Project.attach()
                 self.assertEqual(missing.exception.code, "NOT_FOUND")
-                self.assertIn("助手设置", str(missing.exception))
+                self.assertIn("Assistant settings", str(missing.exception))
 
     def test_window_attach_verifies_opening_even_without_reference(self):
         target = dict(document="one", window="w", revision="same", path=None)
@@ -434,7 +434,7 @@ class CopiedSelection(TestCase):
                          [other, self.key, other])
         self.pipe.request.side_effect = [self.ref, old]
         self.assertEqual(json.loads(self.cli(self.text, "--json")), self.ref)
-        self.assertIn("已修改", self.cli(other))
+        self.assertIn("has changed", self.cli(other))
 
     def test_only_the_copied_image_is_saved_without_overwriting(self):
         png = b"\x89PNG\r\n\x1a\n"

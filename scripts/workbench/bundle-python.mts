@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import {
   chmod,
   lstat,
@@ -50,17 +51,7 @@ const modules = [
   "errors",
   ...stubModules,
 ];
-const files: Record<string, string> = {};
-for (const name of [
-  "vibe.py",
-  "console.mjs",
-  "vibelogisim/py.typed",
-  ...modules.map((name) => "vibelogisim/" + name + ".py"),
-  ...stubModules.map((name) => "vibelogisim/" + name + ".pyi"),
-  "README.md",
-  "projects.md",
-  "timing.md",
-  "api.md",
+const guides = [
   "changes.md",
   "components.md",
   "construction.md",
@@ -72,8 +63,22 @@ for (const name of [
   "fragments.md",
   "partial.md",
   "peripherals.md",
+  "projects.md",
   "reuse.md",
   "sequence.md",
+  "timing.md",
+];
+const files: Record<string, string> = {};
+for (const name of [
+  "vibe.py",
+  "console.mjs",
+  "vibelogisim/py.typed",
+  ...modules.map((name) => "vibelogisim/" + name + ".py"),
+  ...stubModules.map((name) => "vibelogisim/" + name + ".pyi"),
+  "README.md",
+  "api.md",
+  ...guides,
+  ...guides.map((name) => "zh/" + name),
   "examples/batch.py",
   "examples/continuity.py",
   "examples/handshake.py",
@@ -89,6 +94,8 @@ for (const name of [
   "examples/reuse.py",
 ])
   files[name] = directory + "/" + name;
+if (existsSync(new URL("../../sdk/python/README.zh.md", import.meta.url)))
+  files["README.zh.md"] = directory + "/README.zh.md";
 files["display/studio/README.md"] =
   "apps/workbench/src/display/studio/README.md";
 files["protocol.md"] = "apps/workbench/src-tauri/src/external/protocol.md";

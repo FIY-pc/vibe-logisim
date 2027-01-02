@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from urllib.parse import unquote
 
 SDK = Path(__file__).resolve().parents[2] / "sdk"
 
@@ -16,22 +17,64 @@ def read(path):
     return path.read_text(encoding="utf-8")
 
 
+def prose(path):
+    return re.sub(r"^```[^\n]*\n.*?^```", "", read(path), flags=re.S | re.M)
+
+
+def check_pairs():
+    from vibelogisim._guide import TOPICS
+
+    root = SDK / "python"
+    for directory, label, prefix in [(root, "中文", "zh/"), (root / "zh", "English", "../")]:
+        pages = {p.stem for p in directory.glob("*.md")}
+        if directory == root:
+            pages -= {"README", "README.zh", "api"}
+        if pages != set(TOPICS):
+            sys.exit(f"Guide list differs in {directory}: {sorted(pages ^ set(TOPICS))}")
+        for topic in TOPICS:
+            path = directory / f"{topic}.md"
+            body = read(path)
+            header = body.splitlines()[:3]
+            if (len(header) != 3 or not re.fullmatch(r"# \S.*", header[0])
+                    or header[1:] != ["", f"[{label}]({prefix}{topic}.md)"]):
+                sys.exit(f"Expected a title and language link at the top of {path}")
+            if bool(re.search(r"[\u4e00-\u9fff]", header[0])) != (directory != root):
+                sys.exit(f"Unexpected title language in {path}")
+            # Includes excerpts that need a running desktop or a file from a previous step.
+            for match in re.finditer(r"^```(python|json)\n(.*?)^```", body, re.S | re.M):
+                language, code = match.groups()
+                line = body.count("\n", 0, match.start()) + 2
+                if language == "python":
+                    compile(code, f"{path}:{line}", "exec")
+                else:
+                    try:
+                        json.loads(code)
+                    except ValueError as exc:
+                        sys.exit(f"{path}:{line}: {exc}")
+
+
 def check_links():
-    docs = [*SDK.glob("*.md"), *(SDK / "python").glob("*.md"), *(SDK / "typescript").glob("*.md")]
+    docs = [*SDK.glob("*.md"), *(SDK / "python").glob("*.md"),
+            *(SDK / "python/zh").glob("*.md"), *(SDK / "typescript").glob("*.md")]
     headings = {}
     for path in docs:
+        body = prose(path)
         headings[path] = {
             re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-")
-            for title in re.findall(r"^#+ (.*)$", read(path), re.M)
+            for title in re.findall(r"^#+ (.*)$", body, re.M)
         }
+        headings[path].update(re.findall(r'<a id="([^"]+)"></a>', body))
     broken = []
-    for path in docs:
-        body = re.sub(r"^```[^\n]*\n.*?^```", "", read(path), flags=re.S | re.M)
-        for link in re.findall(r"\]\(([^):\s]+)\)", body):
+    # Also preserve the deep links from the plugin and the guide maintainer notes.
+    sources = [SDK.parent / page for page in ("plugins/codex/README.md", "scripts/sdk/README.md")]
+    for path in docs + sources:
+        for link in re.findall(r"\]\(([^):\s]+)\)", prose(path)):
             file, _, anchor = link.partition("#")
-            target = (path.parent / file).resolve() if file else path
-            if not target.is_file() or (anchor and target in headings and anchor not in headings[target]):
-                broken.append(f"{path.relative_to(SDK)} -> {link}")
+            target = (path.parent / unquote(file)).resolve() if file else path
+            if path in sources and SDK not in target.parents:
+                continue
+            if not target.is_file() or (anchor and target in headings and unquote(anchor) not in headings[target]):
+                broken.append(f"{path.relative_to(SDK.parent)} -> {link}")
     if broken:
         sys.exit("Broken guide links:\n" + "\n".join(broken))
     print(f"Checked {len(docs)} guides")
@@ -40,12 +83,11 @@ def check_links():
 def check_inline_calls():
     """A second import or resource declaration in prose would bypass the runnable examples."""
     for page in ("README.md", "python/README.md", "typescript/README.md",
-                 "python/sequence.md", "typescript/simulation.md"):
+                 "python/sequence.md", "python/zh/sequence.md", "typescript/simulation.md"):
         body = read(SDK / page)
         programs = re.findall(r"^```(?:python|js)\n(.*?)^```", body, re.S | re.M)
         lines = {line.strip().rstrip(";") for code in programs for line in code.splitlines()}
-        prose = re.sub(r"^```[^\n]*\n.*?^```", "", body, flags=re.S | re.M)
-        for inline in re.findall(r"`([^`\n]+)`", prose):
+        for inline in re.findall(r"`([^`\n]+)`", prose(SDK / page)):
             if (re.search(r"\busing\s+\w+\s*=|\bimport\s+|\bwith\s+.+\s+as\s+", inline)
                     and inline.rstrip(";") not in lines):
                 raise ValueError(f"{page}: use the declaration from the tested example: {inline}")
@@ -85,11 +127,12 @@ def run_intro(package, language, executable, expected):
 
 
 def run_clock_examples():
-    """Both languages use the same register. Check the examples exactly as printed."""
+    """Both SDKs use the same register. Check both translations exactly as printed."""
     if read(SDK / "python/examples/register.circ") != read(SDK / "typescript/examples/register.circ"):
         raise ValueError("Clock example circuits differ")
     for page, lang, suffix in [
-        ("python/sequence.md", "python", "py"), ("typescript/simulation.md", "js", "mjs"),
+        ("python/sequence.md", "python", "py"), ("python/zh/sequence.md", "python", "py"),
+        ("typescript/simulation.md", "js", "mjs"),
     ]:
         guide = SDK / page
         body = read(guide)
@@ -98,11 +141,11 @@ def run_clock_examples():
         commands = body.split("```sh\n", 1)[1].split("\n```", 1)[0].splitlines()
         cases = [("rows", ["0 0 -", "1 0 failed"]), ("clock", ["1 9", "1 0", "1 0"])]
         for (name, expected), block, output, command in zip(cases, blocks, outputs, commands, strict=True):
-            program = guide.parent / "examples" / f"{name}.{suffix}"
+            program = SDK / page.split("/")[0] / "examples" / f"{name}.{suffix}"
             if block != read(program) or output.splitlines() != expected:
                 raise ValueError(f"Update {page} with the exact script and output for {name}")
             if lang == "python":
-                shown = f"./vibelogisim run --example {name}"
+                shown = f"vibelogisim run --example {name}"
                 args = [sys.executable, "sdk/python/vibe.py", "run", "--example", name]
             else:
                 shown = f"node sdk/typescript/examples/{name}.mjs"
@@ -116,9 +159,15 @@ def run_clock_examples():
 
 
 def examples(page, lang, heading, count):
-    section = read(SDK / page).split(heading + "\n", 1)[1]
-    snippets = section.split(f"```{lang}\n")[1:count+1]
-    return [s.split("\n```", 1)[0] for s in snippets]
+    text = read(SDK / page)
+    title = re.search(rf"^(#+) {re.escape(heading)}$", text, re.M)
+    if not title:
+        raise ValueError(f"{page}: missing heading {heading!r}")
+    section = re.split(r"^#{1,2} ", text[title.end():], maxsplit=1, flags=re.M)[0]
+    snippets = re.findall(rf"^```{lang}\n(.*?)^```", section, re.M | re.S)
+    if len(snippets) < count:
+        raise ValueError(f"{page}: expected {count} examples under {heading!r}")
+    return snippets[:count]
 
 
 def exchange(first, second, *, filename=None):
@@ -137,13 +186,15 @@ def exchange(first, second, *, filename=None):
         return outputs, data
 
 
-def run_captures():
+def run_captures(directory):
     """Read and replay the other language's actual samples, without a decision table."""
     title = "把同一拍的三次读数交给另一个程序"
-    py_write, py_read, py_port = examples("python/evidence.md", "python", title, 3)
+    py_title = "Share three readings at the same tick" if directory == "python" else title
+    py_write, py_read, py_port = examples(f"{directory}/evidence.md", "python", py_title, 3)
     js_write, js_read, js_port = examples("typescript/timing.md", "js", title, 3)
     bits = "从选出的位查回接线"
-    py_port += "\n" + examples("python/evidence.md", "python", bits, 1)[0]
+    py_bits = "Trace a bit to its wire" if directory == "python" else bits
+    py_port += "\n" + examples(f"{directory}/evidence.md", "python", py_bits, 1)[0]
     js_port += "\n" + examples("typescript/timing.md", "js", bits, 1)[0]
     for sender, receiver in [
         ((sys.executable, py_write), ("node", js_read + "\n" + js_port)),
@@ -152,12 +203,13 @@ def run_captures():
         outputs, data = exchange(sender, receiver, filename="readings.json")
         if outputs != [[], ["1 1 9", "1 2 0", "1 3 0"]] or len(data["runs"]) != 1:
             raise ValueError(f"Unexpected capture: {outputs!r}")
-    print("Both guides: shared input history, three same-tick stops, replay and wiring after bit selection")
+    print(f"{directory} and typescript: shared input history, three same-tick stops, replay and wiring after bit selection")
 
 
-def run_rows():
+def run_rows(directory):
     """Pass a plan inside an ordinary user document. Repeated inputs must keep their own rows."""
-    py, py_write, py_read = examples("python/timing.md", "python", "沿用自己的表格", 3)
+    title = "Use your own table" if directory == "python" else "沿用自己的表格"
+    py, py_write, py_read = examples(f"{directory}/timing.md", "python", title, 3)
     js, js_write, js_read = examples("typescript/timing.md", "js", "沿用自己的表格", 3)
     packets = []
     for sender, receiver in [
@@ -170,12 +222,13 @@ def run_rows():
         packets.append(data)
     if packets[0] != packets[1]:
         raise ValueError(f"Different row plans: {packets!r}")
-    print("Both guides: same embedded plan, ordered readings and verdicts in both directions")
+    print(f"{directory} and typescript: same embedded plan, ordered readings and verdicts in both directions")
 
 
-def run_revisions():
+def run_revisions(directory):
     """Exchange the two guides' original and revised plans in both directions."""
-    py_edit, py_check = examples("python/timing.md", "python", "改一项，其余照旧", 2)
+    title = "Change one expectation" if directory == "python" else "改一项，其余照旧"
+    py_edit, py_check = examples(f"{directory}/timing.md", "python", title, 2)
     js_edit, js_check = examples("typescript/timing.md", "js", "改一项，其余照旧", 2)
     py_edit += '\nreport.sequence.save("before.json")\nrevised.sequence.save("after.json")\n'
     js_edit += '\nawait report.sequence.save("before.json");\nawait revised.sequence.save("after.json");\n'
@@ -185,7 +238,7 @@ def run_revisions():
         outputs, _ = exchange((sender, first), (receiver, second))
         if outputs[1] != ["1 2", "1 1"]:
             raise ValueError(f"Expected one match overall and one revised match, got {outputs[1]!r}")
-    print("Both guides: edited after close, exchanged both plans and verified changed checks")
+    print(f"{directory} and typescript: edited after close, exchanged both plans and verified changed checks")
 
 
 def run_refresh_edits():
@@ -199,10 +252,11 @@ def run_refresh_edits():
         saved = source.read_bytes()
         for page, lang, suffix, program in [
             ("python/peripherals.md", "python", "py", sys.executable),
+            ("python/zh/peripherals.md", "python", "py", sys.executable),
             ("typescript/timing.md", "js", "mjs", "node"),
         ]:
-            body = read(SDK / page).split("## 改已有屏幕为实时刷新\n", 1)[1]
-            snippet = body.split(f"```{lang}\n", 1)[1].split("\n```", 1)[0]
+            title = "Switch a panel to live refresh" if page == "python/peripherals.md" else "改已有屏幕为实时刷新"
+            snippet = examples(page, lang, title, 1)[0]
             script = Path(root) / ("refresh." + suffix)
             script.write_text(snippet, encoding="utf-8")
             subprocess.run([program, script], cwd=root, env=env, check=True, timeout=50)
@@ -216,6 +270,7 @@ def run_refresh_edits():
 
 if __name__ == "__main__":
     sys.path.insert(0, str(SDK / "python"))
+    check_pairs()
     check_links()
     check_inline_calls()
     if read(SDK / "python/examples/inverter.circ") != read(SDK / "typescript/examples/inverter.circ"):
@@ -223,7 +278,8 @@ if __name__ == "__main__":
     run_intro("python", "python", sys.executable, "(0, 1)")
     run_intro("typescript", "js", "node", "[ 0, 1 ]")
     run_clock_examples()
-    run_rows()
-    run_captures()
-    run_revisions()
+    for directory in ("python", "python/zh"):
+        run_rows(directory)
+        run_captures(directory)
+        run_revisions(directory)
     run_refresh_edits()

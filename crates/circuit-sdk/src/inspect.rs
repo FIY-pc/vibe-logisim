@@ -9,25 +9,34 @@ use vibe_circuit_services::{
 };
 
 const HELP: &str = "\
-vibelogisim  ·  数字电路工作台
+Usage: vibelogisim COMMAND [OPTIONS]
 
-  inspect  DESIGN.circ [--circuit NAME] [--json]   列出电路与声明的库，指定电路可看元件与坐标
+Read a circuit file without Python
+  inspect     List circuits, pins and libraries without loading external code
 
-以下命令使用本机 Python 3.10+ 和随附的开发库
-  open     DESIGN.circ                 在桌面打开指定电路
-  check    DESIGN.circ [CASES.json] [--json]  静态检查接线，给出用例时核对输入输出或时序
-  diff     BEFORE.circ AFTER.circ [--json]   比较元件、驱动和走线
-  run      SCRIPT.py [ARGS...]         运行自己的 Python 脚本
-  components SRC --library CLASS -o JAR   离线编译自定义元件库，示例见 guide components
-  live     list | inspect | render      查看和导出桌面正在编辑的电路
-  connect  INVITATION [SCRIPT.py]      用窗口签发的一次性邀请连接未保存的电路
-  guide                                查看本版的开发文档和可运行示例
+With Python 3.10 or later
+  check       Check wiring or run test cases
+  diff        Compare components, wires and signal drivers
+  run         Run a Python script or a bundled example
+  components  Build a Logisim-ITA library from Java sources
+  open        Open a circuit in the desktop app
+  live        Work with a circuit open in the desktop app
+  connect     Accept a one-time invitation from the desktop app
+  guide       Browse offline guides, API entries and examples
 
-用 vibelogisim 命令名 --help 查看用法。";
+Try it
+  vibelogisim inspect DESIGN.circ
+  vibelogisim run --example inverter
+  vibelogisim guide --lang zh
+  vibelogisim COMMAND --help";
 
 const INSPECT_HELP: &str = "\
-vibelogisim inspect DESIGN.circ [--circuit NAME] [--json]
-只读文件，不执行外部库。--circuit 展开指定电路的元件类型、坐标、标签和 ID。
+Usage: vibelogisim inspect DESIGN.circ [--circuit NAME] [--json]
+
+Read a file without loading external libraries.
+
+  --circuit NAME  Show component IDs, types, positions and labels in one circuit
+  --json          Print the result as JSON
 ";
 
 fn command(args: impl Iterator<Item = OsString>, json: &mut bool) -> Result<String> {
@@ -42,7 +51,11 @@ fn command(args: impl Iterator<Item = OsString>, json: &mut bool) -> Result<Stri
     match args.next().as_deref().and_then(|s| s.to_str()) {
         None | Some("--help" | "-h") => return Ok(format!("{HELP}\n")),
         Some("inspect") => (),
-        _ => return Err(invalid("请运行 vibelogisim --help 查看命令。")),
+        _ => {
+            return Err(invalid(
+                "Run vibelogisim --help to see the available commands.",
+            ));
+        }
     }
     let (mut path, mut name) = (None, None);
     let mut positional = false;
@@ -53,7 +66,7 @@ fn command(args: impl Iterator<Item = OsString>, json: &mut bool) -> Result<Stri
             Some("-h" | "--help") => return Ok(INSPECT_HELP.into()),
             Some(key) if key == "--circuit" || key.starts_with("--circuit=") => {
                 if name.is_some() {
-                    return Err(invalid("请只指定一张电路"));
+                    return Err(invalid("Specify --circuit only once."));
                 }
                 let value = match key.strip_prefix("--circuit=") {
                     Some(s) => s.to_owned(),
@@ -61,21 +74,21 @@ fn command(args: impl Iterator<Item = OsString>, json: &mut bool) -> Result<Stri
                         .next()
                         .and_then(|s| s.into_string().ok())
                         .filter(|s| !s.starts_with('-'))
-                        .ok_or_else(|| invalid("--circuit 需要电路名"))?,
+                        .ok_or_else(|| invalid("--circuit needs a circuit name."))?,
                 };
                 if value.is_empty() {
-                    return Err(invalid("--circuit 需要电路名"));
+                    return Err(invalid("--circuit needs a circuit name."));
                 }
                 name = Some(value);
             }
             Some(s) if s.starts_with('-') => {
-                return Err(invalid(format!("无法识别参数 {}", visible(s))));
+                return Err(invalid(format!("Unknown option {}", visible(s))));
             }
             _ if path.is_none() => path = Some(PathBuf::from(arg)),
-            _ => return Err(invalid("一次只能读取一个文件")),
+            _ => return Err(invalid("Specify one circuit file at a time.")),
         }
     }
-    let path = path.ok_or_else(|| invalid("请提供 DESIGN.circ"))?;
+    let path = path.ok_or_else(|| invalid("Specify a .circ file to inspect."))?;
     let outline = read(&path, name.as_deref())?;
     if *json {
         let mut result = serde_json::to_value(&outline).map_err(|e| invalid(e.to_string()))?;
@@ -117,6 +130,29 @@ mod tests {
     use super::*;
     use serde_json::Value;
     use vibe_circuit_services::outline::inspect;
+    #[test]
+    fn portable_help_covers_the_host_and_python_commands() {
+        let help = command(["--help".into()].into_iter(), &mut false).unwrap();
+        for command in [
+            "inspect",
+            "check",
+            "diff",
+            "run",
+            "components",
+            "open",
+            "live",
+            "connect",
+            "guide",
+        ] {
+            assert!(help.contains(&format!("  {command} ")));
+        }
+        assert!(help.contains("without Python"));
+        assert!(help.contains("guide --lang zh"));
+        let usage = command(["inspect".into(), "-h".into()].into_iter(), &mut false).unwrap();
+        assert!(usage.contains("without loading external libraries"));
+        assert!(help.is_ascii() && usage.is_ascii());
+    }
+
     #[test]
     fn error_format_includes_late_flags_but_never_file_names() {
         let mut json = false;
@@ -164,7 +200,12 @@ mod tests {
         assert_eq!(sheet["parts"][2]["origin"], "library");
         assert_eq!(sheet["parts"][3]["x"], -10);
         assert_eq!(read(&file, Some("absent")).err().unwrap().code, "NOT_FOUND");
-        assert!(read(&file, None).unwrap().to_string().contains("未加载"));
+        assert!(
+            read(&file, None)
+                .unwrap()
+                .to_string()
+                .contains("not loaded")
+        );
         assert!(
             !visible("A\nB\u{1b}[31m\u{202e}")
                 .chars()

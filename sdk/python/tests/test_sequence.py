@@ -250,7 +250,7 @@ class SequenceTests(unittest.TestCase):
             self.assertEqual("keep", self.path.read_text(encoding="utf-8"))
             repeated = json.dumps(content).replace('"inputs":', '"inputs": {}, "inputs":')
             self.path.write_text(repeated, encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "重复"):
+            with self.assertRaisesRegex(ValueError, "Duplicate JSON field"):
                 cls.load(self.path)
         e = dict(tick=0, input="D", value=3)
         watch = s["watches"][0]

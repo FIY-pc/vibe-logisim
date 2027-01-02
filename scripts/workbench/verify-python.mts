@@ -230,6 +230,8 @@ export async function verifyPythonInstallation(
         env.PATH = cwd;
       }
     }
+    await invoke("guide", "projects");
+    await invoke("guide", "projects", "--lang", "zh");
     await invoke("run", path.join(sdk, "examples/inverter.py"));
     for (const name of ["rows", "clock"])
       await invoke("run", "--example", name);

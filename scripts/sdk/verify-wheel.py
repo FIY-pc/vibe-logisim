@@ -5,12 +5,14 @@ import hashlib
 from io import BytesIO
 import json
 import os
+import posixpath
 import re
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from urllib.parse import unquote
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -51,6 +53,22 @@ def verify_library(archive):
                 raise ValueError(f"Unexpected peripheral class: {name}")
 
 
+def verify_guides(archive, files):
+    prefix = "vibelogisim/_docs/sdk/python/"
+    pages = {path.removeprefix(prefix) for path in files if path.startswith(prefix) and path.endswith(".md")}
+    topics = {page for page in pages if "/" not in page} - {"README.md", "README.zh.md", "api.md"}
+    if len(topics) != 15 or {f"zh/{p}" for p in topics} != {p for p in pages if p.startswith("zh/")}:
+        raise ValueError("Incomplete English or Chinese guides")
+    for page in pages:
+        path = prefix + page
+        text = archive.read(path).decode("utf-8")
+        prose = re.sub(r"^```[^\n]*\n.*?^```", "", text, flags=re.S | re.M)
+        for link in re.findall(r"\]\(([^):#\s]+)(?:#[^)]*)?\)", prose):
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(path), unquote(link)))
+            if target not in files:
+                raise ValueError(f"Missing wheel link from {page} to {link}")
+
+
 def verify_files(folder, version, targets):
     expected = {f"vibelogisim-{version}-py3-none-{PLATFORMS[target]}.whl" for target in targets}
     actual = {p.name for p in folder.glob("*.whl")}
@@ -77,6 +95,7 @@ def verify_files(folder, version, targets):
             if not name.endswith("win_amd64.whl") and not archive.getinfo(binary).external_attr >> 16 & 0o111:
                 raise ValueError(f"Service is not executable in {name}")
             verify_library(archive)
+            verify_guides(archive, files)
             if any(f != LIBRARY and f.lower().endswith((".jar", ".class", ".pdb")) for f in files):
                 raise ValueError(f"Unexpected runtime or debug symbols in {name}")
             if any(f.endswith((".ts", ".mjs", ".js")) for f in files):
@@ -261,6 +280,19 @@ with Project.new() as project, project.edit() as draft:
         if query("check", "broken.circ", code=1)["diagnostics"][0]["code"] != "MISSING_SUBCIRCUIT":
             raise ValueError("Missing subcircuit was not reported")
         run(cli, "guide", "Project.check")
+        en = json.loads(run(cli, "guide", "--json"))["guides"]
+        zh = json.loads(run(cli, "guide", "--lang", "zh", "--json"))["guides"]
+        if en.keys() != zh.keys() or len(en) != 17:
+            raise ValueError("Incomplete guide index")
+        for topic in en.keys() - {"README", "api"}:
+            path = Path(en[topic]["path"])
+            other = Path(zh[topic]["path"])
+            if (other != path.parent / "zh" / path.name
+                    or f"[中文](zh/{path.name})" not in path.read_text(encoding="utf-8")
+                    or f"[English](../{path.name})" not in other.read_text(encoding="utf-8")):
+                raise ValueError(f"Missing language switch for {topic}")
+        if run(cli, "guide", "projects", "--lang", "zh") != Path(zh["projects"]["path"]).read_text(encoding="utf-8"):
+            raise ValueError("The CLI did not read the installed Chinese guide")
         for example in ("inverter", "repair", "clock", "rows", "continuity", "handshake", "ram", "reuse", "peripherals"):
             run(cli, "run", "--example", example)
         run(cli, "run", "--example", "register_bank", "bank.circ", "--count", "3", "--falling", "2")
