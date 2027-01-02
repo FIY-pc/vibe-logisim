@@ -778,3 +778,13 @@ impl Session {
 
 #[cfg(test)]
 mod tests;
+
+/// Capture one instance from its current stable state, with private cursors.
+/// Reading the drawing neither clocks the circuit nor changes another view.
+pub(crate) fn schematic_frame(
+    sim: &crate::evaluation::clocked::Clocked,
+    path: &[String],
+    circuit: &vibe_circuit_document::Circuit,
+) -> (Vec<(String, super::LiveComponent)>, super::paint::RawPaint) {
+    view::View::default().snapshot(sim, path, circuit, true, &mut view::Windows::default())
+}

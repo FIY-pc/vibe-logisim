@@ -6,7 +6,7 @@ import {
 } from "../generated/service.ts";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { writeFile } from "node:fs/promises";
+import { lstat, open, unlink } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 
@@ -209,15 +209,39 @@ export class Pipe {
   }
 }
 
-export async function saveImage(path: string, png: string) {
-  if (typeof png !== "string") throw new SDKError("PROTOCOL", "缺少图片数据");
-  const bytes = Buffer.from(png, "base64");
+export async function saveImage(
+  path: string,
+  data: string,
+  format: "png" | "svg" = "png",
+) {
+  if (typeof data !== "string")
+    throw new SDKError("PROTOCOL", "Missing image data.");
+  const bytes = Buffer.from(data, "base64");
+  const magic =
+    format === "svg"
+      ? Buffer.from("<svg ")
+      : Buffer.from("89504e470d0a1a0a", "hex");
   if (
-    bytes.length < 8 ||
-    bytes.toString("base64") !== png ||
-    bytes.readUInt32BE(0) !== 0x89504e47 ||
-    bytes.readUInt32BE(4) !== 0x0d0a1a0a
+    bytes.toString("base64") !== data ||
+    !bytes.subarray(0, magic.length).equals(magic)
   )
-    throw new SDKError("PROTOCOL", "无效的 PNG 数据");
-  await writeFile(path, bytes, { flag: "wx" });
+    throw new SDKError("PROTOCOL", "Invalid image data.");
+
+  const target = resolve(path);
+  const output = await open(target, "wx");
+  let created;
+  try {
+    try {
+      created = await output.stat({ bigint: true });
+      await output.writeFile(bytes);
+    } finally {
+      await output.close();
+    }
+  } catch (error) {
+    // Only remove an incomplete file if it is still the one we created.
+    const current = await lstat(target, { bigint: true }).catch(() => null);
+    if (created && current?.ino === created.ino && current.dev === created.dev)
+      await unlink(target).catch(() => {});
+    throw error;
+  }
 }

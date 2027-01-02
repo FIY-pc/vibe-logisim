@@ -52,6 +52,10 @@ for line in sys.stdin:
         result = {"refuse": False, "number": 1}.get(name, True)
     elif op in ("source", "draftSource"):
         result = name
+    elif op == "set":
+        error = dict(code="INPUT", message="unknown input")
+        print(json.dumps({"sdkVersion": req["sdkVersion"], "error": error}))
+        continue
     elif op == "stop":
         ticks = None
         result = True
@@ -177,13 +181,33 @@ class FileLifetime(unittest.TestCase):
             self.assertEqual(len(self.processes), count)
             self.assertIsNotNone(proc.returncode)
 
-    def test_interrupted_exchange_cannot_confuse_a_pending_reply_with_release(self):
-        with Project.new() as p:
+    def test_interrupted_reply_cannot_reach_the_next_request_or_release(self):
+        with Project.new() as p, p.simulate() as run:
             proc = p._pipe.proc
-            with patch.object(_transport, "_exchange", side_effect=KeyboardInterrupt):
-                with self.assertRaises(KeyboardInterrupt):
-                    p.source()
-        self.assertIsNotNone(proc.returncode)
+
+            def interrupt():
+                # The tick was accepted and its complete reply is still unread.
+                self.assertTrue(proc.stdout.buffer.peek(1))
+                raise KeyboardInterrupt
+
+            with patch.object(proc.stdout, "readline", interrupt), self.assertRaises(KeyboardInterrupt):
+                run.tick(3)
+            with self.assertRaises(SDKError) as failure:
+                run.tick(7)  # Both frames have the same shape.
+            self.assertEqual(failure.exception.code, "CLOSED")
+            self.assertIsNotNone(proc.returncode)
+        with Project.open("next") as other:
+            self.assertIsNot(other._pipe.proc, proc)
+            self.assertEqual(other.source(), "next")
+
+    def test_backend_rejection_keeps_the_pipe_in_sync(self):
+        with Project.new() as p, p.simulate() as run:
+            proc = p._pipe.proc
+            with self.assertRaises(SDKError) as failure:
+                run.set(unknown=1)
+            self.assertEqual(failure.exception.code, "INPUT")
+            self.assertEqual(run.tick().ticks, 1)
+            self.assertIs(p._pipe.proc, proc)
 
     def test_recovery_only_when_a_borrowed_process_dies_on_or_before_open(self):
         with Project.open("first") as p:
@@ -198,6 +222,7 @@ class FileLifetime(unittest.TestCase):
             with self.assertRaises(SDKError) as failure:
                 p.source()
             self.assertEqual(failure.exception.code, "BACKEND")
+            self.assertTrue(p._pipe.closed)
         self.assertEqual(len(self.processes), 3)
 
     def test_environment_working_directory_and_replaced_binary(self):

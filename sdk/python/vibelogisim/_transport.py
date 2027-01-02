@@ -94,7 +94,15 @@ def _swap_idle(item=None):
         return old
 
 
-def _shutdown(proc):
+def _shutdown(proc, *, drain=False):
+    if drain:
+        # Allow an in-flight reply to finish without breaking the writer's pipe.
+        # Never interpret its bytes as a release acknowledgement.
+        try:
+            proc.communicate(timeout=_RELEASE_TIMEOUT)
+            return
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            proc.kill()
     try:
         proc.stdin.close()
     except OSError:
@@ -257,11 +265,12 @@ class Pipe:
             except SDKError:
                 raise
             except BaseException as e:
-                # A cancelled request may still have an unread reply.
+                # Replies have no request IDs. After an interrupted exchange,
+                # even another call on this same pipe could consume a stale reply.
                 self._key = None
+                proc, self.proc = self.proc, None
+                _shutdown(proc, drain=True)
                 if isinstance(e, ValueError):
-                    proc, self.proc = self.proc, None
-                    _shutdown(proc)
                     raise SDKError("Could not read the circuit service response.", code="PROTOCOL") from e
                 if isinstance(e, OSError):
                     raise SDKError("Lost communication with the SDK process.", code="BACKEND") from e

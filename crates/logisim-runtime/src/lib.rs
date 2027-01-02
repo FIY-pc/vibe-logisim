@@ -1,5 +1,6 @@
 //! The Logisim process boundary. No Python or desktop APIs are required.
 mod builtin;
+pub use builtin::schematic;
 mod library_destination;
 mod observation;
 pub use library_destination::LibraryPaths;

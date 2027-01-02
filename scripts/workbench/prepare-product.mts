@@ -17,7 +17,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createWriteStream, createReadStream } from "node:fs";
 import path from "node:path";
-import { copyPackageNotices } from "./package-notices.mts";
+import { copyCircuitNotices, copyPackageNotices } from "./package-notices.mts";
 import { bundlePython, verifyPythonBundle } from "./bundle-python.mts";
 import {
   bundleTypeScript,
@@ -324,16 +324,7 @@ async function prepareProduct() {
   const peripheralsJarSha256 = standalone
     ? undefined
     : await addCompatibility(unpack, runtime);
-  for (const component of [
-    "logisim-rs",
-    "zerocopy",
-    "logisim-sim-dependencies",
-  ]) {
-    await cp(
-      path.join(root, "config/licenses", component + ".txt"),
-      path.join(stage, "third-party", component, "LICENSE"),
-    );
-  }
+  await copyCircuitNotices(stage);
   const python = await bundlePython(root, stage);
   for (const page of ["README.md", "workflows.md"])
     await cp(path.join(root, "sdk", page), path.join(stage, "sdk", page));

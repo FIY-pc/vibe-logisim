@@ -79,8 +79,9 @@ async function inspectPortable(
       );
     return result.stdout;
   };
-  if (!invoke("--help").includes("inspect"))
-    throw new Error("Missing built-in inspect command");
+  const help = invoke("--help");
+  if (!help.includes("inspect") || !help.includes("render"))
+    throw new Error("Missing inspect or render command");
   const circuit = "主图 甲";
   const name = "电路 '甲' & 100%! (1).circ";
   const sample = await readFile(
@@ -96,6 +97,7 @@ async function inspectPortable(
   );
   if (report.main !== circuit || report.circuits?.[0]?.parts?.length !== 3)
     throw new Error("The installed CLI did not inspect the requested circuit");
+  return name;
 }
 
 async function verifyPeripheralExport(
@@ -199,7 +201,9 @@ export async function verifyPythonInstallation(
       'raise RuntimeError("unexpected import from cwd")',
     );
     const root = path.dirname(path.dirname(options.resources));
-    if (options.portable) await inspectPortable(root, sdk, cwd, env);
+    const fixture = options.portable
+      ? await inspectPortable(root, sdk, cwd, env)
+      : path.join(sdk, "examples/inverter.circ");
     const python = interpreter();
     if (!python) {
       console.log(
@@ -230,6 +234,12 @@ export async function verifyPythonInstallation(
         env.PATH = cwd;
       }
     }
+    // Rendering goes through the installed Python launcher. Native help and
+    // inspect above must also work when there is no interpreter on PATH.
+    await invoke("render", fixture, "-o", "preview.svg", "--set", "A=1");
+    const preview = await readFile(path.join(cwd, "preview.svg"), "utf8");
+    if (!preview.startsWith("<svg ") || !preview.includes("<title>A</title>"))
+      throw new Error("The installed CLI did not render the requested circuit");
     await invoke("guide", "projects");
     await invoke("guide", "projects", "--lang", "zh");
     await invoke("run", path.join(sdk, "examples/inverter.py"));

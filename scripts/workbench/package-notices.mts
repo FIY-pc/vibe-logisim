@@ -1,5 +1,36 @@
-import { copyFile, readFile, writeFile } from "node:fs/promises";
+import { copyFile, cp, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+
+// The standalone and full desktops both ship the Rust circuit engine.
+function circuitNotices(resources: string) {
+  return [
+    "logisim-rs",
+    "zerocopy",
+    "logisim-sim-dependencies",
+    "circuit-rendering",
+  ].map((name) => ({
+    source: path.resolve(
+      import.meta.dirname,
+      "../../config/licenses",
+      name + ".txt",
+    ),
+    installed: path.join(resources, "third-party", name, "LICENSE"),
+  }));
+}
+
+export async function copyCircuitNotices(resources: string) {
+  for (const { source, installed } of circuitNotices(resources))
+    await cp(source, installed);
+}
+
+export async function verifyCircuitNotices(resources: string) {
+  for (const { source, installed } of circuitNotices(resources)) {
+    const expected = await readFile(source);
+    const actual = await readFile(installed);
+    if (!expected.length || !actual.equals(expected))
+      throw new Error("Invalid circuit license file: " + installed);
+  }
+}
 
 // Published npm archives omit these upstream files. Match only the releases
 // checked against the lockfile. Packaging must also work without network access.

@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { Drawing } from "./documents.ts";
 import { Circuit, Component, Port } from "./drawing.ts";
 import { SDKError } from "./pipe.ts";
+import { renderImage, type RenderedFrame } from "./render.ts";
 import { Source, Sample, implicitProbe, type Probe } from "./evidence.ts";
 import {
   fields,
@@ -477,6 +478,43 @@ export class Simulation {
    */
   read(name: string) {
     return this.sample.read(name);
+  }
+  /**
+   * Write the current settled Rust frame to a new PNG or SVG without
+   * advancing time. Defaults to the simulation root at scale 2.
+   * Select a running subcircuit with `{ circuit: chip.inside }`.
+   */
+  render(
+    path: string,
+    { circuit, scale }: { circuit?: Circuit; scale?: number } = {},
+  ): Promise<RenderedFrame> {
+    return this.#schedule(async () => {
+      if (this.engine !== "rust")
+        throw new SDKError(
+          "UNSUPPORTED_DEVICE",
+          "State rendering requires the Rust engine.",
+        );
+      if (circuit !== undefined) {
+        if (
+          !(circuit instanceof Circuit) ||
+          circuit.root !== this.#source.circuit
+        )
+          throw new SDKError(
+            "REFERENCE",
+            "Select the simulation root or use chip.inside.",
+          );
+        circuit.check();
+        this.#source.check(circuit.owner);
+      }
+      return renderImage(this.#owner, path, scale, {
+        circuit: circuit?.name ?? this.#source.circuit,
+        revision: this.revision,
+        run: this.#run,
+        engine: this.engine,
+        ticks: this.ticks,
+        instance: circuit?.instance ?? [],
+      });
+    });
   }
   #device<T>(
     component: Component,

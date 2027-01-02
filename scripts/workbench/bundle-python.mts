@@ -45,6 +45,7 @@ const modules = [
   "_display_formula",
   "_fragment_nets",
   "_guide",
+  "_render",
   "_reuse",
   "_symbol",
   "_transport",

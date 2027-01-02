@@ -9,6 +9,7 @@ mod hierarchy;
 mod moves;
 mod nets;
 mod observation;
+pub mod schematic;
 mod standard;
 #[cfg(test)]
 mod tests;

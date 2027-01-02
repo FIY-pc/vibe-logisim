@@ -117,7 +117,7 @@ pub(crate) enum Action {
 
 struct Run {
     sim: Clocked,
-    revision: String,
+    source: vibe_circuit_document::Revision,
     ticks: u64,
     drives: BTreeMap<String, (Drive, u8)>,
     observe: BTreeMap<String, Probe>,
@@ -139,6 +139,21 @@ impl Runs {
             return Ok(frame);
         }
         let id = request["run"].as_str().ok_or("Missing simulation ID.")?;
+        if request["op"] == "renderRun" {
+            let run = self.0.get(id).ok_or("Simulation closed.")?;
+            if run.failed {
+                return Err("Reset the failed simulation before rendering.".into());
+            }
+            let mut image = crate::schematic::render(&run.source, request, Some(&run.sim))?;
+            image["run"] = json!(id);
+            image["instance"] = request
+                .get("instance")
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            image["engine"] = json!("rust");
+            image["ticks"] = json!(run.ticks);
+            return Ok(image);
+        }
         let action = Action::deserialize(request).map_err(|e| e.to_string())?;
         let run = self
             .0
@@ -173,8 +188,10 @@ impl Runs {
             }
             Action::Device { target } => {
                 let values = run.read_device(&target)?;
-                return Ok(json!({"run": id, "engine":"rust", "revision":run.revision,
-                    "ticks":run.ticks, "supported":values.is_some(), "values":values}));
+                return Ok(
+                    json!({"run": id, "engine":"rust", "revision":run.source.revision(),
+                    "ticks":run.ticks, "supported":values.is_some(), "values":values}),
+                );
             }
             Action::Read => {}
         }
@@ -215,7 +232,7 @@ impl Run {
         }
         let mut run = Self {
             sim,
-            revision: source.revision().to_owned(),
+            source,
             ticks: 0,
             drives,
             observe: spec.observe,
@@ -288,7 +305,7 @@ impl Run {
             );
         }
         Ok(
-            json!({"run": id, "engine": "rust", "revision": self.revision, "ticks": self.ticks, "clocked": self.sim.has_clocks(), "signals": signals}),
+            json!({"run": id, "engine": "rust", "revision": self.source.revision(), "ticks": self.ticks, "clocked": self.sim.has_clocks(), "signals": signals}),
         )
     }
 

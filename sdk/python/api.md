@@ -284,6 +284,15 @@ attribute values as strings.
 Remove the specified components or wire segments from this draft definition in
 one edit.
 
+### Circuit.render
+
+`Circuit.render(path: str | PathLike[str], *, scale: int = 2) -> dict`
+
+Write a new PNG or SVG of this definition in a file project or draft.
+
+Use run.render(path, circuit=instance.inside) to include the state of
+one occurrence of a subcircuit in a Rust simulation.
+
 ### Circuit.replace_input
 
 `Circuit.replace_input(target: Port, source: Port, *, tap: tuple[int, int] | None = None, via: Iterable[tuple[int, int]] = (), tap_x: int | None = None, tap_y: int | None = None, x: int | None = None, y: int | None = None, first: Literal['horizontal', 'vertical'] | None = None) -> None`
@@ -796,6 +805,16 @@ Defaults to the main circuit, or the circuit measured by a Vectors row.
 
 Rename a definition and its uses. Return the new handle.
 
+### Draft.render
+
+`Draft.render(path: str | PathLike[str], *, circuit: Circuit | str | None = None, scale: int = 2) -> dict`
+
+Draw a definition in its current revision to a new PNG or SVG file with Rust.
+
+Choose the format by file extension. Scale is an integer from 1 to 4.
+Returns dimensions, circuit, revision, format and notes. No Java or GUI
+is used. For a live view of a Rust experiment, use Simulation.render().
+
 ### Draft.revision
 
 `Draft.revision: str`
@@ -1153,6 +1172,16 @@ available.
 `Project.reference(text: str, *, image: str | PathLike[str] | None = None) -> dict`
 
 Read a copied selection or change reference. For kind='change' use Client.change().
+
+### Project.render
+
+`Project.render(path: str | PathLike[str], *, circuit: Circuit | str | None = None, scale: int = 2) -> dict`
+
+Draw a definition in its current revision to a new PNG or SVG file with Rust.
+
+Choose the format by file extension. Scale is an integer from 1 to 4.
+Returns dimensions, circuit, revision, format and notes. No Java or GUI
+is used. For a live view of a Rust experiment, use Simulation.render().
 
 ### Project.revision
 
@@ -1651,6 +1680,16 @@ pixels. For a pixel or character screen use vram(display).
 
 Read the bit string at each register index in a bank recognized by the Rust
 engine. Preserve unknown and error bits.
+
+### Simulation.render
+
+`Simulation.render(path: str | PathLike[str], *, circuit: Circuit | None = None, scale: int = 2) -> dict`
+
+Draw the current Rust state to a new PNG or SVG without consuming a tick.
+
+The root is drawn by default. Pass circuit=instance.inside to show one
+running occurrence. Wire colors, pin readings and VRAM all come from the
+same settled frame. The result includes the revision and tick count.
 
 ### Simulation.reset
 

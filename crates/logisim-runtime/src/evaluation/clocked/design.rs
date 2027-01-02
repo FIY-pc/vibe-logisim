@@ -272,7 +272,7 @@ pub(super) fn instance(
 // only fully covered spans in the private connectivity view. A real T
 // retains its other endpoint, while crossings without a contact stay open.
 // Partial overlaps remain unsupported by the shared resolver.
-fn covered_spans(wires: &mut Vec<vibe_circuit_document::Wire>) {
+pub(crate) fn covered_spans(wires: &mut Vec<vibe_circuit_document::Wire>) {
     let mut ends = BTreeMap::new();
     let mut spans = Vec::new();
     for (i, w) in wires.iter().enumerate() {

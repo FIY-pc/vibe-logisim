@@ -15,6 +15,9 @@ xmltree.workspace = true
 uuid.workspace = true
 quick-xml.workspace = true
 ts-rs.workspace = true
+tiny-skia = "0.12"
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
+ttf-noto-sans = "0.1.2"
 
 [dev-dependencies]
 tempfile.workspace = true

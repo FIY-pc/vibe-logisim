@@ -17,6 +17,7 @@ Read a circuit file without Python
 With Python 3.10 or later
   check       Check wiring or run test cases
   diff        Compare components, wires and signal drivers
+  render      Draw a PNG or SVG without Java or a desktop
   run         Run a Python script or a bundled example
   components  Build a Logisim-ITA library from Java sources
   open        Open a circuit in the desktop app

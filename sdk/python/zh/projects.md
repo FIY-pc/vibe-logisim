@@ -22,6 +22,7 @@ vibelogisim run --example inverter
 | 处理未完成的图 | [局部改线](partial.md) · [单测或提取片段](fragments.md) |
 | 只改子电路的一处实例 | [复用定义](reuse.md) · [寄存器组](../examples/register_bank.py) |
 | 核对 RAM 写入或显示器刷新 | [读取指定实例](events.md) · [外设](peripherals.md) |
+| 查看图面或记录仿真状态 | [导出原理图](#导出原理图) |
 | 处理窗口里的未保存修改 | [连接工作台](desktop.md) · [标出一段接线](#标出一段接线) |
 | 把结果交给别人 | [重放失败](evidence.md) · [比较两版](continuity.md) · [导出工程](export.md) |
 
@@ -316,6 +317,36 @@ with Project.new() as p, p.edit() as draft:
 
 用上下文管理器释放实验，在启动它的线程依次操作。不可变样本可传给其他线程。文件草稿继续编辑时，旧实验保留原修订。桌面改图后请重取快照并启动新实验。输入和时钟不会修改或保存图纸。
 
+## 导出原理图
+
+把 [inverter.circ](../examples/inverter.circ) 复制到空目录。先看接线，再把输入 `A` 设为 1，检查通往 `Y` 的导线是否为低电平。安装 wheel 后即可离线出图，无需工作台、图形环境、Java 或 Node.js。
+
+```sh
+vibelogisim render inverter.circ -o layout.svg
+vibelogisim render inverter.circ --set A=1 -o high.png --json
+```
+
+- 选一个未占用的 `.png` 或 `.svg` 文件名。`--scale` 可取 1 到 4，默认 2。
+- 用 `--circuit 名称` 指定电路定义。可重复使用 `--set 名称=值` 设置带标签的输入引脚或按钮。按钮重名时可用绑定键。
+- 传入 `--set` 或 `--ticks` 会启动一次新的 Rust 仿真，同时设置各路输入，再推进指定的时钟拍数。`--ticks 0` 查看上电状态。推进正数拍需要内置时钟。
+
+### 用 Python 记录当前帧
+
+```python
+from vibelogisim import Project
+
+with Project.open("inverter.circ") as doc:
+    doc.main.render("wiring.svg")
+    with doc.simulate(engine="rust") as sim:
+        sim.set(A=1)
+        frame = sim.render("state.png")
+        print(frame["ticks"], frame["width"], frame["height"], frame["notes"])
+```
+
+`doc.render(...)`、`draft.render(...)` 和 `circuit.render(...)` 画静态定义。`sim.render(...)` 从这次仿真启动时的修订读取同一帧的导线电平、引脚读数和显存，不推进时钟、不应用修改，也不保存电路。有多个相同芯片时，用 `circuit=chip.inside` 查看指定实例。
+
+返回值里的 `notes` 列出图面简化之处。自定义面板显示引脚和边框，不执行表达式或加载外部图片。缺字时在方括号内显示 Unicode 码位。遇到不支持的元件可能无法出图。需要原版符号或高亮接线时，见[标出一段接线](#标出一段接线)。
+
 ## 何时需要 Java
 
 能查看的图不一定能直接编辑或仿真。例如按行输入、行列选择或带余辉的点阵，以及三态奇偶门都能编辑，运行时仍需原版。合并总线 RAM、自定义工具默认值或未支持的布局可能在编辑时就需要原版。同页其他元件也可能影响端口或外形查询。
@@ -335,7 +366,7 @@ with Project.new() as p, p.edit() as draft:
 
 ## 标出一段接线
 
-文件出图需要 [Java 兼容环境](#何时需要-java)，工作台可以关着。将 [inverter.circ](../examples/inverter.circ) 复制为 `example.circ`。本机电路在 `vibelogisim guide examples/inverter --json` 所列脚本旁。下例高亮通往 `Y` 的导线，标出反相器输出端。
+用 `picture()` 高亮接线需要 [Java 兼容环境](#何时需要-java)，工作台可以关着。将 [inverter.circ](../examples/inverter.circ) 复制为 `example.circ`。本机电路在 `vibelogisim guide examples/inverter --json` 所列脚本旁。下例高亮通往 `Y` 的导线，标出反相器输出端。
 
 ```python
 from vibelogisim import Project

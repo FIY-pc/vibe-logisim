@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { verifyCircuitNotices } from "./package-notices.mts";
 import { verifyPythonInstallation } from "./verify-python.mts";
 import { verifyTypeScriptInstallation } from "./verify-typescript.mts";
 import { retryWindowsFileOperation } from "./windows-file-operation.mts";
@@ -331,12 +332,11 @@ export async function checkDesktop(options: {
   const restarted =
     options.previous?.version === report.version &&
     options.previous.simulationEngine === options.expectedEngine;
-  if (
-    !options.legacyBaseline &&
-    !restarted &&
-    options.expectedEngine === "compatibility"
-  )
-    await checkCompatibilityFiles(report.resources);
+  if (!options.legacyBaseline && !restarted) {
+    await verifyCircuitNotices(report.resources);
+    if (options.expectedEngine === "compatibility")
+      await checkCompatibilityFiles(report.resources);
+  }
   const python =
     options.legacyBaseline || restarted
       ? undefined

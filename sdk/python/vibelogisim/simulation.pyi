@@ -1,9 +1,10 @@
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from os import PathLike
 from typing import Literal
 
 from ._snapshot import DesktopSnapshot
-from .circuit import Bit, Component, Port
+from .circuit import Bit, Circuit, Component, Port, _Rendered
 from .evidence import Failure, Source
 from .live import AttachedProject
 from .peripherals import Display
@@ -53,6 +54,12 @@ class Transition:
     def falling(self, name: str) -> bool: ...
     def accepted(self, clock: str, *signals: str) -> bool: ...
 
+class _RenderedState(_Rendered):
+    run: str
+    instance: list[str]
+    engine: Literal["rust"]
+    ticks: int
+
 class Simulation:
     engine: str
     clocked: bool | None
@@ -68,6 +75,9 @@ class Simulation:
     def ticks(self) -> int: ...
     def bits(self, name: str) -> str: ...
     def read(self, name: str) -> int: ...
+    def render(
+        self, path: str | PathLike[str], *, circuit: Circuit | None = None, scale: int = 2
+    ) -> _RenderedState: ...
     def memory(self, component: Component, offset: int = 0, count: int = 1) -> tuple[int, ...]: ...
     def vram(self, display: Display) -> tuple[int, ...]: ...
     def received(self, display: Display) -> dict[str, str | None] | None: ...

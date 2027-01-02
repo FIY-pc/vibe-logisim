@@ -228,6 +228,16 @@ class Circuit(_Handle):
             raise ValueError("Select up to 128 objects and use an instance path no deeper than 64 levels.")
         return dict(root=self._root, instance=list(self._path), items=list(items.values()))
 
+    def render(self, path: str | PathLike[str], *, scale: int = 2) -> dict:
+        """Write a new PNG or SVG of this definition in a file project or draft.
+
+        Use run.render(path, circuit=instance.inside) to include the state of
+        one occurrence of a subcircuit in a Rust simulation.
+        """
+        from ._render import schematic
+        self._check()
+        return schematic(self._owner, path, self.name, scale)
+
     def picture(
         self, path: str | PathLike[str], *,
         highlight: Component | Port | Wire | Iterable[Component | Port | Wire] | None = None,

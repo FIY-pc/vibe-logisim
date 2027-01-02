@@ -52,6 +52,53 @@ pub(crate) fn editor_layout(
     Ok((*component, ports))
 }
 
+// Gates with individually inverted inputs or more than eight inputs are
+// readable by the solver even when they cannot be placed by the editor.
+pub(crate) fn gate_ports(source: &Revision, part: &Placed) -> Result<Vec<EditorPort>> {
+    let device =
+        super::parts::read_layout(part, "#Gates", None, super::parts::Reader::of(source)?)?;
+    if !matches!(&device, Device::WideGate { .. })
+        && !matches!(&device,Device::Part(c) if matches!(c.kind,Kind::Gate(_)))
+    {
+        return Err("Expected a logic gate.".into());
+    }
+    Ok(device
+        .terminals()
+        .into_iter()
+        .enumerate()
+        .map(|(i, (offset, width))| EditorPort {
+            offset,
+            width,
+            output: i == 0,
+        })
+        .collect())
+}
+
+/// Keep a custom chip's artwork and the solver's resolved port positions
+/// together. A port omitted in the drawing may still be placed by Logisim.
+pub(crate) struct Appearance {
+    pub draw: Element,
+    pub anchor: Point,
+    pub pins: Vec<(String, Point, u8)>,
+}
+
+pub(crate) fn appearance(
+    source: &Revision,
+    name: &str,
+    wiring: &BTreeMap<String, String>,
+) -> Result<Appearance> {
+    let Device::Instance { pins, .. } = design::instance(source, name, wiring)? else {
+        return Err("缺少自定义面板端口".into());
+    };
+    let appearance = source
+        .circuit_appearance(name)
+        .map_err(|e| e.to_string())?
+        .ok_or("缺少自定义面板外观")?;
+    let draw = Element::parse(appearance.as_bytes()).map_err(|e| e.to_string())?;
+    let anchor = design::center(draw.get_child("circ-anchor").ok_or("缺少锚点")?)?;
+    Ok(Appearance { draw, anchor, pins })
+}
+
 /// The document reader certifies the entire generated carrier, including
 /// its appearance. Resolve its actual pin bindings and rectangle.
 pub(crate) fn receiver(
@@ -68,15 +115,7 @@ pub(crate) fn receiver(
     if child.display_carrier != Some(true) {
         return Err("自定义面板的接收电路已修改，需要原版 Logisim 引擎。".into());
     }
-    let Device::Instance { pins, .. } = design::instance(source, name, wiring)? else {
-        return Err("缺少自定义面板端口".into());
-    };
-    let appearance = source
-        .circuit_appearance(name)
-        .map_err(|e| e.to_string())?
-        .ok_or("缺少自定义面板外观")?;
-    let draw = Element::parse(appearance.as_bytes()).map_err(|e| e.to_string())?;
-    let anchor = design::center(draw.get_child("circ-anchor").ok_or("缺少锚点")?)?;
+    let Appearance { draw, anchor, pins } = appearance(source, name, wiring)?;
     let rect = draw.get_child("rect").ok_or("缺少自定义面板边界")?;
     let at = |attr: &str| {
         rect.attributes

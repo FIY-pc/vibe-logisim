@@ -32,7 +32,7 @@ with Project.open("inverter.circ") as doc, doc.edit() as draft:
     doc.save("branch.circ")
 ```
 
-To preview the change, omit `apply` and `save`. Closing the draft discards unapplied edits. On a file project or draft, `source()` returns the XML for that revision. If you have the [Java compatibility runtime](projects.md#when-you-need-java), call `draft.picture("branch.png")` before applying to inspect the layout.
+To preview the change, omit `apply` and `save`. Closing the draft discards unapplied edits. On a file project or draft, `source()` returns the XML for that revision. Call [`draft.render("branch.svg")`](projects.md#render-a-circuit) to see the wiring before applying.
 
 For an [authorized desktop window](desktop.md), use `Project.attach` and check the result of `doc.apply(draft)`. The window controls saving. Omit the file project's `doc.save(...)` call.
 

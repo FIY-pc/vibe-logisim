@@ -2,6 +2,7 @@
 //! may preflight a private snapshot on an idle editor worker. Live commands
 //! and frames never wait on editor or isolated verification work.
 mod clocked;
+pub(crate) use clocked::schematic_frame;
 mod error;
 mod inputs;
 mod model;

@@ -105,16 +105,21 @@ impl Sheet {
 
     pub fn nets(&self) -> Result<Nets> {
         Nets::resolve(&self.circuit, |c| {
-            let part = &self.parts[&c.id];
-            Ok(Terminals {
-                tunnel: (part.spec.kind == Kind::Tunnel).then_some(part.spec.label.as_str()),
-                ports: part
-                    .at(c.location)?
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, p)| (p, part.declared_width(i)))
-                    .collect(),
-            })
+            self.parts[&c.id].terminals_at(c.location)
+        })
+    }
+}
+
+impl super::Part {
+    pub(super) fn terminals_at(&self, location: Point) -> Result<Terminals<'_>> {
+        Ok(Terminals {
+            tunnel: (self.spec.kind == Kind::Tunnel).then_some(self.spec.label.as_str()),
+            ports: self
+                .at(location)?
+                .into_iter()
+                .enumerate()
+                .map(|(i, p)| (p, self.declared_width(i)))
+                .collect(),
         })
     }
 }

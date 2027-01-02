@@ -2,7 +2,7 @@
 from typing import Literal
 
 VERSION = 1
-Operation = Literal["apply", "attach", "change", "definitionHashes", "device", "discard", "draftPicture", "draftSource", "draw", "edit", "export", "extract", "fork", "fragment", "importCircuit", "importImage", "insertAfter", "insertBefore", "inspect", "loadRom", "location", "new", "newFromCircuit", "observe", "open", "outline", "picture", "properties", "read", "redo", "reference", "replace", "reset", "romWords", "route", "save", "set", "setSymbol", "show", "signals", "source", "specialize", "specializePath", "start", "stop", "symbol", "tick", "undo", "until", "windows"]
+Operation = Literal["apply", "attach", "change", "definitionHashes", "device", "discard", "draftPicture", "draftSource", "draw", "edit", "export", "extract", "fork", "fragment", "importCircuit", "importImage", "insertAfter", "insertBefore", "inspect", "loadRom", "location", "new", "newFromCircuit", "observe", "open", "outline", "picture", "properties", "read", "redo", "reference", "render", "renderRun", "replace", "reset", "romWords", "route", "save", "set", "setSymbol", "show", "signals", "source", "specialize", "specializePath", "start", "stop", "symbol", "tick", "undo", "until", "windows"]
 OPERATIONS = {
   "apply": {
     "scope": "draft",
@@ -261,6 +261,26 @@ OPERATIONS = {
     "scope": "discovery",
     "required": [
       "id"
+    ],
+    "result": "object"
+  },
+  "render": {
+    "scope": "snapshot",
+    "required": [
+      "revision",
+      "circuit",
+      "format",
+      "scale"
+    ],
+    "result": "object"
+  },
+  "renderRun": {
+    "scope": "run",
+    "required": [
+      "run",
+      "circuit",
+      "format",
+      "scale"
     ],
     "result": "object"
   },
