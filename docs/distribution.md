@@ -125,7 +125,7 @@ node scripts/workbench/package.mts --upgrade-baseline
 npm run test:windows-install
 ```
 
-从分支手动运行完整构建时，Windows 检查还会下载并校验 v26.11.4 安装器，使用独立临时目录安装它，升级到当前版本并重启。旧版需完成前端、仿真和运行时检查，升级后须保留原草稿标识及修订并通过当前版本的引擎与 SDK 检查。这项检查不涵盖个人服务设置或外部账号。标签发布不额外下载历史包。
+手动运行分支完整构建或推送版本标签时，Windows 检查还会下载并校验 v26.11.4 安装器，使用独立临时目录安装它，升级到当前版本并重启。旧版需完成前端、仿真和运行时检查，升级后须保留原草稿标识及修订并通过当前版本的引擎与 SDK 检查。这项检查不涵盖个人服务设置或外部账号。
 
 Windows 打包时用短程序核对两个仿真引擎的结果。完整的 [Windows 性能对照](../benchmarks/README.md#在-windows-上复测主线便携包)按需复用当前主线手动构建的 ZIP，不重新编译，也不参与版本发布。
 
@@ -148,9 +148,10 @@ Windows 打包时用短程序核对两个仿真引擎的结果。完整的 [Wind
 | PR 或推送到 `main` | 日常检查，不生成安装包 |
 | 在 Actions 中选择 Workbench → Run workflow，指定候选分支 | 日常检查、Windows 回归与长路径检查，以及 Windows x64、Linux x64、macOS ARM 和 Intel 四平台的桌面包和 wheel 实装检查，保留可下载产物和报告 |
 | 手动运行并勾选 `wheels_only` | 只构建和实装四个 wheel，跳过桌面打包与回归 |
-| 推送 `v*` 标签 | 日常检查、Windows 回归和四平台打包与实包检查，全部通过后发布 |
+| 新建并推送 `v<版本>` 标签 | 完整构建、回归与实包检查，成功后生成 GitHub Release 草稿 |
+| 对同一标签手动运行并填写 `approve` 和 `review` | 核验并公开草稿，再向 PyPI 上传其中的 wheel，跳过编译和打包 |
 
-发布前在候选分支上手动运行一次完整构建（不勾选 `wheels_only`），确认成功的运行对应待发布的提交。手动运行不会发布版本。同一 PR 的新提交会取消过期运行，主分支、发布与手动运行不会被自动取消。
+手动分支构建用于按需预览。正式验收直接使用标签生成的草稿。同一 PR 的新提交会取消过期运行，同一标签的构建和发布共用并发组。
 
 Linux 日常检查只在临时工作目录关闭 Rust 开发构建的调试信息、增量编译和第三方依赖优化，缩短冷构建时间。本地开发和桌面包的编译设置保持不变。
 
@@ -168,8 +169,30 @@ npm run release:version -- --check
 
 该命令统一更新所有 npm 工作区、npm/Cargo 锁文件、Rust 工作区、Tauri 配置和 Python 包的 `pyproject.toml`。发布说明以最近一次发行版为比较基线，按“新增、改进、修复、升级说明”组织；没有内容的栏目省略。说明用户可见的变化、适用范围和必要的升级操作，避免内部实现过程、未经验证的效果描述及宣传用语。
 
-推送指向已验证提交的 `v<版本>` 标签会触发发布。工作流检查版本一致性和发布说明，在集成、桌面启动、重启、安装升级和 Python 检查通过后发布八个桌面包、四个 wheel 与覆盖全部十二项的 `SHA256SUMS`。已发布的标签和同名附件不覆盖，后续修复使用新版本。
+### 验收草稿
 
-GitHub Release 成功后，由独立的 `publish-pypi` 任务通过 [PyPI Trusted Publishing](https://docs.pypi.org/trusted-publishers/using-a-publisher/) 发布同一批 wheel。首次发布前，在 PyPI 将项目 `vibelogisim` 绑定到发行仓库的 `native-workbench.yml` 和 `pypi` 环境，在 GitHub 将此环境限制为发行标签。只有该任务可以申请 OIDC 身份，无需配置长期上传密钥。如果这一步失败，先比对 Release 的校验清单和 PyPI 已有文件，再决定如何补发缺项。
+推送指向待验收提交的版本标签。标签会立即可见，GitHub Release 保持草稿，PyPI 尚未上传。核对标签运行成功、提交正确、四平台报告通过。草稿含八个桌面包、四个 wheel 和列出这十二件文件的 `SHA256SUMS`。同名草稿或已公开版本不会被覆盖。
+
+打开这次 Workbench 运行的 Summary。末尾列出草稿 ID、提交、清单的 SHA-256 和 `Review value`，并给出两条填好参数的命令。先用第一条下载草稿。需要 Python 3.11+、已登录且能读取草稿和 Actions 产物的 GitHub CLI，以及与标签对应的本地检出。以下示例中 `tag` 为完整版本标签，`review` 为 Summary 中的原值。
+
+```sh
+python3 -IB scripts/workbench/release.py inspect "$tag" "$review" "dist/reviewed-$tag"
+```
+
+该命令检查标签与当前提交、构建来源、草稿与附件 ID、发布说明、实际下载内容与清单。目标目录须为新目录。校验通过后，在该目录验收安装、运行、保存重开和 SDK 安装。验收不通过时保留现场，修复另用新版本。
+
+### 公开已验收的文件
+
+确定验收通过并获准公开后，使用同一次 Summary 的第二条命令。[`gh workflow run --ref`](https://cli.github.com/manual/gh_workflow_run) 必须指向对应标签。仅填分支、遗漏批准或验收值、同时选择 `wheels_only` 都无法发布。
+
+```sh
+gh workflow run native-workbench.yml --repo FIY-pc/vibe-logisim --ref "$tag" -f approve=true -f review="$review"
+```
+
+`review` 包含原标签运行的 Actions 产物 ID 和 `review.json` 的 SHA-256。工作流验证归档与运行身份，重新下载并核实全部附件，按原草稿 ID 公开。发布前后都会检查标签和文件身份。请在 Actions 保留该产物期间完成发布，验收值过期或内容变化时流程会停止。
+
+独立的 `publish-pypi` 任务通过 [PyPI Trusted Publishing](https://docs.pypi.org/trusted-publishers/using-a-publisher/) 上传本次核验过的 wheel。PyPI 项目 `vibelogisim` 绑定发行仓库的 `native-workbench.yml` 和 `pypi` 环境，GitHub 环境仅允许匹配的版本标签。只有上传任务能申请 OIDC 身份。它不检出仓库，也不执行构建。
+
+GitHub 已公开但 PyPI 未完成时，重新执行原批准命令，避免单独重跑上传任务。工作流核对已公开的同一份 Release 和 [PyPI 版本文件](https://docs.pypi.org/api/json/#get-a-release)，仅补传缺失的 wheel。文件已齐则跳过上传，若已有文件的名称、大小或摘要不符，或文件被撤回，立即停止。最后再用 `inspect` 下载至另一新目录，核对公开附件与 PyPI，并在全新环境执行 `python -m pip install --no-cache-dir "vibelogisim==${tag#v}"`。
 
 每个安装包和便携包都包含 Logisim 对应源码与依赖许可证，详见 [第三方组件](../THIRD_PARTY.md)。历史版本的实现与说明保存在对应 Git 标签。

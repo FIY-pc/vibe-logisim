@@ -1,16 +1,34 @@
 import { appendFileSync } from "node:fs";
 
-// An explicit SDK-only run skips the desktop suites. Tags always build both.
 export function packageScope(
   event: string | undefined,
   ref: string | undefined,
   wheelsOnly = false,
+  approve = false,
+  review = "",
 ) {
-  const tag = event === "push" && Boolean(ref?.startsWith("refs/tags/v"));
+  const versionTag = /^refs\/tags\/v\d+\.\d+\.\d+$/.test(ref ?? "");
+  const draft = event === "push" && versionTag;
   const manual = event === "workflow_dispatch";
+  const candidate = manual && !!ref?.startsWith("refs/heads/");
+  const publish =
+    manual &&
+    versionTag &&
+    approve &&
+    !wheelsOnly &&
+    /^[1-9]\d{0,19}:[a-f0-9]{64}$/.test(review);
+  // A mistaken publication request must never fall back to a rebuild.
+  if (manual && !publish && (!candidate || approve || review))
+    throw new Error(
+      "Choose a branch to build, or approve a reviewed version tag without wheels_only.",
+    );
+  if (event === "push" && ref?.startsWith("refs/tags/v") && !draft)
+    throw new Error("Expected a version tag such as v26.12.1");
   return {
-    desktop: tag || (manual && !wheelsOnly),
-    wheels: tag || manual,
+    desktop: draft || (candidate && !wheelsOnly),
+    wheels: draft || candidate,
+    integration: !publish && !(candidate && wheelsOnly),
+    publish,
     matrix: {
       include: [
         { os: "ubuntu-24.04", target: "linux-x64" },
@@ -23,20 +41,17 @@ export function packageScope(
 }
 
 if (import.meta.main) {
-  const { desktop, wheels, matrix } = packageScope(
+  const { matrix, ...checks } = packageScope(
     process.env.GITHUB_EVENT_NAME,
     process.env.GITHUB_REF,
     process.env.WHEELS_ONLY === "true",
+    process.env.APPROVE === "true",
+    process.env.REVIEW,
   );
-  appendFileSync(
-    process.env.GITHUB_OUTPUT!,
-    `desktop=${desktop}\nwheels=${wheels}\nmatrix=${JSON.stringify(matrix)}\n`,
-  );
-  console.log(
-    desktop
-      ? "Desktop and wheels"
-      : wheels
-        ? "Wheels only"
-        : "Linux checks only",
-  );
+  for (const [name, value] of Object.entries({ ...checks, matrix }))
+    appendFileSync(
+      process.env.GITHUB_OUTPUT!,
+      `${name}=${JSON.stringify(value)}\n`,
+    );
+  console.log("Workbench jobs", checks);
 }
