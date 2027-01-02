@@ -51,6 +51,8 @@ test("SDK archive stays self-contained and within the portable extraction budget
     "examples/inverter.py",
     "examples/peripherals.py",
     "examples/ram.py",
+    "agent.md",
+    "zh/agent.md",
     "projects.md",
     "components.md",
     "timing.md",
@@ -62,7 +64,7 @@ test("SDK archive stays self-contained and within the portable extraction budget
     (name) =>
       /^[a-z]+\.md$/.test(name) && !["api.md", "protocol.md"].includes(name),
   );
-  assert.equal(topics.length, 15);
+  assert.equal(topics.length, 16);
   assert.deepEqual(
     files.filter((name) => name.startsWith("zh/")).sort(),
     topics.map((name) => "zh/" + name).sort(),

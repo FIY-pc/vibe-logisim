@@ -126,6 +126,37 @@ def run_intro(package, language, executable, expected):
     print(f"{package}: same signal, correct expectation saved, wrong expectation discarded")
 
 
+def run_agent_example():
+    """Exercise the two edits in the quick reference from an empty directory."""
+    def blocks(page):
+        return re.findall(r"^```(python|sh)\n(.*?)^```", read(SDK / page), re.S | re.M)
+
+    snippets = blocks("python/agent.md")
+    if snippets != blocks("python/zh/agent.md"):
+        raise ValueError("The agent guides must use the same Python and CLI examples")
+    build, branch, _ = (code for lang, code in snippets if lang == "python")
+    commands, _ = (code for lang, code in snippets if lang == "sh")
+    with TemporaryDirectory() as root:
+        script = Path(root) / "build.py"
+        script.write_text(build + "\n" + branch, encoding="utf-8")
+        cli = [sys.executable, SDK / "python/vibe.py"]
+        subprocess.run([*cli, "run", script], cwd=root, check=True, timeout=50)
+        results = {}
+        for command, expected in zip(commands.splitlines(), ("inspect", "check", "diff"), strict=True):
+            program, action, *args = command.split()
+            if (program, action) != ("vibelogisim", expected):
+                raise ValueError(f"Unexpected agent command: {command}")
+            result = json.loads(subprocess.check_output([*cli, action, *args], cwd=root, timeout=50))
+            if not result["ok"]:
+                raise ValueError(f"{command}: {result}")
+            results[action] = result
+        delta = results["diff"]
+        labels = [part["attributes"]["label"] for part in delta["added"]]
+        if labels != ["Copy"] or delta["removed"] or delta["modified"]:
+            raise ValueError(f"Expected one extra output on the half adder: {delta}")
+    print("agent: built, branched and reopened the half adder with one additional output")
+
+
 def run_clock_examples():
     """Both SDKs use the same register. Check both translations exactly as printed."""
     if read(SDK / "python/examples/register.circ") != read(SDK / "typescript/examples/register.circ"):
@@ -277,6 +308,7 @@ if __name__ == "__main__":
         sys.exit("Quick-start circuit fixtures differ")
     run_intro("python", "python", sys.executable, "(0, 1)")
     run_intro("typescript", "js", "node", "[ 0, 1 ]")
+    run_agent_example()
     run_clock_examples()
     for directory in ("python", "python/zh"):
         run_rows(directory)

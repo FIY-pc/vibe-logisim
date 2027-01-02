@@ -240,6 +240,8 @@ export async function verifyPythonInstallation(
     const preview = await readFile(path.join(cwd, "preview.svg"), "utf8");
     if (!preview.startsWith("<svg ") || !preview.includes("<title>A</title>"))
       throw new Error("The installed CLI did not render the requested circuit");
+    await invoke("guide", "agent");
+    await invoke("guide", "agent", "--lang", "zh");
     await invoke("guide", "projects");
     await invoke("guide", "projects", "--lang", "zh");
     await invoke("run", path.join(sdk, "examples/inverter.py"));

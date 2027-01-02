@@ -57,7 +57,8 @@ def verify_guides(archive, files):
     prefix = "vibelogisim/_docs/sdk/python/"
     pages = {path.removeprefix(prefix) for path in files if path.startswith(prefix) and path.endswith(".md")}
     topics = {page for page in pages if "/" not in page} - {"README.md", "README.zh.md", "api.md"}
-    if len(topics) != 15 or {f"zh/{p}" for p in topics} != {p for p in pages if p.startswith("zh/")}:
+    if (len(topics) != 16 or "agent.md" not in topics
+            or {f"zh/{p}" for p in topics} != {p for p in pages if p.startswith("zh/")}):
         raise ValueError("Incomplete English or Chinese guides")
     for page in pages:
         path = prefix + page
@@ -293,7 +294,7 @@ with Project.new() as project, project.edit() as draft:
         run(cli, "guide", "Project.check")
         en = json.loads(run(cli, "guide", "--json"))["guides"]
         zh = json.loads(run(cli, "guide", "--lang", "zh", "--json"))["guides"]
-        if en.keys() != zh.keys() or len(en) != 17:
+        if en.keys() != zh.keys() or len(en) != 18 or "agent" not in en:
             raise ValueError("Incomplete guide index")
         for topic in en.keys() - {"README", "api"}:
             path = Path(en[topic]["path"])
@@ -302,8 +303,10 @@ with Project.new() as project, project.edit() as draft:
                     or f"[中文](zh/{path.name})" not in path.read_text(encoding="utf-8")
                     or f"[English](../{path.name})" not in other.read_text(encoding="utf-8")):
                 raise ValueError(f"Missing language switch for {topic}")
-        if run(cli, "guide", "projects", "--lang", "zh") != Path(zh["projects"]["path"]).read_text(encoding="utf-8"):
-            raise ValueError("The CLI did not read the installed Chinese guide")
+        for topic in ("agent", "projects"):
+            if (run(cli, "guide", topic) != Path(en[topic]["path"]).read_text(encoding="utf-8")
+                    or run(cli, "guide", topic, "--lang", "zh") != Path(zh[topic]["path"]).read_text(encoding="utf-8")):
+                raise ValueError(f"The CLI did not read the installed guides for {topic}")
         for example in ("inverter", "repair", "clock", "rows", "continuity", "handshake", "ram", "reuse", "peripherals"):
             run(cli, "run", "--example", example)
         run(cli, "run", "--example", "register_bank", "bank.circ", "--count", "3", "--falling", "2")
