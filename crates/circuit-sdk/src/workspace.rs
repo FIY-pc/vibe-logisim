@@ -13,7 +13,8 @@ use uuid::Uuid;
 
 pub const REQUEST: usize = 64 * 1024 * 1024;
 const RESPONSE: usize = 256 * 1024 * 1024;
-const DISCONNECTED: &str = "工作区已关闭或目标已改变，请重新连接。";
+const DISCONNECTED: &str =
+    "The workspace closed or the target changed. Reconnect to the workspace.";
 
 pub fn register(id: Uuid) -> io::Result<PathBuf> {
     let file = registry(true)?.join(id.to_string());
@@ -146,7 +147,7 @@ async fn attach(mut target: Value) -> io::Result<ipc::Client> {
 fn permission_denied() -> Value {
     error(
         "ACCESS_DENIED",
-        "当前进程无权连接本机工作台，无法据此判断电路访问开关的状态。仅对失败的只读查询，按客户端规则申请本次连接权限，获准后再查一次。无法申请、未获准或仍受限时请停止，勿重发写操作。",
+        "This process cannot connect to the local workbench. This does not tell you whether circuit access is enabled. Only for a failed read-only query, request permission for this connection through your client and retry once if approved. Stop if you cannot request permission, permission is denied, or the retry fails. Do not retry writes.",
     )
 }
 
@@ -181,15 +182,18 @@ pub async fn client() -> io::Result<()> {
                     1 => json!({"result":data.pop().unwrap()}),
                     0 => error(
                         "NOT_FOUND",
-                        "找不到这处引用。请检查原文件和集成是否仍然打开，或重新复制。",
+                        "Reference not found. Check that the original file is open and integration is enabled, or copy the reference again.",
                     ),
-                    _ => error("AMBIGUOUS", "有多个窗口与引用匹配，请重新复制。"),
+                    _ => error(
+                        "AMBIGUOUS",
+                        "More than one window matches this reference. Copy the reference again.",
+                    ),
                 },
                 Ok(data) => json!({"result":data}),
                 Err(e) if e.kind() == io::ErrorKind::PermissionDenied => permission_denied(),
                 Err(e) => error(
                     "DISCOVERY",
-                    &format!("无法列出本机工作区（{}）。", e.kind()),
+                    &format!("Could not list local workspaces ({}).", e.kind()),
                 ),
             }
         } else if req["op"] == "attach" && req["target"].is_object() {
@@ -203,7 +207,7 @@ pub async fn client() -> io::Result<()> {
                 Err(_) => error("STALE_WORKSPACE", DISCONNECTED),
             }
         } else {
-            error("INVALID_REQUEST", "请选择目标工作区。")
+            error("INVALID_REQUEST", "Select a target workspace.")
         };
         let reply = crate::envelope::respond(versioned, reply);
         writeln!(output, "{reply}")?;

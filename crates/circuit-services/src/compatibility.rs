@@ -36,7 +36,7 @@ impl Experiments {
             .chain(spec.observe.keys())
             .any(|k| k.trim().is_empty())
         {
-            return Err("输入和观察信号的名称不能为空".into());
+            return Err("Input and watch names cannot be empty.".into());
         }
         let id = uuid::Uuid::new_v4().to_string();
         let mut run = Experiment {
@@ -53,22 +53,22 @@ impl Experiments {
         response
     }
     pub async fn command(&mut self, req: &Value) -> Result<Value, String> {
-        let id = req["run"].as_str().ok_or("缺少实验编号")?;
+        let id = req["run"].as_str().ok_or("Missing experiment ID.")?;
         if req["op"] == "stop" {
-            let mut run = self.0.remove(id).ok_or("实验不存在")?;
+            let mut run = self.0.remove(id).ok_or("Experiment not found.")?;
             run.runtime.shutdown().await;
             return Ok(json!({"run":id,"stopped":true}));
         }
         self.0
             .get_mut(id)
-            .ok_or("实验不存在")?
+            .ok_or("Experiment not found.")?
             .execute(id, req)
             .await
     }
 }
 impl Experiment {
     async fn execute(&mut self, id: &str, req: &Value) -> Result<Value, String> {
-        let op = req["op"].as_str().ok_or("无效操作")?;
+        let op = req["op"].as_str().ok_or("Invalid operation.")?;
         let mut attrs = vec![("op", op.into())];
         let mut actions = vec![];
         let instances = |path: &[String]| {
@@ -133,7 +133,7 @@ impl Experiment {
                         .observe
                         .keys()
                         .position(|k| k == &signal)
-                        .ok_or_else(|| format!("找不到观察信号 {signal}"))?;
+                        .ok_or_else(|| format!("Watch not found: {signal}"))?;
                     attrs.extend([("index", index.to_string()), ("limit", limit.to_string())]);
                     if let Some(target) = value {
                         attrs.push(("value", target.to_string()));
@@ -162,7 +162,7 @@ impl Experiment {
                     actions = instances(&target.path);
                 }
                 Action::Read => {}
-                Action::Stop => return Err("实验已结束".into()),
+                Action::Stop => return Err("This experiment has ended.".into()),
             }
         }
         if let Some(values) = values {
@@ -172,7 +172,7 @@ impl Experiment {
                     .drives
                     .keys()
                     .position(|k| k == &name)
-                    .ok_or_else(|| format!("找不到输入 {name}"))?;
+                    .ok_or_else(|| format!("Input not found: {name}"))?;
                 actions.push(xml(
                     "set",
                     &[("index", index.to_string()), ("value", value.to_string())],
@@ -190,9 +190,9 @@ impl Experiment {
         let ticks = parts
             .next()
             .and_then(|s| s.parse::<u64>().ok())
-            .ok_or("缺少 tick")?;
+            .ok_or("Missing tick count.")?;
         if op == "device" {
-            let tag = parts.next().ok_or("缺少设备读取结果")?;
+            let tag = parts.next().ok_or("Missing device read result.")?;
             let values = match tag {
                 "unsupported" | "empty" => Value::Null,
                 "memory" => json!(
@@ -201,13 +201,18 @@ impl Experiment {
                         .collect::<Result<Vec<_>, _>>()
                         .map_err(|e| e.to_string())?
                 ),
-                "vram" => Value::String(parts.next().ok_or("缺少显存内容")?.to_owned()),
+                "vram" => Value::String(
+                    parts
+                        .next()
+                        .ok_or("Missing video memory contents.")?
+                        .to_owned(),
+                ),
                 "display" | "registers" | "matrix" => json!(
                     parts
                         .map(|v| (v != "-").then(|| v.to_ascii_lowercase()))
                         .collect::<Vec<_>>()
                 ),
-                _ => return Err("设备读取结果无效".into()),
+                _ => return Err("Invalid device read result.".into()),
             };
             return Ok(
                 json!({"run":id,"engine":"compatibility","revision":self.snapshot.revision(),"ticks":ticks,"supported":tag!="unsupported","values":values}),
@@ -216,17 +221,22 @@ impl Experiment {
         let timeout = parts
             .next()
             .and_then(|s| s.parse::<bool>().ok())
-            .ok_or("缺少等待结果")?;
+            .ok_or("Missing wait result.")?;
         let mut signals = json!({});
         for k in self.spec.observe.keys() {
-            signals[k] = json!(parts.next().ok_or("缺少信号值")?.to_ascii_lowercase());
+            signals[k] = json!(
+                parts
+                    .next()
+                    .ok_or("Missing signal value.")?
+                    .to_ascii_lowercase()
+            );
         }
         let mut out = json!({"run":id,"engine":"compatibility","revision":self.snapshot.revision(),"ticks":ticks,"signals":signals});
         out["clocked"] = json!(
             parts
                 .next()
                 .and_then(|s| s.parse::<bool>().ok())
-                .ok_or("缺少时钟信息")?
+                .ok_or("Missing clock information.")?
         );
         if op == "until" {
             out["timeout"] = json!(timeout);

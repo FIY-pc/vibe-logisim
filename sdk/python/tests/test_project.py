@@ -204,6 +204,21 @@ class SDKTests(unittest.TestCase):
             self.assertEqual(p.main.pin("A").label, "A")
             self.assertFalse(p.dirty)
 
+    def test_simulation_errors_keep_input_names_values_and_widths(self):
+        self.write(pin(60, 80, "高位") + pin(260, 80, "结果", True)
+                   + '<wire from="(60,80)" to="(260,80)"/>')
+        with Project.open(self.path) as project, project.simulate(engine="rust") as sim:
+            for action, reason in (
+                (lambda: sim.set(高位=2), "Value 2 exceeds the 1-bit range of input 高位"),
+                (lambda: sim.set(不存在=1), "Input not found: 不存在"),
+                (sim.tick, "no built-in clock"),
+            ):
+                with self.subTest(reason=reason), self.assertRaisesRegex(SDKError, reason) as caught:
+                    action()
+                self.assertEqual("SIMULATION", caught.exception.code)
+            sim.set(高位=1)
+            self.assertEqual(sim.read("结果"), 1)
+
     def test_no_overwrite_and_no_implicit_save(self):
         self.write(pin(60, 80, "A"))
         original = self.path.read_bytes()
@@ -213,13 +228,14 @@ class SDKTests(unittest.TestCase):
             with p.edit() as edit:
                 edit.main.remove(edit.main.pin("A"))
             self.assertEqual(p.main.pin("A").label, "A")
-            with self.assertRaises(SDKError):
+            with self.assertRaisesRegex(SDKError, "destination already exists") as caught:
                 p.save(other)
+            self.assertEqual("EXTERNAL_CHANGE", caught.exception.code)
             with p.edit() as edit:
                 edit.main.pin("A").update(label="B")
                 p.apply(edit)
             self.path.write_bytes(original + b" ")
-            with self.assertRaises(SDKError) as caught:
+            with self.assertRaisesRegex(SDKError, "source file has changed") as caught:
                 p.save()
             self.assertEqual("EXTERNAL_CHANGE", caught.exception.code)
         self.assertEqual(self.path.read_bytes(), original + b" ")

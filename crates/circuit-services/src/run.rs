@@ -43,7 +43,7 @@ impl Drive {
         match self {
             Self::Root(id) => Ok((&[], id)),
             Self::Button(ids) if ids.len() >= 2 => Ok((&ids[..ids.len() - 1], ids.last().unwrap())),
-            _ => Err("缺少按钮实例路径".into()),
+            _ => Err("Missing button instance path.".into()),
         }
     }
 }
@@ -73,7 +73,9 @@ impl DeviceKind {
         if let Self::Memory { offset, count } = self
             && (!(1..=128).contains(count) || offset.checked_add(*count - 1).is_none())
         {
-            return Err("每次读取 1 到 128 个字，地址不可越界".into());
+            return Err(
+                "Read 1 to 128 words at a time and stay within the memory address range.".into(),
+            );
         }
         Ok(())
     }
@@ -136,11 +138,14 @@ impl Runs {
             self.0.insert(id, run);
             return Ok(frame);
         }
-        let id = request["run"].as_str().ok_or("缺少仿真编号")?;
+        let id = request["run"].as_str().ok_or("Missing simulation ID.")?;
         let action = Action::deserialize(request).map_err(|e| e.to_string())?;
-        let run = self.0.get_mut(id).ok_or("仿真不存在或已经停止")?;
+        let run = self
+            .0
+            .get_mut(id)
+            .ok_or("This simulation does not exist or has stopped.")?;
         if run.failed && !matches!(action, Action::Reset { .. } | Action::Stop) {
-            return Err("仿真传播失败，请重置或停止这次运行".into());
+            return Err("Signal propagation failed. Reset or stop this simulation.".into());
         }
         match action {
             Action::Stop => {
@@ -185,7 +190,7 @@ impl Run {
             .iter()
             .any(|c| c.name == spec.circuit)
         {
-            return Err(format!("找不到电路 {}", spec.circuit));
+            return Err(format!("Circuit not found: {}", spec.circuit));
         }
         let sim = Clocked::compile_sdk(&source, &spec.circuit)
             .map_err(|e| format!("{UNSUPPORTED}{e}"))?;
@@ -193,11 +198,11 @@ impl Run {
         let mut drives = BTreeMap::new();
         for (alias, drive) in spec.drives {
             let (path, id) = drive.address()?;
-            let width = sim
-                .drive_width(path, id)
-                .ok_or_else(|| format!("{alias} 不是根电路的输入引脚或按钮 ({id})"))?;
+            let width = sim.drive_width(path, id).ok_or_else(|| {
+                format!("{alias} is not an input pin or button on the root circuit ({id}).")
+            })?;
             if !seen.insert((path.to_owned(), id.to_owned())) {
-                return Err(format!("重复指定输入 {id}"));
+                return Err(format!("Input {id} was specified more than once."));
             }
             drives.insert(alias, (drive, width));
         }
@@ -206,7 +211,7 @@ impl Run {
             .chain(spec.observe.keys())
             .any(|name| name.trim().is_empty())
         {
-            return Err("输入和观察信号的名称不能为空".into());
+            return Err("Input and watch names cannot be empty.".into());
         }
         let mut run = Self {
             sim,
@@ -237,7 +242,7 @@ impl Run {
                     let word = self
                         .sim
                         .memory(path, id, offset + i)
-                        .ok_or("找不到存储器或读取范围越界")?;
+                        .ok_or("Memory not found or read range out of bounds.")?;
                     words.push(word);
                 }
                 Some(json!(words))
@@ -273,7 +278,7 @@ impl Run {
                 .port(&probe.path, &probe.component, probe.port)
                 .ok_or_else(|| {
                     format!(
-                        "找不到观察端口 {name} ({:?}, {}, {})",
+                        "Watch port not found: {name} ({:?}, {}, {})",
                         probe.path, probe.component, probe.port
                     )
                 })?;
@@ -293,7 +298,7 @@ impl Run {
         self.failed = result.is_err();
         result.map_err(|e| {
             format!(
-                "仿真传播失败，上一个稳定点 T{}，请重置或停止此次运行。{e}",
+                "Signal propagation failed after the last stable point at T{}. Reset or stop this simulation. {e}",
                 self.ticks
             )
         })
@@ -305,11 +310,11 @@ impl Run {
             let (drive, width) = self
                 .drives
                 .get(&name)
-                .ok_or_else(|| format!("找不到输入 {name}"))?;
+                .ok_or_else(|| format!("Input not found: {name}"))?;
             check_width(&name, value, *width)?;
             let (path, id) = drive.address()?;
             if reset && (!path.is_empty() || !self.sim.accepts_initial(id)) {
-                return Err("只能为根电路输入引脚设定初值".into());
+                return Err("Only input pins on the root circuit accept initial values.".into());
             }
             changes.push((path, id, value));
         }
@@ -332,7 +337,7 @@ impl Run {
 
     fn tick(&mut self) -> Result<(), String> {
         if !self.sim.has_clocks() {
-            return Err("电路没有内置时钟，不能推进 tick".into());
+            return Err("Cannot advance a tick because the circuit has no built-in clock.".into());
         }
         let result = self.sim.tick();
         self.propagated(result)?;
@@ -347,11 +352,11 @@ impl Run {
         let probe = self
             .observe
             .get(signal)
-            .ok_or_else(|| format!("找不到观察信号 {signal}"))?
+            .ok_or_else(|| format!("Watch not found: {signal}"))?
             .clone();
         let sample = |sim: &Clocked| {
             sim.port(&probe.path, &probe.component, probe.port)
-                .ok_or_else(|| format!("无法读取观察信号 {signal}"))
+                .ok_or_else(|| format!("Cannot read watch {signal}."))
         };
         let initial = sample(&self.sim)?;
         if let Some(value) = target {
@@ -373,7 +378,9 @@ impl Run {
 
 fn check_width(name: &str, value: u32, width: u8) -> Result<(), String> {
     if width < 32 && value >= (1 << width) {
-        return Err(format!("{name} 的值 {value} 超出 {width} 位范围"));
+        return Err(format!(
+            "Value {value} exceeds the {width}-bit range of input {name}."
+        ));
     }
     Ok(())
 }
