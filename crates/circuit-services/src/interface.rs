@@ -92,7 +92,12 @@ fn checked_bindings(
 
 // Check the candidate so a display can introduce its own passive definition
 // in the same edit. Library-qualified components never enter this graph.
-pub(super) fn check_child(candidate: &Document, parent: &str, child: &str) -> Result<()> {
+pub(super) fn check_child(
+    native: &Native,
+    candidate: &Document,
+    parent: &str,
+    child: &str,
+) -> Result<()> {
     let graph: BTreeMap<_, _> = candidate
         .snapshot()
         .circuit_headers()
@@ -103,12 +108,26 @@ pub(super) fn check_child(candidate: &Document, parent: &str, child: &str) -> Re
     let mut visited = BTreeSet::new();
     while let Some(name) = pending.pop() {
         if name == parent {
-            return Err(err("REFERENCE", "子电路不能循环包含自身"));
+            let reason = if native.facts().is_sdk() {
+                "A circuit cannot contain itself, even through another subcircuit."
+            } else {
+                "子电路不能循环包含自身"
+            };
+            return Err(err("REFERENCE", reason));
         }
         if visited.insert(name) {
-            let children = graph
-                .get(name)
-                .ok_or_else(|| err("NOT_FOUND", format!("找不到电路 {name}")))?;
+            let children = graph.get(name).ok_or_else(|| {
+                let message = if !native.facts().is_sdk() {
+                    format!("找不到电路 {name}")
+                } else if name == child {
+                    format!(
+                        "No local circuit named {name:?}. For a built-in component, pass its library descriptor (including '#') as the library argument."
+                    )
+                } else {
+                    format!("Subcircuit {child:?} refers to a missing circuit {name:?}.")
+                };
+                err("NOT_FOUND", message)
+            })?;
             pending.extend(children.iter().map(String::as_str));
         }
     }
@@ -137,7 +156,7 @@ pub(super) async fn verify_edit(
                 }
             }
             for child in children {
-                check_child(&candidate, circuit, child)?;
+                check_child(native, &candidate, circuit, child)?;
             }
             edits.iter().any(|edit| match edit {
                 Edit::Place { name, library, .. } => name == "Pin" && library.is_some(),
@@ -150,7 +169,7 @@ pub(super) async fn verify_edit(
             library: None,
             ..
         } => {
-            check_child(&candidate, circuit, name)?;
+            check_child(native, &candidate, circuit, name)?;
             return Ok(candidate);
         }
         Edit::Place { name, library, .. } => name == "Pin" && library.is_some(),
@@ -230,3 +249,16 @@ pub(super) async fn specialize(
 
 mod reuse;
 pub(super) use reuse::{import_circuit, new_from_circuit, save_new, specialize_path};
+
+#[test]
+fn missing_child_preserves_workbench_diagnostics() {
+    let root = tempfile::tempdir().unwrap();
+    let native = Native::new(root.path().into(), root.path().into(), None);
+    let doc = Document::new("test.circ".into());
+    let error = check_child(&native, &doc, "main", "Adder").unwrap_err();
+    assert_eq!(error.code, "NOT_FOUND");
+    assert_eq!(error.message, "找不到电路 Adder");
+    let error = check_child(&native, &doc, "main", "main").unwrap_err();
+    assert_eq!(error.code, "REFERENCE");
+    assert_eq!(error.message, "子电路不能循环包含自身");
+}

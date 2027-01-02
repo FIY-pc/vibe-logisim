@@ -44,6 +44,9 @@ pub(super) async fn draw(native: &mut Native, doc: &Document, req: &Value) -> Re
                     return Err(invalid("请单独放置鼠标输入或自定义面板"));
                 }
                 peripherals::check(doc, name, item)?;
+                if library.is_none() && native.facts().is_sdk() {
+                    interface::check_child(native, doc, name, kind)?;
+                }
             }
             Edit::Wire { .. } => joining = true,
             _ => return Err(invalid("图中只可先放置元件，再按坐标画线")),

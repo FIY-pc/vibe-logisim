@@ -135,7 +135,8 @@ impl RuntimeFacts {
         facts.1 = Caller::Sdk;
         facts
     }
-    pub(crate) fn is_sdk(&self) -> bool {
+    /// SDK callers receive English diagnostics independently of desktop preferences.
+    pub fn is_sdk(&self) -> bool {
         matches!(self.1, Caller::Sdk)
     }
     pub fn new(root: PathBuf, runtime: Option<PathBuf>) -> Self {

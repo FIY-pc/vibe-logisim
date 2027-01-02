@@ -182,6 +182,10 @@ pub(crate) struct Router {
     extent: (i32, i32, i32, i32),
 }
 impl Router {
+    fn diagnostic(&self, sdk: &str, desktop: &str) -> String {
+        if self.sdk_errors { sdk } else { desktop }.into()
+    }
+
     fn new(
         components: &[Component],
         wires: &[Segment],
@@ -396,16 +400,25 @@ impl Router {
             return Ok(vec![]);
         }
         if !self.foreign(b, owner).is_empty() || self.foreign_port(b, owner) {
-            return Err("目标端口已被其他信号占用，请调整端口位置".into());
+            return Err(self.diagnostic(
+                "The destination port already carries a different signal. Move the port.",
+                "目标端口已被其他信号占用，请调整端口位置",
+            ));
         }
         if self.blocked.contains(&b) || self.boxed_in(b, a, owner) {
-            return Err("无法在目标位置保持连线，请留出更多空间".into());
+            return Err(self.diagnostic(
+                "No clear route to the destination. Leave more room around the ports.",
+                "无法在目标位置保持连线，请留出更多空间",
+            ));
         }
         if self.blocked.contains(&a)
             || !self.foreign(a, owner).is_empty()
             || self.foreign_port(a, owner)
         {
-            return Err("原接点被封装或其他信号占用，请调整尺寸和端口位置".into());
+            return Err(self.diagnostic(
+                "A component or another signal blocks the starting point. Move the port or resize the component.",
+                "原接点被封装或其他信号占用，请调整尺寸和端口位置",
+            ));
         }
         let estimate = |p: P, axis: i8| {
             i64::from(p.0 - b.0).abs()
@@ -513,7 +526,10 @@ impl Router {
             }
         }
         let Some(mut end) = end else {
-            return Err("无法在目标位置保持连线，请留出更多空间".into());
+            return Err(self.diagnostic(
+                "No clear route to the destination. Leave more room around the ports.",
+                "无法在目标位置保持连线，请留出更多空间",
+            ));
         };
         self.cost += costs[&end];
         let mut points = vec![end.0];
@@ -592,7 +608,10 @@ impl Scene {
         let a = point(start);
         let b = point(target);
         if a == b || router.at.contains_key(&b) {
-            return Err("目标接点仍有其他连线".into());
+            return Err(router.diagnostic(
+                "The destination already has a connection. Choose a free port or replace the existing input.",
+                "目标接点仍有其他连线",
+            ));
         }
         // Only the start may touch existing copper. Even a wire of the same
         // bus elsewhere must not silently become a second, unintended tap.
@@ -648,7 +667,10 @@ impl Scene {
             .iter()
             .any(|p| p.x.unsigned_abs() > 1_000_000 || p.y.unsigned_abs() > 1_000_000)
         {
-            return Err("走线拐点超出范围".into());
+            return Err(router.diagnostic(
+                "A bend is outside the supported coordinate range.",
+                "走线拐点超出范围",
+            ));
         }
         points.push(start);
         points.extend_from_slice(via);
@@ -659,14 +681,20 @@ impl Scene {
             let v = point(pair[1]);
             let axis = if u.1 == v.1 { 0 } else { 1 };
             if u == v {
-                return Err("走线点重复".into());
+                return Err(router.diagnostic(
+                    "Consecutive route points coincide. Remove the duplicate point.",
+                    "走线点重复",
+                ));
             }
             for p in grid(u, v, router.sdk_errors)? {
                 if p == u {
                     continue;
                 }
                 if p == a || !seen.insert(p) || seen.len() > 200_000 {
-                    return Err("走线过长、折返或自身相交".into());
+                    return Err(router.diagnostic(
+                        "The route is too long, doubles back or crosses itself. Check the bends.",
+                        "走线过长、折返或自身相交",
+                    ));
                 }
                 if router.blocked.contains(&p)
                     || router.ports.contains_key(&p)
@@ -674,6 +702,11 @@ impl Scene {
                         p == v || cross.iter().any(|s| s.vertex || s.axis == axis)
                     })
                 {
+                    if router.sdk_errors {
+                        return Err(format!(
+                            "The route touches another component or wire at {p:?}. Move the bend or omit the routing hints to find a clear path."
+                        ));
+                    }
                     return Err(format!("走线在 ({},{}) 触及其他元件或导线", p.0, p.1));
                 }
             }
