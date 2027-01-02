@@ -58,6 +58,7 @@ fn branch_point(
     source: Point,
     axis: usize,
     value: i32,
+    sdk_errors: bool,
 ) -> Result<Point, RouteError> {
     // Physical runs stop at a terminal, even if its signal continues
     // through a tunnel. Count the two halves of a T only once.
@@ -76,17 +77,21 @@ fn branch_point(
         }
     }
     if found.len() != 1 {
+        let axis = ["X", "Y"][axis];
+        let count = found.len();
         return Err(RouteError {
             code: if found.is_empty() {
                 "NOT_FOUND"
             } else {
                 "AMBIGUOUS"
             },
-            message: format!(
-                "{}={value} 处有 {} 个分支位置，请检查源线或指定分支点",
-                ["X", "Y"][axis],
-                found.len()
-            ),
+            message: if sdk_errors {
+                format!(
+                    "Found {count} possible branch points at {axis}={value}. Check the source wire or specify an exact tap."
+                )
+            } else {
+                format!("{axis}={value} 处有 {count} 个分支位置，请检查源线或指定分支点")
+            },
         });
     }
     let (x, y) = found.pop_first().unwrap();
@@ -182,7 +187,13 @@ impl RouteIntent {
         };
         let first = if let Some(value) = search {
             let axis = usize::from(self.tap_y.is_some());
-            req.tap = Some(branch_point(physical.unwrap(), src.location, axis, value)?);
+            req.tap = Some(branch_point(
+                physical.unwrap(),
+                src.location,
+                axis,
+                value,
+                before.sdk_errors,
+            )?);
             1 - axis
         } else if let Some(direction) = self.first {
             direction as usize
@@ -219,7 +230,7 @@ pub async fn route_intents(
         .enumerate()
         .map(|(i, r)| {
             r.lower(&before, physical.as_ref()).map_err(|mut error| {
-                error.message = format!("第 {} 条连接：{}", i + 1, error.message);
+                error.message = before.connection_error(i + 1, error.message);
                 error
             })
         })

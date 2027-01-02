@@ -62,7 +62,9 @@ async fn observe(
     circuit: &str,
 ) -> Result<Observation, String> {
     // The router avoids labels and text as well as electrical contacts.
-    Observation::read(native.layout(&doc.snapshot(), circuit).await?)
+    let mut observation = Observation::read(native.layout(&doc.snapshot(), circuit).await?)?;
+    observation.sdk_errors = native.facts().is_sdk();
+    Ok(observation)
 }
 
 fn nets(end: &End) -> impl Iterator<Item = &str> {
@@ -108,7 +110,7 @@ fn occupied(scene: &Scene, part: &Component, end: &End) -> bool {
 /// The only permitted change between the cut and the result is joining each
 /// target bit (including its continuation through a splitter) to its source.
 fn replacement<'a>(
-    scene: &'a Scene,
+    scene: &'a Observation,
     source: &'a End,
     target: &'a End,
 ) -> Result<HashMap<&'a str, &'a str>, String> {
@@ -136,6 +138,12 @@ fn replacement<'a>(
                         Some("input") => {}
                         Some("output") if driven.insert(n) => {}
                         _ => {
+                            if scene.sdk_errors {
+                                return Err(format!(
+                                    "The source has multiple drivers or an ambiguous direction at {}.{}. Connect a single output to this net.",
+                                    c.id, e.index
+                                ));
+                            }
                             return Err(format!(
                                 "新信号有多个驱动或方向不明，涉及 {}.{}",
                                 c.id, e.index
@@ -147,7 +155,10 @@ fn replacement<'a>(
         }
     }
     if sources != driven {
-        return Err("新信号缺少确定的驱动".into());
+        return Err(scene.diagnostic(
+            "新信号缺少确定的驱动",
+            "The source has no definite driver. Connect an output to this net.",
+        ));
     }
     Ok(moved)
 }
@@ -240,15 +251,36 @@ fn endpoints<'a>(
     let (src, source) = req.source.resolve(before)?;
     let (dst, target) = req.target.resolve(before)?;
     if src.id == dst.id && source.index == target.index {
-        return Err("接线需要两个不同的端口".into());
+        return Err(before.diagnostic("接线需要两个不同的端口", "Choose two different ports."));
     }
     if source.direction.as_deref() != Some("output") && !passive(src) {
-        return Err("请选择确定的信号输出作为来源".into());
+        return Err(before.diagnostic(
+            "请选择确定的信号输出作为来源",
+            "Choose an output port as the source.",
+        ));
     }
     if target.direction.as_deref() != Some("input") && !splitter(dst) {
-        return Err("只能改接接收端或分线器上的输入支线".into());
+        return Err(before.diagnostic(
+            "只能改接接收端或分线器上的输入支线",
+            "Choose an input port or a splitter branch as the target.",
+        ));
     }
     if source.width != target.width || target.bits.is_empty() {
+        if before.sdk_errors {
+            let width = |end: &End| {
+                end.width
+                    .map_or_else(|| "unknown".to_string(), |n| n.to_string())
+            };
+            return Err(format!(
+                "Port widths must be known and match. Source {}.{} has width {}, target {}.{} has width {}. Match the widths or use a splitter.",
+                src.id,
+                source.index,
+                width(source),
+                dst.id,
+                target.index,
+                width(target)
+            ));
+        }
         return Err("源端口和目标端口位宽不一致或未知".into());
     }
     if nets(source).eq(nets(target)) {
@@ -256,6 +288,12 @@ fn endpoints<'a>(
         return Ok(None);
     }
     if action == Action::Connect && occupied(before, dst, target) {
+        if before.sdk_errors {
+            return Err(format!(
+                "Input {}.{} is already connected. Choose a free input or use replace_input() in Python to change its driver.",
+                dst.id, target.index
+            ));
+        }
         return Err(format!(
             "目标输入 {}.{} 已占用，无法新建连接",
             dst.id, target.index

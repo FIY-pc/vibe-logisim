@@ -57,9 +57,9 @@ struct Candidate {
     edits: Vec<Edit>,
 }
 
-fn attempt(before: &Scene, links: &[Link<'_>]) -> Result<Candidate, (usize, String)> {
-    let mut scene = before.clone();
-    let mut router = scene.branch_router().map_err(|e| (0, e))?;
+fn attempt(before: &Observation, links: &[Link<'_>]) -> Result<Candidate, (usize, String)> {
+    let mut scene = Scene::clone(before);
+    let mut router = scene.branch_router(before.sdk_errors).map_err(|e| (0, e))?;
     for tap in links.iter().filter_map(|l| l.request.tap) {
         router.reserve_tap(tap);
     }
@@ -69,7 +69,7 @@ fn attempt(before: &Scene, links: &[Link<'_>]) -> Result<Candidate, (usize, Stri
     let mut remaining = 1_000_000u32;
     for (i, link) in links.iter().enumerate() {
         let points = route(&scene, &mut router, link.request, link.source, link.target)
-            .map_err(|e| (i, format!("第 {} 条连接：{e}", link.number)))?;
+            .map_err(|e| (i, before.connection_error(link.number, e)))?;
         for p in points.windows(2) {
             let cells = (p[0].x.abs_diff(p[1].x) + p[0].y.abs_diff(p[1].y)) / 10;
             remaining = remaining
@@ -88,7 +88,7 @@ fn attempt(before: &Scene, links: &[Link<'_>]) -> Result<Candidate, (usize, Stri
     })
 }
 
-fn plan(scene: &Scene, links: &mut [Link<'_>]) -> Result<Vec<Edit>, String> {
+fn plan(scene: &Observation, links: &mut [Link<'_>]) -> Result<Vec<Edit>, String> {
     // Reserve explicit polylines first. Among automatic routes, attend to
     // fixed take-offs before any unconstrained branch can use them.
     links.sort_by_key(|l| {
@@ -210,9 +210,9 @@ pub(super) async fn checked_in(
     let mut taps = HashSet::new();
     for (i, &(action, req)) in requests.iter().enumerate() {
         let number = i + 1;
-        let explain = |e: String| format!("第 {number} 条连接：{e}");
+        let explain = |e| before.connection_error(number, e);
         if !targets.insert((&req.target.component, req.target.port)) {
-            return Err(explain("同一目标端口只能指定一次".into()));
+            return Err(explain(before.diagnostic("同一目标端口只能指定一次", "The same target port was specified more than once. Use each target only once per batch.")));
         }
         let Some((_, target)) = endpoints(&before, req, action).map_err(explain)? else {
             continue;
@@ -257,7 +257,7 @@ pub(super) async fn checked_in(
     let mut moved = HashMap::new();
     let mut links = Vec::with_capacity(pending.len());
     for (number, req) in pending {
-        let explain = |e: String| format!("第 {number} 条连接：{e}");
+        let explain = |e| before.connection_error(number, e);
         let (_, source) = req.source.resolve(cut).map_err(explain)?;
         let (dst, target) = req.target.resolve(cut).map_err(explain)?;
         if has_cuts && occupied(cut, dst, target) {

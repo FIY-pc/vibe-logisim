@@ -127,13 +127,28 @@ fn owner(bits: &[Bit]) -> Owner {
     bits.sort_by_key(|b| b.bit);
     bits.into_iter().filter_map(|b| b.net).collect()
 }
-fn grid(a: P, b: P) -> Result<Vec<P>> {
+fn check_grid(a: P, b: P, sdk_errors: bool, message: &str) -> Result<()> {
+    if let Some((x, y)) = [a, b].into_iter().find(|(x, y)| x % 10 != 0 || y % 10 != 0) {
+        if sdk_errors {
+            return Err(format!(
+                "Route point ({x}, {y}) is off the 10-unit grid. Use multiples of 10 for both coordinates of each port and bend."
+            ));
+        }
+        return Err(message.into());
+    }
+    Ok(())
+}
+
+fn grid(a: P, b: P, sdk_errors: bool) -> Result<Vec<P>> {
     if a.0 != b.0 && a.1 != b.1 {
+        if sdk_errors {
+            return Err(format!(
+                "The segment from {a:?} to {b:?} is diagonal. Add a bend so each segment is horizontal or vertical."
+            ));
+        }
         return Err("仅支持正交导线".into());
     }
-    if [a.0, a.1, b.0, b.1].iter().any(|n| n % 10 != 0) {
-        return Err("端口或导线不在 10 单位布线网格上".into());
-    }
+    check_grid(a, b, sdk_errors, "端口或导线不在 10 单位布线网格上")?;
     let distance = i64::from(a.0 - b.0).abs() + i64::from(a.1 - b.1).abs();
     if distance > 1_000_000 {
         return Err("连线范围超过接口编辑限制".into());
@@ -157,6 +172,7 @@ struct Copper {
     vertex: bool,
 }
 pub(crate) struct Router {
+    sdk_errors: bool,
     /// Accumulated A* cost. Explicit paths are the same in every candidate.
     pub(crate) cost: i64,
     blocked: BTreeSet<P>,
@@ -170,8 +186,10 @@ impl Router {
         components: &[Component],
         wires: &[Segment],
         bundles: &BTreeMap<String, Owner>,
+        sdk_errors: bool,
     ) -> Result<Self> {
         let mut r = Self {
+            sdk_errors,
             cost: 0,
             blocked: BTreeSet::new(),
             ports: BTreeMap::new(),
@@ -293,7 +311,7 @@ impl Router {
             return Ok(());
         }
         let axis = if a.1 == b.1 { 0 } else { 1 };
-        for p in grid(a, b)? {
+        for p in grid(a, b, self.sdk_errors)? {
             self.at.entry(p).or_default().push(Copper {
                 owner: owner.clone(),
                 axis,
@@ -373,9 +391,7 @@ impl Router {
         owner: &Owner,
         segment: Option<(Point, Point)>,
     ) -> Result<Vec<(P, P)>> {
-        if [a.0, a.1, b.0, b.1].iter().any(|n| n % 10 != 0) {
-            return Err("端口不在 10 单位布线网格上".into());
-        }
+        check_grid(a, b, self.sdk_errors, "端口不在 10 单位布线网格上")?;
         if a == b {
             return Ok(vec![]);
         }
@@ -546,7 +562,7 @@ impl Scene {
     /// be checked after adding the path, just as for a moved terminal.
     pub fn route(&self, source: &End, target: &End, via: &[Point]) -> Result<Vec<Point>> {
         self.route_from(
-            &mut self.branch_router()?,
+            &mut self.branch_router(false)?,
             source.location,
             target.location,
             via,
@@ -554,8 +570,13 @@ impl Scene {
         )
     }
 
-    pub(crate) fn branch_router(&self) -> Result<Router> {
-        let mut router = Router::new(&self.components, &self.segments(), &self.owners())?;
+    pub(crate) fn branch_router(&self, sdk_errors: bool) -> Result<Router> {
+        let mut router = Router::new(
+            &self.components,
+            &self.segments(),
+            &self.owners(),
+            sdk_errors,
+        )?;
         router.avoid_text(&self.components);
         Ok(router)
     }
@@ -640,7 +661,7 @@ impl Scene {
             if u == v {
                 return Err("走线点重复".into());
             }
-            for p in grid(u, v)? {
+            for p in grid(u, v, router.sdk_errors)? {
                 if p == u {
                     continue;
                 }
@@ -765,17 +786,20 @@ pub fn reconnect(
         }
     }
     let bundles = scene.owners();
-    let mut router = Router::new(components, &kept, &bundles)?;
+    let mut router = Router::new(components, &kept, &bundles, false)?;
     router.avoid_text(components);
     let previous = scene.segments();
-    let old_router = Router::new(&scene.components, &previous, &bundles)?;
+    let old_router = Router::new(&scene.components, &previous, &bundles, false)?;
     let newly_blocked: BTreeSet<_> = router
         .blocked
         .difference(&old_router.blocked)
         .copied()
         .collect();
     for (a, b, _) in &kept {
-        if grid(*a, *b)?.iter().any(|p| newly_blocked.contains(p)) {
+        if grid(*a, *b, false)?
+            .iter()
+            .any(|p| newly_blocked.contains(p))
+        {
             return Err("封装会遮住父图中的其他连线，请缩小外形或先整理父图".into());
         }
     }

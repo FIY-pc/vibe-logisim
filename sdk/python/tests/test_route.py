@@ -14,6 +14,57 @@ def segments(c):
 
 
 class Routing(TestCase):
+    def test_route_errors_identify_the_failed_link_and_preserve_the_draft(self):
+        with Project.new() as project, project.edit() as draft:
+            c = draft.main
+            addr = c.input("地址", (165, 150), width=10, labelloc="west")
+            data = c.input("数据", (160, 210), width=8)
+            other = c.input("备用", (160, 270), width=10)
+            screen = c.peripherals.pixel_screen((260, 150), width=32, height=32, bits=8)
+            target = screen.signals["Addr"]
+            before = draft.revision
+            with self.assertRaises(SDKError) as caught:
+                with c.route() as batch:
+                    batch.connect(data, screen.signals["Data"])
+                    batch.connect(addr, target)
+            self.assertEqual(caught.exception.code, "REWIRE")
+            self.assertIn("Connection 2", str(caught.exception))
+            self.assertIn("(165, 150) is off the 10-unit grid", str(caught.exception))
+            self.assertEqual(draft.revision, before)
+            self.assertEqual(c.wires, ())
+            with self.assertRaises(SDKError) as caught:
+                c.connect(data, target)
+            self.assertEqual(caught.exception.code, "REWIRE")
+            self.assertIn("width 8", str(caught.exception))
+            self.assertIn("width 10", str(caught.exception))
+            self.assertIn("splitter", str(caught.exception))
+            self.assertEqual(draft.revision, before)
+            addr.component.move((-5, 0))
+            addr = c.pin("地址")[0]
+            c.connect(addr, target)
+            connected = draft.revision
+            with self.assertRaises(SDKError) as caught:
+                c.connect(other, target)
+            self.assertEqual(caught.exception.code, "REWIRE")
+            self.assertIn(f"{screen.id}.0 is already connected", str(caught.exception))
+            self.assertIn("replace_input", str(caught.exception))
+            self.assertEqual(draft.revision, connected)
+            self.assertTrue(c.same_net(addr, target))
+            c.replace_input(target, other)
+            self.assertFalse(c.same_net(addr, target))
+            self.assertTrue(c.same_net(other, target))
+
+    def test_already_wired_off_grid_ports_need_no_new_route(self):
+        with Project.new() as project, project.edit() as draft:
+            c = draft.main
+            source = c.input("A", (165, 150))
+            target = c.output("Y", (260, 150))
+            c.wire(source.location, target.location)
+            before = draft.revision
+            c.connect(source, target)
+            self.assertEqual(draft.revision, before)
+            self.assertTrue(c.same_net(source, target))
+
     def test_two_leads_share_a_column_and_follow_the_receiver(self):
         for dy in (0, -10):
             with self.subTest(dy=dy), Project.new() as p, p.edit() as d:
@@ -69,6 +120,10 @@ class Routing(TestCase):
                 with self.assertRaises(SDKError) as caught:
                     c.connect(a, b, **kw)
                 self.assertEqual(code, caught.exception.code)
+                self.assertIn(f"branch points at X={kw['tap_x']}", str(caught.exception))
+                self.assertIn("specify an exact tap", str(caught.exception))
+            with self.assertRaisesRegex(SDKError, "horizontal or vertical"):
+                c.connect(a, b, via=[(220, 140)])
             for kw in [dict(tap_x=60, tap_y=0), dict(x=10, y=40), dict(tap_x=True),
                        dict(first="xy"), dict(x=70, via=[(70, 0)]), dict(tap_x=100, tap=(100, 0))]:
                 with self.assertRaises(TypeError):
