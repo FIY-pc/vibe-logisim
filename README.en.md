@@ -6,7 +6,7 @@
 
 Standard-component circuits are directly compatible with original Logisim (Logisim-ITA 2.16).
 
-[中文](README.md) · [Download Latest](https://github.com/FIY-pc/vibe-logisim/releases/latest) · [Benchmarks](benchmarks/README.md) · [Release Notes](docs/releases/v27.1.2.en.md)
+[中文](README.md) · [Download Latest](https://github.com/FIY-pc/vibe-logisim/releases/latest) · [Benchmarks](benchmarks/README.md) · [Release Notes](docs/releases/v27.1.3.en.md)
 
 <p>
   <a href="https://raw.githubusercontent.com/FIY-pc/vibe-logisim/assets/v27.1.2/ai-workflow-demo.gif"><img src="https://raw.githubusercontent.com/FIY-pc/vibe-logisim/assets/v27.1.2/ai-workflow-demo.gif" width="49%" alt="AI building a 16-bit CPU and 40×25 color Text VRAM arcade from a PDF spec" /></a>
@@ -46,6 +46,14 @@ Download the package for your OS from [Releases](https://github.com/FIY-pc/vibe-
 
 > macOS packages are currently preview builds with development signing and without Apple notarization; macOS may prompt for security approval on first launch.
 
+**Headless Python SDK & CLI** (~5 MB, no desktop app, Java, or Node.js required — for autograders, scripted circuits, and external AI coding agents):
+
+```sh
+pip install vibelogisim
+```
+
+Offline `.whl` packages are also in [Releases](https://github.com/FIY-pc/vibe-logisim/releases/latest); see the [Python SDK Guide](sdk/python/README.md).
+
 ## Quick Start
 
 1. **Open or create a circuit**: Open a single `.circ` file (manual save), or open a project folder to browse docs and libraries alongside your schematics.
@@ -68,7 +76,7 @@ npm run setup
 npm run desktop
 ```
 
-More docs: [Development](docs/development.md) · [Architecture](docs/architecture.md) · [Distribution](docs/distribution.md) · [Python / TypeScript SDK](sdk/README.md)
+More docs: [Development](docs/development.md) · [Architecture](docs/architecture.md) · [Distribution](docs/distribution.md) · [Python SDK & CLI](sdk/python/README.md)
 
 ## Credits
 

@@ -14,7 +14,7 @@ body:
     attributes:
       label: 版本 / Version
       description: 右上角「设置（⚙）→ 关于」中显示的版本号
-      placeholder: 27.1.2
+      placeholder: 27.1.3
     validations:
       required: true
   - type: input
@@ -32,7 +32,7 @@ body:
         - 仿真与高速引擎 / Simulation & Fast Engine
         - 画布编辑、自定义面板与外设 / Canvas, Custom Panel & Peripherals
         - AI 助手与 Codex 集成 / AI Assistant & Codex
-        - Python / TypeScript SDK & CLI
+        - Python SDK & CLI
         - 安装、启动与文件管理 / Install, Startup & Files
         - 其他 / Other
     validations:

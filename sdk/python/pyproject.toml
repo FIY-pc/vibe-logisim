@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vibelogisim"
-version = "27.1.2"
+version = "27.1.3"
 description = "Build, check, simulate and edit Logisim circuits from Python or the command line"
 readme = "README.md"
 requires-python = ">=3.10"
