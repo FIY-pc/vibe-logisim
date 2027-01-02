@@ -100,9 +100,13 @@ def verify_files(folder, version, targets):
                 raise ValueError(f"Unexpected runtime or debug symbols in {name}")
             if any(f.endswith((".ts", ".mjs", ".js")) for f in files):
                 raise ValueError(f"Unexpected JavaScript or TypeScript in {name}")
-            for notice in ("LICENSE", "LICENSE-logisim-rs.txt", "LICENSE-logisim-sim-dependencies.txt",
-                           "LICENSE-zerocopy.txt"):
-                archive.getinfo(f"{package}/licenses/{notice}")
+            archive.getinfo(f"{package}/licenses/LICENSE")
+            for component in ("logisim-rs", "logisim-sim-dependencies", "zerocopy", "circuit-rendering"):
+                notice = f"LICENSE-{component}.txt"
+                expected_text = (ROOT / "config/licenses" / f"{component}.txt").read_text(encoding="utf-8")
+                actual_text = archive.read(f"{package}/licenses/{notice}").decode("utf-8")
+                if not expected_text.strip() or actual_text.replace("\r\n", "\n") != expected_text:
+                    raise ValueError(f"Invalid {notice} in {name}")
             for required in ("py.typed", "project.pyi", "_display.py", "_display_formula.py",
                              "_docs/apps/workbench/src/display/studio/README.md", "_docs/sdk/python/examples/inverter.circ",
                              "_docs/apps/workbench/src-tauri/src/external/protocol.md"):

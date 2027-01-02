@@ -15,9 +15,13 @@
 | [logisim-rs](https://github.com/Zebraine/logisim-rs/tree/1d9f3dc0e10e1ba2882b0d4768d73b8a2134da2f) | logisim-core 组合逻辑综合、logisim-sim 仿真、logisim-plugin 及 logisim-plugin-api，MIT | `third-party/logisim-rs/LICENSE` |
 | zerocopy、zerocopy-derive | logisim-plugin-api 依赖，MIT | `third-party/zerocopy/LICENSE` |
 | wasmi、wasmi_core、wasmi_collections、wasmi_ir、wasmparser、libm、spin | 仿真依赖，前五项使用 Apache-2.0，后两项使用 MIT | `third-party/logisim-sim-dependencies/LICENSE` |
+| tiny-skia、tiny-skia-path、arrayref、arrayvec、strict-num、ttf-parser | 电路图绘制和字形解析。前两项使用 BSD-3-Clause，arrayref 使用 BSD-2-Clause，后三项使用 MIT | 来源和许可随应用保存在 `third-party/circuit-rendering/LICENSE` |
+| ttf-noto-sans 与 Noto Sans Regular 1.04 uh | 嵌入字体。Rust 封装和该版本字体均使用 Apache-2.0 | `third-party/circuit-rendering/LICENSE` |
 | Logisim-ITA 2.16.2.2                      | 电路加载、绘制与仿真，GPL-3.0                                 | `native/Logisim-ITA.jar` 与 `third-party/logisim/source.tar.gz` |
 
 上表中的路径相对于应用的 `workbench` 资源目录。Windows 便携包将其放在 `resources/workbench`；安装程序使用系统应用资源目录。第三方 Node 依赖的版本和许可证信息分别列于 `third-party/node/packages.json` 与 `third-party/frontend/packages.json`。
+
+Python wheel 在 `vibelogisim-*.dist-info/licenses/LICENSE-circuit-rendering.txt` 中附带上述绘图组件和字体的署名及许可。
 
 Logisim 对应源码来自 [v2.16.2.2 标签](https://github.com/Logisim-Ita/Logisim/tree/v2.16.2.2)，完整版与兼容包保留该归档的源码、构建脚本和许可证，仅移除 `Compiled/Logisim-ITA.jar` 和 `Compiled/Logisim-ITA.exe` 两个上游构建产物。`config/runtime-lock.json` 记录原始下载摘要，包内清单记录实际随附的归档摘要。
 

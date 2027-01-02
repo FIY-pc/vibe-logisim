@@ -19,7 +19,7 @@ SOURCES = [
     "apps/workbench/src-tauri/src/external/protocol.md",
     "apps/workbench/src/display/studio/README.md",
 ]
-NOTICES = ("logisim-rs", "logisim-sim-dependencies", "zerocopy")
+NOTICES = ("logisim-rs", "logisim-sim-dependencies", "zerocopy", "circuit-rendering")
 
 
 def prepare_description(package):
