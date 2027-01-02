@@ -47,7 +47,7 @@ def _encode(value, *, compact=False):
                          separators=(",", ":") if compact else None)
         return raw if compact else "\n" + raw + "\n"
     except (TypeError, ValueError) as error:
-        raise SDKError("外设属性需要有效的 JSON 值", code="INVALID_REQUEST") from error
+        raise SDKError("Peripheral attributes must be valid JSON values.", code="INVALID_REQUEST") from error
 
 
 def _decode(text):
@@ -57,7 +57,7 @@ def _decode(text):
             return data
     except ValueError:
         pass
-    raise SDKError("无法读取外设属性", code="INVALID_DOCUMENT")
+    raise SDKError("Could not read the peripheral attributes.", code="INVALID_DOCUMENT")
 
 
 def _library(circuit, descriptor):
@@ -68,7 +68,7 @@ def _library(circuit, descriptor):
 def _require_edit(circuit):
     circuit._check()
     if circuit._owner._draft is None or circuit._path:
-        raise SDKError("请在草稿电路定义中修改外设", code="READ_ONLY")
+        raise SDKError("Edit peripherals on a circuit definition in a draft.", code="READ_ONLY")
 
 
 def _cast(kind, part):
@@ -85,21 +85,22 @@ def _patch(data, changes):
 
 def _vram_drawing(spec, code="DISPLAY"):
     if not isinstance(spec, dict) or set(spec) != {"kind", "width", "height", "bits"}:
-        raise SDKError("显存屏需要类型、列数、行数和数据位宽", code=code)
+        raise SDKError("A VRAM display requires kind, width, height and bits.", code=code)
     kind, width, height, bits = (spec[k] for k in ("kind", "width", "height", "bits"))
     if not all(type(n) is int for n in (width, height, bits)):
-        raise SDKError("显存屏的列数、行数和数据位宽必须是整数", code=code)
+        raise SDKError("VRAM width, height and bits must be integers.", code=code)
     if kind == "pixel":
         if (width, height) not in ((32, 32), (64, 64), (128, 64), (128, 96)) or bits not in (1, 4, 8, 16):
-            raise SDKError("像素屏支持 32×32、64×64、128×64 或 128×96，数据位宽为 1、4、8 或 16", code=code)
+            raise SDKError("Pixel displays support 32x32, 64x64, 128x64 or 128x96 with 1, 4, 8 or 16 bits per pixel.",
+                           code=code)
         scale = {32: 5, 64: 3, 128: 2}[width]
         size = [width * scale, height * scale]
     elif kind == "text":
         if (width, height) not in ((32, 16), (40, 25), (80, 25)) or bits not in (8, 16):
-            raise SDKError("字符屏支持 32×16、40×25 或 80×25，数据位宽为 8 或 16", code=code)
+            raise SDKError("Text displays support 32x16, 40x25 or 80x25 with 8 or 16 bits per character.", code=code)
         size = [width * 8, height * 16]
     else:
-        raise SDKError("显存屏类型必须是 pixel 或 text", code=code)
+        raise SDKError("VRAM display kind must be pixel or text.", code=code)
     widths = dict(Addr=(width * height - 1).bit_length(), Data=bits, WE=1, Clk=1, Clr=1)
     return dict(version=1, vram=spec, size=size, update="live", layers=[],
                 inputs=[dict(name=name, width=n) for name, n in widths.items()])
@@ -115,7 +116,7 @@ def _vram(drawing, code):
             or any(not isinstance(pin, dict) or pin.get("name") != want["name"]
                    or type(pin.get("width")) is not int or pin["width"] != want["width"]
                    for pin, want in zip(inputs, expected["inputs"]))):
-        raise SDKError("显存屏的输入、画面尺寸、图层或更新方式与格式不匹配", code=code)
+        raise SDKError("The inputs, drawing size, layers or update mode do not match the VRAM format.", code=code)
     return drawing["vram"]
 
 
@@ -175,7 +176,8 @@ class Display(Component):
         spec = _vram(drawing, "INVALID_DOCUMENT")
         if spec is not None and (self.kind != _carrier(drawing) or self.library is not None
                                  or self.attributes.get("facing", "east") != "east"):
-            raise SDKError("显存屏的原生端口或方向与定义不匹配", code="INVALID_DOCUMENT")
+            raise SDKError("The native ports or their directions do not match the VRAM definition.",
+                           code="INVALID_DOCUMENT")
         return spec
 
     @property
@@ -192,13 +194,13 @@ class Display(Component):
             f"D{i}" not in labels or labels[f"D{i}"].width != pin["width"]
             for i, pin in enumerate(pins)
         ):
-            raise SDKError("显示器的输入与原生端口不匹配", code="REFERENCE")
+            raise SDKError("The display inputs do not match the native ports.", code="REFERENCE")
         return {pin["name"]: labels[f"D{i}"] for i, pin in enumerate(pins)}
 
     def _checked(self, value):
         text = _checked(value)
         if value["inputs"] != self.drawing["inputs"]:
-            raise SDKError("编辑画面时请保留输入顺序、名称和位宽", code="REFERENCE")
+            raise SDKError("Keep input order, names and widths unchanged when editing the drawing.", code="REFERENCE")
         return text
 
     @contextmanager
@@ -215,7 +217,7 @@ class Display(Component):
         current = deepcopy(before)
         yield current
         if before != self.drawing:
-            raise SDKError("画面已改变，请重新读取", code="STALE_REVISION")
+            raise SDKError("The drawing changed. Read it again.", code="STALE_REVISION")
         if current != before:
             super().update(displayDefinition=self._checked(current))
 
@@ -234,9 +236,9 @@ def _axis(value):
     try:
         start, end, bits = value
     except (TypeError, ValueError) as error:
-        raise SDKError("每条轴需要起点、终点和位宽", code="INVALID_REQUEST") from error
+        raise SDKError("Each axis requires a start, end and bit width.", code="INVALID_REQUEST") from error
     if not all(type(n) is int for n in (start, end, bits)):
-        raise SDKError("起点、终点和位宽必须是整数", code="INVALID_REQUEST")
+        raise SDKError("The start, end and bit width must be integers.", code="INVALID_REQUEST")
     return start, end, bits
 
 
@@ -331,7 +333,7 @@ class Mouse:
             return
         if (not isinstance(screen, Display) or screen.circuit._owner is not circuit._owner
                 or screen.circuit.name != circuit.name or screen.circuit._path != circuit._path):
-            raise SDKError("请选择本电路中的显示器", code="REFERENCE")
+            raise SDKError("Select a display in this circuit.", code="REFERENCE")
         drawing = screen.drawing
         identity = drawing.get("screenId")
         if identity:
@@ -343,7 +345,7 @@ class Mouse:
         left, top, w, h = (0, 0, width, height) if region is None else region
         if (left < 0 or top < 0 or w <= 0 or h <= 0
                 or left + w > width or top + h > height):
-            raise SDKError("操作区域必须在屏幕内", code="INVALID_REQUEST")
+            raise SDKError("The interaction area must fit inside the screen.", code="INVALID_REQUEST")
         data["attachment"] = dict(screenId=drawing["screenId"], x=left, y=top, width=w, height=h)
         values = dict(vibeMouse=_encode(data, compact=True))
         if identity:
@@ -372,12 +374,12 @@ class Peripherals:
         _require_edit(self.circuit)
         source = Path(source)
         if not source.is_file():
-            raise SDKError("请选择图片文件", code="IMAGE")
+            raise SDKError("Select an image file.", code="IMAGE")
         maximum = 16 * 1024 * 1024
         with source.open("rb") as stream:
             data = stream.read(maximum + 1)
         if len(data) > maximum:
-            raise SDKError("图片不能超过 16 MiB", code="IMAGE")
+            raise SDKError("The image cannot exceed 16 MiB.", code="IMAGE")
         return self.circuit._owner._request("importImage", data=base64.b64encode(data).decode("ascii"))
 
     def _builtins(self, kind, descriptor):
@@ -516,7 +518,7 @@ class Peripherals:
         for i, (role, width) in enumerate(zip(_ROLES, (x_bits, y_bits, 5, 1))):
             loc = at[0], at[1] + i * 30
             if any(self.circuit.find(kind, at=loc) for kind in ("Pin", "Constant")):
-                raise SDKError(f"{loc} 已有信号源", code="AMBIGUOUS")
+                raise SDKError(f"A signal source already exists at {loc}.", code="AMBIGUOUS")
             data = dict(version=2, role=role)
             if role == "x":
                 data.update(minX=left, maxX=right, minY=top, maxY=bottom)

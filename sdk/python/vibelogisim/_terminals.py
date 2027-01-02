@@ -24,7 +24,7 @@ def _contacts(port, ids, passive=None):
     ports = {}
     for bit, net in enumerate(ids):
         if net not in nets:
-            raise SDKError(f"缺少 {port} 第 {bit} 位的连接", code="UNRESOLVED")
+            raise SDKError(f"Missing connection for bit {bit} of {port}.", code="UNRESOLVED")
         for contact in nets[net]:
             part, index = key = contact["componentId"], contact["endIndex"]
             if classes.get(part) in PASSIVE:
@@ -35,7 +35,8 @@ def _contacts(port, ids, passive=None):
                 ports[key] = circuit.component(part)[index]
             remote = ports[key]
             if remote.direction not in ("input", "output"):
-                raise SDKError(f"{remote} 可能双向驱动，请逐位检查接点", code="UNRESOLVED")
+                raise SDKError(f"{remote} may drive in both directions. Check each bit of the connection.",
+                               code="UNRESOLVED")
             yield bit, remote, contact["bit"]
 
 
@@ -50,7 +51,7 @@ def links(port, direction):
 def signal(pin, bit):
     """Resolve an electrical value to a real take-off point in this drawing."""
     if not pin.width:
-        raise SDKError(f"{pin} 的位宽未确定", code="UNRESOLVED")
+        raise SDKError(f"The width of {pin} is unresolved.", code="UNRESOLVED")
     if bit is not None and (type(bit) is not int or not 0 <= bit < pin.width):
         raise IndexError(bit)
     wanted = pin.net_ids if bit is None else (pin[bit].net_id,)
@@ -60,7 +61,7 @@ def signal(pin, bit):
         if remote.direction == "output":
             drivers[index].append((remote, other))
     if any(len(sources) != 1 for sources in drivers):
-        raise SDKError(f"{pin} 缺少唯一驱动，请检查 drivers", code="UNRESOLVED")
+        raise SDKError(f"{pin} has no unique driver. Inspect drivers.", code="UNRESOLVED")
     ports = [sources[0] for sources in drivers]
     source, _ = ports[0]
     if source.width == len(wanted) and all(pair == (source, i) for i, pair in enumerate(ports)):
@@ -83,8 +84,8 @@ def signal(pin, bit):
             x, y = pin.location
             return min(local, key=lambda p: (abs(p.location[0]-x) + abs(p.location[1]-y),
                                              p.location, p.component.id, p.index))
-        raise SDKError(f"{pin} 有多个可接位置，请明确选择端口 {matches}", code="AMBIGUOUS")
-    raise SDKError(f"{pin} 没有对应宽度和位序的端口，请先放置分线器", code="UNRESOLVED")
+        raise SDKError(f"Several ports match {pin}. Select a port explicitly from {matches}.", code="AMBIGUOUS")
+    raise SDKError(f"No port matches the width and bit order of {pin}. Add a splitter first.", code="UNRESOLVED")
 
 
 def _trace(port):
@@ -107,7 +108,7 @@ def wires(port):
     ids, _ = _trace(port)
     result = tuple(w for w in port.circuit.wires if w.id in ids)
     if None in ids or len(ids) != len(result):
-        raise SDKError("原生线段与工程中的导线无法对应", code="UNRESOLVED")
+        raise SDKError("Could not match the wire segments to the wires in the project.", code="UNRESOLVED")
     return result
 
 

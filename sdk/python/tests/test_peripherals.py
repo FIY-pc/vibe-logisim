@@ -141,7 +141,7 @@ class Peripherals(unittest.TestCase):
                 dict(x=0, y=-131071, extent=340), dict(x=0, y=0, extent=39),
                 dict(x=0, y=0, extent=65536),
             ):
-                with self.subTest(screen=bad), self.assertRaisesRegex(SDKError, 'screen.*x.*y.*extent.*长边') as exc:
+                with self.subTest(screen=bad), self.assertRaisesRegex(SDKError, 'screen.*x.*y.*extent.*longer side') as exc:
                     devices.display((250, 100), screen=bad)
                 self.assertEqual(exc.exception.code, "DISPLAY")
                 self.assertEqual(draft.revision, revision)

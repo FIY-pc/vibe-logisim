@@ -15,11 +15,13 @@ _PAGE_SIZE = 40
 
 
 def _invalid():
-    return SDKError("无法核对工作台返回的电路或实验，请检查软件版本。", code="PROTOCOL")
+    return SDKError(
+        "Could not verify the circuit or experiment returned by the workbench. Check your software version.",
+        code="PROTOCOL")
 
 
 def _stale():
-    return SDKError("电路或视图已改变，请重新读取 desk.snapshot()。", code="STALE")
+    return SDKError("The circuit or view changed. Call desk.snapshot() again.", code="STALE")
 
 
 def _collect(desk, tool, first, identity=None, *, fetch=None):
@@ -190,13 +192,13 @@ class _Experiments:
             if self.closed:
                 if op == "stop":
                     return
-                raise SDKError("桌面实验已关闭", code="CLOSED")
+                raise SDKError("The desktop experiment is closed.", code="CLOSED")
             run = params.get("run")
             if op in ("start", "fragment"):
                 if revision != self.revision or draft is not None:
                     raise _stale()
             elif run not in self.runs:
-                raise SDKError("实验不属于这次快照", code="REFERENCE")
+                raise SDKError("The experiment belongs to another snapshot.", code="REFERENCE")
             try:
                 expected = self.revision
                 action = dict(op=op, **params)
@@ -286,14 +288,17 @@ class DesktopSnapshot(_Document):
         return self._pipe.closed
 
     def _change(self, op, **args):
-        raise SDKError("桌面快照只读，修改建议请通过 desk.inspect() 提交审核。", code="READ_ONLY")
+        raise SDKError("Desktop snapshots are read-only. Use desk.inspect() to propose changes for review.",
+                       code="READ_ONLY")
 
     def _picture(self, path, circuit, row, *, focus=None):
-        raise SDKError("一次性连接不提供电路图。可用快照的 show 方法提示查看位置。", code="UNAVAILABLE")
+        raise SDKError(
+            "One-time connections cannot render diagrams. Use the snapshot's show() method to point to a location.",
+            code="UNAVAILABLE")
 
     def _focus(self, name, *, wiring=False, geometry=False):
         if geometry:
-            raise SDKError("桌面快照不含元件外形尺寸", code="UNAVAILABLE")
+            raise SDKError("Desktop snapshots do not include component dimensions.", code="UNAVAILABLE")
         if name not in self._observations or wiring and "wireBundles" not in self._observations[name]:
             try:
                 self._cache(_ports(self._desktop, name, self._port_tokens[name], wiring))
@@ -319,7 +324,8 @@ class DesktopSnapshot(_Document):
         """
         if isinstance(target, (TimingReport, VectorReport)):
             if cases is not None:
-                raise ValueError("报告已包含反例，另附用例时请指定元件或端口")
+                raise ValueError("To supply separate cases, select a component or port instead of a report.")
+            # The default annotation is shown to the user in the desktop workbench.
             cases = CircuitTest.from_failure(target)
             row = target.failed[0]
             if isinstance(target, TimingReport):
@@ -338,18 +344,19 @@ class DesktopSnapshot(_Document):
                            f"{target.signal} = {target.actual}，预期 {target.expected:0{len(target.actual)}b}")
             target = target.port(self)
         if not isinstance(target, (Port, Component)) or target.circuit._owner is not self:
-            raise SDKError("请使用当前桌面快照中的元件或端口。", code="REFERENCE")
+            raise SDKError("Select a component or port from the current desktop snapshot.", code="REFERENCE")
         target._check()
         if message is not None and (not isinstance(message, str) or len(message) > 240
                                     or not message.isprintable() and message != ""):
-            raise SDKError("定位说明最多 240 字，请使用单行纯文本。", code="INVALID_ARGUMENT")
+            raise SDKError("Use a single line of plain text up to 240 characters for the location message.",
+                           code="INVALID_ARGUMENT")
         component = target.component if isinstance(target, Port) else target
         circuit = component.circuit
         offer = {}
         if cases is not None:
             test = cases if isinstance(cases, CircuitTest) else CircuitTest(circuit.name, cases)
             if test.circuit != circuit.name:
-                raise ValueError("用例指定的电路与定位对象不一致")
+                raise ValueError("The test case and the selected object refer to different circuits.")
             offer["cases"] = test.to_dict()["cases"]
         try:
             reply = self._desktop._call(
@@ -400,9 +407,10 @@ class _PrivateChannel:
     def _call(self, tool, **args):
         with self._lock:
             if self._closed:
-                raise SDKError("候选已结束", code="CLOSED")
+                raise SDKError("This candidate is closed.", code="CLOSED")
             if tool not in ("inspect_circuit", "inspect_ports", "run_experiment"):
-                raise SDKError("候选仅供独立实验，不能操作工作台现场。", code="READ_ONLY")
+                raise SDKError("A candidate supports private experiments only. It cannot control the live workbench.",
+                               code="READ_ONLY")
             result = self._desk._call(tool, candidate=self._key, **args)
             if tool == "inspect_circuit" and any(result.get(k) != v for k, v in self._identity.items()):
                 raise _stale()
@@ -413,7 +421,7 @@ class _PrivateChannel:
             if self._closed:
                 if action == "discard":
                     return
-                raise SDKError("候选已结束", code="CLOSED")
+                raise SDKError("This candidate is closed.", code="CLOSED")
             try:
                 receipt = self._desk._call("finish_preview", candidate=self._key, action=action)
             except SDKError as error:

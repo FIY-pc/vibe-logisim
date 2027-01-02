@@ -89,11 +89,11 @@ class Source:
 
     def _check(self, doc):
         if doc.document != self.document:
-            raise SDKError("记录来自另一份电路，请重新选择原工程", code="REFERENCE")
+            raise SDKError("This record belongs to another circuit. Select the original project.", code="REFERENCE")
         if doc.revision != self.revision:
-            raise SDKError("记录的电路版本与当前版本不同", code="STALE_REVISION")
+            raise SDKError("The circuit revision differs from the recorded revision.", code="STALE_REVISION")
         if doc.dependencies != self.dependencies:
-            raise SDKError("记录的外部库与当前版本不同", code="LIBRARIES")
+            raise SDKError("The external libraries differ from the recorded versions.", code="LIBRARIES")
 
     def port(self, doc: Project | Draft | AttachedProject | DesktopSnapshot, name: str) -> Port:
         """Resolve a fresh port in the matching document and revision only."""
@@ -103,7 +103,7 @@ class Source:
     def _target(self, doc, name):
         self._check(doc)
         if name not in self.observe:
-            raise SDKError(f"未观察信号 {name}", code="NOT_FOUND")
+            raise SDKError(f"Signal {name} was not observed.", code="NOT_FOUND")
         probe = self.observe[name]
         circuit = doc.circuit(self.circuit)
         for placement in probe.path:
@@ -120,12 +120,12 @@ class Source:
         self._check(doc)
         final_batch, ticks, signals = points[-1]
         if _uint(ticks) > _uint(limit) or self.batch > _uint(max_batches):
-            raise SDKError("重放需要的 tick 或输入批次数超过上限", code="REPLAY_LIMIT")
+            raise SDKError("Replay exceeds the tick or input batch limit.", code="REPLAY_LIMIT")
         if not signals or signals.keys() != self.observe.keys():
-            raise SDKError("缺少可供核对的观察记录", code="REPLAY_MISMATCH")
+            raise SDKError("No recorded observations are available for comparison.", code="REPLAY_MISMATCH")
         batches = self.batches
         if len(batches) != self.batch or final_batch != self.batch:
-            raise SDKError("输入记录不完整", code="REPLAY_MISMATCH")
+            raise SDKError("The input history is incomplete.", code="REPLAY_MISMATCH")
         root = doc.circuit(self.circuit)
         drives = {}
         for name, key in self.drives.items():
@@ -143,20 +143,22 @@ class Source:
             run = stack.enter_context(root.simulate(drives=drives, observe=observe,
                                                     initial=self.initial, engine=self.engine))
             if run.revision != self.revision or run.engine != self.engine:
-                raise SDKError("复验的电路版本或仿真引擎发生变化", code="REPLAY_MISMATCH")
+                raise SDKError("The circuit revision or simulation engine changed during replay.",
+                               code="REPLAY_MISMATCH")
             seen = []
             cursor = 0
             for batch, tick, expected in points:
                 while cursor < batch:
                     t, values = batches[cursor]
                     if not run.ticks <= t <= tick:
-                        raise SDKError("输入记录时间顺序有误", code="REPLAY_MISMATCH")
+                        raise SDKError("The recorded inputs are out of chronological order.", code="REPLAY_MISMATCH")
                     run._advance_to(t)
                     run.set(values)
                     cursor += 1
                 run._advance_to(tick)
                 if run.ticks != tick or run.sample.signals != expected:
-                    raise SDKError(f"T{tick} 第 {batch} 批未能复现原记录的读数", code="REPLAY_MISMATCH")
+                    raise SDKError(f"The reading at T{tick}, input batch {batch}, differs from the original.",
+                                   code="REPLAY_MISMATCH")
                 seen.append(run.sample)
             stack.pop_all()
             return run, seen
@@ -164,13 +166,13 @@ class Source:
 
 def _uint(number):
     if type(number) is not int or number < 0:
-        raise ValueError("需要非负整数")
+        raise ValueError("Expected a nonnegative integer.")
     return number
 
 
 def _text(value):
     if not isinstance(value, str) or not value.strip():
-        raise ValueError("需要非空字符串")
+        raise ValueError("Expected a nonempty string.")
     return value
 
 
@@ -194,9 +196,9 @@ class Failure:
     def __post_init__(self):
         if (not self.actual or any(bit not in "01xe" for bit in self.actual)
                 or _uint(self.expected).bit_length() > len(self.actual)):
-            raise ValueError("请核对实际读数和预期值的位宽")
+            raise ValueError("Check the observed bits and the width of the expected value.")
         if self.actual == format(self.expected, f"0{len(self.actual)}b"):
-            raise ValueError("实际读数符合预期")
+            raise ValueError("The observed value matches the expectation.")
 
     def port(self, doc: Project | Draft | AttachedProject | DesktopSnapshot) -> Port:
         """Locate the failing port in a matching document, revision and dependency set."""
@@ -244,7 +246,7 @@ class Failure:
                     or ("initial" in obj) != (obj["version"] >= 2)
                     or obj["engine"] not in ("rust", "compatibility")
                     or not isinstance(obj["path"], list) or not isinstance(obj["batches"], list)):
-                raise ValueError("记录格式或版本不受支持")
+                raise ValueError("Unsupported record format or version.")
             probe = Probe(tuple(map(_text, obj["path"])), _text(obj["component"]), _uint(obj["port"]))
             drives = {}
             for alias, key in obj["drives"].items():
@@ -255,11 +257,11 @@ class Failure:
             initial = obj.get("initial", {})
             if (not isinstance(initial, dict) or not initial.keys() <= drives.keys()
                     or any(_uint(v) > 0xFFFFFFFF for v in initial.values())):
-                raise ValueError("初值的名称或数值无效")
+                raise ValueError("Invalid name or value for an initial input.")
             signal = _text(obj["signal"])
             responders = obj.get("responders", [])
             if not isinstance(responders, list) or any(name not in drives for name in responders):
-                raise ValueError("响应程序的输入无效")
+                raise ValueError("Invalid input for the response handler.")
             source = Source(_text(obj["document"]), _text(obj["revision"]), _text(obj["dependencies"]),
                             _text(obj["circuit"]), obj["engine"], _text(obj["run"]),
                             MappingProxyType(drives), MappingProxyType({signal: probe}),
@@ -269,14 +271,14 @@ class Failure:
             previous = 0
             for event in obj["batches"]:
                 if not isinstance(event, list) or len(event) != 2:
-                    raise ValueError("输入批次格式无效")
+                    raise ValueError("Invalid input batch format.")
                 t, values = event
                 if (not previous <= _uint(t) <= ticks or not isinstance(values, dict)
                         or not values.keys() <= drives.keys()
                         or any(_uint(v) > 0xFFFFFFFF for v in values.values())):
-                    raise ValueError("请核对输入名称、数值与先后顺序")
+                    raise ValueError("Check the input names, values and order.")
                 source = source._after_set(t, values)
                 previous = t
             return cls(source, ticks, signal, _text(obj["actual"]), _uint(obj["expected"]))
         except (KeyError, TypeError, AttributeError) as exc:
-            raise ValueError("记录缺少字段或字段类型无效") from exc
+            raise ValueError("The record is missing a field or has an invalid field type.") from exc

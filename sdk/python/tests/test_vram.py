@@ -29,7 +29,7 @@ class VideoScreens(unittest.TestCase):
                                           content="{Data:02X}", color="#123456")]
             self.assertIsNone(pixels.vram)
             revision = draft.revision
-            with self.assertRaisesRegex(SDKError, "未定义输入 Unknown"):
+            with self.assertRaisesRegex(SDKError, "Undefined input Unknown"):
                 pixels.update_layer("value", content="{Unknown}")
             self.assertEqual(draft.revision, revision)
 

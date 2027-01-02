@@ -21,7 +21,7 @@ def _cases(data):
         return Vectors(data)
     if isinstance(data, dict):
         return Sequence(data)
-    raise ValueError("请提供输入输出向量数组或时序检查对象")
+    raise ValueError("Provide an array of input and output vectors or a sequence object.")
 
 
 @dataclass(frozen=True)
@@ -33,12 +33,12 @@ class CircuitTest:
 
     def __post_init__(self):
         if not isinstance(self.circuit, str) or not self.circuit.strip():
-            raise ValueError("请指定用例对应的电路名称")
+            raise ValueError("Specify the circuit name for this test.")
         if isinstance(self.cases, Sequence):
             if not all(w.get("expected") for w in self.cases.to_dict()["watches"]):
-                raise ValueError("请为每个采样端口指定预期值")
+                raise ValueError("Specify an expected value for each observed port.")
         elif not isinstance(self.cases, Vectors):
-            raise TypeError("请提供 Vectors 或 Sequence")
+            raise TypeError("Provide a Vectors or Sequence object.")
 
     @classmethod
     def load(cls, path: str | PathLike[str]) -> CircuitTest:
@@ -48,7 +48,7 @@ class CircuitTest:
     @classmethod
     def _parse(cls, data):
         if not isinstance(data, dict) or set(data) != {"circuit", "cases"}:
-            raise ValueError("用例文件应只包含 circuit 和 cases")
+            raise ValueError("The test file must contain only circuit and cases.")
         return cls(data["circuit"], _cases(data["cases"]))
 
     @classmethod
@@ -58,7 +58,7 @@ class CircuitTest:
         the full suite for regression checks.
         """
         if not report.failed:
-            raise ValueError("没有可复现的失败项")
+            raise ValueError("There is no reproducible failure.")
         row = report.failed[0]
         if isinstance(report, VectorReport):
             return cls(report.circuit, Vectors([{"inputs": row.inputs, "expected": row.expected}]))

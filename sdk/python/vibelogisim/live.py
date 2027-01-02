@@ -115,9 +115,10 @@ class Client:
 
     def _check(self):
         if self._closed:
-            raise SDKError("客户端已关闭", code="CLOSED")
+            raise SDKError("The client is closed.", code="CLOSED")
         if self._identity != _workspace_identity():
-            raise SDKError("工作台连接环境已改变，请重新创建 Client", code="STALE_WORKSPACE")
+            raise SDKError("The workbench connection environment changed. Create a new Client.",
+                           code="STALE_WORKSPACE")
 
     def __enter__(self) -> Client:
         self._check()
@@ -201,21 +202,21 @@ class Client:
         self._check()
         marked = _targets(mark)
         if not (targets or marked):
-            raise ValueError("请至少指定一个元件、端口或导线")
+            raise ValueError("Specify at least one component, port or wire.")
         first = (targets or marked)[0]
         if not isinstance(first, (Component, Port, Wire)):
-            raise TypeError("请使用电路中的元件、端口或导线")
+            raise TypeError("Select a component, port or wire in the circuit.")
         circuit = first.circuit
         doc = circuit._owner
         circuit._check()
         if doc not in self._projects:
-            raise SDKError("请选择这个 Client 接入的工作台文档中的对象", code="REFERENCE")
+            raise SDKError("Select objects from the workbench document attached to this Client.", code="REFERENCE")
         focus = circuit._point_at(targets, marked)
         reply = doc._request(operation, circuit=circuit.name, focus=focus)
         url = reply.get("url") if isinstance(reply, dict) else None
         match = _LOCAL_LINK.fullmatch(url) if isinstance(url, str) else None
         if not match or int(match[1]) > 65535:
-            raise SDKError("工作台没有返回有效的本机定位链接", code="PROTOCOL")
+            raise SDKError("The workbench did not return a valid local link to the circuit.", code="PROTOCOL")
         return url
 
     def location(
@@ -277,11 +278,11 @@ class AttachedProject(_EditableProject):
     def __init__(self, path, window, reference=None, change=None):
         if change is not None:
             if path is not None or window is not None or reference is not None:
-                raise ValueError("请单独使用 change，不要同时指定路径、窗口或画布引用。")
+                raise ValueError("Use change alone, without a path, window or canvas reference.")
             if not isinstance(change, dict) or not _valid_change(change, change.get("circuit")):
-                raise SDKError("请先用 client.change(text) 读取改动。", code="REFERENCE")
+                raise SDKError("Read the change with client.change(text) first.", code="REFERENCE")
         if reference is not None and (path is not None or window is not None):
-            raise ValueError("请单独使用 reference，不要同时指定路径或窗口。")
+            raise ValueError("Use reference alone, without a path or window.")
         prior = reference if isinstance(reference, dict) else None
         key = None
         if reference is not None:
@@ -294,9 +295,10 @@ class AttachedProject(_EditableProject):
             if key is not None:
                 ref = _read(self._pipe, key)
                 if ref.get("kind") == "change":
-                    raise SDKError("这是改动引用，请先用 client.change(text) 读取改动。", code="REFERENCE")
+                    raise SDKError("This reference points to a change. Read it with client.change(text) first.",
+                                   code="REFERENCE")
                 if prior is not None and any(prior.get(k) != ref[k] for k in _SOURCE):
-                    raise SDKError("引用的来源已改变，请重新复制。", code="STALE_WORKSPACE")
+                    raise SDKError("The source of the reference changed. Copy it again.", code="STALE_WORKSPACE")
                 if ref["status"] != "current":
                     raise SDKError(_STATUS[ref["status"]], code="STALE_WORKSPACE")
                 window = ref["window"]
@@ -308,18 +310,21 @@ class AttachedProject(_EditableProject):
                 if (original.get("kind") != "change" or original["status"] == "inactive"
                         or any(original[k] != change[k] for k in ("id", "window", "document", "entry"))
                         or original["revision"] != change["after"]["revision"]):
-                    raise SDKError("原改动或文档已变化，请重新核对。", code="STALE_WORKSPACE")
+                    raise SDKError("The original change or document has changed. Check it again.",
+                                   code="STALE_WORKSPACE")
                 window = change["window"]
                 expected = dict(window=window, document=change["document"], revision=change["current"]["revision"])
             target = _select(self._pipe.request("windows"), path, window)
             if expected is not None and any(target.get(k) != expected[k] for k in _SOURCE):
-                raise SDKError("工作台已切换文档或修订，请重新核对引用。", code="STALE_WORKSPACE")
+                raise SDKError("The workbench switched documents or revisions. Check the reference again.",
+                               code="STALE_WORKSPACE")
             self.window = target["window"]
             view = self._pipe.request("attach", target=target)
             if not isinstance(view, dict) or any(
                     not isinstance(target.get(key), str) or not target[key]
                     or view.get(key) != target[key] for key in ("document", "revision")):
-                raise SDKError("连接期间文档或修订已改变，请重新核对。", code="STALE_WORKSPACE")
+                raise SDKError("The document or revision changed while connecting. Check it again.",
+                               code="STALE_WORKSPACE")
             self._replace(view)
             self.referenced = ref
         except BaseException:
@@ -348,7 +353,8 @@ class AttachedProject(_EditableProject):
                 or not isinstance(receipt.get("saved"), bool)
                 or not isinstance(receipt.get("dirty"), bool)):
             self.close()
-            raise SDKError("无法核对提交回执，请检查工作台，勿重复提交。", code="PROTOCOL")
+            raise SDKError("Could not verify the edit receipt. Check the workbench and do not submit the edit again.",
+                           code="PROTOCOL")
         # A confirmed commit stays confirmed even if refreshing its branch
         # fails. Never bind this handle to another opening or revision.
         if (result.get("detached") or not result.get("desktop") or result.get("document") != self.document
@@ -364,7 +370,7 @@ class AttachedProject(_EditableProject):
         A detached receipt requires reconnecting, never resubmitting.
         """
         if not isinstance(xml, str):
-            raise TypeError("请提供 .circ 文本")
+            raise TypeError("Provide the .circ file contents as text.")
         return self._accept(self._request("replace", xml=xml, title=title))
 
     def picture(

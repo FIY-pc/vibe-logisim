@@ -39,7 +39,7 @@ def verify(before, after, selected, *, allow_cuts):
     forward, reverse = {}, {}
     for part in selected:
         if part not in original or original[part] != local.get(part):
-            raise SDKError(f"无法核对片段中 {part} 的元件和引脚", code="UNRESOLVED")
+            raise SDKError(f"Could not verify the component and pins for {part} in the fragment.", code="UNRESOLVED")
     for key, net in new.items():
         if key[0] not in selected:
             continue
@@ -48,7 +48,7 @@ def verify(before, after, selected, *, allow_cuts):
             continue
         if (not net or reverse.setdefault(net, previous) != previous
                 or not allow_cuts and forward.setdefault(previous, net) != net):
-            raise SDKError(f"片段改变了 {key} 的接线", code="UNRESOLVED")
+            raise SDKError(f"The fragment changed the wiring of {key}.", code="UNRESOLVED")
 
 
 def bundles(focus):
@@ -88,7 +88,7 @@ def cuts(sheet, selected, local, local_wires):
                for w in local_wires}
     kept = {w.id for w in selected}
     if None in mapping.values() or set(mapping.values()) != kept or len(mapping) != len(kept):
-        raise SDKError("无法核对片段内的导线", code="UNRESOLVED")
+        raise SDKError("Could not verify the wires in the fragment.", code="UNRESOLVED")
     original = bundles(sheet)
     sizes, old_points = defaultdict(int), defaultdict(set)
     outside = defaultdict(set)
@@ -103,7 +103,7 @@ def cuts(sheet, selected, local, local_wires):
                 outside[net].update(ends)
     for wire in selected:
         if not sizes[wire.id] or sizes[wire.id] != _extent(wire.start, wire.end):
-            raise SDKError(f"无法确认导线 {wire.id} 的全部线段", code="UNRESOLVED")
+            raise SDKError(f"Could not verify all segments of wire {wire.id}.", code="UNRESOLVED")
 
     locations, through = defaultdict(set), set()
     touched = {n["netId"] for n in local["bitNets"] if n["contacts"]}

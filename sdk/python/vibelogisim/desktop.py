@@ -26,12 +26,15 @@ _PROTOCOL = "2025-11-25"
 # response allows retrying the initial read. Never retry a proposal.
 _PENDING = "请先在工作台的外部连接中确认本次请求。"
 _STALE = "电路或视图已改变，请重新调用 inspect_circuit。"
-_CLOSED = {"文件、工程或依赖已改变，连接已关闭。", "连接已关闭，请从工作台重新连接。"}
+_CLOSED = {
+    "文件、工程或依赖已改变，连接已关闭。": "The file, project or its dependencies changed. The connection closed.",
+    "连接已关闭，请从工作台重新连接。": "The connection closed. Reconnect from the workbench.",
+}
 _CALL_TIMEOUT = 35  # The adapter gives a desktop call 30 seconds.
 
 
 def _invalid_reply() -> SDKError:
-    return SDKError("工作台响应格式不符，请检查软件版本。", code="PROTOCOL")
+    return SDKError("Unexpected workbench response. Check your software version.", code="PROTOCOL")
 
 
 def _sequence(value):
@@ -39,16 +42,16 @@ def _sequence(value):
         return value
     if isinstance(value, Sequence):
         return value.to_dict()
-    raise TypeError("请提供 Sequence 或时序检查字典")
+    raise TypeError("Provide a Sequence or a dictionary describing a sequence.")
 
 
 def _encode(message: dict) -> bytes:
     try:
         line = json.dumps(message, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
     except (TypeError, ValueError, RecursionError):
-        raise SDKError("请传入可编码为 JSON 的参数。", code="INVALID_ARGUMENT") from None
+        raise SDKError("Provide arguments that can be encoded as JSON.", code="INVALID_ARGUMENT") from None
     if len(line) >= 128 * 1024:
-        raise SDKError("请求过大，请拆分后再试。", code="INVALID_ARGUMENT")
+        raise SDKError("The request is too large. Split it into smaller requests.", code="INVALID_ARGUMENT")
     return line + b"\n"
 
 
@@ -68,21 +71,22 @@ class Desktop:
         """
         path = Path(executable)
         if not path.is_absolute() or (os.name == "nt" and path.suffix.lower() != ".exe"):
-            raise SDKError("请提供可信桌面应用的可执行文件绝对路径。", code="INVALID_ARGUMENT")
+            raise SDKError("Provide an absolute path to a trusted desktop executable.", code="INVALID_ARGUMENT")
         if (not isinstance(approval_timeout, (int, float)) or approval_timeout < 0
                 or not math.isfinite(approval_timeout)):
-            raise SDKError("等待时间必须是非负秒数。", code="INVALID_ARGUMENT")
+            raise SDKError("Set approval_timeout to a nonnegative number of seconds.", code="INVALID_ARGUMENT")
         try:
             token = str(UUID(invitation))
         except (ValueError, TypeError, AttributeError):
-            raise SDKError("请使用本次连接的一次性邀请。", code="INVALID_ARGUMENT") from None
+            raise SDKError("Use the one-time invitation for this connection.", code="INVALID_ARGUMENT") from None
         try:
             proc = subprocess.Popen(
                 [str(path), "--mcp", token],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             )
         except (OSError, ValueError):
-            raise SDKError("无法启动工作台连接，请检查应用路径。", code="DESKTOP_START") from None
+            raise SDKError("Could not start the workbench connection. Check the application path.",
+                           code="DESKTOP_START") from None
         # Do not retain the invitation in process repr / timeout diagnostics.
         proc.args = [str(path), "--mcp", "<redacted>"]
         session = cls(proc)
@@ -138,13 +142,14 @@ class Desktop:
                     raise
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise SDKError("工作台尚未批准本次连接。", code="APPROVAL_TIMEOUT")
+                raise SDKError("The workbench did not approve the connection before the timeout.",
+                               code="APPROVAL_TIMEOUT")
             time.sleep(min(0.4, remaining))
 
     def _exchange(self, method: str, params: dict, *, notification: bool = False) -> dict:
         with self._lock:
             if self._closed:
-                raise SDKError("工作台连接已关闭。", code="DISCONNECTED")
+                raise SDKError("The workbench connection is closed.", code="DISCONNECTED")
             request = {"jsonrpc": "2.0", "method": method, "params": params}
             if not notification:
                 self._serial += 1
@@ -169,7 +174,8 @@ class Desktop:
                     raise _invalid_reply()
             except (OSError, EOFError):
                 self.close()
-                raise SDKError("工作台连接中断或未获批准，请重新连接。", code="DISCONNECTED") from None
+                raise SDKError("The workbench connection was interrupted or denied. Reconnect to try again.",
+                               code="DISCONNECTED") from None
             except (ValueError, RecursionError):
                 self.close()
                 raise _invalid_reply() from None
@@ -180,7 +186,8 @@ class Desktop:
                 watchdog.cancel()
                 watchdog.join()
             if "error" in reply:
-                raise SDKError("工作台拒绝了请求，请检查参数与版本。", code="REQUEST_REJECTED")
+                raise SDKError("The workbench rejected the request. Check the arguments and software version.",
+                               code="REQUEST_REJECTED")
             if not isinstance(reply.get("result"), dict):
                 raise _invalid_reply()
             return reply["result"]
@@ -196,11 +203,13 @@ class Desktop:
             if not isinstance(message, str):
                 raise _invalid_reply()
             if message == _STALE:
-                raise SDKError("电路或视图已改变，请重新调用 desk.inspect()。", code="STALE")
+                raise SDKError("The circuit or view changed. Call desk.inspect() again.", code="STALE")
             if message in _CLOSED:
-                raise SDKError(message, code="DISCONNECTED")
-            code = "APPROVAL_PENDING" if message == _PENDING else "DESKTOP_REJECTED"
-            raise SDKError(message, code=code)
+                raise SDKError(_CLOSED[message], code="DISCONNECTED")
+            if message == _PENDING:
+                raise SDKError("Approve this request in the workbench under External Connections.",
+                               code="APPROVAL_PENDING")
+            raise SDKError(message, code="DESKTOP_REJECTED")
         data = result.get("structuredContent")
         if not isinstance(data, dict):
             raise _invalid_reply()
@@ -320,7 +329,7 @@ class DesktopPage:
         if isinstance(attributes, Mapping):
             def update(component, values):
                 if not isinstance(component, Component) or not isinstance(values, Mapping):
-                    raise TypeError("请用本页的元件作键，属性名和值组成的字典作值。")
+                    raise TypeError("Map components on this page to dictionaries of attribute names and values.")
                 self._check_member(component)
                 return {"component": component.id, "values": dict(values)}
             attributes = [update(c, vals) for c, vals in attributes.items()]
@@ -331,11 +340,13 @@ class DesktopPage:
         doc = circuit._owner
         if (not isinstance(doc, DesktopSnapshot) or doc._desktop is not self._desktop
                 or circuit.name != self.circuit or circuit._path):
-            raise SDKError("请从本次连接的可见电路定义中选择元件或端口。", code="REFERENCE")
+            raise SDKError("Select a component or port from the circuit definition visible through this connection.",
+                           code="REFERENCE")
         if (doc._pipe.scope != self._scope or doc.document != self._document
                 or doc.dependencies != self._dependencies or doc.revision != self.revision
                 or doc._tokens[self.circuit] != self.snapshot):
-            raise SDKError("对象与当前页来自不同快照，请重新读取电路。", code="STALE")
+            raise SDKError("The object and the current page come from different snapshots. Read the circuit again.",
+                           code="STALE")
         item._check()
 
     def _endpoint(self, endpoint: Port | tuple[str, int]) -> dict:
@@ -344,7 +355,7 @@ class DesktopPage:
             return endpoint._address()
         component, port = endpoint
         if not isinstance(component, str) or type(port) is not int or port < 0:
-            raise ValueError("需要元件 ID 与从零开始的端口索引")
+            raise ValueError("Provide the component ID and a zero-based port index.")
         return {"component": component, "port": port}
 
     def replace_input(
@@ -371,14 +382,16 @@ class DesktopPage:
         if fields.get("sequence") is not None:
             fields["sequence"] = _sequence(fields["sequence"])
         if self.view["circuit"] != self.circuit or not self.proposals["enabled"]:
-            raise SDKError("请在工作台开启修改建议并重新读取可见电路。", code="REVIEW_DISABLED")
+            raise SDKError("Enable edit proposals in the workbench and read the visible circuit again.",
+                           code="REVIEW_DISABLED")
         if self.proposals["pending"] is not None:
-            raise SDKError("已有待审建议，请等待处理后重新读取电路。", code="REVIEW_PENDING")
+            raise SDKError("Wait for the pending proposal to be reviewed, then read the circuit again.",
+                           code="REVIEW_PENDING")
         if private:
             # Never send a provisional patch to a server advertising only
             # immediate offers, even if it would ignore unknown arguments.
             if self.proposals.get("previewOnly") is not True:
-                raise SDKError("当前工作台不支持私下试改，请更新工作台。", code="UNSUPPORTED")
+                raise SDKError("Update the workbench to preview edits privately.", code="UNSUPPORTED")
             fields["previewOnly"] = True
         receipt = self._desktop._call(
             "propose_edits", snapshot=self.snapshot, reason=reason, **fields,

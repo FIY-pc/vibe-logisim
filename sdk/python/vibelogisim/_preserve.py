@@ -33,7 +33,7 @@ class DriverChange:
 
 def _siblings(circuit):
     if not hasattr(circuit._owner, "source"):
-        raise SDKError("当前视图不提供完整电路定义", code="UNRESOLVED")
+        raise SDKError("This view does not include the full circuit definition.", code="UNRESOLVED")
     signatures = circuit._owner._request("definitionHashes")
     return {name: signature for name, signature in signatures.items() if name != circuit.name}
 
@@ -57,7 +57,8 @@ def _snapshot_info(circuit):
     # A file-only snapshot may lack editing geometry and native wire IDs.
     if info.get("snapshotOnly"):
         if info.get("circuit") != circuit.name or info.get("revision") != owner.revision:
-            raise SDKError("无法核对快照的电路和修订，请检查 SDK 版本。", code="PROTOCOL")
+            raise SDKError("Could not verify the circuit and revision in the snapshot. Check your SDK version.",
+                           code="PROTOCOL")
     else:
         owner._cache(info)
     return info
@@ -90,7 +91,8 @@ class SheetSnapshot:
                 or any(not net for net in self._nets.values())
                 or any(not width for _, _, _, ends in self._ports.values()
                        for _, width, _ in ends.values())):
-            raise SDKError("存在未确定的端口或位宽，无法核对整张图", code="UNRESOLVED")
+            raise SDKError("Unresolved ports or bit widths prevent verification of the full circuit.",
+                           code="UNRESOLVED")
         self._branches = Branches(info, self._ports)
         drivers = defaultdict(list)
         for key, net in self._nets.items():
@@ -102,11 +104,11 @@ class SheetSnapshot:
 
     def _address(self, port):
         if not isinstance(port, Port):
-            raise TypeError("请选择改动前的端口")
+            raise TypeError("Select a port from before the edit.")
         part = port.component
         if (port.circuit._identity != self._scope or
                 self._bindings.get(part.id) != (part._key, port._config)):
-            raise SDKError("端口不属于改动前的这张图", code="REFERENCE")
+            raise SDKError("The selected port does not belong to the original circuit.", code="REFERENCE")
         return part.id, port.index
 
     def branch(self, port: Port) -> tuple[tuple[tuple[int, int], tuple[int, int]], ...]:
@@ -121,10 +123,10 @@ class SheetSnapshot:
     def diff(self, circuit: Circuit | SheetSnapshot) -> SheetDiff:
         """Compare to a circuit or another captured version. No editing or validation policy."""
         if self.name != circuit.name:
-            raise SDKError("请选择同一电路定义", code="REFERENCE")
+            raise SDKError("Select the same circuit definition for both snapshots.", code="REFERENCE")
         if isinstance(circuit, SheetSnapshot):
             if (self._siblings is None) != (circuit._siblings is None):
-                raise SDKError("两次快照的其他定义检查范围不一致", code="REFERENCE")
+                raise SDKError("The snapshots cover different sets of other circuit definitions.", code="REFERENCE")
             after = circuit
         else:
             after = SheetSnapshot(circuit, other_definitions=self._siblings is not None)
@@ -201,13 +203,13 @@ class SheetDiff:
         """Only the old private runs named here may disappear. Only rewire may change input bits."""
         old, new = self.before, self.after
         if self.dependencies_changed:
-            _changed("工程依赖已改变")
+            _changed("Project dependencies changed.")
         if self.other_definitions:
-            _changed(f"其他电路定义已改变 {self.other_definitions}")
+            _changed(f"Other circuit definitions changed · {self.other_definitions}")
         if self.removed or self.modified or self.interfaces:
             part = (self.removed[0] if self.removed else self.modified[0][0] if self.modified
                     else old._parts[self.interfaces[0]])
-            _changed(f"原有元件或接口已改变 {part.kind} @ {part.location}")
+            _changed(f"A component or its interface changed · {part.kind} @ {part.location}")
 
         inputs = _selection(rewire)
         excluded = set()
@@ -215,15 +217,15 @@ class SheetDiff:
             key = old._address(port)
             factory, _, _, ports = old._ports[key[0]]
             if ports[key[1]][2] != "input" or factory in PASSIVE:
-                raise SDKError(f"只能改接接收端 {key}", code="REFERENCE")
+                raise SDKError(f"Only a receiving port can be rewired. Check {key}.", code="REFERENCE")
             for group in new._sources(*key):
                 if len(group) != 1 or new._ports[group[0][0]][3][group[0][1]][2] != "output":
-                    _changed(f"改接后缺少唯一驱动 {key}")
+                    _changed(f"Rewired port {key} has no unique driver.")
             excluded.add(key)
         allowed = coverage(segment for p in inputs + _selection(reroute) for segment in old.branch(p))
         lost = next(difference(coverage(self.removed_wires), allowed), None)
         if lost is not None:
-            _changed(f"原有导线缺失 {lost[0]} → {lost[1]}")
+            _changed(f"An original wire is missing · {lost[0]} → {lost[1]}")
 
         # Compare the partition of every *other* old bit in both directions.
         # A new driver on a surviving net would otherwise pass this comparison.
@@ -233,7 +235,7 @@ class SheetDiff:
                 continue
             current = new._nets[key]
             if forward.setdefault(net, current) != current or reverse.setdefault(current, net) != net:
-                _changed(f"原有端口之间的连接已改变 {key}")
+                _changed(f"A connection between original ports changed · {key}")
         for net, previous in reverse.items():
             if new._drivers.get(net, ()) != old._drivers.get(previous, ()):
-                _changed(f"原信号的驱动已改变 {new._drivers.get(net, ())[:3]}")
+                _changed(f"The drivers of an original signal changed · {new._drivers.get(net, ())[:3]}")

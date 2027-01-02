@@ -74,12 +74,12 @@ def _tokens(value):
 
 
 def _invalid(text, index, reason):
-    raise ValueError(f"第 {units(text[:index]) + 1} 个字符，{reason}")
+    raise ValueError(f"Character {units(text[:index]) + 1} · {reason}")
 
 
 def _number(value):
     if not abs(value) <= MAX_INTEGER:
-        raise ValueError("数值超出可计算范围")
+        raise ValueError("The number exceeds the supported range.")
 
 
 def formula(value, inputs, *, text=None, offset=0):
@@ -88,14 +88,14 @@ def formula(value, inputs, *, text=None, offset=0):
         _number(value)
         return False
     if not isinstance(value, str):
-        raise ValueError("请填写数值或公式")
+        raise ValueError("Enter a number or formula.")
     if units(value) > 4096:
-        raise ValueError("公式过长")
+        raise ValueError("The formula exceeds 4096 UTF-16 code units.")
     tokens = list(_tokens(value))
     if not tokens:
-        raise ValueError("请填写数值或公式")
+        raise ValueError("Enter a number or formula.")
     if len(tokens) > 256:
-        raise ValueError("公式过于复杂")
+        raise ValueError("The formula exceeds 256 tokens.")
     cursor = 0
     single = False
     tokens.append(("", len(value)))
@@ -112,13 +112,13 @@ def formula(value, inputs, *, text=None, offset=0):
 
     def expect(token):
         if not take(token):
-            fail(f"缺少 {token}")
+            fail(f"Missing {token}")
 
     def bit():
         nonlocal cursor
         token = tokens[cursor][0]
         if not token.isascii() or not token.isdigit():
-            fail("位号应为非负整数")
+            fail("Bit indices must be nonnegative integers.")
         cursor += 1
         return float(token)
 
@@ -136,16 +136,16 @@ def formula(value, inputs, *, text=None, offset=0):
             cursor += 1
             return
         if not valid_name(token):
-            fail("需要数值、输入名或括号")
+            fail("Expected a number, an input name or a parenthesized expression.")
         if token not in inputs:
-            fail(f"未定义输入 {token}")
+            fail(f"Undefined input {token}")
         start = cursor
         cursor += 1
         if take("["):
             high = bit()
             low = bit() if take(":") else high
             if high < low or high >= inputs[token]:
-                fail(f"{token} 只有 {inputs[token]} 位，位段应从高位写到低位")
+                fail(f"{token} has width {inputs[token]}. Specify bits from high to low within that width.")
             expect("]")
         single = start == 0 and cursor == len(tokens) - 1
 
@@ -164,7 +164,7 @@ def formula(value, inputs, *, text=None, offset=0):
 
     expression()
     if tokens[cursor][0]:
-        fail(f"无法识别 {tokens[cursor][0]}")
+        fail(f"Unexpected token {tokens[cursor][0]}")
     return single
 
 
@@ -177,7 +177,7 @@ _FORMAT = re.compile(r":(s?)([0-9]*)([bBoOdDxX])" + _GAP + "}")
 
 def content(text, inputs):
     if not isinstance(text, str):
-        raise ValueError("文字内容应为字符串")
+        raise ValueError("Text content must be a string.")
     i = 0
     while i < len(text):
         if text[i] not in "{}":
@@ -187,7 +187,7 @@ def content(text, inputs):
             i += 2
             continue
         if text[i] == "}":
-            _invalid(text, i, "多余的 }，如需显示请写 }}")
+            _invalid(text, i, "Unexpected }. Use }} for a literal closing brace.")
         i += 1
         start = i
         pending = 0
@@ -195,7 +195,7 @@ def content(text, inputs):
         while i < len(text) and text[i] != "}":
             c = text[i]
             if c == "{":
-                _invalid(text, i, "公式内不能嵌套花括号")
+                _invalid(text, i, "Braces cannot be nested inside a formula.")
             if c in "[]":
                 bits = c == "["
             if c == "?":
@@ -208,29 +208,29 @@ def content(text, inputs):
                 pending -= 1
             i += 1
         if i == len(text):
-            _invalid(text, start - 1, "缺少 }")
+            _invalid(text, start - 1, "Missing }")
         expr = text[start:i]
         if not expr.strip(SPACE):
-            _invalid(text, start, "请在花括号中填写输入名或公式")
+            _invalid(text, start, "Enter an input name or formula inside the braces.")
         single = formula(expr, inputs, text=text, offset=start)
         if text[i] == "}":
             i += 1
         elif text[i] == "?":
             match = _CHOICE.match(text, i)
             if not match:
-                _invalid(text, i, '条件文字需要 ? "是" : "否"')
+                _invalid(text, i, 'Use ? "yes" : "no" for conditional text.')
             for literal in match.groups():
                 try:
                     json.loads(literal)
                 except ValueError:
-                    _invalid(text, i, "引号内的文字转义无效")
+                    _invalid(text, i, "Invalid escape sequence in quoted text.")
             i = match.end()
         else:
             match = _FORMAT.match(text, i)
             if not match:
-                _invalid(text, i, "格式应为 b、o、d 或 X，可在前面指定位数")
+                _invalid(text, i, "Use b, o, d or X, optionally preceded by a digit count.")
             if not 1 <= float(match[2] or 1) <= 64:
-                _invalid(text, i, "最少位数应为 1 至 64")
+                _invalid(text, i, "The minimum digit count must be from 1 to 64.")
             if match[1] and not single:
-                _invalid(text, start, "有符号读数需要完整输入名或一个位段")
+                _invalid(text, start, "A signed value requires a single input name or bit slice.")
             i = match.end()

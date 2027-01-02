@@ -36,11 +36,13 @@ def bundled_host():
     resources = package.parents[1]
     if not (resources / "product.json").is_file():
         if (package / "display").is_dir():
-            raise SDKError("桌面程序缺少资源清单，请检查安装目录。", code="BACKEND")
+            raise SDKError("The desktop resource manifest is missing. Check the installation directory.",
+                           code="BACKEND")
         return None
     app = packaged_app(resources)
     if not app.is_file():
-        raise SDKError("找不到配套的桌面程序，请保持完整的安装或解压目录。", code="BACKEND")
+        raise SDKError("Could not find the matching desktop app. Keep the installation or extracted directory intact.",
+                       code="BACKEND")
     return app, resources
 
 
@@ -63,7 +65,7 @@ def executable():
     if embedded.is_file():
         return embedded
     if (package / "bin").is_dir() or (package / "_docs").is_dir():
-        raise SDKError("安装包缺少内置的 vibe-sdk，请重新安装 vibelogisim。", code="BACKEND")
+        raise SDKError("The packaged vibe-sdk executable is missing. Reinstall vibelogisim.", code="BACKEND")
     if package.parent.name == "python" and package.parent.parent.name == "sdk":
         for profile in ("debug", "release"):
             path = package.parents[2] / "target" / profile / name
@@ -74,7 +76,7 @@ def executable():
         return local
     if binary := shutil.which(name):
         return binary
-    raise SDKError("找不到 vibe-sdk，请先构建并设置 VIBE_SDK_BIN", code="BACKEND")
+    raise SDKError("Could not find vibe-sdk. Build it and set VIBE_SDK_BIN to its path.", code="BACKEND")
 
 
 # Keep at most one released file backend. Never share a Pipe: drafts and
@@ -234,13 +236,13 @@ class Pipe:
 
     def request(self, op: Operation, **kwargs):
         if self.closed:  # An inherited lock could be held by a vanished thread.
-            raise SDKError("工程已关闭", code="CLOSED")
+            raise SDKError("The project is closed.", code="CLOSED")
         if op not in OPERATIONS or not all(key in kwargs for key in OPERATIONS[op]["required"]):
-            raise SDKError(f"不完整的开发库请求 {op}", code="INVALID_REQUEST")
+            raise SDKError(f"Incomplete SDK request for {op}.", code="INVALID_REQUEST")
         data = json.dumps(dict(op=op, sdkVersion=VERSION, **kwargs), ensure_ascii=False, allow_nan=False)
         with self.lock:
             if self.closed:
-                raise SDKError("工程已关闭", code="CLOSED")
+                raise SDKError("The project is closed.", code="CLOSED")
             try:
                 if self._borrowed:
                     self._borrowed = False
@@ -260,9 +262,9 @@ class Pipe:
                 if isinstance(e, ValueError):
                     proc, self.proc = self.proc, None
                     _shutdown(proc)
-                    raise SDKError("无法读取电路服务的答复", code="PROTOCOL") from e
+                    raise SDKError("Could not read the circuit service response.", code="PROTOCOL") from e
                 if isinstance(e, OSError):
-                    raise SDKError("开发库进程通信中断", code="BACKEND") from e
+                    raise SDKError("Lost communication with the SDK process.", code="BACKEND") from e
                 raise
 
     def close(self, *, discard=False):

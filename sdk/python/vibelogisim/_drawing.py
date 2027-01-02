@@ -21,9 +21,10 @@ class Drawing:
 
     def _check(self):
         if self._closed or self._owner._closed:
-            raise SDKError("这次批量绘制已结束", code="CLOSED")
+            raise SDKError("This drawing batch has ended.", code="CLOSED")
         if self._version is not self._owner._version:
-            raise SDKError("批量绘制期间电路已改变，请重新选取", code="STALE_REVISION")
+            raise SDKError("The circuit changed during the drawing batch. Select the objects again.",
+                           code="STALE_REVISION")
 
     def place(
         self, kind: str | Circuit, at: tuple[int, int], *, library: str | None = None, **attributes: str,
@@ -67,7 +68,7 @@ class Drawing:
 def draw(circuit):
     circuit._check()
     if circuit._path or circuit._owner._draft is None:
-        raise SDKError("请在草稿的电路定义中批量绘制", code="READ_ONLY")
+        raise SDKError("Start a drawing batch on a circuit definition in a draft.", code="READ_ONLY")
     group = Drawing(circuit)
     try:
         yield group

@@ -10,28 +10,28 @@ from .errors import SDKError
 def connection(circuit, source, target, *, tap=None, via=(), tap_x=None, tap_y=None,
                x=None, y=None, first=None):
     if not isinstance(source, Port) or not isinstance(target, Port):
-        raise TypeError("请选择一个输出端口和一个输入端口")
+        raise TypeError("Select an output port and an input port.")
     circuit._require(source)
     circuit._require(target)
     if circuit._path:
-        raise SDKError("请在电路定义中改接", code="REFERENCE")
+        raise SDKError("Rewire the circuit definition directly.", code="REFERENCE")
 
     if sum(p is not None for p in (tap, tap_x, tap_y)) > 1:
-        raise TypeError("tap、tap_x、tap_y 只能选一种")
+        raise TypeError("Specify only one of tap, tap_x and tap_y.")
     if first not in (None, "horizontal", "vertical"):
-        raise TypeError('first 需要 "horizontal" 或 "vertical"')
+        raise TypeError('Set first to "horizontal" or "vertical".')
     for v in (tap_x, tap_y, x, y):
         if v is not None and type(v) is not int:
-            raise TypeError("走线行列需要整数")
+            raise TypeError("Routing coordinates must be integers.")
         if v is not None and v % 10:
-            raise SDKError("走线行列需要在 10 单位网格上", code="REWIRE")
+            raise SDKError("Routing coordinates must lie on the 10-unit grid.", code="REWIRE")
     via = tuple(via)
     if via and any(value is not None for value in (tap_x, tap_y, x, y, first)):
-        raise TypeError("行列走线和完整折点 via 不能同时指定")
+        raise TypeError("Use either explicit bends in via or row and column routing.")
     if first is not None and (tap_x is not None or tap_y is not None):
-        raise TypeError("从指定行列分支时首段垂直于原线")
+        raise TypeError("Omit first when using tap_x or tap_y. The branch starts perpendicular to the original wire.")
     if first is None and x is not None and y is not None and tap_x is None and tap_y is None:
-        raise TypeError("同时指定 x 和 y 时请用 first 指定先横走还是先竖走")
+        raise TypeError("When specifying both x and y, set first to horizontal or vertical.")
     options = {"tapX": tap_x, "tapY": tap_y, "x": x, "y": y, "first": first}
     if tap is not None:
         options["tap"] = _point(tuple(tap))
@@ -53,9 +53,10 @@ class _Routes:
 
     def _check(self):
         if self._closed or self._sheet._owner._closed:
-            raise SDKError("这批接线已结束", code="CLOSED")
+            raise SDKError("This routing batch has ended.", code="CLOSED")
         if self._version is not self._sheet._owner._version:
-            raise SDKError("批量接线期间电路已改变，请重新选取", code="STALE_REVISION")
+            raise SDKError("The circuit changed during the routing batch. Select the ports again.",
+                           code="STALE_REVISION")
 
     def connect(self, source: Port, target: Port, **options: object) -> None:
         """Queue one port pair, using the same options as Circuit.connect."""
@@ -73,7 +74,7 @@ class _Routes:
 def route(circuit):
     circuit._check()
     if circuit._path or circuit._owner._draft is None:
-        raise SDKError("请在草稿的电路定义中批量接线", code="READ_ONLY")
+        raise SDKError("Start a routing batch on a circuit definition in a draft.", code="READ_ONLY")
     group = _Routes(circuit)
     try:
         yield group

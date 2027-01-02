@@ -66,7 +66,7 @@ def _identities(rows, previous, keys):
 class _Document:
     def _ensure_open(self):
         if self._closed or (isinstance(self, Draft) and self._parent._closed):
-            raise SDKError("工程或草稿已关闭", code="CLOSED")
+            raise SDKError("The project or draft is closed.", code="CLOSED")
 
     def _origin(self, row):
         # A paired workbench shares the origin category, never the library path.
@@ -88,7 +88,7 @@ class _Document:
         if "dependencies" in view:
             self._dependencies = view["dependencies"]
         elif not hasattr(self, "_dependencies"):
-            raise SDKError("后端缺少外部库版本信息，请检查 SDK 版本", code="PROTOCOL")
+            raise SDKError("The service omitted external library versions. Check your SDK version.", code="PROTOCOL")
         self._version = object()
         self._sheets = {c["name"]: c for c in view["circuits"]}
         previous_ids = getattr(self, "_sheet_ids", {})
@@ -120,10 +120,10 @@ class _Document:
 
     def _change(self, op, **args):
         if self._draft is None:
-            raise SDKError("请在 project.edit() 返回的草稿中修改", code="READ_ONLY")
+            raise SDKError("Make edits in the draft returned by project.edit().", code="READ_ONLY")
         change = self._request(op, **args)
         if change["base"] != self.revision or change["id"] != self._view["id"]:
-            raise SDKError("草稿改动与当前文档不符", code="STALE_REVISION")
+            raise SDKError("The draft changes do not match the current document.", code="STALE_REVISION")
         if change["revision"] == self.revision:
             return
         # Apply the document's ordered change. A reused prefix is an encoding
@@ -135,7 +135,7 @@ class _Document:
                 keep = sheet["keep"][field]
                 rows = old.get(field, ())
                 if not 0 <= keep <= len(rows):
-                    raise SDKError("草稿电路内容不完整", code="PROTOCOL")
+                    raise SDKError("The service returned an incomplete draft.", code="PROTOCOL")
                 sheet[field] = [*rows[:keep], *sheet[field]]
             del sheet["keep"]
             sheets[sheet["name"]] = sheet
@@ -187,7 +187,7 @@ class _Document:
             return self._placed[name, id]
         self._focus(name)
         if id not in self._ports[name]:
-            raise SDKError(f"运行时未能定位 {name}/{id}", code="NOT_FOUND")
+            raise SDKError(f"The runtime could not locate {name}/{id}.", code="NOT_FOUND")
         return self._ports[name][id]
 
     def __enter__(self: _Doc) -> _Doc:
@@ -219,7 +219,7 @@ class _Document:
     def libraries(self) -> dict[str, str]:
         """Library descriptors recorded in this design, keyed by local library id."""
         if "libraries" not in self._view:
-            raise SDKError("桌面快照不共享元件库路径。", code="READ_ONLY")
+            raise SDKError("Desktop snapshots do not expose library paths.", code="READ_ONLY")
         return {item["id"]: item["descriptor"] for item in self._view["libraries"]}
 
     @property
@@ -273,20 +273,20 @@ class _Document:
     def _picture(self, path, circuit, row, *, focus=None):
         if isinstance(circuit, Circuit):
             if circuit._owner is not self or circuit._path:
-                raise SDKError("请指定当前工程的一张电路定义", code="REFERENCE")
+                raise SDKError("Select a circuit definition in the current project.", code="REFERENCE")
             circuit._check()
             circuit = circuit.name
         trial = None
         if row is not None:
             from .vectors import Row
             if not isinstance(row, Row) or row.sample is None or row.sample.source is None:
-                raise ValueError("请使用 Vectors.check 返回的有效实测行")
+                raise ValueError("Use a measured row returned by Vectors.check().")
             src = row.sample.source
             if (src.document, src.revision, src.dependencies) != (
                     self.document, self.revision, self.dependencies):
-                raise SDKError("读数来自另一份电路或修订", code="STALE_REVISION")
+                raise SDKError("The reading belongs to another circuit or revision.", code="STALE_REVISION")
             if circuit is not None and circuit != src.circuit:
-                raise ValueError("所选电路与读数不符")
+                raise ValueError("The selected circuit does not match the reading.")
             circuit = src.circuit
             trial = dict(inputs=list(row.inputs.items()),
                          outputs=[(k, row.sample.read(k)) for k in row.expected])
@@ -300,9 +300,10 @@ class _Document:
         result = self._request(op, circuit=circuit, **options)
         if result.get("revision") != self.revision or (
                 circuit is not None and result.get("circuit") != circuit):
-            raise SDKError("预览与当前修订或所选电路不符", code="STALE_REVISION")
+            raise SDKError("The preview does not match the current revision or circuit.", code="STALE_REVISION")
         if focus is not None and not _matches_focus(result.get("focus"), focus, circuit):
-            raise SDKError("绘图结果缺少指定的标记，请检查工作台和开发库版本", code="PROTOCOL")
+            raise SDKError("The rendering is missing the requested marks. Check the workbench and SDK versions.",
+                           code="PROTOCOL")
         data = base64.b64decode(result.pop("png"), validate=True)
         with Path(path).open("xb") as f:
             f.write(data)
@@ -334,7 +335,7 @@ class _Document:
         elif isinstance(circuit, str):
             circuit = self.circuit(circuit)
         if circuit._owner is not self or circuit._path:
-            raise SDKError("仿真入口必须是本工程的一张电路定义", code="REFERENCE")
+            raise SDKError("Start the simulation from a circuit definition in this project.", code="REFERENCE")
         if drives is None or observe is None:
             inputs, outputs = {}, {}
             for part in circuit.components:
@@ -351,7 +352,7 @@ class _Document:
                 if (group is inputs and drives is not None) or (group is outputs and observe is not None):
                     continue
                 if label in group:
-                    raise SDKError(f"名称 {label} 重复，请明确指定绑定", code="AMBIGUOUS")
+                    raise SDKError(f"Duplicate name {label}. Specify the binding explicitly.", code="AMBIGUOUS")
                 group[label] = part
             drives = inputs if drives is None else drives
             observe = outputs if observe is None else observe
@@ -362,17 +363,19 @@ class _Document:
                 port._check()
                 part = port.component
             if not isinstance(part, Component) or not isinstance(alias, str):
-                raise TypeError("输入需要名称和元件")
+                raise TypeError("Provide a name and a component for each input.")
             part._check()
             # The engine validates the complete bank in this exact file and instance.
             mouse = part.kind == "Constant" and "vibeMouse" in part.attributes
             if port is not None and (port.index != 0 or port.direction != "output"
                                      or part.origin != "builtIn" or not (part.kind == "Pin" or mouse)):
-                raise SDKError("输入端口应来自输入引脚或鼠标输入", code="REFERENCE")
+                raise SDKError("Use the output port of an input pin or a mouse input.", code="REFERENCE")
             if part.circuit._path:
                 if (part.circuit._owner is not self or part.circuit._root != circuit.name
                         or not (part.kind == "Button" or mouse) or part.origin != "builtIn"):
-                    raise SDKError("子电路中只能驱动从本次入口选取的按钮或鼠标输入", code="REFERENCE")
+                    raise SDKError(
+                        "In a subcircuit, drive only buttons or mouse inputs selected from the simulation root.",
+                        code="REFERENCE")
                 ins[alias] = (*part.circuit._path, part.id)
             else:
                 circuit._require(part)
@@ -380,22 +383,23 @@ class _Document:
         for alias, port in observe.items():
             if isinstance(port, Component):
                 if not _implicit_probe(port):
-                    raise TypeError("请为观察元件选择一个具体端口")
+                    raise TypeError("Select a specific port on the component to observe.")
                 port._check()
                 address = {"component": port.id, "port": 0}
             elif isinstance(port, Port):
                 address = port._address()
             else:
-                raise TypeError("观察对象需要端口、按钮或引脚")
+                raise TypeError("Select a port, button or pin to observe.")
             if not isinstance(alias, str):
-                raise TypeError("信号名称必须为字符串")
+                raise TypeError("Signal names must be strings.")
             local = port.circuit
             if local._owner is not self or local._root != circuit.name:
-                raise SDKError("观察端口应从本次仿真入口沿实例路径选取", code="REFERENCE")
+                raise SDKError("Follow the instance path from the simulation root to select the port to observe.",
+                               code="REFERENCE")
             outs[alias] = dict(address, path=local._path)
         startup = Simulation._inputs(initial, {})
         if not startup.keys() <= ins.keys():
-            raise SDKError("初值只能指定已绑定的输入引脚", code="REFERENCE")
+            raise SDKError("Set initial values only for bound input pins.", code="REFERENCE")
         frame = self._request("start", circuit=circuit.name, engine=engine, drives=ins, observe=outs,
                               **({"initial": startup} if startup else {}))
         source = Source._start(self, circuit.name, ins, outs, frame, initial=startup)
@@ -418,7 +422,10 @@ class _Drawing(_Document):
             pipe.close()
 
     def _request(self, op, **args):
-        raise SDKError("仅读取了图纸。要分析连接或仿真，请先核对依赖并用 Project.open 打开。", code="STRUCTURE_ONLY")
+        raise SDKError(
+            "Only the circuit structure is loaded. "
+            "Check dependencies and use Project.open() to trace wiring or simulate.",
+            code="STRUCTURE_ONLY")
 
     def close(self) -> None:
         """Release this drawing and invalidate its circuit handles."""
@@ -457,7 +464,7 @@ class _EditableProject(_Document):
         before further work.
         """
         if not isinstance(draft, Draft) or draft._parent is not self:
-            raise SDKError("草稿不属于此工程", code="REFERENCE")
+            raise SDKError("This draft belongs to another project.", code="REFERENCE")
         result = draft._request("apply", title=title)
         draft._closed = True
         return self._accept(result)
@@ -643,10 +650,12 @@ class Draft(_Document):
     def add_circuit(self, name: str) -> Circuit:
         """Create an empty native definition in this draft."""
         if not isinstance(name, str) or not name.strip() or name.strip() != name or not name.isprintable():
-            raise SDKError("电路名称不能为空或包含首尾空格及控制字符", code="INVALID_REQUEST")
+            raise SDKError(
+                "Circuit names cannot be empty or contain leading or trailing spaces or control characters.",
+                code="INVALID_REQUEST")
         if any(part.library is None and part.kind == name
                for circuit in self.circuits for part in circuit.components):
-            raise SDKError("此电路名称已有引用", code="REFERENCE")
+            raise SDKError("This circuit name is already referenced.", code="REFERENCE")
         self.main._edit(kind="addCircuit", name=name)
         return self.circuit(name)
 
@@ -654,14 +663,14 @@ class Draft(_Document):
         if isinstance(circuit, str):
             return self.circuit(circuit)
         if not isinstance(circuit, Circuit) or circuit._owner is not self or circuit._path:
-            raise SDKError("请选择同一草稿内的电路定义", code="REFERENCE")
+            raise SDKError("Select a circuit definition from the same draft.", code="REFERENCE")
         circuit._check()
         return circuit
 
     def rename_circuit(self, circuit: str | Circuit, name: str) -> Circuit:
         """Rename a definition and its uses. Return the new handle."""
         if not isinstance(name, str) or not name.strip() or name.strip() != name or not name.isprintable():
-            raise SDKError("请输入有效电路名", code="INVALID_REQUEST")
+            raise SDKError("Provide a valid circuit name.", code="INVALID_REQUEST")
         self._definition(circuit)._edit(kind="renameCircuit", name=name)
         return self.circuit(name)
 

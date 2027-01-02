@@ -1,5 +1,6 @@
 """The source editor is the reference for the SDK's static panel checks."""
 import json
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -114,12 +115,28 @@ process.stdout.write(JSON.stringify(samples.map(text => {
     return json.loads(result.stdout)
 
 
+def editor_location(message):
+    # Compare the first failing layer, member, field and UTF-16 offset across languages.
+    fields = {"变色条件": "Color condition", "图号": "Frame index", "显示条件": "Visibility",
+              "旋转": "Rotation", "不透明度": "Opacity", "字号": "Font size", "内容": "Content",
+              "宽": "Width", "高": "Height", "圆角": "Corner radius", "线宽": "Stroke width",
+              "未声明素材": "Undeclared asset", "输入名重复": "Duplicate input name",
+              "需要工程内相对路径": "Use a project-relative path for asset"}
+    message = re.sub(r"第 (\d+) 个字符，", r"Character \1 · ", message)
+    context = message.split(" · ")[:-1]
+    return [fields.get(part, part.replace("图层 ", "Layer ", 1).replace("成员 ", "Member ", 1))
+            for part in context]
+
+
 class PanelValidation(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "editor comparison requires Node.js")
     def test_matches_editor_acceptance_and_first_error(self):
         documents = [json.dumps(d, ensure_ascii=False) for d in variants()]
         expected = studio_result(documents)
         self.assertEqual(len(expected), len(documents))
+        # The editor and SDK use different prose. Distinct editor diagnostics
+        # must still map one-to-one to distinct SDK diagnostics and vice versa.
+        by_editor, by_sdk = {}, {}
         for document, message in zip(documents, expected):
             with self.subTest(document=document):
                 if message is None:
@@ -128,7 +145,10 @@ class PanelValidation(unittest.TestCase):
                     with self.assertRaises(SDKError) as error:
                         validate(document)
                     self.assertEqual(error.exception.code, "DISPLAY")
-                    self.assertEqual(str(error.exception), message)
+                    actual = str(error.exception)
+                    self.assertEqual(actual.split(" · ")[:-1], editor_location(message))
+                    self.assertEqual(by_editor.setdefault(message, actual), actual)
+                    self.assertEqual(by_sdk.setdefault(actual, message), message)
 
     def test_group_error_names_the_member_and_keeps_previous_drawing(self):
         with Project.new() as project, project.edit() as draft:
@@ -138,15 +158,17 @@ class PanelValidation(unittest.TestCase):
             before = draft.source()
             revision = draft.revision
             for changes, reason in [
-                (dict(x="1 ? Q : Z"), "X · 第 9 个字符，未定义输入 Z"),
-                (dict(content="👀 {Q[8]}"), "内容 · 第 8 个字符，Q 只有 8 位，位段应从高位写到低位"),
-                (dict(content="{Q+1:s02d}"), "内容 · 第 2 个字符，有符号读数需要完整输入名或一个位段"),
+                (dict(x="1 ? Q : Z"), "X · Character 9 · Undefined input Z"),
+                (dict(content="👀 {Q[8]}"),
+                 "Content · Character 8 · Q has width 8. Specify bits from high to low within that width."),
+                (dict(content="{Q+1:s02d}"),
+                 "Content · Character 2 · A signed value requires a single input name or bit slice."),
             ]:
                 with self.subTest(changes=changes):
                     with self.assertRaises(SDKError) as error:
                         display.update_layer("caption", **changes)
                     self.assertEqual(error.exception.code, "DISPLAY")
-                    self.assertEqual(str(error.exception), "图层 group · 成员 caption · " + reason)
+                    self.assertEqual(str(error.exception), "Layer group · Member caption · " + reason)
                     self.assertEqual(draft.revision, revision)
                     self.assertEqual(draft.source(), before)
             display.update_layer("caption", content="{Q:s02d}")

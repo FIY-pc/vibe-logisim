@@ -75,7 +75,7 @@ class DrawingTests(TestCase):
                     b.place(top,(300,90))
             self.assertEqual(rev,d.revision)
             self.assertEqual(1,pin.width)
-            with self.assertRaisesRegex(SDKError,"绘制期间"):
+            with self.assertRaisesRegex(SDKError, "during the drawing batch"):
                 with top.draw() as b:
                     b.output("Y",(220,100))
                     top.input("extra",(70,300))

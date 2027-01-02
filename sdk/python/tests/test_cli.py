@@ -114,6 +114,18 @@ class Commands(unittest.TestCase):
         self.assertIn("Duplicate JSON field", bad["error"]["message"])
         self.assertIn("error", json.loads(self.call("inspect", self.home / "missing.circ", "--json", code=2)))
 
+    def test_check_errors_are_english_and_preserve_user_supplied_names(self):
+        path, _, _ = self.build()
+        self.put({})
+        invalid = json.loads(self.call("check", path, self.cases, "--json", code=2))
+        self.assertFalse(invalid["ok"])
+        self.assertEqual(invalid["error"]["code"], "ERROR")
+        self.assertIn("sequence fields", invalid["error"]["message"])
+        self.assertIn("ticks", invalid["error"]["message"])
+        missing = json.loads(self.call("check", path, "--circuit", "计数器", "--json", code=2))
+        self.assertEqual(missing, {"ok": False, "error": {
+            "code": "NOT_FOUND", "message": "Could not find circuit 计数器."}})
+
     def test_help_is_in_english_including_nested_commands(self):
         commands = ["", "inspect", "diff", "components", "open", "check", "connect", "guide", "run", "live",
                     "live list", "live inspect", "live render", "live reference", "live change", "live check"]
