@@ -109,6 +109,18 @@ class Routing(TestCase):
                 self.assertIn(line, segments(c))
                 self.assertTrue(c.same_net(a, b))
 
+    def test_route_collision_identifies_the_point_without_changing_the_draft(self):
+        with Project.new() as p, p.edit() as d:
+            c = d.main
+            a, b = c.input("In", (0, 0)), c.output("Out", (300, 200))
+            c.output("Other", (120, 100))
+            old = d.revision
+            with self.assertRaisesRegex(SDKError, "touches another component or wire at .*120, 100"):
+                c.connect(a, b, x=120)
+            self.assertEqual(d.revision, old)
+            c.connect(a, b)
+            self.assertTrue(c.same_net(a, b))
+
     def test_ambiguous_or_invalid_is_not_an_auto_route(self):
         with Project.new() as p, p.edit() as d:
             c = d.main

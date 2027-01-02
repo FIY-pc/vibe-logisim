@@ -428,10 +428,16 @@ class Circuit(_Handle):
             kind._check()
             kind = kind.name
         if library is not None:
-            matches = Matches(k for k, desc in self._owner.libraries.items() if desc == library)
-            if not matches and isinstance(library, str) and library.startswith("#"):
-                return dict(kind="place", name=kind, location=_point(at), library=library,
-                            builtin=library, attributes=attributes)
+            libraries = self._owner.libraries
+            matches = Matches(k for k, desc in libraries.items() if desc == library)
+            if not matches:
+                if isinstance(library, str) and library.startswith("#"):
+                    return dict(kind="place", name=kind, location=_point(at), library=library,
+                                builtin=library, attributes=attributes)
+                hint = f"Use library='#{library}'." if f"#{library}" in libraries.values() else (
+                    "Use the exact descriptor from project.libraries."
+                )
+                raise SDKError(f"No library named {library!r} in this project. {hint}", code="NOT_FOUND")
             library = matches.one()
         return dict(kind="place", name=kind, location=_point(at), library=library, attributes=attributes)
 

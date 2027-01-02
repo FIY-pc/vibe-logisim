@@ -167,12 +167,22 @@ fn circuit_approval(doc: &Document, binding: &LibrarySnapshot) -> LoadResult<Opt
         .then(|| binding.fingerprint()))
 }
 
-fn builtin(desc: &str) -> Result<BuiltinLibrary> {
-    serde_json::from_value(json!(
-        desc.strip_prefix('#')
-            .ok_or_else(|| invalid("请指定内置库描述符"))?
-    ))
-    .map_err(|_| invalid(format!("无法识别内置库 {desc}")))
+fn builtin(native: &Native, desc: &str) -> Result<BuiltinLibrary> {
+    let sdk = native.facts().is_sdk();
+    let name = desc.strip_prefix('#').ok_or_else(|| {
+        invalid(if sdk {
+            "Use a built-in library descriptor starting with '#'."
+        } else {
+            "请指定内置库描述符"
+        })
+    })?;
+    serde_json::from_value(json!(name)).map_err(|_| {
+        invalid(if sdk {
+            format!("Unknown built-in library {desc:?}. Check the spelling and capitalization.")
+        } else {
+            format!("无法识别内置库 {desc}")
+        })
+    })
 }
 
 pub(super) fn key(doc: &Document) -> Vec<String> {
@@ -216,7 +226,7 @@ pub(super) async fn stage(
             Some("deleteCircuit") => Some(Edit::DeleteCircuit),
             Some("setMain") => Some(Edit::SetMain),
             Some("addLibrary") => Some(Edit::AddLibrary {
-                library: builtin(text(item, "library")?)?,
+                library: builtin(native, text(item, "library")?)?,
             }),
             Some("addJarLibrary") => {
                 if item["trustLibrary"] != true {
@@ -299,7 +309,7 @@ pub(super) async fn stage(
         other => std::slice::from_mut(other),
     };
     for item in items.iter_mut().filter(|v| needs_library(v)) {
-        let library = builtin(text(item, "builtin")?)?;
+        let library = builtin(native, text(item, "builtin")?)?;
         if candidate.builtin_id(library)?.is_none() {
             candidate =
                 candidate.preview(&candidate.revision(), circuit, Edit::AddLibrary { library })?;

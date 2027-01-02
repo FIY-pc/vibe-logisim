@@ -36,7 +36,7 @@ pub(super) async fn stage(
             };
             peripherals::check(doc, circuit, &insert.edit)?;
             if library.is_none() {
-                interface::check_child(doc, circuit, name)?;
+                interface::check_child(native, doc, circuit, name)?;
             }
             placement = Some(*location);
             attributes::check(native, doc, circuit, &mut insert.edit).await?;
@@ -93,7 +93,7 @@ pub(super) async fn stage(
             } = &edit
                 && !vibe_circuit_document::display::is_placement(name, None, attributes)
             {
-                interface::check_child(doc, circuit, name)?;
+                interface::check_child(native, doc, circuit, name)?;
             }
             attributes::check(native, doc, circuit, &mut edit).await?;
             let candidate = if matches!(edit, Edit::Move { .. }) {

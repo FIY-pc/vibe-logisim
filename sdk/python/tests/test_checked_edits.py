@@ -7,6 +7,39 @@ from vibelogisim import Project, SDKError
 
 
 class CheckedEdits(unittest.TestCase):
+    def test_placement_keeps_local_names_and_library_descriptors_distinct(self):
+        with Project.new() as project, project.edit() as draft:
+            c = draft.main
+            before = draft.revision
+            for kind, library, code, hint in (
+                ("Adder", None, "NOT_FOUND", "No local circuit named"),
+                ("Adder", "Arithmetic", "NOT_FOUND", "library='#Arithmetic'"),
+                ("Adder", "#arithmetic", "INVALID_REQUEST", "Unknown built-in library"),
+                ("Gate", "custom.jar", "NOT_FOUND", "project.libraries"),
+                (c.name, None, "REFERENCE", "cannot contain itself"),
+            ):
+                with self.subTest(kind=kind, library=library):
+                    with self.assertRaises(SDKError) as caught:
+                        c.place(kind, (300, 100), library=library)
+                    self.assertEqual(caught.exception.code, code)
+                    self.assertIn(hint, str(caught.exception))
+                    self.assertEqual(draft.revision, before)
+
+            with self.assertRaisesRegex(SDKError, "No local circuit named"):
+                with c.draw() as batch:
+                    batch.place("Adder", (300, 100))
+            self.assertEqual(draft.revision, before)
+
+            # A local name is never silently resolved to a built-in part.
+            cell = draft.add_circuit("Adder")
+            cell.input("A", (80, 80))
+            local = c.place("Adder", (300, 100))
+            self.assertEqual(local.origin, "local")
+            self.assertEqual(local.inside.name, "Adder")
+            part = c.place("Adder", (500, 100), library="#Arithmetic", width="4")
+            self.assertEqual(part.origin, "builtIn")
+            self.assertEqual(part[0].width, 4)
+
     def test_existing_opaque_field_survives_but_cannot_be_written(self):
         with TemporaryDirectory() as td:
             path = Path(td) / "original.circ"
