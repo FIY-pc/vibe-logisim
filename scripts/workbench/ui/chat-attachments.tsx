@@ -180,6 +180,15 @@ export async function verifyChatAttachments() {
     act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 25));
     });
+  // Remounting the virtualized history can take several animation frames.
+  const waitForHistory = async <T extends Element>(selector: string) => {
+    for (let i = 0; i < 40; i++) {
+      await settle();
+      const element = container.querySelector<T>(selector);
+      if (element) return element;
+    }
+    assert.fail(`Timed out waiting for chat history: ${selector}`);
+  };
   const input = () =>
     container.querySelector<HTMLTextAreaElement>('[aria-label="消息"]')!;
   const send = () =>
@@ -299,20 +308,14 @@ export async function verifyChatAttachments() {
       0,
     );
     await render(1);
-    // The virtual list mounts the row over several animation frames. Only
-    // then can the thumbnail request its image from the stored reference.
     const thumbnail = ".message.user .reference-thumbnail";
-    for (let i = 0; i < 40 && !container.querySelector(thumbnail); i++)
-      await settle();
+    const restored = await waitForHistory(thumbnail);
     assert.equal(
       container.querySelectorAll(thumbnail).length,
       1,
       "Reopened history resolves the saved image from its reference ID",
     );
-    assert.equal(
-      container.querySelector(thumbnail)?.getAttribute("src"),
-      "data:image/png;base64," + png,
-    );
+    assert.equal(restored.getAttribute("src"), "data:image/png;base64," + png);
     messages.push({
       type: "turn",
       id: "paused",
@@ -416,14 +419,11 @@ export async function verifyChatAttachments() {
       null,
     );
     await render(5);
-    await settle();
-    await act(async () =>
-      container
-        .querySelector<HTMLButtonElement>(
-          `[data-segment="${sent.id}"] [aria-label="改写后追问"]`,
-        )!
-        .click(),
+    // An older message also has a rewrite button. Only click the sent image.
+    const rewrite = await waitForHistory<HTMLButtonElement>(
+      `[data-segment="${sent.id}"] button[aria-label="改写后追问"]:enabled`,
     );
+    await act(async () => rewrite.click());
     const followUp = document.querySelector<HTMLTextAreaElement>(
       '[aria-label="追问内容"]',
     )!;

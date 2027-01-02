@@ -1,7 +1,7 @@
 /** Real Rust -> Java document, simulation and folder paths against the native host; no model service. */
 import assert from "node:assert/strict";
 import { legacySource, verifyLegacyReader } from "./runtime-scenarios.mts";
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import {
   cp,
@@ -14,7 +14,8 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { once } from "node:events";
+import { runAndCleanUp, watchHost } from "./verify-host.mts";
+import { retryWindowsFileOperation } from "./windows-file-operation.mts";
 import { eventStream } from "./event-stream.mts";
 import { verifySimulation } from "./simulation-scenarios.mts";
 import { verifyEditing } from "./editing-scenarios.mts";
@@ -32,12 +33,7 @@ const root = path.resolve(import.meta.dirname, "../..");
 const state = await mkdtemp(path.join(tmpdir(), "vibe-native-check-"));
 // The sidecar reads its model services at start: point them at a scripted model.
 const model = await startScriptedModel(agentScript);
-await mkdir(path.join(state, "profile"), { recursive: true });
-await writeFile(
-  path.join(state, "profile", "builtin-provider.json"),
-  JSON.stringify(scriptedProfile(model.url)),
-);
-let child: ChildProcess | undefined,
+let host: ReturnType<typeof watchHost> | undefined,
   url = "",
   logs = "";
 let stream: Awaited<ReturnType<typeof eventStream>> | undefined;
@@ -51,7 +47,7 @@ async function start(resources?: string) {
       "debug",
       "vibe-workbench-host" + (process.platform === "win32" ? ".exe" : ""),
     );
-  child = spawn(executable, [], {
+  const child = spawn(executable, [], {
     cwd: process.env.VIBE_VERIFY_CWD || root,
     env: {
       ...process.env,
@@ -61,6 +57,7 @@ async function start(resources?: string) {
     },
     stdio: ["ignore", "ignore", "pipe"],
   });
+  host = watchHost(child);
   url = "";
   logs = "";
   child.stderr!.on("data", (b) => {
@@ -69,7 +66,7 @@ async function start(resources?: string) {
     if (match) url = match[1];
   });
   for (let n = 0; n < 200 && !url; n++) {
-    if (child.exitCode !== null) throw new Error(logs);
+    host.check(logs);
     await sleep(25);
   }
   assert(url, logs || "Host did not start");
@@ -77,32 +74,12 @@ async function start(resources?: string) {
   await stream.wait((e) => e.topic === "resync");
 }
 async function stop() {
-  if (!child || child.exitCode !== null) return;
-  const exited = once(child, "exit");
-  if (process.platform === "win32") {
-    const kill = spawn(
-      path.join(
-        process.env.SystemRoot || "C:\\Windows",
-        "System32/taskkill.exe",
-      ),
-      ["/PID", String(child.pid), "/T", "/F"],
-      { stdio: "ignore" },
-    );
-    const [code] = await once(kill, "exit");
-    assert.equal(code, 0, "Windows host process tree did not terminate");
-  } else child.kill();
-  await Promise.race([
-    exited,
-    new Promise((_, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error("Host did not close live event streams")),
-        10000,
-      );
-      timer.unref();
-    }),
-  ]);
-  await stream?.close();
-  child = undefined;
+  const current = host,
+    events = stream;
+  // Retire this generation before awaiting it, even when cleanup fails.
+  host = undefined;
+  stream = undefined;
+  if (current) await runAndCleanUp(current.stop, () => events?.close());
 }
 /** Edits, undo and redo answer with what they changed; scripts work with whole views. */
 const documentOf = documentViews();
@@ -259,7 +236,12 @@ async function verifySourceBridge(resources: string, xml: string) {
     "Verified the bundled bridge and rebuilt classes against the same inverter.",
   );
 }
-try {
+async function verifyHost() {
+  await mkdir(path.join(state, "profile"), { recursive: true });
+  await writeFile(
+    path.join(state, "profile", "builtin-provider.json"),
+    JSON.stringify(scriptedProfile(model.url)),
+  );
   await start();
   // Picking a file can prepare a worker before we know the document.
   // Abort, reopen and choose immediately. No hint can add a document.
@@ -613,8 +595,7 @@ try {
   console.log(
     "Verified: native placement and property rejection; NOT simulation; isolated vector comparisons and tick traces; transient stimuli; recovery and undo; folder auto-save and external explicit save; Save As identity; external reload and undo; guarded close and simulation cleanup; a scripted AI turn's edit, folder checkpoint and undo; a turn that rewrites the open file reads it again.",
   );
-} finally {
-  await stop();
-  await model.close();
-  await rm(state, { recursive: true, force: true });
 }
+await runAndCleanUp(verifyHost, stop, model.close, () =>
+  retryWindowsFileOperation(() => rm(state, { recursive: true, force: true })),
+);
