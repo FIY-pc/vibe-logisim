@@ -3,6 +3,7 @@ import { Fragment } from "./fragment.ts";
 import { SheetSnapshot } from "./preserve.ts";
 import { setSymbol, symbol, type SymbolOptions } from "./symbols.ts";
 import { SDKError } from "./pipe.ts";
+import { renderDefinition, type Rendered } from "./render.ts";
 import type {
   Circuit as Sheet,
   Component as Part,
@@ -374,12 +375,23 @@ export class Circuit {
     });
   }
   /**
+   * Draw this definition as a new PNG or SVG. For a specific running
+   * instance, use `run.render(path, { circuit: chip.inside })`.
+   */
+  async render(
+    path: string,
+    { scale }: { scale?: number } = {},
+  ): Promise<Rendered> {
+    this.check();
+    return renderDefinition(this.owner, path, { circuit: this.name, scale });
+  }
+  /**
    * Write a new PNG of this circuit, optionally highlighting or marking objects from
    * this instance. Check `complete` and `focus` in the returned geometry.
    */
   async picture(path: string, options: Emphasis = {}) {
     this.check();
-    return this.owner.render(path, this.name, focusOn(this, options));
+    return this.owner.pictureOf(path, this.name, focusOn(this, options));
   }
   /**
    * Get groups of incompatible widths and their locations from the native

@@ -2,6 +2,11 @@ import type { Operation } from "../generated/service.ts";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { Pipe, SDKError, saveImage } from "./pipe.ts";
+import {
+  renderDefinition,
+  type RenderOptions,
+  type Rendered,
+} from "./render.ts";
 import type {
   Circuit as Sheet,
   Component as Part,
@@ -350,7 +355,7 @@ export abstract class Drawing {
     }
     // With no explicit selection, an attached desktop renders its current
     // sheet. Standalone files and drafts default to their main definition.
-    return this.render(
+    return this.pictureOf(
       path,
       circuit ?? (this.origin === "desktop" ? null : this.main.name),
       undefined,
@@ -358,7 +363,7 @@ export abstract class Drawing {
     );
   }
   /** @internal */
-  async render(
+  async pictureOf(
     path: string,
     circuit: string | null,
     focus?: Focus,
@@ -465,6 +470,13 @@ export class Draft extends Drawing {
       result.id,
     );
     this.parent = parent;
+  }
+  /**
+   * Write a new PNG or SVG of one definition without Java. Defaults to the
+   * main circuit at scale 2. Choose a scale from 1 to 4.
+   */
+  render(path: string, options: RenderOptions = {}): Promise<Rendered> {
+    return renderDefinition(this, path, options);
   }
   /** Read this draft's circuit XML without applying or saving it. */
   async source() {
@@ -634,6 +646,13 @@ export class Project extends EditableProject {
       pipe.close();
       throw e;
     }
+  }
+  /**
+   * Write a new PNG or SVG of one definition without Java. Defaults to the
+   * main circuit at scale 2. Choose a scale from 1 to 4.
+   */
+  render(path: string, options: RenderOptions = {}): Promise<Rendered> {
+    return renderDefinition(this, path, options);
   }
   /** List authorized workbench windows without opening or attaching to a file. */
   static async windows(): Promise<WindowInfo[]> {

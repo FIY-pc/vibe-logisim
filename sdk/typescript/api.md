@@ -510,6 +510,17 @@ Delete the selected wires and components from this draft definition in one edit.
 
 `remove(...objects: (Wire | Component)[]): Promise<void>`
 
+### Circuit.render
+
+Draw this definition as a new PNG or SVG. For a specific running
+instance, use `run.render(path, { circuit: chip.inside })`.
+
+```ts
+render(path: string, { scale }?: {
+    scale?: number;
+}): Promise<Rendered>;
+```
+
 ### Circuit.replaceInput
 
 Replace only the target input's private branch with a route from the new source.
@@ -1486,6 +1497,13 @@ definition and reselect its components.
 
 `renameCircuit(target: Circuit | string, name: string): Promise<Circuit>`
 
+### Draft.render
+
+Write a new PNG or SVG of one definition without Java. Defaults to the
+main circuit at scale 2. Choose a scale from 1 to 4.
+
+`render(path: string, options?: RenderOptions): Promise<Rendered>`
+
 ### Draft.setMain
 
 Choose a local definition as the new simulation entry point.
@@ -2274,6 +2292,13 @@ static reference(text: string, options?: {
 }): Promise<Reference>;
 ```
 
+### Project.render
+
+Write a new PNG or SVG of one definition without Java. Defaults to the
+main circuit at scale 2. Choose a scale from 1 to 4.
+
+`render(path: string, options?: RenderOptions): Promise<Rendered>`
+
 ### Project.save
 
 Write the applied project and update `path` and `dirty`. Omit the path to save
@@ -2802,6 +2827,19 @@ Read bit strings in register index order from a supported Rust register bank.
 Unsupported devices raise `UNSUPPORTED_DEVICE`.
 
 `registers(component: Component): Promise<string[]>`
+
+### Simulation.render
+
+Write the current settled Rust frame to a new PNG or SVG without
+advancing time. Defaults to the simulation root at scale 2.
+Select a running subcircuit with `{ circuit: chip.inside }`.
+
+```ts
+render(path: string, { circuit, scale }?: {
+    circuit?: Circuit;
+    scale?: number;
+}): Promise<RenderedFrame>;
+```
 
 ### Simulation.reset
 
@@ -5289,6 +5327,41 @@ type Selection = Port | readonly Port[];
 
 ```ts
 type Terminal = readonly [component: string, port: number, bit: number];
+```
+
+### node/render.RenderOptions
+
+```ts
+type RenderOptions = {
+    circuit?: string | Circuit;
+    scale?: number;
+};
+```
+
+### node/render.Rendered
+
+File dimensions in pixels and the exact circuit revision used to draw it.
+
+```ts
+type Rendered = {
+    circuit: string;
+    revision: string;
+    format: "png" | "svg";
+    width: number;
+    height: number;
+    notes: string[];
+};
+```
+
+### node/render.RenderedFrame
+
+```ts
+type RenderedFrame = Rendered & {
+    run: string;
+    engine: "rust";
+    ticks: number;
+    instance: readonly string[];
+};
 ```
 
 ### node/sequence.Expectations
