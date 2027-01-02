@@ -34,6 +34,70 @@ def _inspect(args):
         print(result, end="")
 
 
+def _render_drives(circuit, values):
+    """Bind only requested inputs. Unrelated duplicate labels are harmless."""
+    if not values:
+        return {}
+    drives = {}
+    for part in circuit.components:
+        if part.origin != "builtIn":
+            continue
+        if part.kind == "Pin" and part.attributes.get("output", "false") != "true":
+            names = (part.label,)
+        elif part.kind == "Button":
+            names = (part.label, part.key)
+        else:
+            continue
+        selected = [name for name in dict.fromkeys(names) if name in values]
+        if len(selected) > 1:
+            raise ValueError(f"Set the button only once, using either {part.label} or {part.key}")
+        if selected:
+            name = selected[0]
+            if name in drives:
+                raise SDKError(f"Multiple inputs match {name}. Use the Python API to select one.",
+                               code="AMBIGUOUS")
+            drives[name] = part
+    for name in values:
+        if name not in drives:
+            raise SDKError(f"No input pin or button matches {name}", code="NOT_FOUND")
+    return drives
+
+
+def _render(args):
+    values = {}
+    for item in args.set:
+        label, sep, number = item.rpartition("=")
+        if not sep or not label or label in values:
+            raise ValueError("Use one --set NAME=VALUE per input, without duplicate labels")
+        try:
+            value = int(number, 0)
+        except ValueError:
+            raise ValueError(f"Invalid integer for {label}: {number}") from None
+        if not 0 <= value <= 0xFFFFFFFF:
+            raise ValueError(f"{label} must be an unsigned 32-bit integer")
+        values[label] = value
+    if args.ticks is not None and not 0 <= args.ticks <= 1_000_000:
+        raise ValueError("--ticks must be between 0 and 1000000")
+    with Project.open(args.file) as doc:
+        circuit = doc.main if args.circuit is None else doc.circuit(args.circuit)
+        if values or args.ticks is not None:
+            drives = _render_drives(circuit, values)
+            with circuit.simulate(engine="rust", drives=drives, observe={}) as run:
+                if values:
+                    run.set(values)
+                if args.ticks:
+                    run.tick(args.ticks)
+                result = run.render(args.output, scale=args.scale)
+        else:
+            result = circuit.render(args.output, scale=args.scale)
+    if args.json:
+        _json_result(result)
+    else:
+        for note in result["notes"]:
+            print(note, file=sys.stderr)
+        print(f"{args.output}  {result['width']} x {result['height']}")
+
+
 def _diff(args):
     from dataclasses import asdict
     def capture(path):
@@ -256,7 +320,7 @@ def _connect(args):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     flags = argv[:argv.index("--")] if "--" in argv else argv
-    json_errors = bool(flags and flags[0] in ("inspect", "diff", "check") and "--json" in flags)
+    json_errors = bool(flags and flags[0] in ("inspect", "diff", "check", "render") and "--json" in flags)
 
     class Parser(argparse.ArgumentParser):
         def error(self, message):
@@ -298,6 +362,23 @@ def main(argv=None):
     launch.add_argument("--trust-libraries", action="store_true",
                         help="Allow the app to load external libraries, which can run code")
     launch.set_defaults(handler=_open)
+    render = commands.add_parser(
+        "render", help="Draw a PNG or SVG without Java or a desktop",
+        description="Draw a static schematic or a settled Rust simulation frame.",
+        epilog=("Examples\n"
+                "  vibelogisim render design.circ -o design.svg\n"
+                "  vibelogisim render design.circ -o state.png --set A=1 --ticks 0"),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    render.add_argument("file", metavar="FILE.circ")
+    render.add_argument("-o", "--output", required=True, help="New .png or .svg file (never overwritten)")
+    render.add_argument("--circuit", help="Circuit name (default: main circuit)")
+    render.add_argument("--scale", type=int, choices=range(1, 5), default=2, help="Output scale (default: 2)")
+    render.add_argument("--set", metavar="NAME=VALUE", action="append", default=[],
+                        help="Set an input label, button label or key before ticking (repeatable)")
+    render.add_argument("--ticks", type=int, help="Advance this many oscillator ticks. Use 0 for power-on")
+    render.add_argument("--json", action="store_true", help="Print render metadata as JSON")
+    render.set_defaults(handler=_render)
     check = commands.add_parser(
         "check", help="Check wiring or run test cases",
         description="Check all circuits without simulation. Add a JSON test file to run functional tests instead.",
@@ -359,10 +440,12 @@ def main(argv=None):
     run.add_argument("args", nargs=argparse.REMAINDER, help="Arguments passed to the script")
     run.set_defaults(handler=lambda args: _program(
         _guide.example(args.script) if args.example else args.script, {}, args.args))
-    # The wheel entry point may write Chinese guides to a redirected Windows pipe.
-    # Keep JSON ASCII-safe and choose UTF-8 for Markdown printed outside a terminal.
-    if argv[:1] == ["guide"] and sys.stdout is not None and not sys.stdout.isatty():
-        if hasattr(sys.stdout, "reconfigure"):
+    # Guides and output paths can include characters outside a redirected
+    # Windows pipe’s code page. JSON remains ASCII safe.
+    if argv[:1] in (["guide"], ["render"]) and hasattr(sys.stdout, "reconfigure"):
+        if sys.stdout.isatty():
+            sys.stdout.reconfigure(errors="backslashreplace")
+        else:
             sys.stdout.reconfigure(encoding="utf-8")
     args = None
     try:

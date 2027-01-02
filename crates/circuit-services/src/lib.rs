@@ -18,6 +18,7 @@ pub mod picture;
 #[cfg(test)]
 mod rewire_test;
 pub mod run;
+mod schematic;
 
 pub use experiments::Experiments;
 pub use interface::verify_mouse_pins;
@@ -433,7 +434,7 @@ impl Workspace {
         }
         if matches!(
             op,
-            "read" | "tick" | "set" | "until" | "reset" | "stop" | "device"
+            "read" | "tick" | "set" | "until" | "reset" | "stop" | "device" | "renderRun"
         ) {
             return self
                 .experiments
@@ -496,6 +497,12 @@ impl Workspace {
             "draftSource" if draft.is_some() => Ok(json!(
                 std::str::from_utf8(doc.bytes()).map_err(|_| invalid("The draft is not UTF-8."))?
             )),
+            "render" => {
+                let result =
+                    schematic::render(&doc.snapshot(), req, None).map_err(|e| err("RENDER", e))?;
+                f.verify()?;
+                Ok(result)
+            }
             "picture" | "draftPicture" if (op == "draftPicture") == draft.is_some() => {
                 use base64::{Engine, engine::general_purpose::STANDARD};
                 let sheet = text(req, "circuit")?;

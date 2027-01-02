@@ -168,6 +168,24 @@ class VideoScreens(unittest.TestCase):
                     self.assertEqual(sample.read("Addr"), 999)
                     self.assertEqual(run.vram(left), (0,) * 999 + (0x1e41,))
                     self.assertEqual(run.vram(right), (0,) * 1000)
+                    with TemporaryDirectory() as out:
+                        one, two = Path(out) / "first.svg", Path(out) / "second.svg"
+                        if engine == "rust":
+                            first = run.render(one, circuit=a)
+                            second = run.render(two, circuit=b)
+                            self.assertNotEqual(first["instance"], second["instance"])
+                            self.assertEqual((first["ticks"], second["ticks"]), (1, 1))
+                            self.assertIn('fill="#ffff55"', one.read_text("utf-8"))
+                            self.assertIn('fill="#0000aa"', one.read_text("utf-8"))
+                            self.assertIn("<title>A</title>", one.read_text("utf-8"))
+                            self.assertNotIn("<title>A</title>", two.read_text("utf-8"))
+                            self.assertEqual(run.vram(left)[-1], 0x1e41)
+                            with self.assertRaises(SDKError):
+                                run.render(one, circuit=project.circuit("Board"))
+                        else:
+                            with self.assertRaisesRegex(SDKError, "engine='rust'"):
+                                run.render(one, circuit=a)
+                            self.assertFalse(one.exists())
                     self.assertIs(run.sample, sample)
                     with self.assertRaises(SDKError) as error:
                         run.received(left)

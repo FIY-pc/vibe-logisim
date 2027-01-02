@@ -4,12 +4,13 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from os import PathLike
 import re
 from threading import current_thread
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal
 
-from .circuit import Bit, Component, Port
+from .circuit import Bit, Circuit, Component, Port
 from .errors import SDKError, WaitTimeout
 from .evidence import _DEFAULT_BATCH_LIMIT, Failure, Source, _text
 from .peripherals import Display
@@ -299,6 +300,18 @@ class Simulation:
         for a register bank and matrix(component) for LED rows.
         """
         return self.sample.read(name)
+
+    def render(
+        self, path: str | PathLike[str], *, circuit: Circuit | None = None, scale: int = 2,
+    ) -> dict:
+        """Draw the current Rust state to a new PNG or SVG without consuming a tick.
+
+        The root is drawn by default. Pass circuit=instance.inside to show one
+        running occurrence. Wire colors, pin readings and VRAM all come from the
+        same settled frame. The result includes the revision and tick count.
+        """
+        from ._render import frame
+        return frame(self, path, circuit, scale)
 
     def _device(self, component, kind, **options):
         self._check_open()

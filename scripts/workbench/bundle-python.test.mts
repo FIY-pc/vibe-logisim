@@ -43,6 +43,7 @@ test("SDK archive stays self-contained and within the portable extraction budget
     "vibelogisim/py.typed",
     "vibelogisim/project.pyi",
     "vibelogisim/circuit.pyi",
+    "vibelogisim/_render.py",
     "examples/register.circ",
     "examples/rows.py",
     "examples/clock.py",

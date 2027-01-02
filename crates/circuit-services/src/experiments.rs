@@ -61,6 +61,9 @@ impl Experiments {
             return Err("This experiment has already started.".into());
         }
         if self.java.contains(id) {
+            if req["op"] == "renderRun" {
+                return Err("State rendering requires the Rust engine.".into());
+            }
             self.java.command(req).await
         } else {
             self.runs.request(doc, req)

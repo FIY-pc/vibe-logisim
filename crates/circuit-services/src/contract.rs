@@ -78,6 +78,18 @@ pub fn operations() -> std::collections::BTreeMap<&'static str, Operation> {
     add("run", "tick", &["run", "count"], "sample");
     add("run", "set", &["run", "values"], "sample");
     add("run", "until", &["run", "signal", "limit"], "sample");
+    add(
+        "snapshot",
+        "render",
+        &["revision", "circuit", "format", "scale"],
+        "object",
+    );
+    add(
+        "run",
+        "renderRun",
+        &["run", "circuit", "format", "scale"],
+        "object",
+    );
     add("run", "device", &["run", "target"], "reading");
     add("run", "stop", &["run"], "stopped");
     add("draft", "draftSource", &["revision", "draft"], "string");

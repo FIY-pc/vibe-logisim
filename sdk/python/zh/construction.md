@@ -32,7 +32,7 @@ with Project.open("inverter.circ") as doc, doc.edit() as draft:
     doc.save("branch.circ")
 ```
 
-只想预览时，省略 `apply` 和 `save`。退出时未应用的草稿会丢弃。文件工程和草稿都能用 `source()` 读取该修订的 XML。配好 [Java 兼容环境](projects.md#何时需要-java)后，可在应用前用 `draft.picture("branch.png")` 看图。
+只想预览时，省略 `apply` 和 `save`。退出时未应用的草稿会丢弃。文件工程和草稿都能用 `source()` 读取该修订的 XML。应用前可用 [`draft.render("branch.svg")`](projects.md#导出原理图) 查看接线。
 
 接手[已授权的工作台窗口](desktop.md)时改用 `Project.attach`，并检查 `doc.apply(draft)` 的回执。保存由工作台决定，省略文件工程的 `doc.save(...)`。
 

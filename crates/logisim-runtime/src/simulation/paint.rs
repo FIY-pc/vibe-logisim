@@ -41,7 +41,7 @@ fn hex(color: Rgba) -> String {
 /// A drawing can span thousands of disconnected regions. Share its
 /// recorded ops even when the component ids are split across those regions.
 #[derive(Clone, Debug, Deserialize)]
-pub(crate) struct Drawing(pub Vec<String>, pub(super) Arc<Vec<Box<RawValue>>>);
+pub(crate) struct Drawing(pub Vec<String>, pub(crate) Arc<Vec<Box<RawValue>>>);
 
 fn drawings(json: Option<&RawValue>) -> Result<Vec<Drawing>, String> {
     let Some(json) = json else {

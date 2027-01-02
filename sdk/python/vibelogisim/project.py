@@ -578,6 +578,18 @@ class Project(_EditableProject):
         """
         self._replace(self._request("redo"))
 
+    def render(
+        self, path: str | PathLike[str], *, circuit: Circuit | str | None = None, scale: int = 2,
+    ) -> dict:
+        """Draw a definition in its current revision to a new PNG or SVG file with Rust.
+
+        Choose the format by file extension. Scale is an integer from 1 to 4.
+        Returns dimensions, circuit, revision, format and notes. No Java or GUI
+        is used. For a live view of a Rust experiment, use Simulation.render().
+        """
+        from ._render import schematic
+        return schematic(self, path, circuit, scale)
+
     def picture(
         self, path: str | PathLike[str], *, circuit: Circuit | str | None = None, row: Row | None = None,
     ) -> dict:
@@ -626,6 +638,18 @@ class Draft(_Document):
     def source(self) -> str:
         """Read the current draft as .circ text without publishing the edit."""
         return self._request("draftSource")
+
+    def render(
+        self, path: str | PathLike[str], *, circuit: Circuit | str | None = None, scale: int = 2,
+    ) -> dict:
+        """Draw a definition in its current revision to a new PNG or SVG file with Rust.
+
+        Choose the format by file extension. Scale is an integer from 1 to 4.
+        Returns dimensions, circuit, revision, format and notes. No Java or GUI
+        is used. For a live view of a Rust experiment, use Simulation.render().
+        """
+        from ._render import schematic
+        return schematic(self, path, circuit, scale)
 
     def picture(
         self, path: str | PathLike[str], *, circuit: Circuit | str | None = None, row: Row | None = None,

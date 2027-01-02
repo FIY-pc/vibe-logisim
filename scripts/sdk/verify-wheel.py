@@ -107,7 +107,7 @@ def verify_files(folder, version, targets):
                 actual_text = archive.read(f"{package}/licenses/{notice}").decode("utf-8")
                 if not expected_text.strip() or actual_text.replace("\r\n", "\n") != expected_text:
                     raise ValueError(f"Invalid {notice} in {name}")
-            for required in ("py.typed", "project.pyi", "_display.py", "_display_formula.py",
+            for required in ("py.typed", "project.pyi", "_render.py", "_display.py", "_display_formula.py",
                              "_docs/apps/workbench/src/display/studio/README.md", "_docs/sdk/python/examples/inverter.circ",
                              "_docs/apps/workbench/src-tauri/src/external/protocol.md"):
                 archive.getinfo("vibelogisim/" + required)
@@ -214,6 +214,7 @@ with Project.open(package / "_docs/sdk/python/examples/register.circ") as projec
     assert project.main.one("Register").out.width == 4
 """, version)
         run(python, "-I", "-c", """
+import pathlib
 from vibelogisim import Project
 with Project.new() as project, project.edit() as draft:
     c = draft.main
@@ -247,6 +248,9 @@ with Project.open("screens.circ") as project:
         sim.tick()
         assert sim.vram(pixels)[9] == 0xe0
         assert sim.vram(text)[9] == 0x1e41
+        assert sim.render("live.svg")["ticks"] == sim.ticks == 1
+        svg = pathlib.Path("live.svg").read_text(encoding="utf-8")
+        assert '#ff0000' in svg and '#ffff55' in svg and '<title>A</title>' in svg
     receipt = project.export("screens.zip")
     assert receipt["logisim"]["status"] == "included", receipt
 # SDK exports cannot ask permission to change refresh timing.
@@ -258,6 +262,9 @@ with Project.new() as project, project.edit() as draft:
     receipt = project.export("triggered.zip")
     assert receipt["logisim"]["status"] == "unavailable" and receipt["logisim"]["reason"], receipt
 """)
+        static = query("render", "直连.circ", "-o", "pins.png")
+        if static["format"] != "png" or not (working / "pins.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError("The installed CLI did not render a PNG")
         recipient = working / "recipient"
         run(python, "-I", ROOT / "scripts/workbench/peripheral_project.py", recipient)
         library = "logisim/libraries/vibe-peripherals.jar"

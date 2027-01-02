@@ -22,6 +22,7 @@ Run scripts with `python measure.py` or `vibelogisim run measure.py`. They can i
 | Work on unfinished wiring | [Repair one branch](partial.md) · [Test or extract a fragment](fragments.md) |
 | Change just one copy of a subcircuit | [Reuse definitions](reuse.md) · [Register bank](examples/register_bank.py) |
 | Check a RAM write or display refresh | [Read a specific instance](events.md#check-ram-by-instance-and-address) · [Peripherals](peripherals.md) |
+| Draw a layout or capture signals | [Render a circuit](#render-a-circuit) |
 | Work with unsaved edits | [Connect to a desktop window](desktop.md) · [Highlight a wire](#highlight-a-wire) |
 | Share a result | [Replay a failure](evidence.md) · [Compare versions](continuity.md) · [Export a project](export.md) |
 
@@ -318,6 +319,36 @@ The default bindings use pin labels and button keys or titles. Supply `drives` a
 
 Use a context manager and drive the simulation from its creating thread. Samples are immutable and can be shared across threads. Editing a file draft leaves an existing run on its original revision. After a desktop edit, refresh the snapshot and start a new experiment. Inputs and clock ticks do not edit or save the drawing.
 
+## Render a circuit
+
+Copy [inverter.circ](examples/inverter.circ) to an empty directory. Draw its layout, then drive `A` high and check that the wire to `Y` is low. These commands use the installed wheel offline, with no desktop, display server, Java or Node.js required.
+
+```sh
+vibelogisim render inverter.circ -o layout.svg
+vibelogisim render inverter.circ --set A=1 -o high.png --json
+```
+
+- Choose a new filename ending in `.png` or `.svg`. Use `--scale 1` to `--scale 4` to adjust the size. The default is 2.
+- Select a definition with `--circuit NAME`. Repeat `--set NAME=VALUE` for labeled input pins or buttons. Use a button's key if its name is ambiguous.
+- With `--set` or `--ticks`, the CLI starts a fresh Rust simulation. It applies the inputs together and advances the requested number of oscillator ticks. Use `--ticks 0` for power-on or a positive count on a clocked circuit.
+
+### Draw the current state in Python
+
+```python
+from vibelogisim import Project
+
+with Project.open("inverter.circ") as doc:
+    doc.main.render("wiring.svg")
+    with doc.simulate(engine="rust") as sim:
+        sim.set(A=1)
+        frame = sim.render("state.png")
+        print(frame["ticks"], frame["width"], frame["height"], frame["notes"])
+```
+
+`doc.render(...)`, `draft.render(...)` and `circuit.render(...)` draw a static definition. `sim.render(...)` captures the settled wires, pin values and video memory on the run's original revision. It does not advance time, apply edits or save the circuit. To inspect one of several running chips, pass `circuit=chip.inside`.
+
+Check the returned `notes` for simplified graphics. Custom Panels show their connectors and frame. The renderer does not execute panel expressions or load external images. Missing glyphs use bracketed Unicode values. Unsupported components can prevent rendering. Use [the original renderer](#highlight-a-wire) for native Logisim symbols or a highlighted path.
+
 ## When you need Java
 
 The wheel can inspect more circuits than it can edit or simulate. For example, you can edit a row-driven, row-selected or persistent dot matrix and a tri-state parity gate, but running these configurations requires Logisim-ITA. Combined-bus RAM, custom tool defaults and unsupported layouts may require it even to edit. A component elsewhere on the sheet can block port or geometry queries.
@@ -337,7 +368,7 @@ Request `engine="rust"` or `engine="compatibility"` explicitly to require one en
 
 ## Highlight a wire
 
-File-based PNG rendering requires the [Java runtime](#when-you-need-java) and works with the desktop closed. Copy [inverter.circ](examples/inverter.circ) to `example.circ`. Find it next to the script shown by `vibelogisim guide examples/inverter --json`. The example highlights the wire to `Y` and marks the inverter output.
+Highlighting wires with `picture()` requires the [Java runtime](#when-you-need-java) and works with the desktop closed. Copy [inverter.circ](examples/inverter.circ) to `example.circ`. Find it next to the script shown by `vibelogisim guide examples/inverter --json`. The example highlights the wire to `Y` and marks the inverter output.
 
 ```python
 from vibelogisim import Project

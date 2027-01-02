@@ -261,6 +261,26 @@ export const operations = {
     ],
     "result": "object"
   },
+  "render": {
+    "scope": "snapshot",
+    "required": [
+      "revision",
+      "circuit",
+      "format",
+      "scale"
+    ],
+    "result": "object"
+  },
+  "renderRun": {
+    "scope": "run",
+    "required": [
+      "run",
+      "circuit",
+      "format",
+      "scale"
+    ],
+    "result": "object"
+  },
   "replace": {
     "scope": "desktop",
     "required": [

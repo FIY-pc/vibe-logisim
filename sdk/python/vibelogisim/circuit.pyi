@@ -40,6 +40,14 @@ class _Symbol(TypedDict):
     ports: list[tuple[Component, tuple[int, int]]]
     shapes: list[dict[str, str]]
 
+class _Rendered(TypedDict):
+    width: int
+    height: int
+    circuit: str
+    revision: str
+    format: Literal["png", "svg"]
+    notes: list[str]
+
 class _PictureFields(TypedDict, total=False):
     focus: dict[str, object]
 
@@ -96,6 +104,7 @@ class Circuit(_Handle):
     def pin(self, label: str) -> Component: ...
     def signal(self, label: str, *, bit: int | None = None) -> Port: ...
     def snapshot(self, *, other_definitions: bool = False) -> SheetSnapshot: ...
+    def render(self, path: str | PathLike[str], *, scale: int = 2) -> _Rendered: ...
     def picture(
         self,
         path: str | PathLike[str],
