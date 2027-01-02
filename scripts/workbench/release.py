@@ -56,14 +56,21 @@ def releases(tag):
     return [r for page in pages for r in page if r["tag_name"] == tag]
 
 
-def snapshot(tag, commit):
+def release_identity(tag, commit, tag_sha, release):
+    notes = Path(f"docs/releases/{tag}.md").read_text(encoding="utf-8").strip()
+    body = release["body"].replace("\r\n", "\n").strip()
+    require(release["tag_name"] == tag and release["name"] == tag and not release["prerelease"]
+            and body == notes and body,
+            "The release title, type or notes changed")
+    # Publication changes draft, published_at, links and counters. None defines a build.
+    return dict(repository=REPO, tag=tag, commit=commit, tag_object=tag_sha,
+                release=release["id"], target=release["target_commitish"], notes=sha256(release["body"].encode()))
+
+
+def snapshot(tag, commit, *, partial=False):
     matches = releases(tag)
     require(len(matches) == 1, "Expected exactly one release for this tag")
     release = matches[0]
-    notes = Path(f"docs/releases/{tag}.md").read_text(encoding="utf-8").strip()
-    body = release["body"].replace("\r\n", "\n").strip()
-    require(release["name"] == tag and not release["prerelease"] and body == notes and body,
-            "The release title, type or notes changed")
     assets = {}
     for asset in api(f"releases/{release['id']}/assets?per_page=100"):
         name = asset["name"]
@@ -72,36 +79,73 @@ def snapshot(tag, commit):
                 and re.fullmatch(r"sha256:[0-9a-f]{64}", asset["digest"] or ""),
                 "Invalid, duplicate or incomplete release asset")
         assets[name] = {k: asset[k] for k in ("id", "size", "digest")}
-    require(len(assets) == 13 and MANIFEST in assets and sum(n.endswith(".whl") for n in assets) == 4,
-            "Expected eight desktop packages, four wheels and SHA256SUMS")
-    # Publication changes draft, published_at, links and counters. None defines a build.
-    identity = dict(repository=REPO, tag=tag, commit=commit, tag_object=tag_object(tag, commit),
-                    release=release["id"], target=release["target_commitish"], notes=sha256(release["body"].encode()),
-                    assets=assets)
-    return identity, release["draft"]
+    if not partial:
+        require(len(assets) == 13 and MANIFEST in assets and sum(n.endswith(".whl") for n in assets) == 4,
+                "Expected eight desktop packages, four wheels and SHA256SUMS")
+    identity = release_identity(tag, commit, tag_object(tag, commit), release)
+    return dict(identity, assets=assets), release["draft"]
 
 
-def check_files(folder, assets):
-    require({p.name for p in folder.iterdir()} == set(assets), "Unexpected release files")
+def check_files(folder, assets, *, partial=False):
+    names = {p.name for p in folder.iterdir()}
+    require(len(names) == 13 and MANIFEST in names and sum(n.endswith(".whl") for n in names) == 4
+            and (assets.keys() <= names if partial else assets.keys() == names), "Unexpected release files")
     lines = []
-    for name, asset in sorted(assets.items()):
+    for name in sorted(names):
         path = folder / name
-        require(path.is_file() and not path.is_symlink() and path.stat().st_size == asset["size"]
-                and "sha256:" + file_hash(path) == asset["digest"], f"Incorrect file: {name}")
+        require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name)
+                and path.is_file() and not path.is_symlink(), f"Invalid file: {name}")
+        digest = file_hash(path)
+        if name in assets:
+            require(path.stat().st_size == assets[name]["size"] and "sha256:" + digest == assets[name]["digest"],
+                    f"Incorrect file: {name}")
         if name != MANIFEST:
-            lines.append(f"{asset['digest'][7:]}  {name}\n")
+            lines.append(f"{digest}  {name}\n")
     require((folder / MANIFEST).read_bytes() == "".join(lines).encode(), "Invalid SHA256SUMS")
+    return names - assets.keys()
+
+
+def draft_record():
+    return Path(os.environ["RUNNER_TEMP"]) / "release-draft" / "draft.json"
+
+
+def prepare(tag, commit):
+    # Persist the server-assigned ID before any asset upload. A tag or title
+    # alone cannot show that an existing draft belongs to this workflow run.
+    record = draft_record()
+    if record.exists():
+        require(int(os.environ["GITHUB_RUN_ATTEMPT"]) > 1, "Unexpected draft record on the first attempt")
+        return
+    tag_sha = tag_object(tag, commit)
+    require(not releases(tag), "Release already exists without a draft record for this run. Do not replace it.")
+    row = api("releases", "-X", "POST", "-f", f"tag_name={tag}", "-f", f"target_commitish={commit}",
+              "-f", f"name={tag}", "-F", f"body=@docs/releases/{tag}.md", "-F", "draft=true")
+    require(row["draft"] and not row["assets"], "Expected an empty draft")
+    identity = release_identity(tag, commit, tag_sha, row)
+    record.parent.mkdir(exist_ok=True)
+    with record.open("x", encoding="utf-8") as out:
+        json.dump(dict(run=int(os.environ["GITHUB_RUN_ID"]), identity=identity,
+                       manifest=file_hash(Path("dist") / MANIFEST)), out)
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+        print("created=true", file=out)
 
 
 def draft(tag, commit):
-    before = tag_object(tag, commit)
-    require(not releases(tag), "A release or draft already exists. Never replace its assets.")
     dist = Path("dist")
-    subprocess.run(["gh", "release", "create", tag, "--repo", REPO, "--draft", "--verify-tag",
-                    "--target", commit, "--title", tag, "--notes-file", f"docs/releases/{tag}.md",
-                    *sorted(dist.iterdir())], check=True)
+    record = json.loads(draft_record().read_text(encoding="utf-8"))
+    current, unpublished = snapshot(tag, commit, partial=True)
+    assets = current.pop("assets")
+    require(unpublished and record == dict(run=int(os.environ["GITHUB_RUN_ID"]), identity=current,
+                                           manifest=file_hash(dist / MANIFEST)),
+            "Draft or build does not match the original workflow run")
+    # Verify *all* existing assets and the original build before the first write.
+    for name in sorted(check_files(dist, assets, partial=True)):
+        url = f"https://uploads.github.com/repos/{REPO}/releases/{current['release']}/assets?name={name}"
+        subprocess.run(["gh", "api", url, "-X", "POST", "-H", "Content-Type: application/octet-stream",
+                        "--input", dist / name, "--silent"], check=True)
     identity, unpublished = snapshot(tag, commit)
-    require(unpublished and identity["tag_object"] == before, "Expected a draft on the original tag")
+    require(unpublished and identity == dict(current, assets=identity["assets"])
+            and all(identity["assets"].get(n) == a for n, a in assets.items()), "Draft changed during upload")
     check_files(dist, identity["assets"])
     review = dict(run=int(os.environ["GITHUB_RUN_ID"]), attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]),
                   identity=identity)
@@ -116,7 +160,7 @@ def approved_identity(token, tag, commit):
     artifact_id, digest = token.split(":")
     endpoint = f"actions/artifacts/{artifact_id}"
     artifact = api(endpoint)
-    require(artifact["name"] == f"release-review-{tag}" and not artifact["expired"]
+    require(artifact["name"].startswith(f"release-review-{tag}-") and not artifact["expired"]
             and artifact["size_in_bytes"] < 65536, "Missing or invalid review artifact")
     with TemporaryDirectory() as tmp:
         path = Path(tmp) / "review.zip"
@@ -130,7 +174,8 @@ def approved_identity(token, tag, commit):
     require(sha256(data) == digest, "Review digest mismatch")
     review = json.loads(data)
     run_id = artifact["workflow_run"]["id"]
-    require(review["run"] == run_id and type(review["attempt"]) is int, "Review build mismatch")
+    require(review["run"] == run_id and type(review["attempt"]) is int
+            and artifact["name"] == f"release-review-{tag}-{review['attempt']}", "Review build mismatch")
     run = api(f"actions/runs/{run_id}/attempts/{review['attempt']}")
     require(run["event"] == "push" and run["path"].split("@")[0] == WORKFLOW
             and run["head_branch"] == tag and run["head_sha"] == commit and run["conclusion"] == "success"
@@ -221,10 +266,12 @@ def main(command):
     if command == "preflight" and event == "push":
         require(os.environ["NEW_TAG"] == "true", "Tag updates cannot create a release")
         tag_object(tag, commit)
-        for artifact in api(f"actions/artifacts?name=release-review-{tag}")["artifacts"]:
+        for artifact in api(f"actions/artifacts?name=release-draft-{tag}")["artifacts"]:
             run = api(f"actions/runs/{artifact['workflow_run']['id']}")
             require(run["event"] != "push" or run["path"].split("@")[0] != WORKFLOW
-                    or run["head_branch"] != tag, "Use the original review for this tag instead of rebuilding")
+                    or run["head_branch"] != tag, "Retry only the original draft job instead of rebuilding")
+    elif command == "prepare" and event == "push":
+        prepare(tag, commit)
     elif command == "draft" and event == "push":
         draft(tag, commit)
     elif command == "publish" and event == "workflow_dispatch" and os.environ.get("APPROVE") == "true":

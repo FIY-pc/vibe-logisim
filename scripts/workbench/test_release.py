@@ -28,10 +28,11 @@ class ReleaseTests(unittest.TestCase):
             "GITHUB_EVENT_NAME": "push", "GITHUB_REF": f"refs/tags/{TAG}", "GITHUB_REF_NAME": TAG,
             "GITHUB_SHA": SHA, "GITHUB_REPOSITORY": release.REPO, "GITHUB_RUN_ID": "22",
             "GITHUB_RUN_ATTEMPT": "2", "GITHUB_STEP_SUMMARY": "summary", "GITHUB_OUTPUT": "output",
+            "RUNNER_TEMP": directory.name,
         }, clear=True))
         self.enterContext(patch.object(release, "api", self.api))
         self.enterContext(patch.object(release, "download", self.download))
-        self.enterContext(patch.object(release.subprocess, "run", self.create))
+        self.enterContext(patch.object(release.subprocess, "run", self.upload))
         self.pypi = self.enterContext(patch.object(release, "urlopen", side_effect=self.registry))
         self.files = {f"desktop-{i}.zip": f"desktop-{i}".encode() for i in range(8)}
         self.files.update({f"wheel-{i}.whl": f"wheel-{i}".encode() for i in range(4)})
@@ -40,13 +41,12 @@ class ReleaseTests(unittest.TestCase):
         Path("dist").mkdir()
         Path("docs/releases").mkdir(parents=True)
         Path(f"docs/releases/{TAG}.md").write_text("Release notes\n")
-        self.assets = []
-        for i, (name, data) in enumerate(self.files.items()):
+        for name, data in self.files.items():
             (Path("dist") / name).write_bytes(data)
-            self.assets.append(dict(id=i + 100, name=name, state="uploaded", size=len(data),
-                                    digest="sha256:" + release.sha256(data)))
+        self.assets = []
+        self.uploads = []
         self.row = dict(id=90, tag_name=TAG, target_commitish=SHA, name=TAG,
-                        draft=True, prerelease=False, body="Release notes")
+                        draft=True, prerelease=False, body="Release notes", assets=self.assets)
         self.run_info = dict(event="push", path=release.WORKFLOW, head_branch=TAG, head_sha=SHA,
                              conclusion="success", repository={"full_name": release.REPO})
         self.ref = dict(ref=f"refs/tags/{TAG}", object=dict(type="commit", sha=SHA))
@@ -54,24 +54,36 @@ class ReleaseTests(unittest.TestCase):
         self.patches = []
         self.published = []
         self.received = []
+        release.main("prepare")
+        self.assertEqual(Path("output").read_text(), "created=true\n")
+        os.environ["GITHUB_OUTPUT"] = "publish-output"
         release.main("draft")
+        self.assertCountEqual(self.uploads, self.files)
+        self.uploads.clear()
         data = Path("review.json").read_bytes()
         buf = BytesIO()
         with ZipFile(buf, "w") as archive:
             archive.writestr("review.json", data)
         self.archive = buf.getvalue()
-        self.artifact = dict(name=f"release-review-{TAG}", expired=False, size_in_bytes=len(self.archive),
+        self.artifact = dict(name=f"release-review-{TAG}-2", expired=False, size_in_bytes=len(self.archive),
                              workflow_run={"id": 22}, digest="sha256:" + release.sha256(self.archive))
         os.environ.update(GITHUB_EVENT_NAME="workflow_dispatch", APPROVE="true", REVIEW="42:" + release.sha256(data))
 
-    def create(self, args, *, check):
+    def upload(self, args, *, check):
         self.assertTrue(check)
-        self.assertEqual(args[:4], ["gh", "release", "create", TAG])
-        self.assertIn("--draft", args)
-        self.assertIn("--verify-tag", args)
-        self.assertFalse(self.rows)
-        self.assertEqual({x.name for x in args if isinstance(x, Path)}, set(self.files))
-        self.rows.append(self.row)
+        path = args[8]
+        name = path.name
+        self.assertEqual(args, ["gh", "api", f"https://uploads.github.com/repos/{release.REPO}/releases/90/assets?name={name}",
+                                "-X", "POST", "-H", "Content-Type: application/octet-stream", "--input",
+                                Path("dist") / name, "--silent"])
+        self.assertTrue(self.row["draft"])
+        self.assertNotIn(name, [a["name"] for a in self.assets])
+        self.assertEqual(json.loads(release.draft_record().read_text())["identity"]["release"], self.row["id"])
+        data = path.read_bytes()
+        self.assertEqual(data, self.files[name])
+        self.assets.append(dict(id=len(self.assets) + 100, name=name, state="uploaded", size=len(data),
+                                digest="sha256:" + release.sha256(data)))
+        self.uploads.append(name)
 
     def api(self, path, *args):
         if path == f"git/ref/tags/{TAG}":
@@ -81,10 +93,16 @@ class ReleaseTests(unittest.TestCase):
         if path == "releases?per_page=100":
             self.assertEqual(args, ("--paginate", "--slurp"))
             return [[], self.rows]
-        if path == "releases/90/assets?per_page=100":
+        if path == "releases":
+            self.assertEqual(args, ("-X", "POST", "-f", f"tag_name={TAG}", "-f", f"target_commitish={SHA}",
+                                    "-f", f"name={TAG}", "-F", f"body=@docs/releases/{TAG}.md", "-F", "draft=true"))
+            self.assertFalse(self.rows)
+            self.rows.append(self.row)
+            return self.row
+        if path == f"releases/{self.row['id']}/assets?per_page=100":
             return self.assets
-        if path == f"actions/artifacts?name=release-review-{TAG}":
-            return {"artifacts": [self.artifact]}
+        if path == f"actions/artifacts?name=release-draft-{TAG}":
+            return {"artifacts": [{"workflow_run": {"id": 22}}]}
         if path == "actions/runs/22":
             return self.run_info
         if path == "actions/artifacts/42":
@@ -133,7 +151,7 @@ class ReleaseTests(unittest.TestCase):
         release.main("publish")
         self.assertEqual(self.patches, ["releases/90"])
         self.assertFalse(self.row["draft"])
-        self.assertEqual(Path("output").read_text(), "missing=4\n")
+        self.assertEqual(Path("publish-output").read_text(), "missing=4\n")
         self.assertEqual({p.name: p.read_bytes() for p in Path("pending").iterdir()},
                          {n: data for n, data in self.files.items() if n.endswith(".whl")})
 
@@ -142,10 +160,86 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Tag updates"):
                 release.main("preflight")
             os.environ["NEW_TAG"] = "true"
-            with self.assertRaisesRegex(ValueError, "original review"):
+            with self.assertRaisesRegex(ValueError, "original draft job"):
                 release.main("preflight")
             with patch.dict(self.run_info, event="pull_request"):
                 release.main("preflight")
+
+    def retry_draft(self, attempt="3"):
+        Path("review.json").unlink(missing_ok=True)
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="push", GITHUB_RUN_ATTEMPT=attempt):
+            release.main("prepare")
+            self.assertFalse(Path("publish-output").exists(), "A retry must not overwrite the saved draft record")
+            release.main("draft")
+        return json.loads(Path("review.json").read_text())
+
+    def test_resume_after_interruption_during_asset_upload(self):
+        self.assets.clear()
+        def disconnect(args, **kwargs):
+            self.upload(args, **kwargs)
+            if len(self.uploads) == 5:
+                raise ConnectionError("Upload response lost")
+        with patch.object(release.subprocess, "run", disconnect), self.assertRaises(ConnectionError):
+            self.retry_draft()
+        self.assertFalse(Path("review.json").exists())
+        original = list(self.assets)
+        review = self.retry_draft("4")
+        self.assertEqual(self.assets[:5], original)
+        self.assertCountEqual(self.uploads, self.files)
+        self.assertEqual(review["attempt"], 4)
+        self.assertEqual(review["identity"]["release"], 90)
+        self.assertTrue(self.row["draft"])
+
+    def test_resume_after_receipt_upload_failure_rechecks_without_writing_assets(self):
+        original = json.loads(Path("review.json").read_text())
+        self.assertEqual(self.retry_draft(), dict(original, attempt=3))
+        self.assertFalse(self.uploads)
+        self.assertFalse(self.patches)
+        self.assertTrue(self.row["draft"])
+
+    def test_no_recovery_after_create_without_saved_record(self):
+        self.assets.clear()
+        self.rows.clear()
+        release.draft_record().unlink()
+        def disconnect(path, *args):
+            result = self.api(path, *args)
+            if path == "releases":
+                raise ConnectionError("Draft creation response lost")
+            return result
+        with patch.object(release, "api", disconnect), self.assertRaises(ConnectionError):
+            self.retry_draft()
+        with self.assertRaisesRegex(ValueError, "without a draft record"):
+            self.retry_draft("4")
+        self.assertFalse(Path("review.json").exists())
+        self.assertFalse(self.uploads)
+        self.assertEqual(self.rows, [self.row])
+
+    def test_resume_rejects_changed_identity_or_files_before_any_write(self):
+        missing = self.assets.pop()
+        for target, changes in [
+            (os.environ, {"GITHUB_RUN_ID": "23"}),
+            (os.environ, {"GITHUB_SHA": "3"*40}),
+            (self.ref, {"object": dict(type="tag", sha="4"*40)}),
+            (self.row, {"id": 100}),
+            (self.row, {"draft": False}),
+            (self.row, {"tag_name": "v26.12.2"}),
+            (self.row, {"body": "other notes"}),
+            (self.assets[-1], {"digest": "sha256:" + "f"*64}),
+            (self.assets[-1], {"state": "starter"}),
+        ]:
+            with self.subTest(changes=changes), patch.dict(target, changes), self.assertRaises(ValueError):
+                self.retry_draft()
+        with self.assertRaisesRegex(ValueError, "first attempt"):
+            self.retry_draft("1")
+        for name in (missing["name"], "SHA256SUMS"):
+            path = Path("dist") / name
+            path.write_bytes(b"changed")
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.retry_draft()
+            path.write_bytes(self.files[name])
+        self.assertFalse(Path("review.json").exists())
+        self.assertFalse(self.uploads)
+        self.assertFalse(self.patches)
 
     def test_read_only_inspection_checks_pypi_after_publication(self):
         args = ["release.py", "inspect", TAG, os.environ["REVIEW"], "dist/checked"]
@@ -179,8 +273,9 @@ class ReleaseTests(unittest.TestCase):
 
     def test_no_replacement_or_duplicate_release(self):
         with patch.dict(os.environ, GITHUB_EVENT_NAME="push"):
+            release.draft_record().unlink()
             with self.assertRaisesRegex(ValueError, "already exists"):
-                release.main("draft")
+                release.main("prepare")
         self.rows.append(self.row.copy())
         self.reject()
 
@@ -193,7 +288,8 @@ class ReleaseTests(unittest.TestCase):
                            ("head_branch", "main"), ("head_sha", "f"*40), ("conclusion", "failure")]:
             with self.subTest(key=key), patch.dict(self.run_info, {key: value}):
                 self.reject()
-        for key, value in [("expired", True), ("digest", "sha256:" + "f"*64), ("workflow_run", {"id": 99})]:
+        for key, value in [("expired", True), ("digest", "sha256:" + "f"*64), ("workflow_run", {"id": 99}),
+                           ("name", f"release-review-{TAG}-3")]:
             with self.subTest(key=key), patch.dict(self.artifact, {key: value}):
                 self.reject()
         self.assertFalse(self.received)
@@ -239,7 +335,7 @@ class ReleaseTests(unittest.TestCase):
         release.main("publish")
         self.assertFalse(self.patches)
         self.assertFalse(Path("pending").exists())
-        self.assertEqual(Path("output").read_text(), "missing=0\n")
+        self.assertEqual(Path("publish-output").read_text(), "missing=0\n")
 
     def test_pypi_collisions_and_unavailable_registry_fail_closed(self):
         self.on_pypi(1)
