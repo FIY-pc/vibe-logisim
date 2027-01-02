@@ -199,6 +199,6 @@ gh workflow run native-workbench.yml --repo FIY-pc/vibe-logisim --ref "$tag" -f 
 
 独立的 `publish-pypi` 任务通过 [PyPI Trusted Publishing](https://docs.pypi.org/trusted-publishers/using-a-publisher/) 上传本次核验过的 wheel。PyPI 项目 `vibelogisim` 绑定发行仓库的 `native-workbench.yml` 和 `pypi` 环境，GitHub 环境仅允许匹配的版本标签。只有上传任务能申请 OIDC 身份。它不检出仓库，也不执行构建。
 
-GitHub 已公开但 PyPI 未完成时，重新执行原批准命令，避免单独重跑上传任务。工作流核对已公开的同一份 Release 和 [PyPI 版本文件](https://docs.pypi.org/api/json/#get-a-release)，仅补传缺失的 wheel。文件已齐则跳过上传，若已有文件的名称、大小或摘要不符，或文件被撤回，立即停止。最后再用 `inspect` 下载至另一新目录，核对公开附件与 PyPI，并在全新环境执行 `python -m pip install --no-cache-dir "vibelogisim==${tag#v}"`。
+待上传的 wheel 使用仓库的默认产物保留期。若等待审批期间产物过期，或 GitHub 已公开但 PyPI 未完成，重新执行原批准命令，避免单独重跑上传任务。工作流核对已公开的同一份 Release 和 [PyPI 版本文件](https://docs.pypi.org/api/json/#get-a-release)，仅补传缺失的 wheel。文件已齐则跳过上传，若已有文件的名称、大小或摘要不符，或文件被撤回，立即停止。最后再用 `inspect` 下载至另一新目录，核对公开附件与 PyPI，并在全新环境执行 `python -m pip install --no-cache-dir "vibelogisim==${tag#v}"`。
 
 每个安装包和便携包都包含 Logisim 对应源码与依赖许可证，详见 [第三方组件](../THIRD_PARTY.md)。历史版本的实现与说明保存在对应 Git 标签。

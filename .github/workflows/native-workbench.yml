@@ -388,11 +388,13 @@ jobs:
           pattern: workbench-*
           merge-multiple: true
           path: dist
+          digest-mismatch: error
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: python-wheel-*
           merge-multiple: true
           path: dist
+          digest-mismatch: error
       - name: Verify release assets
         working-directory: dist
         run: |
@@ -479,6 +481,7 @@ jobs:
       contents: write
       actions: read
     outputs:
+      missing: ${{ steps.release.outputs.missing }}
       wheels: ${{ steps.pending.outputs.artifact-id }}
       attempt: ${{ github.run_attempt }}
     steps:
@@ -500,13 +503,12 @@ jobs:
           path: pending/*.whl
           if-no-files-found: error
           compression-level: 0
-          retention-days: 1
 
   publish-pypi:
     needs: publish
     if: >-
       github.repository == 'FIY-pc/vibe-logisim' && github.event_name == 'workflow_dispatch' &&
-      startsWith(github.ref, 'refs/tags/v') && inputs.approve && needs.publish.outputs.wheels != ''
+      startsWith(github.ref, 'refs/tags/v') && inputs.approve && needs.publish.outputs.missing != '0'
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -516,7 +518,13 @@ jobs:
       - name: Require a fresh GitHub and PyPI check on every retry
         env:
           CHECKED_ATTEMPT: ${{ needs.publish.outputs.attempt }}
+          MISSING: ${{ needs.publish.outputs.missing }}
+          WHEEL_ARTIFACT: ${{ needs.publish.outputs.wheels }}
         run: |
+          if [[ ! "$MISSING" =~ ^[1-4]$ || ! "$WHEEL_ARTIFACT" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Missing wheel count or artifact ID. Dispatch the original review again." >&2
+            exit 1
+          fi
           if [[ "$GITHUB_RUN_ATTEMPT" != "$CHECKED_ATTEMPT" ]]; then
             echo "Dispatch the original review again to check both registries before uploading." >&2
             exit 1
