@@ -42,11 +42,11 @@ final class CircuitExperiment {
     }
 
     CircuitExperiment(LoadedProject loaded, Element init) {
-        if (!loaded.messages.isEmpty()) throw new IllegalArgumentException("加载工程时有兼容性提示");
+        if (!loaded.messages.isEmpty()) throw new IllegalArgumentException("The project reported compatibility warnings while loading.");
         owner = loaded;
         revision = loaded.revision;
         circuit = loaded.file.getCircuit(init.getAttribute("circuit"));
-        if (circuit == null) throw new IllegalArgumentException("找不到电路");
+        if (circuit == null) throw new IllegalArgumentException("Circuit not found: " + init.getAttribute("circuit"));
         MouseSource.install(loaded.file, init, loaded.ids);
         clocked = hasClock(circuit, new HashSet<>());
         displays = new DisplayReceivers(loaded.file, init, loaded.ids);
@@ -57,8 +57,8 @@ final class CircuitExperiment {
             Component c = drive.component();
             if (!(drive.path().isEmpty() && c.getFactory() instanceof Pin && Pin.FACTORY.isInputPin(Instance.getInstanceFor(c)))
                     && !(c.getFactory() instanceof MouseSource) && !c.getFactory().getName().equals("Button"))
-                throw new IllegalArgumentException("只能驱动根电路的输入引脚、按钮或鼠标输出");
-            if (inputs.contains(drive)) throw new IllegalArgumentException("重复指定输入");
+                throw new IllegalArgumentException("Only root input pins, buttons and mouse outputs can be driven.");
+            if (inputs.contains(drive)) throw new IllegalArgumentException("An input was specified more than once.");
             inputs.add(drive);
         }
         NodeList signals = init.getElementsByTagName("probe");
@@ -77,7 +77,7 @@ final class CircuitExperiment {
             String id = ((Element) chain.item(j)).getAttribute("id");
             Component child = DocumentIds.component(owner.ids.sheet(local), id);
             if (!(child.getFactory() instanceof SubcircuitFactory sub))
-                throw new IllegalArgumentException("实例路径无效");
+                throw new IllegalArgumentException("Invalid instance path at " + id);
             path.add(child);
             local = sub.getSubcircuit();
         }
@@ -113,13 +113,13 @@ final class CircuitExperiment {
     private void settle() {
         root.getPropagator().propagate();
         if (root.getPropagator().isOscillating() || StudioPropagation.pending(root))
-            throw new IllegalStateException("传播未稳定，请重置或停止实验");
+            throw new IllegalStateException("Signal propagation did not settle. Reset or stop this experiment.");
         displays.capture(Collections.singleton(root));
         failed = false;
     }
 
     private void tick() {
-        if (!clocked) throw new IllegalArgumentException("电路没有内置时钟，不能推进 tick");
+        if (!clocked) throw new IllegalArgumentException("Cannot advance a tick because the circuit has no built-in clock.");
         failed = true;
         root.getPropagator().tick();
         settle();
@@ -129,7 +129,7 @@ final class CircuitExperiment {
     private static Value word(int width, String text) {
         long n = Long.parseLong(text);
         if (n < 0 || width < 1 || width > 32 || n >= (1L << width))
-            throw new IllegalArgumentException("数值超出端口位宽");
+            throw new IllegalArgumentException("Value " + text + " exceeds the " + width + "-bit port range.");
         return Value.createKnown(com.cburch.logisim.data.BitWidth.create(width), (int)n);
     }
 
@@ -142,7 +142,7 @@ final class CircuitExperiment {
             Component c = drive.component();
             if (reset && !(c.getFactory() instanceof Pin)
                     && !(drive.path().isEmpty() && c.getFactory() instanceof MouseSource))
-                throw new IllegalArgumentException("只能为根电路的输入引脚或鼠标输出设定初值");
+                throw new IllegalArgumentException("Only input pins and mouse outputs on the root circuit accept initial values.");
             changes.put(drive, word(c.getEnd(0).getWidth().getWidth(), item.getAttribute("value")));
         }
         failed = true;
@@ -173,7 +173,7 @@ final class CircuitExperiment {
     byte[] execute(LoadedProject loaded, Element request) {
         if (owner != loaded || !revision.equals(loaded.revision)) throw new IllegalStateException("Experiment lost");
         String op = request.getAttribute("op");
-        if (failed && !op.equals("reset")) throw new IllegalStateException("请重置或停止实验");
+        if (failed && !op.equals("reset")) throw new IllegalStateException("Reset or stop this experiment.");
         boolean timeout = false;
         switch (op) {
             case "reset" -> apply(request, true);
@@ -195,7 +195,7 @@ final class CircuitExperiment {
             }
             case "device" -> { return device(request); }
             case "read", "start" -> {}
-            default -> throw new IllegalArgumentException("未知仿真操作");
+            default -> throw new IllegalArgumentException("Unknown simulation operation: " + op);
         }
         StringBuilder result = new StringBuilder().append(ticks).append(' ').append(timeout);
         for (Probe p : probes) result.append(' ').append(p.read(root).toDisplayString(2).replace(" ", ""));

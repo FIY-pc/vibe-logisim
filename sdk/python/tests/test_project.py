@@ -207,17 +207,22 @@ class SDKTests(unittest.TestCase):
     def test_simulation_errors_keep_input_names_values_and_widths(self):
         self.write(pin(60, 80, "高位") + pin(260, 80, "结果", True)
                    + '<wire from="(60,80)" to="(260,80)"/>')
-        with Project.open(self.path) as project, project.simulate(engine="rust") as sim:
-            for action, reason in (
-                (lambda: sim.set(高位=2), "Value 2 exceeds the 1-bit range of input 高位"),
-                (lambda: sim.set(不存在=1), "Input not found: 不存在"),
-                (sim.tick, "no built-in clock"),
+        with Project.open(self.path) as project:
+            for engine, overflow in (
+                ("rust", "Value 2 exceeds the 1-bit range of input 高位"),
+                ("compatibility", "Value 2 exceeds the 1-bit port range"),
             ):
-                with self.subTest(reason=reason), self.assertRaisesRegex(SDKError, reason) as caught:
-                    action()
-                self.assertEqual("SIMULATION", caught.exception.code)
-            sim.set(高位=1)
-            self.assertEqual(sim.read("结果"), 1)
+                with self.subTest(engine=engine), project.simulate(engine=engine) as sim:
+                    for action, reason in (
+                        (lambda: sim.set(高位=2), overflow),
+                        (lambda: sim.set(不存在=1), "Input not found: 不存在"),
+                        (sim.tick, "no built-in clock"),
+                    ):
+                        with self.subTest(reason=reason), self.assertRaisesRegex(SDKError, reason) as caught:
+                            action()
+                        self.assertEqual("SIMULATION", caught.exception.code)
+                    sim.set(高位=1)
+                    self.assertEqual(sim.read("结果"), 1)
 
     def test_no_overwrite_and_no_implicit_save(self):
         self.write(pin(60, 80, "A"))

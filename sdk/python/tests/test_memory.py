@@ -88,8 +88,10 @@ class RomTests(unittest.TestCase):
             rom.load([1, 0])
             before = d.revision
             for data, at in (([2], None), ([1, 0], 3), ([0], 4), ([0] * 5, None)):
-                with self.assertRaisesRegex(SDKError, "超出"):
+                reason = "address 0 exceeds the 1-bit" if data == [2] else "exceeds the ROM capacity of 4 words"
+                with self.subTest(data=data, at=at), self.assertRaisesRegex(SDKError, reason) as caught:
                     rom.load(data, at=at)
+                self.assertEqual(caught.exception.code, "ROM")
             for data in ([-1], [True], [2**32], [0.5], b"1", "abcd", {1, 3}):
                 with self.assertRaises((TypeError, ValueError)):
                     rom.load(data)
