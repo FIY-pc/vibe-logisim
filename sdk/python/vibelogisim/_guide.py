@@ -7,7 +7,7 @@ from .errors import SDKError
 
 
 TOPICS = (
-    "projects", "construction", "changes", "partial", "reuse", "fragments", "components",
+    "projects", "agent", "construction", "changes", "partial", "reuse", "fragments", "components",
     "sequence", "timing", "events", "continuity", "evidence", "peripherals", "export", "desktop",
 )
 GUIDES = ("README", *TOPICS, "api")

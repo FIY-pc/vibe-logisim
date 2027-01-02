@@ -82,6 +82,8 @@ async function inspectPortable(
   const help = invoke("--help");
   if (!help.includes("inspect") || !help.includes("render"))
     throw new Error("Missing inspect or render command");
+  if (!help.includes("vibelogisim guide agent"))
+    throw new Error("Missing agent quick reference in the launcher help");
   const circuit = "主图 甲";
   const name = "电路 '甲' & 100%! (1).circ";
   const sample = await readFile(
@@ -240,6 +242,8 @@ export async function verifyPythonInstallation(
     const preview = await readFile(path.join(cwd, "preview.svg"), "utf8");
     if (!preview.startsWith("<svg ") || !preview.includes("<title>A</title>"))
       throw new Error("The installed CLI did not render the requested circuit");
+    await invoke("guide", "agent");
+    await invoke("guide", "agent", "--lang", "zh");
     await invoke("guide", "projects");
     await invoke("guide", "projects", "--lang", "zh");
     await invoke("run", path.join(sdk, "examples/inverter.py"));

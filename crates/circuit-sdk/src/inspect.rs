@@ -29,7 +29,9 @@ Try it
   vibelogisim inspect DESIGN.circ
   vibelogisim run --example inverter
   vibelogisim guide --lang zh
-  vibelogisim COMMAND --help";
+  vibelogisim COMMAND --help
+
+For an AI agent quick reference, run vibelogisim guide agent.";
 
 const INSPECT_HELP: &str = "\
 Usage: vibelogisim inspect DESIGN.circ [--circuit NAME] [--json]
@@ -149,6 +151,7 @@ mod tests {
         }
         assert!(help.contains("without Python"));
         assert!(help.contains("guide --lang zh"));
+        assert!(help.contains("vibelogisim guide agent"));
         let usage = command(["inspect".into(), "-h".into()].into_iter(), &mut false).unwrap();
         assert!(usage.contains("without loading external libraries"));
         assert!(help.is_ascii() && usage.is_ascii());

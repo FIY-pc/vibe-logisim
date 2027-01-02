@@ -190,6 +190,21 @@ class Commands(unittest.TestCase):
         self.call("guide", "--lang", "zh", "../projects", code=2)
         self.call("guide", "examples/../projects", code=2)
 
+    def test_agent_guide_uses_the_installed_language_pair(self):
+        import vibelogisim
+        self.assertIn("vibelogisim guide agent", self.call("--help"))
+        self.assertIn("vibelogisim guide agent", vibelogisim.__doc__)
+        english = self.call("guide", "agent")
+        self.assertEqual(english, self.call("guide", "agent", "--lang", "en"))
+        self.assertIn("[中文](zh/agent.md)", english)
+        chinese = self.call("guide", "agent", "--lang", "zh")
+        self.assertIn("[English](../agent.md)", chinese)
+        for page, args in ((english, ()), (chinese, ("--lang", "zh"))):
+            entry = json.loads(self.call("guide", "agent", *args, "--json"))
+            self.assertEqual(Path(entry["path"]).name, "agent.md")
+            self.assertEqual(entry["content"], page)
+            self.assertEqual(Path(entry["path"]).read_text(encoding="utf-8"), page)
+
     def test_help_ships_with_the_same_local_examples_that_run(self):
         data = json.loads(self.call("guide", "--json"))
         self.assertIn("sequence", data["guides"])

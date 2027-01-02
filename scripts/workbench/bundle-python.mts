@@ -53,6 +53,7 @@ const modules = [
   ...stubModules,
 ];
 const guides = [
+  "agent.md",
   "changes.md",
   "components.md",
   "construction.md",

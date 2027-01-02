@@ -337,6 +337,7 @@ def main(argv=None):
                 "  vibelogisim check DESIGN.circ\n"
                 "  vibelogisim guide projects\n"
                 "  vibelogisim guide --lang zh\n\n"
+                "For an AI agent quick reference, run vibelogisim guide agent.\n"
                 "Use vibelogisim COMMAND --help for details."),
     )
     commands = parser.add_subparsers(title="commands", metavar="COMMAND", required=True)

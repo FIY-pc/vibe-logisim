@@ -126,6 +126,45 @@ def run_intro(package, language, executable, expected):
     print(f"{package}: same signal, correct expectation saved, wrong expectation discarded")
 
 
+def run_agent_example():
+    """Exercise the edits and compare the CLI and Python pictures from an empty directory."""
+    def blocks(page):
+        return re.findall(r"^```(python|sh)\n(.*?)^```", read(SDK / page), re.S | re.M)
+
+    snippets = blocks("python/agent.md")
+    if snippets != blocks("python/zh/agent.md"):
+        raise ValueError("The agent guides must use the same Python and CLI examples")
+    build, branch, render = (code for lang, code in snippets if lang == "python")
+    commands, pictures = (code for lang, code in snippets if lang == "sh")
+    with TemporaryDirectory() as root:
+        script = Path(root) / "build.py"
+        script.write_text("\n".join([build, branch, render]), encoding="utf-8")
+        cli = [sys.executable, SDK / "python/vibe.py"]
+        subprocess.run([*cli, "run", script], cwd=root, check=True, timeout=50)
+        results = {}
+        for command, expected in zip(commands.splitlines(), ("inspect", "check", "diff"), strict=True):
+            program, action, *args = command.split()
+            if (program, action) != ("vibelogisim", expected):
+                raise ValueError(f"Unexpected agent command: {command}")
+            result = json.loads(subprocess.check_output([*cli, action, *args], cwd=root, timeout=50))
+            if not result["ok"]:
+                raise ValueError(f"{command}: {result}")
+            results[action] = result
+        delta = results["diff"]
+        labels = [part["attributes"]["label"] for part in delta["added"]]
+        if labels != ["Copy"] or delta["removed"] or delta["modified"]:
+            raise ValueError(f"Expected one extra output on the half adder: {delta}")
+        for command, reference in zip(pictures.splitlines(), ("plan.svg", "state.png"), strict=True):
+            program, action, *args = command.split()
+            if (program, action) != ("vibelogisim", "render"):
+                raise ValueError(f"Unexpected render command: {command}")
+            subprocess.run([*cli, action, *args], cwd=root, check=True, timeout=50)
+            output = Path(root) / args[args.index("-o") + 1]
+            if not output.stat().st_size or output.read_bytes() != (Path(root) / reference).read_bytes():
+                raise ValueError(f"The CLI and Python examples disagree: {command}")
+    print("agent: checked the half adder, its extra output and both static and live drawings")
+
+
 def run_clock_examples():
     """Both SDKs use the same register. Check both translations exactly as printed."""
     if read(SDK / "python/examples/register.circ") != read(SDK / "typescript/examples/register.circ"):
@@ -277,6 +316,7 @@ if __name__ == "__main__":
         sys.exit("Quick-start circuit fixtures differ")
     run_intro("python", "python", sys.executable, "(0, 1)")
     run_intro("typescript", "js", "node", "[ 0, 1 ]")
+    run_agent_example()
     run_clock_examples()
     for directory in ("python", "python/zh"):
         run_rows(directory)

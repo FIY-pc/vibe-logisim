@@ -40,13 +40,13 @@ vibelogisim = ["*.pyi", "py.typed"]
 "share/vibelogisim/sdk/python" = [
     # Treat the translated quick start as optional without including other local READMEs.
     "README.md", "README[.]zh.md", "api.md",
-    "changes.md", "components.md", "construction.md", "continuity.md",
+    "agent.md", "changes.md", "components.md", "construction.md", "continuity.md",
     "desktop.md", "events.md", "evidence.md", "export.md",
     "fragments.md", "partial.md", "peripherals.md", "projects.md",
     "reuse.md", "sequence.md", "timing.md",
 ]
 "share/vibelogisim/sdk/python/zh" = [
-    "zh/changes.md", "zh/components.md", "zh/construction.md", "zh/continuity.md",
+    "zh/agent.md", "zh/changes.md", "zh/components.md", "zh/construction.md", "zh/continuity.md",
     "zh/desktop.md", "zh/events.md", "zh/evidence.md", "zh/export.md",
     "zh/fragments.md", "zh/partial.md", "zh/peripherals.md", "zh/projects.md",
     "zh/reuse.md", "zh/sequence.md", "zh/timing.md",

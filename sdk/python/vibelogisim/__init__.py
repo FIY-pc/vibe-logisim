@@ -1,4 +1,7 @@
-"""Work with existing circuit files, deterministic experiments and approved desktop sessions."""
+"""Work with existing circuit files, deterministic experiments and approved desktop sessions.
+
+For an AI agent quick reference, run vibelogisim guide agent.
+"""
 
 from .circuit import Bit, Circuit, Component, Port, Wire
 from .cases import CircuitTest
