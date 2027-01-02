@@ -11,6 +11,24 @@ use std::{
     path::Path,
 };
 
+// The file SDK can have permission to write only beside the requested ZIP.
+// Never infer a fallback from the source file, a ZIP member or the working directory.
+pub(super) fn scratch(preferred: &Path, output: Option<&Path>) -> Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".vibe-verify-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    builder.tempdir_in(preferred).or_else(|_| {
+        let parent = output.ok_or("无法创建工程包检查目录")?;
+        builder.tempdir_in(parent).map_err(|e| {
+            format!("Cannot create a temporary folder to verify the ZIP. Choose a writable output directory. {e}")
+        })
+    })
+}
+
 pub struct Archive {
     pub bytes: Vec<u8>,
     pub verification: Verification,
@@ -84,8 +102,12 @@ impl Package {
             .chain([(inventory, record)])
     }
 
-    pub(super) fn verify(&self, bytes: &[u8], record: &[u8]) -> Result<Verification> {
-        let tmp = tempfile::tempdir().map_err(|_| "无法创建工程包检查目录")?;
+    pub(super) fn verify(
+        &self,
+        bytes: &[u8],
+        record: &[u8],
+        tmp: tempfile::TempDir,
+    ) -> Result<Verification> {
         let root = tmp.path();
         let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| "无法重新读取工程包")?;
         if zip.len() != self.entries.len() + 1 {
@@ -160,6 +182,8 @@ impl Package {
                 });
             }
         }
+        tmp.close()
+            .map_err(|e| format!("Cannot remove the ZIP verification folder. {e}"))?;
         Ok(Verification {
             files: self.entries.len(),
             trial: trial.ok_or("工程包缺少入口电路")?,
@@ -219,6 +243,42 @@ mod tests {
     }
 
     #[test]
+    fn only_an_explicit_output_folder_can_replace_an_unusable_temp_root() {
+        let parent = tempfile::tempdir().unwrap();
+        let bad = parent.path().join("file");
+        fs::write(&bad, b"sentinel").unwrap();
+        assert!(scratch(&bad, None).is_err());
+        assert!(
+            scratch(&bad, Some(&bad))
+                .unwrap_err()
+                .contains("verify the ZIP")
+        );
+        let preferred = scratch(parent.path(), Some(&bad)).unwrap();
+        assert_eq!(preferred.path().parent(), Some(parent.path()));
+        let fallback = scratch(&bad, Some(parent.path())).unwrap();
+        assert_eq!(fallback.path().parent(), Some(parent.path()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(fallback.path()).unwrap().permissions().mode() & 0o077,
+                0
+            );
+        }
+        let path = fallback.path().to_owned();
+        let package = board();
+        let mut archive = package.archive().unwrap();
+        archive.bytes.truncate(archive.bytes.len() / 2);
+        assert!(
+            package
+                .verify(&archive.bytes, &package.record().unwrap(), fallback)
+                .is_err()
+        );
+        assert!(!path.exists());
+        assert_eq!(fs::read(bad).unwrap(), b"sentinel");
+    }
+
+    #[test]
     fn trial_uses_only_the_newly_unpacked_editable_entry() {
         let mut package = board();
         let archive = package.archive().unwrap();
@@ -227,10 +287,18 @@ mod tests {
         let payload = package.entries.get_mut("project/board.circ").unwrap();
         let byte = payload.iter_mut().find(|b| **b == b'Y').unwrap();
         *byte = b'Z';
-        assert!(package.verify(&archive.bytes, &record).is_err());
         assert!(
             package
-                .verify(&archive.bytes[..archive.bytes.len() / 2], &record)
+                .verify(&archive.bytes, &record, tempfile::tempdir().unwrap())
+                .is_err()
+        );
+        assert!(
+            package
+                .verify(
+                    &archive.bytes[..archive.bytes.len() / 2],
+                    &record,
+                    tempfile::tempdir().unwrap()
+                )
                 .is_err()
         );
         assert!(package.archive().is_ok());
@@ -323,7 +391,11 @@ mod tests {
         assert_ne!(before["files"][jar], after["files"][jar]);
         assert!(
             package
-                .verify(&archive.bytes, &package.record().unwrap())
+                .verify(
+                    &archive.bytes,
+                    &package.record().unwrap(),
+                    tempfile::tempdir().unwrap()
+                )
                 .is_err()
         );
     }

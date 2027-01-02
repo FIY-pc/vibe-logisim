@@ -63,6 +63,8 @@ The two circuits are independent. Edit panels, key bindings and presentation set
 
 Before writing the ZIP, the SDK extracts it into an empty directory, checks each file, reopens each circuit and resolves library and image paths. Missing or inconsistent files block export.
 
+If the system temporary directory is unavailable, the SDK creates a temporary folder beside the requested ZIP. Choose an output directory where you can create both files and folders.
+
 At the root of the ZIP, `project-version.json` lists the SHA-256 of each file in `files`. The manifest excludes itself. `receipt["verification"]["files"]` counts those files. Hashes help detect changed files but cannot establish who sent them.
 
 Both the manifest and the receipt give the original circuit revision in `sourceRevision` and the packaged main file's SHA-256 in `artifactSha256`. Rewriting library paths can change the digest. Run your checks on the extracted circuit.
