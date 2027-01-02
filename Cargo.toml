@@ -4,7 +4,7 @@ default-members = ["crates/circuit-document", "crates/logisim-runtime", "crates/
 resolver = "2"
 
 [workspace.package]
-version = "27.1.2"
+version = "27.1.3"
 edition = "2024"
 license = "GPL-3.0-only"
 rust-version = "1.99"

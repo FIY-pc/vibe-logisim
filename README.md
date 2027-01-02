@@ -6,7 +6,7 @@
 
 标准元件电路与原版 Logisim（Logisim-ITA 2.16）直接互通。
 
-[English](README.en.md) · [下载最新版](https://github.com/FIY-pc/vibe-logisim/releases/latest) · [性能基准](benchmarks/README.md) · [更新说明](docs/releases/v27.1.2.md)
+[English](README.en.md) · [下载最新版](https://github.com/FIY-pc/vibe-logisim/releases/latest) · [性能基准](benchmarks/README.md) · [更新说明](docs/releases/v27.1.3.md)
 
 <p>
   <a href="https://raw.githubusercontent.com/FIY-pc/vibe-logisim/assets/v27.1.2/ai-workflow-demo.gif"><img src="https://raw.githubusercontent.com/FIY-pc/vibe-logisim/assets/v27.1.2/ai-workflow-demo.gif" width="49%" alt="AI 读任务书 PDF 搭建 16 位 CPU 并接出 40×25 彩色字符显存屏延时演示" /></a>
@@ -46,6 +46,14 @@
 
 > macOS 目前为预览包，使用开发签名且尚未完成 Apple 公证，首次打开时可能需要在系统安全设置中允许运行。
 
+**无 GUI Python SDK & CLI**（约 5 MB，无需桌面端、Java 或 Node.js，适合自动评测、脚本搭图与外部 AI 助手）：
+
+```sh
+pip install vibelogisim
+```
+
+也可从 [Releases](https://github.com/FIY-pc/vibe-logisim/releases/latest) 下载离线 `.whl`，详见 [Python SDK 使用说明](sdk/python/README.md)。
+
 ## 快速上手
 
 1. **打开或新建电路**：打开单个 `.circ` 文件（手动保存），或打开整个工程文件夹（可同时浏览其中的文档与组件库）。
@@ -68,7 +76,7 @@ npm run setup
 npm run desktop
 ```
 
-进一步了解：[开发说明](docs/development.md) · [系统架构](docs/architecture.md) · [打包与分发](docs/distribution.md) · [Python / TypeScript SDK](sdk/README.md)
+进一步了解：[开发说明](docs/development.md) · [系统架构](docs/architecture.md) · [打包与分发](docs/distribution.md) · [Python SDK & CLI](sdk/python/README.md)
 
 ## 致谢
 
