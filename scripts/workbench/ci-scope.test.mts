@@ -46,7 +46,7 @@ test("only a manual run can restrict builds to SDK wheels", () => {
   const manual = packageScope("workflow_dispatch", "refs/heads/main", true);
   assert.equal(manual.desktop, false);
   assert.equal(manual.wheels, true);
-  const tag = packageScope("push", "refs/tags/v1", true);
+  const tag = packageScope("push", "refs/tags/v26.12.1", true);
   assert.equal(tag.desktop, true);
   assert.equal(tag.wheels, true);
   assert.deepEqual(manual.matrix, tag.matrix);
@@ -56,7 +56,7 @@ test("workflow outputs do not require history or a changed-file list", () => {
   const cwd = mkdtempSync(path.join(tmpdir(), "vibe-ci-scope-"));
   try {
     for (const event of ["pull_request", "push", "workflow_dispatch"]) {
-      const ref = event === "push" ? "refs/tags/v1" : "refs/heads/main";
+      const ref = event === "push" ? "refs/tags/v26.12.1" : "refs/heads/main";
       const output = path.join(cwd, event);
       execFileSync(
         process.execPath,
@@ -69,18 +69,60 @@ test("workflow outputs do not require history or a changed-file list", () => {
             GITHUB_REF: ref,
             GITHUB_OUTPUT: output,
             WHEELS_ONLY: "true",
+            APPROVE: "false",
+            REVIEW: "",
           },
         },
       );
       const lines = readFileSync(output, "utf8").trim().split("\n");
       assert.equal(lines[0], `desktop=${event === "push"}`);
       assert.equal(lines[1], `wheels=${event !== "pull_request"}`);
+      assert.equal(lines[2], `integration=${event !== "workflow_dispatch"}`);
+      assert.equal(lines[3], "publish=false");
       assert.deepEqual(
-        JSON.parse(lines[2].slice("matrix=".length)),
+        JSON.parse(lines[4].slice("matrix=".length)),
         packageScope(event, ref).matrix,
       );
     }
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
+});
+
+test("approval requires exactly one reviewed tag and never builds packages", () => {
+  const tag = "refs/tags/v26.12.1";
+  const review = "1234:" + "a".repeat(64);
+  const manual = (
+    ref: string,
+    only = false,
+    approve = true,
+    receipt = review,
+  ) => packageScope("workflow_dispatch", ref, only, approve, receipt);
+  const release = manual(tag);
+  assert.equal(release.publish, true);
+  assert.equal(release.integration || release.desktop || release.wheels, false);
+  for (const ref of [
+    "refs/heads/main",
+    "refs/heads/v26.12.1",
+    "refs/tags/v1",
+    "refs/tags/preview",
+  ]) {
+    assert.throws(() => manual(ref));
+  }
+  assert.throws(() => manual(tag, true));
+  assert.throws(() => manual(tag, false, false));
+  assert.throws(() => manual(tag, false, false, ""));
+  assert.throws(() => manual("refs/heads/main", false, false));
+  assert.throws(() => manual("refs/heads/main", false, true, ""));
+  for (const receipt of [
+    "",
+    "0:" + "a".repeat(64),
+    review + "\n",
+    review + "a",
+    "/tmp/file",
+  ])
+    assert.throws(() => manual(tag, false, true, receipt));
+  assert.throws(() => packageScope("push", "refs/tags/v1"));
+  for (const event of ["push", "pull_request"])
+    assert.equal(packageScope(event, tag, false, true, review).publish, false);
 });

@@ -11,9 +11,17 @@ on:
         description: "Only build and install the four standalone Python wheels"
         type: boolean
         default: false
+      approve:
+        description: "Publish the reviewed tag on GitHub and PyPI (never builds packages)"
+        type: boolean
+        default: false
+      review:
+        description: "Review value from the successful tag run. Leave blank for branch builds."
+        type: string
+        default: ""
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ startsWith(github.ref, 'refs/tags/') && 'tag' || github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -21,10 +29,15 @@ permissions:
 
 jobs:
   scope:
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.scope.outputs.matrix }}
+      integration: ${{ steps.scope.outputs.integration }}
+      publish: ${{ steps.scope.outputs.publish }}
       desktop: ${{ steps.scope.outputs.desktop }}
       wheels: ${{ steps.scope.outputs.wheels }}
     steps:
@@ -34,10 +47,19 @@ jobs:
           node-version: ^24.15.0
           package-manager-cache: false
       - run: node --test scripts/workbench/ci-scope.test.mts scripts/workbench/icons.test.mts scripts/workbench/bundle-python.test.mts
+      - run: python3 -IB scripts/workbench/test_release.py
       - id: scope
         env:
           WHEELS_ONLY: ${{ inputs.wheels_only }}
+          APPROVE: ${{ inputs.approve }}
+          REVIEW: ${{ inputs.review }}
         run: node scripts/workbench/ci-scope.mts
+      - name: Reject tag updates and repeated builds of an existing draft
+        if: github.repository == 'FIY-pc/vibe-logisim' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEW_TAG: ${{ github.event.created && !github.event.deleted && !github.event.forced }}
+        run: python3 -IB scripts/workbench/release.py preflight
 
   windows-regression:
     needs: scope
@@ -64,7 +86,8 @@ jobs:
       - run: npm run test:ui
 
   integration:
-    if: github.event_name != 'workflow_dispatch' || !inputs.wheels_only
+    needs: scope
+    if: needs.scope.outputs.integration == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -327,7 +350,7 @@ jobs:
         if: runner.os == 'Windows'
         run: npm run test:windows-install
       - name: Upgrade from the published Windows v26.11.4 installer
-        if: runner.os == 'Windows' && github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/')
+        if: runner.os == 'Windows'
         run: |
           curl --fail --location --silent --show-error --retry 3 --max-time 180 \
             --output .workbench-cache/upgrade-release.exe \
@@ -349,24 +372,29 @@ jobs:
           compression-level: 0
           retention-days: 7
 
-  release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+  draft:
+    if: github.repository == 'FIY-pc/vibe-logisim' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: [integration, windows-regression, desktop-package, python-wheel]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: workbench-*
           merge-multiple: true
           path: dist
+          digest-mismatch: error
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: python-wheel-*
           merge-multiple: true
           path: dist
+          digest-mismatch: error
       - name: Verify release assets
         working-directory: dist
         run: |
@@ -376,7 +404,7 @@ jobs:
           sha256sum --check --strict SHA256SUMS-darwin-x64.txt
           version="${GITHUB_REF_NAME#v}"
           python3 ../scripts/sdk/verify-wheel.py . "$version" > SHA256SUMS-python.txt
-          cat SHA256SUMS-*.txt | sort -k2 > SHA256SUMS
+          cat SHA256SUMS-*.txt | LC_ALL=C sort -k2 > SHA256SUMS
           expected=(
             "vibe-logisim-$version-linux-x64.deb"
             "vibe-logisim-$version-linux-x64.tar.xz"
@@ -392,31 +420,119 @@ jobs:
           rm SHA256SUMS-*.txt
           diff -u <(printf '%s\n' "${expected[@]}" SHA256SUMS | sort) <(printf '%s\n' * | sort)
           sha256sum --check --strict SHA256SUMS
-      - name: Publish release
+      # A job retry can resume only a draft recorded by this workflow run.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: github.run_attempt != '1'
+        with:
+          pattern: release-draft-${{ github.ref_name }}
+          path: ${{ runner.temp }}/release-draft
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Create an empty draft or use the original draft record
+        id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
+        run: python3 -IB scripts/workbench/release.py prepare
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        if: steps.prepare.outputs.created == 'true'
+        with:
+          name: release-draft-${{ github.ref_name }}
+          path: ${{ runner.temp }}/release-draft/draft.json
+          if-no-files-found: error
+      - name: Verify uploaded assets and add only missing files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB scripts/workbench/release.py draft
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        id: receipt
+        with:
+          name: release-review-${{ github.ref_name }}-${{ github.run_attempt }}
+          path: review.json
+          if-no-files-found: error
+      - name: Show the exact approval command for after review
+        env:
+          ID: ${{ steps.receipt.outputs.artifact-id }}
         run: |
-          prerelease=()
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then prerelease=(--prerelease); fi
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY"
-          else
-            gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --notes-file "docs/releases/$GITHUB_REF_NAME.md" "${prerelease[@]}"
-          fi
+          [[ "$ID" =~ ^[1-9][0-9]*$ ]]
+          value="$ID:$(sha256sum review.json | cut -d' ' -f1)"
+          {
+            printf 'Review value: %s\n' "$value"
+            echo
+            echo 'On the tagged checkout, download and verify the draft before testing:'
+            echo '```sh'
+            echo "python3 -IB scripts/workbench/release.py inspect $GITHUB_REF_NAME $value dist/reviewed-$GITHUB_REF_NAME"
+            echo '```'
+            echo
+            echo 'Only after approval, publish these assets with:'
+            echo '```sh'
+            echo "gh workflow run native-workbench.yml --repo $GITHUB_REPOSITORY --ref $GITHUB_REF_NAME -f approve=true -f review=$value"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: scope
+    if: >-
+      github.repository == 'FIY-pc/vibe-logisim' && github.event_name == 'workflow_dispatch' &&
+      startsWith(github.ref, 'refs/tags/v') && inputs.approve && !inputs.wheels_only &&
+      needs.scope.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: read
+    outputs:
+      missing: ${{ steps.release.outputs.missing }}
+      wheels: ${{ steps.pending.outputs.artifact-id }}
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - id: release
+        name: Verify the original build, tag, draft and downloads before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVE: ${{ inputs.approve }}
+          REVIEW: ${{ inputs.review }}
+        run: python3 -IB scripts/workbench/release.py publish
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        if: steps.release.outputs.missing != '0'
+        id: pending
+        with:
+          name: approved-wheels-${{ github.run_attempt }}
+          path: pending/*.whl
+          if-no-files-found: error
+          compression-level: 0
 
   publish-pypi:
-    needs: release
-    if: github.repository == 'FIY-pc/vibe-logisim' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: publish
+    if: >-
+      github.repository == 'FIY-pc/vibe-logisim' && github.event_name == 'workflow_dispatch' &&
+      startsWith(github.ref, 'refs/tags/v') && inputs.approve && needs.publish.outputs.missing != '0'
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
       id-token: write
     steps:
-      # Only collect the wheels already checked and published to this release.
-      # No checkout, project code, builds or long-lived credentials in this job.
+      # A job-only rerun could submit a stale list after a partial upload.
+      - name: Require a fresh GitHub and PyPI check on every retry
+        env:
+          CHECKED_ATTEMPT: ${{ needs.publish.outputs.attempt }}
+          MISSING: ${{ needs.publish.outputs.missing }}
+          WHEEL_ARTIFACT: ${{ needs.publish.outputs.wheels }}
+        run: |
+          if [[ ! "$MISSING" =~ ^[1-4]$ || ! "$WHEEL_ARTIFACT" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Missing wheel count or artifact ID. Dispatch the original review again." >&2
+            exit 1
+          fi
+          if [[ "$GITHUB_RUN_ATTEMPT" != "$CHECKED_ATTEMPT" ]]; then
+            echo "Dispatch the original review again to check both registries before uploading." >&2
+            exit 1
+          fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: python-wheel-*
+          artifact-ids: ${{ needs.publish.outputs.wheels }}
           merge-multiple: true
           path: dist
+          digest-mismatch: error
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
