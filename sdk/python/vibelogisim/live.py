@@ -18,9 +18,9 @@ from .project import Project, _EditableProject
 from .vectors import Row
 
 _STATUS = {
-    "current": "原文档仍处于活动状态，修订相同",
-    "inactive": "原文档未激活，请切回原文档再核对",
-    "changed": "电路已修改，请重新核对位置",
+    "current": "The original document and revision are active.",
+    "inactive": "Switch back to the original document to check this reference.",
+    "changed": "The circuit has changed. Check the location again.",
 }
 _SOURCE = ("window", "document", "revision")
 _LOCAL_LINK = re.compile(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})/#[0-9a-f]{32}")
@@ -29,20 +29,20 @@ _LOCAL_LINK = re.compile(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})/#[0-9a-f]{32}")
 def _ids(text):
     """Allow Chinese text next to a marker, never a prefix of a longer identifier."""
     if not isinstance(text, str):
-        raise TypeError("请提供画布或改动引用文本")
+        raise TypeError("Provide a canvas or change reference.")
     token = re.compile("[0-9a-f]{12}")
     if token.fullmatch(text.strip()):
         return [text.strip()]
     matches = re.findall(r"(?<![0-9A-Za-z_])VL#([0-9A-Za-z_]*)", text)
     if not matches or not all(map(token.fullmatch, matches)):
-        raise SDKError("请粘贴完整的引用，VL# 后应有 12 位小写十六进制字符。", code="REFERENCE")
+        raise SDKError("Paste the complete reference. VL# must be followed by 12 lowercase hexadecimal digits.", code="REFERENCE")
     return matches
 
 
 def _one(text):
     ids = _ids(text)
     if len(ids) != 1:
-        raise SDKError("有多处引用，请指定要使用的那一处。", code="AMBIGUOUS")
+        raise SDKError("More than one reference found. Specify one.", code="AMBIGUOUS")
     return ids[0]
 
 
@@ -57,14 +57,14 @@ def _read(pipe, key, image=None):
             or not isinstance(result.get("status"), str) or result["status"] not in _STATUS
             or not _strings(result, _SOURCE)
             or (result.get("kind") == "change" and not _strings(result, ["entry"]))):
-        raise SDKError("工作台返回的引用与请求不符，请重新复制。", code="PROTOCOL")
+        raise SDKError("The reference does not match the request. Copy it again.", code="PROTOCOL")
     png = result.pop("png", None)
     if image is not None:
         result["image"] = None
         if png is not None:
             data = base64.b64decode(png, validate=True)
             if not data.startswith(b"\x89PNG\r\n\x1a\n"):
-                raise SDKError("引用中的图片不是有效的 PNG。", code="PROTOCOL")
+                raise SDKError("The reference image is not a valid PNG.", code="PROTOCOL")
             with Path(image).open("xb") as f:
                 f.write(data)
             result["image"] = str(image)
@@ -175,11 +175,11 @@ class Client:
         """
         key = _one(text)
         if circuit is not None and (not isinstance(circuit, str) or not circuit.strip()):
-            raise ValueError("请指定电路名称")
+            raise ValueError("Specify a circuit name.")
         with self._lookup() as pipe:
             result = pipe.request("change", id=key, circuit=circuit)
             if not _valid_change(result, circuit) or result["id"] != key:
-                raise SDKError("工作台返回的改动与请求不符，请重新读取。", code="PROTOCOL")
+                raise SDKError("The change does not match the request. Read it again.", code="PROTOCOL")
             return result
 
     def attach(
@@ -255,11 +255,11 @@ def _select(targets, path, window):
     if window is not None:
         targets = [t for t in targets if t["window"] == window]
     if not targets:
-        menu = ("助手 → 助手设置 → Codex" if "VIBE_WORKSPACE_CONNECTION" in os.environ
-                else "文件 → 外部连接")
-        raise SDKError(f"找不到对应的当前电路。请确认电路已打开，再核对工作台「{menu}」里的访问设置。", code="NOT_FOUND")
+        menu = ("Assistant > Assistant settings > Codex" if "VIBE_WORKSPACE_CONNECTION" in os.environ
+                else "File > External connections")
+        raise SDKError(f"No matching circuit. Open the circuit and check access under {menu}.", code="NOT_FOUND")
     if len(targets) != 1:
-        raise SDKError("找到多个工作区，请通过 Project.windows() 选择对应窗口。", code="AMBIGUOUS")
+        raise SDKError("Multiple workspaces match. Use Project.windows() or vibelogisim live list to choose a window.", code="AMBIGUOUS")
     return targets[0]
 
 
@@ -393,7 +393,7 @@ class AttachedProject(_EditableProject):
 def _references(args):
     keys = _ids(args.text)
     if args.image is not None and len(keys) != 1:
-        raise SDKError("保存图片时请只指定一处引用。", code="AMBIGUOUS")
+        raise SDKError("Specify one reference when saving an image.", code="AMBIGUOUS")
     rows = []
     with Client() as client:
         for key in keys:
@@ -410,11 +410,11 @@ def _references(args):
                 print(tag, row["error"]["code"], row["error"]["message"])
                 continue
             if row.get("kind") == "change":
-                print(tag, "改动", row["label"], "·", "用 live change 查看改动前后和当前电路")
+                print(tag, "Change", row["label"], "| Compare versions with vibelogisim live change", tag)
                 continue
-            print(tag, "复制时", row["label"], "·", _STATUS[row["status"]])
+            print(tag, "Copied", row["label"], "|", _STATUS[row["status"]])
             if "image" in row:
-                print(row["image"] or "当时未取得图片。")
+                print(row["image"] or "No image was captured.")
     if any("error" in row for row in rows):
         return 2
 
@@ -426,20 +426,20 @@ def _live(args):
         if args.json:
             print(json.dumps(data, ensure_ascii=False))
         else:
-            print(data["label"], "· VL#" + data["id"])
-            print("这次改动的电路", "、".join(data["changedCircuits"]) or "无")
-            print("此后有差异的电路", "、".join(data["currentChangedCircuits"]) or "无")
-            for key, label in (("before", "改动前"), ("after", "改动后"), ("current", "当前")):
+            print(data["label"], "| VL#" + data["id"])
+            print("Changed in this edit", ", ".join(data["changedCircuits"]) or "none")
+            print("Changed since this edit", ", ".join(data["currentChangedCircuits"]) or "none")
+            for key, label in (("before", "Before"), ("after", "After"), ("current", "Current")):
                 print(label, data[key]["revision"])
                 if args.circuit:
-                    print(data[key]["xml"] or "此版本中没有这个电路")
+                    print(data[key]["xml"] or "Circuit missing from this version.")
         return
     if args.action == "list":
         rows = windows()
         if args.json:
             print(json.dumps(rows, ensure_ascii=False))
         elif not rows:
-            print("没有开放的工作区。")
+            print("No workspaces are available.")
         else:
             for row in rows:
                 print(row["window"], repr(row["path"] or row["name"]), repr(row["circuit"]))
@@ -460,28 +460,28 @@ def _live(args):
 
 
 def add_commands(commands):
-    live = commands.add_parser("live", help="使用已连接的工作区")
-    actions = live.add_subparsers(dest="action", required=True)
-    copied = actions.add_parser("reference", help="按原顺序查看画布选区和改动引用")
-    copied.add_argument("text", metavar="TEXT", help="引用文本或单个 VL# 编号")
-    copied.add_argument("--image", metavar="OUT.png", help="把一处引用当时的图保存到新文件")
-    copied.add_argument("--json", action="store_true")
+    live = commands.add_parser("live", help="Work with a circuit open in the desktop app")
+    actions = live.add_subparsers(title="actions", metavar="ACTION", dest="action", required=True)
+    copied = actions.add_parser("reference", help="Look up selections and edits in the order copied")
+    copied.add_argument("text", metavar="TEXT", help="Copied text or a single VL# identifier")
+    copied.add_argument("--image", metavar="OUT.png", help="Save the image captured with one reference to a new file")
+    copied.add_argument("--json", action="store_true", help="Print the result as JSON")
     copied.set_defaults(handler=_references)
-    change = actions.add_parser("change", help="查看一次改动前后与当前电路")
-    change.add_argument("text", metavar="TEXT", help="改动引用文本或单个 VL# 编号")
-    change.add_argument("--circuit", help="同时读取此电路在三个版本中的 XML")
-    change.add_argument("--json", action="store_true")
+    change = actions.add_parser("change", help="Compare the circuit before an edit, after it and now")
+    change.add_argument("text", metavar="TEXT", help="Copied change or a single VL# identifier")
+    change.add_argument("--circuit", help="Include the XML for this circuit in all three versions")
+    change.add_argument("--json", action="store_true", help="Print the result as JSON")
     change.set_defaults(handler=_live)
-    for name, help_text in [("list", "列出工作区"), ("inspect", "读取未保存的电路"),
-                            ("render", "输出当前电路图 PNG")]:
+    for name, help_text in [("list", "List accessible windows"), ("inspect", "Inspect a circuit, including unsaved edits"),
+                            ("render", "Save the current circuit as a PNG")]:
         parser = actions.add_parser(name, help=help_text)
         if name == "render":
             parser.add_argument("path", metavar="PICTURE.png")
         if name != "list":
             target = parser.add_mutually_exclusive_group()
-            target.add_argument("--file", help="只匹配指定路径")
-            target.add_argument("--window", help="list 返回的窗口标识")
-            parser.add_argument("--circuit", help="电路名称")
-        parser.add_argument("--json", action="store_true")
+            target.add_argument("--file", help="Match an open document by path")
+            target.add_argument("--window", help="Use a window ID from live list")
+            parser.add_argument("--circuit", help="Name of the circuit to use")
+        parser.add_argument("--json", action="store_true", help="Print the result as JSON")
         parser.set_defaults(handler=_live)
     return actions

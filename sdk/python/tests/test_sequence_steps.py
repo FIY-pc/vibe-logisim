@@ -174,7 +174,7 @@ class TimingSteps(unittest.TestCase):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "case.json"
             path.write_text(json.dumps(raw).replace('"D": 1', '"D": 0, "D": 1'), encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "重复"):
+            with self.assertRaisesRegex(ValueError, "Duplicate JSON field"):
                 Sequence.load(path)
         inputs = {f"I{n}": 0 for n in range(128)}
         spec = Sequence.from_steps(inputs=inputs, steps=[inputs] * 32, expected={"Q": {}})

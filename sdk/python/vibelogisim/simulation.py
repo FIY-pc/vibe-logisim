@@ -474,7 +474,7 @@ class Simulation:
     def tick(self, count: int = 1) -> Sample:
         """Advance by count native ticks and return the final settled sample. One tick need
         not be a full clock cycle. Use next_edge() to stop on a particular edge.
-        See [setting inputs before a tick](sequence.md#先设置再推进) or `vibelogisim guide clock`.
+        See [setting inputs before a tick](sequence.md#set-inputs-before-ticking) or `vibelogisim guide clock`.
         """
         if self._responders or self._observers:
             self._check_open()

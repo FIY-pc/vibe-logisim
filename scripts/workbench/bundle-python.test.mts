@@ -57,6 +57,15 @@ test("SDK archive stays self-contained and within the portable extraction budget
     "display/studio/README.md",
   ])
     assert(files.includes(name), name);
+  const topics = files.filter(
+    (name) =>
+      /^[a-z]+\.md$/.test(name) && !["api.md", "protocol.md"].includes(name),
+  );
+  assert.equal(topics.length, 15);
+  assert.deepEqual(
+    files.filter((name) => name.startsWith("zh/")).sort(),
+    topics.map((name) => "zh/" + name).sort(),
+  );
   const modules = (await readdir(path.join(root, "sdk/python/vibelogisim")))
     .filter((name) => name === "py.typed" || /\.pyi?$/.test(name))
     .map((name) => "vibelogisim/" + name);
@@ -65,7 +74,7 @@ test("SDK archive stays self-contained and within the portable extraction budget
     modules.sort(),
   );
   for (const name of files) {
-    if (name !== "vibelogisim/py.typed")
+    if (name !== "vibelogisim/py.typed" && name !== "README.zh.md")
       assert.match(name, /^[A-Za-z0-9_/]+\.(?:pyi?|circ|md|mjs)$/);
     assert(!/^(?:tests\/|install\.py$)/.test(name));
     assert(

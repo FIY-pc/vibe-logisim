@@ -149,7 +149,7 @@ class ComponentBuilder(unittest.TestCase):
     def test_broken_bundle_cannot_substitute_a_system_jdk(self):
         (self.root / "product.json").write_text("{}")
         with patch.object(components, "__file__", str(self.root / "sdk/python/vibelogisim/components.py")):
-            with self.assertRaisesRegex(SDKError, "内置 Java"):
+            with self.assertRaisesRegex(SDKError, "bundled Java"):
                 self.build()
         self.assertFalse(self.output.exists())
 

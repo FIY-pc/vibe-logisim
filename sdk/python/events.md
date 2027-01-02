@@ -1,38 +1,71 @@
-# 这一拍收到了什么
+# Wait for a transfer and check what was stored
 
-要查握手发生在哪一拍，见[停在下一笔](#停在下一笔)。要查写入结果，见[按实例和地址检查 RAM](#按实例和地址检查-ram)。要解释坐标变了画面却没更新，见[检查显示器的刷新条件](peripherals.md#检查显示器的刷新条件)。
+[中文](zh/events.md)
 
-[握手示例](examples/handshake.py) 用寄存器和与门搭出一个接收器。发送端暂时用 Python 提供 A、A、B。前两个上升沿接收器还没准备好，后面连续接收。两个 A 之间数据线没有变化，仍然是两笔。
+Run the [handshake example](examples/handshake.py). Python sends A, A, B to a circuit built from a register and an AND gate. The receiver stalls for two rising edges, then accepts three bytes.
 
 ```sh
-.venv-sdk/bin/python sdk/python/examples/handshake.py
+vibelogisim run --example handshake
 ```
 
-预期在 T5、T7、T9 依次收到 A、A、B。例子同时检查总线和寄存器，关掉脚本后不会在工程里留下程序依赖。以下方法适用于工程、草稿和[桌面快照](desktop.md)的独立 `simulate()` 实验。
+```text
+T5  A
+T7  A
+T9  B
+```
 
-## 停在下一笔
+The data lines stay the same between the two A transfers. Count the handshakes and check the register after each edge. The sender runs only in Python. It adds no dependency to the circuit.
 
-假设已在 `observe` 里绑定了 `clk`、`Valid`、`Ready`、`Data` 和 `Last`。输入引脚如果也要读，记得把它加入观察。
+Use `simulate()` on a project, draft or [desktop snapshot](desktop.md) for these independent runs. To inspect storage directly, [read RAM](#check-ram-by-instance-and-address) or [check when a panel refreshes](peripherals.md#check-when-a-panel-refreshes).
+
+## Stop at the next transfer
+
+Use `vibelogisim guide --json` to find `handshake.py`. Copy it next to your own script and run your script with Python. Include the input pins in `observe` so the callback can read them.
 
 ```python
+from handshake import receiver, sender
+from vibelogisim import Project
+
 def received(e):
     return e.accepted("clk", "Valid", "Ready")
 
-trace = []
-s.watch(trace.append)
-hit = s.next_event(limit=20, received=received)
-word = hit.before.read("Data")
-assert hit.after.read("Last") == word
+with Project.new() as project, project.edit() as draft:
+    c = draft.main
+    receiver(c)
+    probes = {pin.label: pin for pin in c.find("Pin")}
+    probes["clk"] = c.one("Clock").out
+    with c.simulate(observe=probes) as s:
+        s.respond(sender(b"AAB"), drives=("Valid", "Data"))
+        trace = []
+        s.watch(trace.append)
+        s.set(Reset=1, Ready=0)
+        s.set(Reset=0)
+        s.tick(4)
+        s.set(Ready=1)
+        hit = s.next_event(limit=20, received=received)
+        word = hit.before.read("Data")
+        assert hit.after.ticks == 5
+        assert hit.after.read("Last") == word == ord("A")
 ```
 
-- `received` 判断时钟上升沿之前 Valid 和 Ready 是否都明确为 1。也可用 `e.rising("clk")`、`e.falling("clk")` 和普通 Python 条件定义自己的事件。未知位不会被当作 1。
-- `next_event` 从下一步开始寻找。可同时传多个命名条件，`hit.matches` 保留同一步命中的所有名称。一次命中交给所有观察者，重复读取和暂停不会消耗事件。下一次调用从这一步之后继续。
-- `until("Ready", 1, limit=20)` 先检查眼下的值。等电平与等下一次接收的含义不同。上限内最后一步也算数。超出预算抛出 `WaitTimeout`，实验停在最后完成的位置，设备上已有的请求和应答都还在。
-- `watch` 从登记后开始接收每次完成的动作，持续到实验结束。只关心接收时，可以在观察函数里用 `if received(e)` 筛选。默认不保存整段波形，示例里的 `trace` 由调用者保管。
+`accepted` requires a rising edge on the one-bit clock and a definite 1 on every qualifier immediately before that edge. Unknown bits never count as 1. Here, `Data` before the edge should equal `Last` after it.
 
-默认每步推进一个内置时钟 tick。所有时钟一起走。有观察或响应程序时，`tick(n)` 和等待会逐 tick 处理，避免漏掉中间事件，长区间可能变慢。
+| Wait for | Call |
+| --- | --- |
+| Ready high, including right now | `s.until("Ready", 1, limit=20)` |
+| A change in the observed bits | `s.until_change("Data", limit=20)` |
+| The next falling clock edge | `s.next_edge("clk", edge="falling", limit=20)` |
+| The next accepted transfer | `s.next_event(limit=20, received=received)` |
 
-如果 CLK 是输入引脚，可以自己给出动作。每个字典代表一次同时输入，消耗零个 tick。需要混合内置时钟时，用 `None` 表示一个 tick。传同一迭代器即可从上次停点继续。以下假定外部时钟初始为低。
+`next_event` starts with the next action. Supply several named conditions to stop on the first matching action. `hit.matches` lists all conditions met on that action. Use `e.rising("clk")`, `e.falling("clk")` and ordinary Python expressions to define your own conditions.
+
+`watch` calls each observer after every completed action from registration until the run ends. Observers share the same event. You can read the stop repeatedly. The next wait continues after it. The example stores events in `trace`, or you can filter them in a callback with `if received(e)`.
+
+By default, each action advances all built-in clocks by one tick. With watchers or responders, waits and `tick(n)` process every tick, which can slow down long runs. A match on the last allowed action counts. `WaitTimeout` leaves the run at the last completed action with any outstanding requests or replies intact.
+
+### Drive an external clock
+
+In a circuit where `clk` is a driven and observed input initially low, supply the actions yourself. Reuse the same iterator so the second wait resumes where the first stopped.
 
 ```python
 plan = iter([{"clk": 1}, {"clk": 0}, {"clk": 1}])
@@ -40,9 +73,11 @@ first = s.next_event(steps=plan, limit=3, rise=lambda e: e.rising("clk"))
 second = s.next_event(steps=plan, limit=2, rise=lambda e: e.rising("clk"))
 ```
 
-此时 `limit` 计算外层动作数。还需下一步但序列已结束时会抛出 `SDKError`，错误码为 `NO_STIMULUS`。没有内置时钟时，等待不会替输入脚生成时钟。
+Each dictionary writes one simultaneous batch without advancing time. Use `None` for a built-in tick. `limit` counts these actions. If another action is needed after the iterator ends, the SDK raises `NO_STIMULUS`. Waiting alone never toggles an external clock pin.
 
-## 让一个程序暂时代答
+## Let Python answer a request
+
+Suppose a circuit keeps Req high until it sees Ack. In its open simulation `s`, observe `Reset`, `clk`, `Req` and `Ack`. Bind `Ack` and `Data` as circuit inputs, with at least 6 bits for `Data` to hold 42. Register the following function to answer on rising edges.
 
 ```python
 def memory(e):
@@ -57,24 +92,26 @@ def memory(e):
 s.respond(memory, drives=("Ack", "Data"))
 ```
 
-这里假定 Req 保持到应答，Ack 和 Data 是给被测电路的输入。注册不会驱动一次电路。第一次动作可以先施加复位。之后每次 `set`、每个 tick 和 `reset()` 都会调用一次响应函数。空字典表示保持。每个输入只能交给一个响应函数，争用或越权写入会报 `DRIVE_CONFLICT`。
+Registration reserves the inputs without driving them. You can start by asserting reset. Every `set`, tick and `reset()` then calls the function once. Return `{}` to hold the current values. Competing writes or writes outside the reserved inputs raise `DRIVE_CONFLICT`.
 
-| 读数 | 时刻 |
+### Choose the reading for each decision
+
+| Field | When it is available |
 | --- | --- |
-| `e.before` | 本次动作之前的稳定点 |
-| `e.after` | 电路对本次动作完成传播，尚未收到外部程序的回答 |
-| `e.settled` | 各程序基于同一份记录返回的输入合并为一批，电路再次完成传播。响应函数内此项为 `None` |
-| `e.inputs` | 用户本次 `set` 的输入。tick 和整局重启时为 `None` |
+| `e.before` | The stable sample just before the action |
+| `e.after` | Once the action has propagated, before replies |
+| `e.settled` | After replies propagate together in one batch. Responders see `None` here |
+| `e.inputs` | The initiating `set` batch, or `None` for a tick or restart |
 
-响应函数只能比较 `before` → `after`。观察函数和停点条件还检查 `after` → `settled`，一次动作内可能先上升又下降。`accepted` 要求使能信号在上升沿前已经为高。独立时钟随动作上升时检查 `before`，响应写回使时钟上升时检查 `after`。复位不计边沿。
+Responders compare `before` with `after`. Watchers and stop conditions can also compare `after` with `settled`. A signal can rise and fall during one action. For a rising edge caused by the action, `accepted` checks qualifiers in `before`. For a reply-driven rising edge, it uses `after`. A restart never counts as an edge.
 
-这只检查协议。若时钟与数据同时改变，或有内部派生时钟、传播中的短脉冲，要另查接收端。仅凭相邻稳态无法证明内部实际采到了哪个值。
+Check the receiving device separately. Simultaneous clock and data changes, derived clocks and brief pulses during propagation can make the stored value impossible to infer from adjacent stable samples alone.
 
-响应写入不会递归触发第二轮回调。所有回调都不能自行推进或关闭这次实验。各自的状态应当独立，勿靠另一个程序先写共享变量来决定结果。回填失败时，已执行的外部程序可能改变了状态。实验会保留原异常，此后用 `RESPONSE_FAILED` 拒绝继续读取和推进，需要重新建立实验和参与程序。
+All responders see the same event. Keep their private state independent. Their replies propagate once without another round of callbacks. Callbacks cannot advance or close this run. If a responder or its write fails, the original exception propagates and subsequent reads or advances raise `RESPONSE_FAILED`. Restart with a fresh simulation and fresh models.
 
-## 换成一张存储器电路
+## Use another circuit as the responder
 
-可以让另一个独立运行的电路代答。下面的同步存储器有外部时钟和异步复位，沿前采 Req、Addr，输出 Ack、Data。外层把上例的 `memory` 换成 `connect(ram)` 即可，`ram` 来自存储器电路自己的 `simulate()`，在整次实验中保持打开。
+For a synchronous memory with an external clock and asynchronous reset, open a second simulation called `ram`. Keep it open throughout the test. Replace the previous registration with `s.respond(connect(ram), drives=("Ack", "Data"))` after defining this function.
 
 ```python
 def connect(ram):
@@ -88,23 +125,27 @@ def connect(ram):
     return answer
 ```
 
-只转发时钟沿会漏掉两沿之间的复位。这个接法要求存储器自身用输入脚接收时钟，且双方在一次交换后即可稳定。更紧密的组合反馈应接进同一张电路。
+Observe `Addr` as well as the earlier request signals. The memory sees the pre-edge Req and Addr on a rising edge and receives updates between edges, including asynchronous reset. The two circuits must settle after one exchange. Put tightly coupled feedback in a single circuit.
 
-`s.set(Reset=1)` 的后果由接线和模型决定。比如设备已经出队、应答还没交付，清掉 CPU 的等待位时是否也清掉应答有效位，要分别验证。`s.reset()` 会重启整次实验，回调通过 `e.restarted` 得知，也应重新初始化自己的状态。重启本身不计作时钟沿。
+- `s.set(Reset=1)` follows the wiring and model. If a device has dequeued a reply, check whether clearing the CPU's wait flag also clears the device's reply-valid flag.
+- `s.reset()` restarts the whole run. Use `e.restarted` to reset each participant's private state.
+- A [failure record](evidence.md) replays actual input batches, including replies. To test new memory or latency, rerun with the same external stimuli and assertions, letting the participants generate requests and replies again.
 
-[失败记录](evidence.md) 能保留实际送入电路的各批输入，包括模型给出的应答。复验按原输入顺序执行，记录不含 Python 程序及其内部状态。换存储器或时延时，应当重新挂接参与程序，保留外生刺激和断言，让双方重新决定何时请求、何时应答。
+## Set inputs at power-on
 
-## 上电时的输入
+`circuit.simulate(initial={"Clock": 1, "D": 6})` sets root input pins together before the first propagation. Clock starts high, so there is no rising edge. Calling `sim.set(Clock=1)` after a settled low creates one. With `drives`, use the bound aliases in `initial`.
 
-`circuit.simulate(initial={"Clock": 1, "D": 6})` 会在第一次传播前同时给根电路输入引脚写入初值。`Clock` 在这里是接到寄存器的一个输入引脚。它从一开始就是高电平，寄存器不会因此得到一次上升沿。在已经稳定的低电平上调用 `sim.set(Clock=1)` 则会产生上升沿。使用了 `drives` 时，初值的键应当使用已绑定的别名。
+`sim.reset()` restores startup values. `sim.reset(initial={"D": 9})` replaces them for this restart only and defaults the other pins. `sim.reset(initial={})` defaults all pins. `sim.clocked` reports whether there is a built-in clock to advance. You can also run an [external input sequence](sequence.md).
 
-`sim.reset()` 回到启动时给定的初值，`sim.reset(initial={"D": 9})` 只在本次重启时改用另一组初值，省去的引脚取默认值。`sim.reset(initial={})` 可将本次重启的所有引脚还原到默认值。`sim.clocked` 指示该入口能否推进内置时钟。没有内置时钟仍可运行[外部输入序列](sequence.md)。
+## Check RAM by instance and address
 
-## 按实例和地址检查 RAM
+Run the [RAM example](examples/ram.py) in a fresh directory. It saves the wiring, reopens the file and tests the two instances. Omit the filename for a temporary file. Memory writes last only for that simulation.
 
-[RAM 示例](examples/ram.py) 从空白工程放置两次 `Cell`，给实例标上 A、B。两块 RAM 共用一个时钟，地址端固定为 3，数据输入固定为 `0xA5`，各由自己的按钮控制写入。仅看数据端，两块 RAM 始终相同。要验证写入是否只发生在指定实例上，用 `sim.memory` 读取芯片内部的字。
+```sh
+vibelogisim run --example ram ram.circ
+```
 
-用完整版或匹配的兼容包运行。示例接线需要解析原版 RAM 的端口。在解压版根目录执行 `./vibelogisim run --example ram ram.circ`，Windows 用 `.\vibelogisim.cmd`。省略新文件名时只用临时目录。程序保存接线，重开后才启动实验，写入的数据只在本次实验中有效。
+Both instances of `Cell` share a clock and receive `0xA5` at address 3. Each has its own write button. Reading the data inputs cannot show which RAM accepted the write. Use `sim.memory` to check addresses 2, 3 and 4.
 
 ```python
 from vibelogisim import Project
@@ -120,27 +161,53 @@ with Project.open("ram.circ") as project:
         assert sim.memory(b.one("RAM"), offset=2, count=3) == (0, 0, 0)
 ```
 
-从仿真入口 `project.main` 找到放置处，再经 `.inside` 进入。直接从 `project.circuit("Cell")` 查询只能得到共享定义，无法指定运行中的 A 或 B。这里按字读取地址 2、3、4，顺带检查两侧相邻地址。完整示例还在第一个上升沿前检查两处全零，再换 B 按下，推进到下个上升沿。此时 B 的地址 3 也应为 165，A 保持 165。
+Follow each placement from `project.main` through `.inside`. `project.circuit("Cell")` selects the shared definition and cannot distinguish A from B in this run.
 
-## 检查设备此刻收下的内容
+| Tick | Action | A at addresses 2–4 | B at addresses 2–4 |
+| --- | --- | --- | --- |
+| T0 | Press A before the first rising edge | `(0, 0, 0)` | `(0, 0, 0)` |
+| T1 | First rising edge | `(0, 165, 0)` | `(0, 0, 0)` |
+| T3 | Release A, press B and reach the next rising edge | `(0, 165, 0)` | `(0, 165, 0)` |
 
-上文的 `received(e)` 和 `memory(e)` 是示例自行定义的握手条件和响应函数。下面的 `sim.received` 和 `sim.memory` 是 SDK 提供的设备查询方法。
+## Read device state before the next action
 
-两份同名子电路可以分别操作。从运行入口沿实例选取按钮、RAM 或显示器。假设每个单元都有这三个元件，时钟接好，两个单元共用一个时钟。
+`sim.received` and `sim.memory` are SDK methods. The earlier `received(e)` and `memory(e)` are user-defined callbacks.
+
+Open the same `ram.circ` in a draft and add a live panel to the shared `Cell` definition. Press only A. Its panel should receive 1 while B's panel receives 0. Closing the draft leaves the file unchanged.
 
 ```python
-left, right = [part.inside for part in p.main.find("Cell")]
-buttons = {"L": left.one("Button"), "R": right.one("Button")}
-with p.simulate(drives=buttons) as sim:
-    sim.set(L=1, R=0)
-    at = sim.tick()
-    values = sim.memory(left.one("RAM"), offset=3, count=2)
-    screen = left.peripherals.displays.one()
-    received = sim.received(screen)
+from vibelogisim import Project
+
+with Project.open("ram.circ") as project, project.edit() as draft:
+    cell = draft.circuit("Cell")
+    panel = cell.peripherals.display(
+        (600, 200), inputs={"Mark": 1}, update="live",
+        layers=[dict(id="text", kind="text", x=12, y=20, anchor="left",
+                     content="{Mark}", size=16, color="#253340")],
+    )
+    cell.connect(cell.one("Button").out, panel.signals["Mark"])
+
+    left, right = [draft.main.one("Cell", label=n).inside for n in ("A", "B")]
+    buttons = {"L": left.one("Button"), "R": right.one("Button")}
+    with draft.simulate(drives=buttons) as sim:
+        sim.set(L=1, R=0)
+        sim.tick()
+        assert sim.memory(left.one("RAM"), offset=3, count=2) == (165, 0)
+        screen = left.peripherals.displays.one()
+        assert sim.received(screen) == {"Mark": "1"}
+        assert sim.received(right.peripherals.displays.one()) == {"Mark": "0"}
 ```
 
-- 同一批次的按钮和入口输入脚一起生效。子电路内部的引脚仍由父电路驱动。按钮不能写入 `initial`。
-- `memory` 按字寻址，默认从 0 读一个，返回无符号整数元组。支持 RAM 和 ROM，每次 1 到 128 个字，越界整次失败。
-- `received` 返回按显示器输入名索引的位串字典。刷新输入不变时保留上次接收值。无有效触发时整个结果为 `None`，单个输入未接线时该项为 `None`。全零位串表示收到了零。用 `observe=screen.signals` 绑定后，`sim.read("X")` 读取当前导线。见[两种刷新条件的对照](peripherals.md#检查显示器的刷新条件)。
-- `matrix(component)` 读无余辉列输入点阵，返回从上到下各行的位串，左列在前。`registers(component)` 仅适用于 Rust 引擎已识别的寄存器堆，按寄存器编号返回位串。未知位和错误位保留为 `x` 和 `e`。不支持的设备或布局报告 `UNSUPPORTED_DEVICE`。
-- 以上方法读取本次独立实验刚完成的稳定状态，不推进时钟，不修改工程。要保留这一刻的设备值，请在下一次输入或推进之前读出。样本仅保存已绑定的端口。
+Buttons and root pins can share a `set` batch. Parent circuits still drive nested pins. Buttons cannot be set in `initial`.
+
+| Query | Result |
+| --- | --- |
+| `sim.memory(component, offset=0, count=1)` | Tuple of 1–128 unsigned RAM or ROM words. An out-of-range span fails as a whole |
+| `sim.received(screen)` | Last accepted panel input bits by name. `None` means no frame, a `None` entry means an unconnected input, and a string of zeros is a received value |
+| `sim.vram(screen)` | Stored pixel or character words, starting at the top left |
+| `sim.matrix(component)` | Nonpersistent column-input LED matrix as rows, top to bottom, leftmost bit first |
+| `sim.registers(component)` | Bit strings by register index for a bank recognized by the Rust engine, retaining `x` and `e` |
+
+A panel with a refresh trigger can hold the previous frame while the wires change. With `observe=screen.signals`, compare `sim.read("Mark")` on the wire with `sim.received(screen)` for the [last accepted value](peripherals.md#check-when-a-panel-refreshes).
+
+These queries read the current stable state without advancing time or changing the project. Read device values before the next action. Samples keep only the observed ports. Unsupported devices or layouts raise `UNSUPPORTED_DEVICE`.

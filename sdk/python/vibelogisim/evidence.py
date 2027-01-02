@@ -177,7 +177,7 @@ def _text(value):
 def _unique_items(pairs):
     data = dict(pairs)
     if len(data) != len(pairs):
-        raise ValueError("记录中有重复字段")
+        raise ValueError("Duplicate JSON field")
     return data
 
 

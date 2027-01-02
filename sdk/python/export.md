@@ -1,6 +1,18 @@
-# 导出可继续编辑的工程
+# Export a project ZIP
 
-`Project.export()` 把当前工程写到一个新的 ZIP 文件。它包含已应用且尚未保存的修改。未应用的草稿留在本机。导出不保存源文件，也不会覆盖已有文件。
+[中文](zh/export.md)
+
+Use `Project.export()` to share an editable circuit with its libraries and images. The ZIP includes applied edits, even before you save them. Open drafts stay out of the archive. Export leaves the source file alone and requires a new ZIP filename.
+
+## Make a copy
+
+Start with your own `board.circ` or create a sample with a live panel in an empty folder.
+
+```sh
+vibelogisim run --example peripherals board.circ
+```
+
+For a project with external libraries, check their origin before opening it with `Project.open("board.circ", trust_libraries=True)`. Third-party JARs can run code on your computer.
 
 ```python
 from pathlib import Path
@@ -9,43 +21,56 @@ from vibelogisim import Project
 with Project.open("board.circ") as project:
     receipt = project.export(Path("copy.zip"))
     print(receipt["entry"], receipt["bytes"])
+    print(receipt["logisim"])
+    print(receipt["verification"])
 ```
 
-完整解压，在另一目录打开回执中 `entry` 指向的文件，例如 `project/board.circ`。继续编辑后可以再次导出。项目引用外部库时，请先核实来源，确认可信后用 `Project.open(path, trust_libraries=True)`。加载第三方 JAR 可能执行其中的代码。
+Extract the whole archive into a new directory. To keep editing in Vibe Logisim, open the file at `receipt["entry"]`. For this example, that is `project/board.circ`. Try a change, save, reopen and export again under a new name.
 
-- 保留整个工程的电路定义、元件、工具栏、快捷键及已配置的库工具。引用的外部电路和 JAR 递归收集到 `project/libraries/`，引用改为相对路径。只声明且未配置、未使用的外库不会随包发送。
-- 自定义面板引用的图片（包括未显示的图号）和按钮图标随电路一起打包。缺少图片、路径冲突、库被替换或读取时源文件变化都会中止交付。遇到库改变，请重新打开核对并复验。
-- 不附带同目录中的其他资料、仿真留存或桌面会话。电路文字、第三方库和图片本身仍按工程内容交付，发送前请检查这些文件中的私有信息。
-- 根目录 `project-version.json` 和回执含 `sourceRevision` 与 `artifactSha256`。前者描述导出前的电路修订，后者是 ZIP 内主文件的 SHA-256。重写库路径后两者可能不同。复验应打开解压后的电路。
+## Choose the file for Logisim-ITA
 
-## 交给使用原版的同学
+The Python SDK automatically tries to include a separate Logisim-ITA 2.16 copy for [interactive peripherals](peripherals.md). The desktop export dialog lets you choose a target and can produce a different archive layout. The paths below apply to `Project.export()`.
 
-同一文件内的主电路和子电路都可随包生成原版 Logisim-ITA 2.16 副本，支持实时自定义面板、带键位或自定义外观的按钮和鼠标输入。导出后先看回执中的 `logisim`。
-
-| 回执 | 打开方式 |
+| `receipt["logisim"]` | What to open |
 | --- | --- |
-| `None` | 没有上述交互元件。原版支持所用元件和库时，可打开 `entry` 指向的工程 |
-| `status == "included"` | 将整个 `logisim/` 文件夹交给对方。确认随附的 Java 库来源可信后，用原版打开 `logisim["entry"]` 指向的电路 |
-| `status == "unavailable"` | 只交付可编辑工程，原因见 `reason`。例如面板按信号变化更新，或外设在外部电路库中 |
+| `None` | No peripherals need conversion. Open `receipt["entry"]` if Logisim-ITA supports the components and libraries. |
+| `status == "included"` | Keep the entire `logisim/` folder. Open `receipt["logisim"]["entry"]` in Logisim-ITA 2.16, here `logisim/board.circ`. |
+| `status == "unavailable"` | Open the editable project in Vibe Logisim. Read `receipt["logisim"]["reason"]` to see why conversion failed. |
 
-原版副本会保留由上层电路接线控制的旧版鼠标输入，整组仍由上层电路驱动。新放置的鼠标不占用子电路接口。
+The wheel includes the Java library for live panels, pixel and text screens, buttons with key bindings or custom styling, and mouse inputs. For these devices in the main file or its subcircuits, the sender can normally export without Java or Node.js. The recipient should load only trusted libraries. Other third-party libraries still need support in the target environment.
 
-副本中的交互外设使用固定 Java 库。画面和图标随电路保存，字体、文字宽度和部分绘制效果可能因运行环境而异。请用手形工具点击画布，再操作键盘或鼠标。另存时选择同一目录，移动时一起带上 `libraries/`。其他第三方库仍需目标环境支持。
+### When conversion can fail
 
-要操作子电路中的外设，请在运行中的父电路上用手形工具双击子电路中央。多次使用同一子电路时，键鼠只控制当前打开的实例。
+- A panel with `onChange` waits for a signal. The SDK skips the copy to preserve that timing. If live refresh suits your design, [change it in a separate file](peripherals.md#switch-a-panel-to-live-refresh) and test again.
+- A legacy mouse can use subcircuit pins. To check the parent wiring with the wheel, use [JDK 17 or later and the matching Logisim-ITA 2.16 JAR](projects.md). Set `VIBE_LOGISIM_JAR` to the trusted JAR’s absolute path. If the parent drives those pins, it keeps control of the whole group. New mouse inputs use no subcircuit pins.
+- Conversion covers devices in the same `.circ` file. A device in an external circuit library can prevent conversion.
 
-两份电路独立。继续改画面、键位或作品设置时请打开 `project/` 内的工程，修改后重新导出。不要用原版覆盖这一份。
+## Try the controls in Logisim-ITA
 
-## 解压复查
+1. Click the canvas with the hand tool before using the keyboard or mouse. To enter a running subcircuit, double-click its center in the parent with that tool. Only the open instance receives keyboard and mouse input.
+2. Run the circuit and write to each video screen. Video memory starts empty. Check the pictures and icons on the target machine. Fonts, text widths and some drawing effects can vary.
+3. Use Save As in the same directory. When moving the copy, take `libraries/` with it.
 
-导出会把即将交付的 ZIP 解压到一个空目录，逐份核对内容，重新打开每个电路文件并按相对路径查找组件库和图片。缺件或文件不一致时不会写出工程包。根目录的 `project-version.json` 在 `files` 中列出除记录自身以外每个文件的 SHA-256，适合核对收到的包是否改变。清单不能证明来源可信。
+The two circuits are independent. Edit panels, key bindings and presentation settings in the Vibe Logisim project and export again. Keep the Logisim-ITA copy separate so it cannot overwrite your editable project.
 
-`receipt["verification"]["files"]` 是清单文件数。`receipt["verification"]["trial"]` 只描述解压后 `project/` 主电路的启动检查。
+## Check what you are sending
 
-| 值 | 意义 |
+- The archive includes circuit definitions, components, toolbars, shortcuts and configured library tools. Referenced circuit libraries and JARs go into `project/libraries/` recursively. References become relative. Unused external libraries with no configuration are omitted.
+- Button icons and panel images travel with the circuit, including frames that are currently hidden. Missing images, conflicting paths or changes to the source or libraries during export can stop it. Reopen and retest if a library changed.
+- Other nearby documents, simulation history, desktop sessions and files loaded dynamically by external code stay outside the ZIP. Check circuit text, images and libraries for private information before sharing.
+
+## Read the verification result
+
+Before writing the ZIP, the SDK extracts it into an empty directory, checks each file, reopens each circuit and resolves library and image paths. Missing or inconsistent files block export.
+
+At the root of the ZIP, `project-version.json` lists the SHA-256 of each file in `files`. The manifest excludes itself. `receipt["verification"]["files"]` counts those files. Hashes help detect changed files but cannot establish who sent them.
+
+Both the manifest and the receipt give the original circuit revision in `sourceRevision` and the packaged main file's SHA-256 in `artifactSha256`. Rewriting library paths can change the digest. Run your checks on the extracted circuit.
+
+| `receipt["verification"]["trial"]` | Startup check on the editable main circuit |
 | --- | --- |
-| `completed` | 用内置引擎从初始状态启动并稳定，有时钟时再推进两次。请另用预期输入和输出检查功能 |
-| `externalLibraries` | 主文件引用外部组件库，未自动运行。确认可信后再加载 |
-| `unavailable` | 内置引擎未能完成这次试跑，请在目标环境中打开检查 |
+| `completed` | The built-in engine started and settled from the initial state. It also advanced two ticks if a clock was present. |
+| `externalLibraries` | The SDK skipped the run because the main file refers to external libraries. Check their origin before loading them. |
+| `unavailable` | The built-in engine could not finish the trial. Try the circuit in its target environment. |
 
-试跑不会使用已打开的仿真状态，不执行 JAR，也不检查原版窗口中的图像或交互。外部程序动态打开的文件不会自动收集。
+The trial uses no live simulation state and executes no JARs. Check expected outputs with several inputs and test the display and controls in the recipient's application.

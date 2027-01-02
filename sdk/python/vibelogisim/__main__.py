@@ -16,7 +16,7 @@ def _json_result(data, *, ok=True):
     # ASCII escapes keep redirected output valid even on a legacy Windows
     # code page. Existing top-level fields remain available to CLI clients.
     if not isinstance(data, dict):
-        raise SDKError("无法读取命令结果，请检查 SDK 版本。", code="PROTOCOL")
+        raise SDKError("Unexpected response. Check the SDK version.", code="PROTOCOL")
     print(json.dumps({**data, "ok": ok}))
 
 
@@ -58,16 +58,16 @@ def _diff(args):
             other_definitions=change.other_definitions, dependencies_changed=change.dependencies_changed,
         ))
         return
-    print(f"{before.name}  元件 +{len(change.added)} -{len(change.removed)} "
-          f"修改 {len(change.modified)}  接口变化 {len(change.interfaces)}")
+    print(f"{before.name}  Components +{len(change.added)} -{len(change.removed)} "
+          f"Modified {len(change.modified)}  Interface changes {len(change.interfaces)}")
     for symbol, parts in (("+", change.added), ("-", change.removed),
                           ("~", [b for _, b in change.modified])):
         for part in parts:
             print(f"  {symbol} {part.id}  {part.kind} {part.location}")
     for symbol, runs in (("+", change.added_wires), ("-", change.removed_wires)):
         for a, b in runs:
-            print(f"  {symbol} 导线 {a} → {b}")
-    print(f"原端口位分开 {len(change.splits)}  合并 {len(change.joins)}")
+            print(f"  {symbol} Wire {a} -> {b}")
+    print(f"Port bits split {len(change.splits)}  Joined {len(change.joins)}")
     def describe(bits):
         if bits and len(bits[0]) == 1:
             owner, end, _ = bits[0][0]
@@ -77,46 +77,45 @@ def _diff(args):
 
     for item in change.driver_changes:
         part, index = item.receiver
-        print(f"  {part}[{index}] 驱动变化  {describe(item.before)} → {describe(item.after)}")
+        print(f"  {part}[{index}] Driver  {describe(item.before)} -> {describe(item.after)}")
     if change.other_definitions:
-        print("其他定义变化  " + "、".join(change.other_definitions))
+        print("Other definitions changed  " + ", ".join(change.other_definitions))
     if change.dependencies_changed:
-        print("工程依赖已改变")
+        print("Project dependencies changed")
 
 
 def _open(args):
     """Launch a desktop on a file. This never pairs with an existing session."""
     app = args.app or os.environ.get("VIBE_SDK_APP")
     if not app or not Path(app).is_absolute() or not Path(app).is_file():
-        raise ValueError("请使用桌面版随附的命令，或通过 --app 指定桌面程序的绝对路径。")
+        raise ValueError("Use the desktop launcher or pass the absolute path to the app with --app.")
     path = Path(args.file).resolve(strict=True)
     if not path.is_file() or path.suffix.lower() != ".circ":
-        raise ValueError("请选择一份 .circ 电路文件。")
+        raise ValueError("Choose a .circ file.")
     # Only inspect the file until the caller agrees to load dependencies.
     with Project.inspect(path) as drawing:
         if not args.trust_libraries and any(not d.startswith("#") for d in drawing.libraries.values()):
-            raise ValueError("工程含外部库，打开时可能执行代码。确认来源后可加 --trust-libraries。")
+            raise ValueError("Opening external libraries can run code. Pass --trust-libraries only if you trust the source.")
     os.execv(app, [app, "--open-circuit", str(path)])
 
 
 def _check(args):
     if args.cases is None:
         if args.before is not None or args.engine is not None or args.trust_libraries:
-            raise SDKError("--before、--engine 和 --trust-libraries 仅用于核对 CASES.json。",
+            raise SDKError("--before, --engine and --trust-libraries require a test file.",
                            code="INVALID_REQUEST")
         with Project.open(args.file) as project:
             report = project.check(circuit=args.circuit)
         if args.json:
             print(json.dumps(report.to_dict()))
         else:
-            print(f"静态检查  {len(report.circuits)} 张电路  {len(report.errors)} 个错误  {len(report.warnings)} 个警告")
+            print(f"Circuits {len(report.circuits)}  Errors {len(report.errors)}  Warnings {len(report.warnings)}")
             for d in report.diagnostics:
-                level = "错误" if d.severity == "error" else "警告"
                 where = f"{d.circuit}/{d.component}" if d.component else d.circuit
                 if d.location is not None:
                     where += f" {d.location}"
-                bits = f"  位 {', '.join(map(str, d.bits))}" if d.bits else ""
-                print(f"  {level}  {d.code}  {where}  {d.message}{bits}")
+                bits = f"  Bits {', '.join(map(str, d.bits))}" if d.bits else ""
+                print(f"  {d.severity}  {d.code}  {where}  {d.message}{bits}")
         return 0 if report.ok else 1
 
     from .cases import CircuitTest, _cases
@@ -126,7 +125,7 @@ def _check(args):
     if isinstance(data, dict) and "circuit" in data:
         test = CircuitTest._parse(data)
         if name is not None and test.circuit != name:
-            raise ValueError("用例指定的电路与 --circuit 不一致")
+            raise ValueError("The circuit in the test file differs from --circuit.")
         name, cases = test.circuit, test.cases
     else:
         cases = _cases(data)
@@ -156,22 +155,22 @@ def _check(args):
         else:
             _json_result(result, ok=ok)
     else:
-        source = ("未保存的工作区" if report.dirty else "工作区") if args.live else "文件"
-        print(f"{source}  ·  {report.circuit}  ·  {report.engine or '未运行'}")
+        source = ("Unsaved workspace" if report.dirty else "Workspace") if args.live else "File"
+        print(f"{source}  |  {report.circuit}  |  {report.engine or 'No simulation'}")
         if report.total:
-            print(f"通过 {report.passed}/{report.total}  失败 {len(report.failed)}  未核对 {len(report.unavailable)}")
+            print(f"Passed {report.passed}/{report.total}  Failed {len(report.failed)}  Unavailable {len(report.unavailable)}")
         else:
-            print("只采样，没有提供预期值。")
+            print("Samples only. No expected values were supplied.")
         if changes is not None:
-            print(f"修复 {len(changes.fixed)}  退步 {len(changes.regressed)}  不可比 {len(changes.incomparable)}")
-            for group, label in [(changes.regressed, "退步"), (changes.fixed, "修复"),
-                                 (changes.still_failed, "仍错"), (changes.incomparable, "不可比")]:
+            print(f"Fixed {len(changes.fixed)}  Regressed {len(changes.regressed)}  Incomparable {len(changes.incomparable)}")
+            for group, label in [(changes.regressed, "Regressed"), (changes.fixed, "Fixed"),
+                                 (changes.still_failed, "Still failing"), (changes.incomparable, "Incomparable")]:
                 for item in group:
                     reason = f"  {item.reason}" if item.reason else ""
                     previous = item.before if item.after and not item.reason else None
                     print(f"  {label}  {_describe(item.after or item.before, previous)}{reason}")
-                    if label == "仍错":
-                        for key, state in (("fixed_outputs", "修复"), ("regressed_outputs", "退步")):
+                    if label == "Still failing":
+                        for key, state in (("fixed_outputs", "Fixed"), ("regressed_outputs", "Regressed")):
                             if names := getattr(item, key, ()):
                                 print(f"    {state}  {', '.join(names)}")
         else:
@@ -183,7 +182,7 @@ def _check(args):
 
 def _observed(row):
     if hasattr(row, "tick"):
-        return row.value if row.value is not None else row.bits or row.error or "未采到"
+        return row.value if row.value is not None else row.bits or row.error or "No sample"
     if row.error:
         return row.error
     # Expectations are unsigned. Keep unknown/error bits intact.
@@ -198,20 +197,20 @@ def _values(values):
 def _describe(row, previous=None):
     value = _observed(row)
     if previous is not None and _observed(previous) != value:
-        value = f"{_observed(previous)} → {value}"
+        value = f"{_observed(previous)} -> {value}"
     if hasattr(row, "tick"):
         target = row.pin or f"{row.component}[{row.port}]"
         if row.driver is not None:
-            target = f"{row.driver} 的驱动" + (f" {target}" if row.component else "")
-        return f"第 {row.tick} 步  {target}  预期 {row.expected}  读到 {value}"
-    return f"{_values(row.inputs)}  预期 {_values(row.expected)}  读到 {value}"
+            target = f"Driver of {row.driver}" + (f" {target}" if row.component else "")
+        return f"Tick {row.tick}  {target}  Expected {row.expected}  Observed {value}"
+    return f"{_values(row.inputs)}  Expected {_values(row.expected)}  Observed {value}"
 
 
 def _program(path, variables, argv):
     # Only a user-selected local script runs code. Never interpret a circuit as Python.
     path = Path(path).resolve(strict=True)
     if path.suffix != ".py" or not path.is_file():
-        raise ValueError("请选择一个 .py 文件")
+        raise ValueError("Choose a .py file.")
     sys.argv[:] = [str(path), *argv]
     sys.path.insert(0, str(path.parent))
     runpy.run_path(str(path), init_globals=variables, run_name="__main__")
@@ -220,35 +219,38 @@ def _program(path, variables, argv):
 def _connect(args):
     app = args.app or os.environ.get("VIBE_SDK_APP")
     if not app:
-        raise ValueError("请使用窗口复制的连接命令，或通过 --app 指定桌面程序。")
+        raise ValueError("Copy the connection command from the desktop app or specify its path with --app.")
     invitation = args.invitation
     args.invitation = None
     sys.argv[:] = [sys.argv[0]]
-    print("请在发出邀请的窗口确认连接。", file=sys.stderr, flush=True)
+    print("Confirm the connection in the window that issued the invitation.", file=sys.stderr, flush=True)
     with Desktop.connect(app, invitation) as desk, desk.snapshot() as doc:
         variables = dict(doc=doc, desk=desk, Project=Project)
         if args.script and Path(args.script).suffix.lower() == ".json":
             from .cases import CircuitTest
             if args.args:
-                raise ValueError("核对用例时只需提供一个 JSON 文件")
+                raise ValueError("Pass a single JSON test file without extra arguments.")
             test = CircuitTest.load(args.script)
             report = test.check(doc)
-            print(f"{report.circuit}  通过 {report.passed}/{report.total}")
+            print(f"{report.circuit}  Passed {report.passed}/{report.total}")
             if report.failed:
                 doc.show(report)
-                print("已把首个反例交回工作台。")
+                print("Sent the first failing test to the desktop app.")
             if report.unavailable:
-                print("部分用例无法核对，请检查输入输出和位宽。", file=sys.stderr)
+                print("Some tests could not run. Check the inputs, outputs and bit widths.", file=sys.stderr)
             return 0 if report.total and report.passed == report.total else 1
         if args.script:
             _program(args.script, variables, args.args)
             return
-        banner = (f"已连接  ·  {doc.main.name}  ·  {len(doc.circuits)} 张电路\n"
-                  "doc.main.components 查看元件    doc.simulate() 独立实验\n"
-                  "doc.show(元件或端口) 在窗口中定位    doc = desk.snapshot() 读取修改    exit() 断开")
+        banner = (f"Connected to {doc.main.name}  |  Circuits {len(doc.circuits)}\n"
+                  "doc.main.components   List components\n"
+                  "doc.simulate()        Start an independent simulation\n"
+                  "doc.show(part)        Locate a component or port\n"
+                  "doc = desk.snapshot() Read the latest version\n"
+                  "exit()                Disconnect")
         # The packaged launcher disables site initialization (-S).
         variables.update(quit=sys.exit, exit=sys.exit)
-        code.interact(local=variables, banner=banner, exitmsg="连接已结束。")
+        code.interact(local=variables, banner=banner, exitmsg="Disconnected.")
 
 
 def main(argv=None):
@@ -262,62 +264,106 @@ def main(argv=None):
                 raise SDKError(message, code="INVALID_REQUEST")
             super().error(message)
 
-    parser = Parser(prog="vibelogisim", description="检查、仿真与编辑数字电路")
-    commands = parser.add_subparsers(required=True)
-    info = commands.add_parser("inspect", help="只读电路图和依赖，不加载外部库")
-    info.add_argument("file", metavar="DESIGN.circ")
-    info.add_argument("--circuit", help="列出这张电路的元件 ID、类型、坐标和标签")
-    info.add_argument("--json", action="store_true")
+    parser = Parser(
+        prog="vibelogisim",
+        description="Build, check and simulate Logisim circuits.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=("Try it\n"
+                "  vibelogisim run --example inverter\n"
+                "  vibelogisim check DESIGN.circ\n"
+                "  vibelogisim guide projects\n"
+                "  vibelogisim guide --lang zh\n\n"
+                "Use vibelogisim COMMAND --help for details."),
+    )
+    commands = parser.add_subparsers(title="commands", metavar="COMMAND", required=True)
+    info = commands.add_parser("inspect", help="List circuits and pins without loading external libraries")
+    info.add_argument("file", metavar="DESIGN.circ", help="Circuit file to read")
+    info.add_argument("--circuit", metavar="NAME", help="Show component IDs, types, positions and labels in one circuit")
+    info.add_argument("--json", action="store_true", help="Print the result as JSON")
     info.set_defaults(handler=_inspect)
-    diff = commands.add_parser("diff", help="比较两份电路的元件、驱动和走线覆盖")
-    diff.add_argument("before", metavar="BEFORE.circ")
-    diff.add_argument("after", metavar="AFTER.circ")
-    diff.add_argument("--circuit", help="比较同名定义，默认使用两份工程的主电路")
-    diff.add_argument("--trust-libraries", action="store_true", help="允许加载两份工程引用的外部库，可能执行代码")
-    diff.add_argument("--json", action="store_true")
+    diff = commands.add_parser("diff", help="Compare components, wires and signal drivers")
+    diff.add_argument("before", metavar="BEFORE.circ", help="Original circuit file")
+    diff.add_argument("after", metavar="AFTER.circ", help="Revised circuit file")
+    diff.add_argument("--circuit", metavar="NAME", help="Compare this circuit in both files (default: each main circuit)")
+    diff.add_argument("--trust-libraries", action="store_true",
+                      help="Allow both files to load external libraries, which can run code")
+    diff.add_argument("--json", action="store_true", help="Print the result as JSON")
     diff.set_defaults(handler=_diff)
     from .components import add_command
     add_command(commands)
-    launch = commands.add_parser("open", help="启动桌面工作台并打开电路",
-                                 description="用桌面应用打开文件。若工作台已打开，可直接在其中打开文件或通过外部连接接手。")
-    launch.add_argument("file", metavar="DESIGN.circ")
-    launch.add_argument("--app", help="已安装桌面程序的绝对路径")
-    launch.add_argument("--trust-libraries", action="store_true", help="允许桌面加载工程引用的外部库")
+    launch = commands.add_parser("open", help="Open a circuit in the desktop app",
+                                 description="Launch the desktop app. Use live to work with an existing window.")
+    launch.add_argument("file", metavar="DESIGN.circ", help="Circuit file to open")
+    launch.add_argument("--app", metavar="PATH", help="Absolute path to the desktop executable")
+    launch.add_argument("--trust-libraries", action="store_true",
+                        help="Allow the app to load external libraries, which can run code")
     launch.set_defaults(handler=_open)
-    check = commands.add_parser("check", help="静态检查接线，或用 JSON 用例核对输入输出和时序",
-                                description="默认静态检查全部电路，不启动仿真。提供 CASES.json 时改为核对用例。"
-                                            "退出码 0 通过，1 有错误、未全过或检查不完整，2 输入出错。")
-    check.add_argument("file", metavar="DESIGN.circ")
+    check = commands.add_parser(
+        "check", help="Check wiring or run test cases",
+        description="Check all circuits without simulation. Add a JSON test file to run functional tests instead.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=("Examples\n"
+                "  vibelogisim check design.circ --circuit main\n"
+                "  vibelogisim check design.circ cases.json --before old.circ --json\n\n"
+                "Example cases.json for an inverter\n"
+                '  [{"inputs": {"A": 0}, "expected": {"Y": 1}}]\n\n'
+                "Use --before, --engine and --trust-libraries only with a test file.\n\n"
+                "Exit codes\n"
+                "  0  No static errors, or all expectations passed\n"
+                "  1  Errors, failed tests or incomplete checks\n"
+                "  2  Invalid input or command error"),
+    )
+    check.add_argument("file", metavar="DESIGN.circ", help="Circuit file to check")
     from .live import add_commands
-    live = add_commands(commands).add_parser("check", help="用当前工作区的版本核对用例，包含未保存的修改")
-    live.add_argument("--file", help="只匹配指定路径的工作区")
-    live.add_argument("--window", help="live list 返回的窗口标识")
+    live = add_commands(commands).add_parser("check", help="Test the current circuit, including unsaved changes")
+    live.add_argument("--file", metavar="PATH", help="Match an open document by path")
+    live.add_argument("--window", metavar="ID", help="Use a window ID from live list")
     for command in (check, live):
         command.add_argument("cases", metavar="CASES.json", nargs="?" if command is check else None,
-                             help='向量如 [{"inputs":{"A":1},"expected":{"Y":0}}]，时序提供 ticks 与 watches')
-        command.add_argument("--circuit", help=("仅静态检查指定定义。核对用例时默认使用用例中的电路或主电路"
-                                                if command is check else "用例未指定电路时默认使用主电路"))
-        command.add_argument("--engine", choices=["auto", "rust", "compatibility"])
-        command.add_argument("--before", metavar="OLD.circ", help="与磁盘上的文件比较同一组输入")
-        command.add_argument("--trust-libraries", action="store_true", help="允许加载磁盘文件的外部库，可能执行代码")
-        command.add_argument("--json", action="store_true")
+                             help="Test vectors or a sequence with ticks and watches")
+        command.add_argument("--circuit", metavar="NAME",
+                             help=("Check one circuit or select the target of the test cases"
+                                   if command is check else "Select the circuit if the test file omits it"))
+        command.add_argument("--engine", choices=["auto", "rust", "compatibility"],
+                             help="Simulation engine for test cases (default: auto)")
+        command.add_argument("--before", metavar="OLD.circ", help="Run the same test cases on a saved file and compare")
+        command.add_argument("--trust-libraries", action="store_true",
+                             help="Allow test files to load external libraries, which can run code")
+        command.add_argument("--json", action="store_true", help="Print the report as JSON")
         command.set_defaults(handler=_check, live=command is live)
-    connect = commands.add_parser("connect", help="用一次性邀请连接桌面")
-    connect.add_argument("--app", help="已安装桌面应用的绝对路径")
-    connect.add_argument("invitation", metavar="INVITATION")
-    connect.add_argument("script", nargs="?", metavar="SCRIPT.py|TEST.json", help="运行可信脚本或核对具名用例，省略则进入 Python 交互环境")
-    connect.add_argument("args", nargs=argparse.REMAINDER)
+    connect = commands.add_parser("connect", help="Accept a one-time invitation from the desktop app")
+    connect.add_argument("--app", metavar="PATH", help="Absolute path to the desktop executable")
+    connect.add_argument("invitation", metavar="INVITATION", help="Invitation copied from the desktop app")
+    connect.add_argument("script", nargs="?", metavar="SCRIPT.py|TEST.json",
+                         help="Run a trusted script or a named test suite (default: interactive Python)")
+    connect.add_argument("args", nargs=argparse.REMAINDER, help="Arguments passed to the script")
     connect.set_defaults(handler=_connect)
-    guide = commands.add_parser("guide", help="查看本版开发文档和可运行的示例")
-    guide.add_argument("topic", nargs="?", help="例如 Simulation.read、sequence 或 examples/repair")
-    guide.add_argument("--json", action="store_true", help="列出本机路径，指定主题时附带正文")
+    guide = commands.add_parser(
+        "guide", help="Browse offline guides, API entries and examples",
+        description="Omit the topic to list installed guides and examples.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=("Examples\n"
+                "  vibelogisim guide projects\n"
+                "  vibelogisim guide sequence --lang zh\n"
+                "  vibelogisim guide Simulation.read\n"
+                "  vibelogisim guide examples/repair"),
+    )
+    guide.add_argument("topic", nargs="?", metavar="TOPIC", help="A guide name, class, member or examples/NAME")
+    guide.add_argument("--lang", choices=("en", "zh"), default="en",
+                       help="Guide language (default: en). API entries and example code are shared.")
+    guide.add_argument("--json", action="store_true", help="Include local paths and the requested content in JSON")
     guide.set_defaults(handler=_guide.show)
-    run = commands.add_parser("run", help="用本地开发库执行自己的 Python 脚本或随附示例")
-    run.add_argument("--example", action="store_true", help="按名称运行随附示例，列表见 vibelogisim guide")
-    run.add_argument("script", metavar="SCRIPT.py|NAME")
-    run.add_argument("args", nargs=argparse.REMAINDER)
+    run = commands.add_parser("run", help="Run a Python script or a bundled example")
+    run.add_argument("--example", action="store_true", help="Use a bundled example by name. See vibelogisim guide.")
+    run.add_argument("script", metavar="SCRIPT.py|NAME", help="Path to a trusted script or the example name")
+    run.add_argument("args", nargs=argparse.REMAINDER, help="Arguments passed to the script")
     run.set_defaults(handler=lambda args: _program(
         _guide.example(args.script) if args.example else args.script, {}, args.args))
+    # The wheel entry point may write Chinese guides to a redirected Windows pipe.
+    # Keep JSON ASCII-safe and choose UTF-8 for Markdown printed outside a terminal.
+    if argv[:1] == ["guide"] and sys.stdout is not None and not sys.stdout.isatty():
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
     args = None
     try:
         args = parser.parse_args(argv)

@@ -21,18 +21,18 @@ def _toolchain():
             javac = root / "runtimes/java/bin" / compiler
             ita = root / "native/Logisim-ITA.jar"
             if not javac.is_file() or not ita.is_file():
-                raise SDKError("缺少内置 Java 编译器或 Logisim-ITA.jar，请检查完整安装目录。", code="BACKEND")
+                raise SDKError("Missing bundled Java compiler or Logisim-ITA.jar. Check the desktop installation.", code="BACKEND")
             return javac, ita
         ita = root / ".workbench-cache/Logisim-ITA.jar"
         if not ita.is_file():
-            raise SDKError("找不到 Logisim-ITA.jar。开发仓请先运行 npm run setup。", code="BACKEND")
+            raise SDKError("Logisim-ITA.jar not found. Run npm run setup in the source checkout.", code="BACKEND")
     else:
         supplied = os.environ.get("VIBE_LOGISIM_JAR")
         ita = Path(supplied) if supplied else Path(sys.prefix) / "share/vibelogisim/native/Logisim-ITA.jar"
         if not ita.is_absolute() or not ita.is_file():
             raise SDKError(
-                "编译自定义元件需要 Logisim-ITA 2.16 和 JDK 17 或更高版本。"
-                "请将 VIBE_LOGISIM_JAR 设为可信的 Logisim-ITA.jar 的完整路径。",
+                "Building custom components requires Logisim-ITA 2.16 and JDK 17 or later. "
+                "Set VIBE_LOGISIM_JAR to the absolute path of a trusted Logisim-ITA.jar.",
                 code="BACKEND",
             )
     # The desktop ships its own JDK. Never search the current project for a compiler.
@@ -43,7 +43,7 @@ def _toolchain():
         javac = folder / compiler
         if folder.is_absolute() and javac.is_file() and os.access(javac, os.X_OK):
             return javac, ita
-    raise SDKError("编译自定义元件需要 JDK 17 或更高版本，请设置 JAVA_HOME 或将 javac 加入 PATH。", code="BACKEND")
+    raise SDKError("Install JDK 17 or later. Set JAVA_HOME or add javac to PATH.", code="BACKEND")
 
 
 def _files(root, *, sources):
@@ -53,24 +53,24 @@ def _files(root, *, sources):
         if (stat.S_ISLNK(info.st_mode)
                 or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
                 or (stat.S_ISREG(info.st_mode) and info.st_nlink > 1)):
-            raise ValueError(f"请移除链接后再构建元件库：{path}")
+            raise ValueError(f"Remove the link at {path} before building the library.")
         if stat.S_ISDIR(info.st_mode):
             for child in sorted(path.iterdir(), key=lambda p: p.name):
                 if not child.name.startswith("."):
                     yield from visit(child)
             return
         if path == root or not stat.S_ISREG(info.st_mode):
-            raise ValueError(f"请选择只含普通文件的目录：{path}")
+            raise ValueError(f"Expected a directory of regular files. Check {path}.")
         if sources and path.suffix != ".java":
             return
         relative = path.relative_to(root)
         name = relative.as_posix()
         # Archive names must also be safe to quote in javac's argument file.
         if any(ch in '"\\:*?<>|' or ord(ch) < 32 for ch in name):
-            raise ValueError(f"请使用可跨平台读取的文件名：{name}")
+            raise ValueError(f"Choose a portable file name for {name}.")
         if not sources and (relative.parts[0].upper() == "META-INF"
                             or path.suffix.lower() in (".class", ".jar", ".java")):
-            raise ValueError(f"请把代码和库移出资源目录：{name}")
+            raise ValueError(f"Move code and libraries out of the resources directory. Check {name}.")
         yield name, path
 
     return list(visit(root))
@@ -107,16 +107,16 @@ def _compile(work, sources, library_class):
         result = subprocess.run(command, cwd=work, env=env, capture_output=True, timeout=90,
                                 text=True, encoding="utf-8", errors="replace")
     except subprocess.TimeoutExpired as exc:
-        raise SDKError("元件库编译超时，请检查 Java 源码。", code="COMPILATION") from exc
+        raise SDKError("Compilation timed out. Check the Java sources.", code="COMPILATION") from exc
     if result.returncode:
         reason = (result.stderr or result.stdout).strip()
         if "Check.java" in reason:
-            reason = f"请检查入口 {library_class} 是否为公开的 Library 子类，且有公开无参构造函数。\n" + reason
-        raise SDKError(f"元件库编译失败。\n{reason}", code="COMPILATION")
+            reason = f"Check that {library_class} is a public Library subclass with a public no-argument constructor.\n" + reason
+        raise SDKError(f"The component library did not compile.\n{reason}", code="COMPILATION")
     probe = "vibelogisim/check/EntryCheck.class" if package else "EntryCheck.class"
     (classes / probe).unlink()
     if not (classes / (library_class.replace(".", "/") + ".class")).is_file():
-        raise ValueError(f"源码中缺少入口类 {library_class}。")
+        raise ValueError(f"The source tree is missing the entry class {library_class}.")
     return [(p.relative_to(classes).as_posix(), p) for p in classes.rglob("*.class")]
 
 
@@ -140,19 +140,19 @@ def build_jar(source, library_class: str, output, *, resources=None) -> Path:
     """Compile a Java source directory and optional resource tree into a new ITA JAR."""
     source, output = Path(source), Path(output)
     if not all(part.replace("$", "_").isidentifier() for part in library_class.split(".")):
-        raise ValueError("请指定完整的库入口类名，例如 demo.MyLibrary。")
+        raise ValueError("Specify the fully qualified entry class, such as demo.MyLibrary.")
     if output.suffix.lower() != ".jar":
-        raise ValueError("请为元件库指定 .jar 输出文件。")
+        raise ValueError("Choose a .jar file for the component library.")
     if os.path.lexists(output):
-        raise FileExistsError(f"目标已存在，请换一个文件名：{output}")
+        raise FileExistsError(f"{output} already exists. Choose another file name.")
     sources = _files(source, sources=True)
     if not sources:
-        raise ValueError(f"源码目录中没有 .java 文件：{source}")
+        raise ValueError(f"No .java files found in {source}.")
     assets = []
     if resources is not None:
         root = Path(resources)
         if output.resolve().is_relative_to(root.resolve()):
-            raise ValueError("请将 JAR 输出到资源目录以外。")
+            raise ValueError("Save the JAR outside the resources directory.")
         assets = _files(root, sources=False)
     with TemporaryDirectory(prefix="vibe-components-") as folder:
         work = Path(folder)
@@ -184,13 +184,13 @@ def _run(args):
 
 def add_command(commands):
     parser = commands.add_parser(
-        "components", help="离线编译自定义元件库，不执行元件代码",
-        description="编译指定目录中的 Java 源码，生成新的 Logisim-ITA 元件库。示例见 vibelogisim guide components。")
-    parser.add_argument("source", help="Java 源码目录")
-    parser.add_argument("--library", required=True, help="入口类全名，例如 demo.MyLibrary")
-    parser.add_argument("--resources", help="要打包的专用资源目录")
-    parser.add_argument("-o", "--output", required=True, help="新建的 .jar 文件")
-    parser.add_argument("--json", action="store_true")
+        "components", help="Build a Logisim-ITA library from Java sources",
+        description="Compile a library offline without running its code. See vibelogisim guide components.")
+    parser.add_argument("source", help="Directory containing Java source files")
+    parser.add_argument("--library", required=True, help="Fully qualified entry class, such as demo.MyLibrary")
+    parser.add_argument("--resources", help="Directory of resources to include in the library")
+    parser.add_argument("-o", "--output", required=True, help="Path for a new .jar file")
+    parser.add_argument("--json", action="store_true", help="Print the output path and library class as JSON")
     parser.set_defaults(handler=_run)
 
 

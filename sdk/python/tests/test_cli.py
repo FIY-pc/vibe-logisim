@@ -1,5 +1,6 @@
 from itertools import product
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -41,16 +42,19 @@ class Commands(unittest.TestCase):
     def test_inspect_and_compare_two_three_out_of_four_designs(self):
         before, _, _ = self.build()
         after, circuit, part = self.build(1)
+        self.assertIn(f"Main {circuit}", self.call("inspect", after))
+        self.assertIn("Components +", self.call("diff", before, after))
+        self.assertIn("Errors 0", self.call("check", after))
         listing = json.loads(self.call("inspect", after, "--circuit", circuit, "--json"))
         self.assertEqual(listing["circuits"][0]["parts"][-1]["id"], part)
         self.put([dict(inputs=dict(A=i, B=j), expected=dict(Y=i & j))
                   for i, j in product(range(2), repeat=2)])
         args = ("check", after, self.cases, "--before", before)
         text = self.call(*args, code=1)
-        self.assertIn("退步 1", text)
-        self.assertIn("读到 Y=0 → Y=1", text)
-        self.assertIn("读到 Y=1 → Y=0", text)
-        self.assertIn("修复 1", text)
+        self.assertIn("Regressed 1", text)
+        self.assertIn("Observed Y=0 -> Y=1", text)
+        self.assertIn("Observed Y=1 -> Y=0", text)
+        self.assertIn("Fixed 1", text)
         data = json.loads(self.call(*args, "--json", code=1))
         self.assertEqual(data["passed"], data["before"]["passed"])
         self.assertEqual(data["changes"]["regressed"][0]["inputs"], {"A": 0, "B": 1})
@@ -98,17 +102,56 @@ class Commands(unittest.TestCase):
         self.assertEqual(result["throughTick"], 2)
         plan["watches"][0]["expected"][0]["value"] = 0
         self.put(plan)
-        self.assertIn("第 1 步", self.call(*args, code=1))
+        self.assertIn("Tick 1", self.call(*args, code=1))
         plan["watches"][0] = dict(pin="Y", expected=[dict(tick=1, value=0)])
         self.put(plan)
-        self.assertIn("第 1 步  Y  预期 0  读到 1", self.call(*args, code=1))
+        self.assertIn("Tick 1  Y  Expected 0  Observed 1", self.call(*args, code=1))
         plan["watches"][0].pop("expected")
         self.put(plan)
-        self.assertIn("只采样", self.call(*args, code=1))
+        self.assertIn("Samples only", self.call(*args, code=1))
         self.cases.write_text('{"ticks": 1, "ticks": 2}', encoding="utf-8")
         bad = json.loads(self.call(*args, "--json", code=2))
-        self.assertIn("重复", bad["error"]["message"])
+        self.assertIn("Duplicate JSON field", bad["error"]["message"])
         self.assertIn("error", json.loads(self.call("inspect", self.home / "missing.circ", "--json", code=2)))
+
+    def test_help_is_in_english_including_nested_commands(self):
+        commands = ["", "inspect", "diff", "components", "open", "check", "connect", "guide", "run", "live",
+                    "live list", "live inspect", "live render", "live reference", "live change", "live check"]
+        for command in commands:
+            with self.subTest(command=command):
+                text = self.call(*command.split(), "--help")
+                self.assertIn("vibelogisim", text)
+                self.assertNotRegex(text, r"[\u4e00-\u9fff]")
+        self.assertIn("vibelogisim guide --lang zh", self.call("--help"))
+        self.assertIn("Exit codes", self.call("check", "--help"))
+
+    def test_guide_languages_share_examples_and_api_but_select_local_pages(self):
+        from vibelogisim._guide import TOPICS
+        en = json.loads(self.call("guide", "--json"))
+        zh = json.loads(self.call("guide", "--lang", "zh", "--json"))
+        self.assertEqual(en["guides"].keys(), zh["guides"].keys())
+        self.assertEqual(en["examples"].keys(), zh["examples"].keys())
+        for name in TOPICS:
+            english, chinese = en["guides"][name], zh["guides"][name]
+            self.assertNotRegex(english["title"], r"[\u4e00-\u9fff]")
+            self.assertRegex(chinese["title"], r"[\u4e00-\u9fff]")
+            self.assertEqual(Path(chinese["path"]), Path(english["path"]).parent / "zh" / f"{name}.md")
+        for name, item in en["examples"].items():
+            self.assertEqual(item["path"], zh["examples"][name]["path"])
+            self.assertNotEqual(item["title"], zh["examples"][name]["title"])
+        for args in ((), ("--lang", "en")):
+            self.assertIn("[中文](zh/projects.md)", self.call("guide", "projects", *args))
+        with patch.dict(os.environ, PYTHONIOENCODING="cp1252"):
+            page = self.call("guide", "projects", "--lang", "zh")
+            data = json.loads(self.call("guide", "--lang", "zh", "projects", "--json"))
+        self.assertIn("[English](../projects.md)", page)
+        self.assertEqual(data, dict(path=zh["guides"]["projects"]["path"], content=page))
+        for name in ("Simulation.read", "examples/peripherals"):
+            self.assertEqual(self.call("guide", name), self.call("guide", name, "--lang", "zh"))
+        self.assertIn("[English](../peripherals.md)", self.call("guide", "peripherals", "--lang", "zh"))
+        self.call("guide", "--lang", "../zh", code=2)
+        self.call("guide", "--lang", "zh", "../projects", code=2)
+        self.call("guide", "examples/../projects", code=2)
 
     def test_help_ships_with_the_same_local_examples_that_run(self):
         data = json.loads(self.call("guide", "--json"))

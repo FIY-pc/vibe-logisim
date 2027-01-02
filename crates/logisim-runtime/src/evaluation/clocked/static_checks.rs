@@ -104,7 +104,7 @@ fn check_orientation(device: &Device) -> Result<()> {
         )
     {
         return Err(format!(
-            "无法确认固定朝向元件（{}, {}）的端口，请移除多余的 facing 属性",
+            "The component at ({}, {}) has a fixed orientation. Remove its extra facing attribute.",
             c.position.x, c.position.y
         ));
     }
@@ -134,12 +134,12 @@ pub fn sheet_snapshot(revision: &Revision, name: &str) -> Result<Value> {
     let circuit = revision
         .circuit_view(name)
         .map_err(|e| e.to_string())?
-        .ok_or("找不到电路")?;
+        .ok_or("Circuit not found")?;
     let sheet = &sheets[name];
     let nets = &sheet.nets;
     // The runner can discard redundant spans. A preservation check cannot.
     if nets.wires.len() != circuit.wires.len() {
-        return Err("存在重叠导线，无法核对全部连接".into());
+        return Err("Overlapping wires prevent a complete check.".into());
     }
     // load() checked all reachable buses for conflicting or unknown
     // widths. Bound the size of the per-bit response before building it.
@@ -151,7 +151,7 @@ pub fn sheet_snapshot(revision: &Revision, name: &str) -> Result<Value> {
         .sum();
     const MAX_SNAPSHOT_BITS: usize = 262_144;
     if bits > MAX_SNAPSHOT_BITS {
-        return Err("电路端口位数过多".into());
+        return Err("Too many port bits to check.".into());
     }
     let aliases = aliases(&sheet.devices, &nets.ports);
     let mut components = vec![];
@@ -173,11 +173,11 @@ pub fn sheet_snapshot(revision: &Revision, name: &str) -> Result<Value> {
                 Device::WideGate { .. } if i == 0 => "output",
                 Device::Instance { name, pins } => {
                     let Device::Part(pin) = &sheets[name].devices[&pins[i].0] else {
-                        return Err("无法确认子电路的端口".into());
+                        return Err("Cannot determine the subcircuit ports.".into());
                     };
                     if pin.output { "output" } else { "input" }
                 }
-                Device::Bank(_) => return Err("需要原版确认扩展库元件".into()),
+                Device::Bank(_) => return Err("Library components require Logisim-ITA.".into()),
                 _ => "input",
             };
             // A probe imposes no width even on a known bus. Preserve the
@@ -291,12 +291,12 @@ fn symbol(revision: &Revision, name: &str, names: &BTreeMap<String, String>) -> 
     // A circ-port references the pin by position inside the definition.
     // Use the runner's binding even if the drawing orders those ports differently.
     let Device::Instance { pins, .. } = design::instance(revision, name, names)? else {
-        return Err("无法确认子电路的端口".into());
+        return Err("Cannot determine the subcircuit ports.".into());
     };
     let child = revision
         .circuit_view(name)
         .map_err(|e| e.to_string())?
-        .ok_or("找不到子电路")?;
+        .ok_or("Subcircuit not found")?;
     let outputs: BTreeSet<_> = child
         .components
         .iter()
@@ -337,7 +337,7 @@ fn device(
             .sort_by_key(|p| spec.facing.transform(p.offset));
         return Ok(Device::Part(Box::new(spec)));
     };
-    let descriptor = names.get(id).ok_or("找不到元件库")?;
+    let descriptor = names.get(id).ok_or("Component library not found")?;
     if descriptor == "#Wiring" && part.name == "Constant" {
         // The editor also accepts binary and decimal literal values.
         return Ok(Device::Part(Box::new(library.electrical_part(part)?.spec)));
@@ -365,7 +365,7 @@ pub fn check_circuit(revision: &Revision, name: &str) -> Result<Vec<Diagnostic>>
     let mut sheet = revision
         .circuit_view(name)
         .map_err(|e| e.to_string())?
-        .ok_or("找不到电路")?;
+        .ok_or("Circuit not found")?;
     let definitions: BTreeSet<_> = revision
         .circuit_headers()
         .into_iter()
@@ -376,7 +376,10 @@ pub fn check_circuit(revision: &Revision, name: &str) -> Result<Vec<Diagnostic>>
         if p.library.is_none() && !definitions.contains(&p.name) {
             issues.push(error(
                 "MISSING_SUBCIRCUIT",
-                format!("找不到子电路「{}」，请恢复定义或更换实例。", p.name),
+                format!(
+                    "Subcircuit {} is missing. Restore its definition or replace the instance.",
+                    p.name
+                ),
                 Some(p),
             ));
             return false;
@@ -384,7 +387,11 @@ pub fn check_circuit(revision: &Revision, name: &str) -> Result<Vec<Diagnostic>>
         true
     });
     if let Err(e) = check_sheet(revision, sheet, &mut issues) {
-        issues.push(error("INCOMPLETE", format!("未能检查全部连接。{e}"), None));
+        issues.push(error(
+            "INCOMPLETE",
+            format!("Some connections could not be checked. {e}"),
+            None,
+        ));
     }
     Ok(issues)
 }
@@ -395,7 +402,7 @@ fn check_sheet(
     issues: &mut Vec<Diagnostic>,
 ) -> Result<()> {
     if sheet.components.len() + sheet.wires.len() > 32768 {
-        return Err("电路过大".into());
+        return Err("Circuit too large to check.".into());
     }
     let reader = parts::Reader::of(revision)?;
     let library = Library::new(revision)?;
@@ -413,7 +420,7 @@ fn check_sheet(
                 incomplete = true;
                 issues.push(error(
                     "INCOMPLETE",
-                    format!("无法检查「{}」的端口。{reason}", part.name),
+                    format!("Cannot check the ports of {}. {reason}", part.name),
                     Some(part),
                 ));
                 false
@@ -457,7 +464,7 @@ fn check_sheet(
             };
             terminal_bits += usize::from(width);
             if terminal_bits > 1_048_576 {
-                return Err("电路端口位数过多".into());
+                return Err("Too many port bits to check.".into());
             }
             terminals.push(Terminal {
                 part,
@@ -499,12 +506,14 @@ fn check_sheet(
         if !missing.is_empty() {
             let mut issue = t.diagnostic(
                 "DANGLING_INPUT",
-                format!("「{}」输入端 {} 没有找到信号源。", t.part.name, t.index),
+                format!("No driver for {} input {}.", t.part.name, t.index),
             );
             issue.bits = missing;
             if matches!(t.role, Role::Ignored) {
                 issue.severity = "warning";
-                issue.message.push_str("当前设置会忽略此输入。");
+                issue
+                    .message
+                    .push_str(" This input is ignored with the current settings.");
             }
             issues.push(issue);
         }
@@ -536,14 +545,11 @@ fn width_conflicts(
             .iter()
             .map(|(width, &index)| {
                 let t = &terminals[index];
-                format!("{}[{}] 为 {width} 位", t.part.id, t.index)
+                format!("{}[{}] is {width}-bit", t.part.id, t.index)
             })
             .collect::<Vec<_>>()
-            .join("，");
-        issues.push(first.diagnostic(
-            "WIDTH_MISMATCH",
-            format!("同一条总线的位宽不一致，{points}。"),
-        ));
+            .join(", ");
+        issues.push(first.diagnostic("WIDTH_MISMATCH", format!("Bus widths differ. {points}.")));
         for bit in 0..*sizes.last_key_value().unwrap().0 {
             invalid.insert(canonical(net, bit));
         }
@@ -587,14 +593,14 @@ fn multiple_drivers(
     for ((a, b, warning), mut bits) in conflicts {
         let (a, b) = (&terminals[a], &terminals[b]);
         let detail = if warning {
-            "请确认共享总线的驱动条件"
+            "Check when each driver is enabled."
         } else {
-            "请断开多余的输出"
+            "Disconnect the extra output."
         };
         let mut issue = a.diagnostic(
             "MULTIPLE_DRIVERS",
             format!(
-                "{}[{}] 和 {}[{}] 同时接到同一信号，{detail}。",
+                "{}[{}] and {}[{}] drive the same signal. {detail}",
                 a.part.id, a.index, b.part.id, b.index
             ),
         );

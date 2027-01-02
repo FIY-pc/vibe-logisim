@@ -1,10 +1,22 @@
-# 把自定义元件打成一个 JAR
+# Build and share a custom Java component
 
-下面做一个单比特反相器。元件由两份 Java 源码和一份文字资源组成。完成后把 JAR 移到另一台机器，元件仍能读到自己的文字。
+[中文](zh/components.md)
 
-在工程里建以下三个 UTF-8 文件。保持源码、资源和输出目录分开。
+Build a one-bit inverter, package its display name in the same JAR, then test the circuit in another directory. The receiver can move the project without losing the label.
 
-`src/demo/InverterLibrary.java` 是库入口。它必须是可公开访问的 `Library` 子类，有公开的无参构造函数。
+## Prepare the tools
+
+- **Installed Python package** — Use Python 3.10+ and JDK 17+. Put `java` and `javac` on `PATH` and set `VIBE_LOGISIM_JAR` to the absolute path of a trusted Logisim-ITA 2.16 JAR. Keep the original filename and extension. The compiler search also checks `JAVA_HOME/bin`. A 2.15 JAR cannot serve as the compiler's library.
+- **Full desktop package** — The portable launcher includes access to a compiler and Logisim-ITA 2.16. Use your own Python 3.10+ and replace `vibelogisim` below with the path to `./vibelogisim` or `.\vibelogisim.cmd`.
+- **Source checkout** — Prepare JDK 17+ and the `npm run setup` cache as described in [Install from source](projects.md#install-from-source). Run `python sdk/python/vibe.py components` from the repository root. When the module is on your Python path, `python -m vibelogisim.components` also works.
+
+## Write the component
+
+Create these three UTF-8 files. Keep sources, resources and output in separate directories.
+
+### src/demo/InverterLibrary.java
+
+The library entry point must be a public subclass of `Library` with a public no-argument constructor.
 
 ```java
 package demo;
@@ -24,7 +36,9 @@ public final class InverterLibrary extends Library {
 }
 ```
 
-`src/demo/DemoNot.java` 定义元件。左端是输入，右端是输出。元件通过 `getResourceAsStream` 读取一起打包的文字，工作目录改变后也能找到。
+### src/demo/DemoNot.java
+
+The input is on the left and the output is on the right. `getResourceAsStream` reads the label from the JAR regardless of the working directory.
 
 ```java
 package demo;
@@ -69,17 +83,19 @@ public final class DemoNot extends InstanceFactory {
 }
 ```
 
-`assets/demo/label.txt` 只写一行 `反相器`。打包后它在 JAR 内的位置是 `demo/label.txt`。
+### assets/demo/label.txt
 
-## 编译
+Write `Inverter` on one line. The file will appear in the JAR as `demo/label.txt`.
 
-在有 `src` 和 `assets` 的目录执行以下命令。使用便携版时把开头的 `vibelogisim` 换成随包启动脚本的路径，Windows 使用 `vibelogisim.cmd`。需要 Python 3.10 或更高版本，完整桌面包自带编译器和 Logisim-ITA 2.16。
+## Compile the JAR
+
+Run this from the directory containing `src` and `assets`.
 
 ```sh
 vibelogisim components src --library demo.InverterLibrary --resources assets -o lib/demo.jar
 ```
 
-直接导入 SDK 时也可以这样写。
+Or build it in Python.
 
 ```python
 from vibelogisim.components import build_jar
@@ -87,20 +103,19 @@ from vibelogisim.components import build_jar
 jar = build_jar("src", "demo.InverterLibrary", "lib/demo.jar", resources="assets")
 ```
 
-两种方式都新建 `lib/demo.jar`，并在清单的 `Library-Class` 写入 `demo.InverterLibrary`。重新构建时另取文件名，已有文件会保留。命令加 `--json` 可以取得 `path` 和 `libraryClass`。
+Both create `lib/demo.jar` with `Library-Class` set to `demo.InverterLibrary` in the manifest. Use a new filename for each build. The CLI's `--json` output includes `path` and `libraryClass`.
 
-- 源码目录只编译 `.java` 文件。源码和资源分别递归收集，略过以点开头的文件和目录。遇到链接会中止。
-- 没有资源可省略 `--resources`。指定目录下的普通资源都会进入 JAR，请只放准备交付的文件。保留相对路径，清单、其他类文件、源码及依赖 JAR 请留在资源目录外。
-- 编译只用本地 JDK 与 Logisim-ITA，关闭注解处理，不运行元件。采用 Java 8 语法和字节码。如果调用了更新的 Java API，接收端也需要对应版本的 Java。
-- 使用开发仓时，先准备 JDK 17 或更高版本以及 `npm run setup` 缓存，再用 `python sdk/python/vibe.py components`。若 SDK 已在 Python 模块路径中，也可用 `python -m vibelogisim.components`。
+- The builder walks both trees recursively, skips names starting with a dot and rejects links. Only `.java` files in the source tree are compiled.
+- Omit `--resources` if you have no assets. Every regular resource is packaged at its relative path. Keep private files, `META-INF`, source files, compiled classes and dependency JARs out of this directory.
+- Compilation uses the local JDK and Logisim-ITA with annotation processing disabled. It never runs the component. The compiler targets Java 8 syntax and bytecode. Calling a newer Java API requires that API on the receiving machine too.
 
-## 加载和交付
+## Load and test the library
 
-加载 JAR 时会执行库里的 Java 代码。请先检查源码，只加载可信的库。在 Vibe Logisim 中保存电路后，到元件栏选择「添加元件库…」，选择生成的 JAR，确认来源后点击「信任并添加」。
+**Loading a JAR can execute Java code.** Review the source and dependencies before trusting a library.
 
-在原版 Logisim-ITA 的工程菜单加载 JAR 库，选择 `lib/demo.jar`。如果需要指定入口，填写 `demo.InverterLibrary`。把反相器接在输入和输出之间，输入 0 应读到 1，输入 1 应读到 0。
+In Vibe Logisim, save the circuit first. Use the component sidebar to add a library, select `lib/demo.jar` and confirm trust. In Logisim-ITA, load a JAR library from the Project menu. Enter `demo.InverterLibrary` if asked. Wire the inverter between an input and an output. Input 0 should give 1 and input 1 should give 0.
 
-也可以用 SDK 实际接线并验证。先在空目录中准备好上面的 `lib/demo.jar`，用下列脚本新建 `main.circ`。元件库的相对路径以电路文件所在目录为准。若库的清单没有声明入口，可在 `add_jar_library` 中补充 `class_name`。
+To test in Python, start with the JAR in `lib/` and unused names for `main.circ` and `demo.zip`. Save the circuit first so that the relative library path resolves from its directory. If the manifest lacks an entry point, pass `class_name` to `add_jar_library`.
 
 ```python
 from vibelogisim import Project
@@ -119,4 +134,4 @@ with Project.new() as project:
     project.export("demo.zip")
 ```
 
-把 JAR 放在工程内，再[导出工程](export.md)。换个目录解压后重新打开电路，检查元件名称和两组输入。保留源码和资源供后续修改，若需要交给他人继续开发，请一并另行提供。元件自己读取的外部文件、系统库或网络服务依然需要单独准备。
+Keep the JAR inside the project when you [export](export.md). Extract the entire ZIP elsewhere, reopen the circuit and check the component name and both input values. For further development, share the sources and assets separately. Any external files, system libraries or network services used by the component still need to be available at the destination.

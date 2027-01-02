@@ -71,17 +71,17 @@ pub fn from_document(doc: &Document, name: Option<&str>) -> Result<Outline> {
     let mut libraries = BTreeMap::new();
     for lib in view.libraries {
         if libraries.insert(lib.id, lib.descriptor).is_some() {
-            return Err(err("AMBIGUOUS", "元件库编号重复"));
+            return Err(err("AMBIGUOUS", "Duplicate library ID"));
         }
     }
     let names: BTreeSet<_> = view.circuits.iter().map(|s| s.name.as_str()).collect();
     if names.len() != view.circuits.len() {
-        return Err(err("AMBIGUOUS", "存在同名电路"));
+        return Err(err("AMBIGUOUS", "Duplicate circuit name"));
     }
     if let Some(name) = name
         && !names.contains(name)
     {
-        return Err(err("NOT_FOUND", format!("找不到电路 {name}")));
+        return Err(err("NOT_FOUND", format!("Circuit {name} not found")));
     }
     let mut circuits = vec![];
     for c in &view.circuits {
@@ -166,26 +166,31 @@ impl std::fmt::Display for Outline {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         writeln!(
             f,
-            "{}  ·  入口 {}  ·  {}",
+            "{}  |  Main {}  |  {}",
             visible(&self.name),
             visible(&self.main),
             self.revision.chars().take(12).collect::<String>()
         )?;
         for (id, lib) in &self.libraries {
             if !lib.starts_with('#') {
-                writeln!(f, "外部库 {}（未加载）  {}", visible(id), visible(lib))?;
+                writeln!(
+                    f,
+                    "External library {} (not loaded)  {}",
+                    visible(id),
+                    visible(lib)
+                )?;
             }
         }
         for sheet in &self.circuits {
             writeln!(
                 f,
-                "{}  {} 个元件  {} 段导线",
+                "{}  Components {}  Wires {}",
                 visible(&sheet.name),
                 sheet.components,
                 sheet.wires
             )?;
             for (child, count) in &sheet.subcircuits {
-                writeln!(f, "  子电路  {} × {}", visible(child), count)?;
+                writeln!(f, "  Subcircuit  {} x {}", visible(child), count)?;
             }
             for pin in &sheet.pins {
                 let name = if pin.name.is_empty() {
@@ -195,7 +200,7 @@ impl std::fmt::Display for Outline {
                 };
                 writeln!(
                     f,
-                    "  {:3}  {}  {} 位",
+                    "  {:3}  {}  {}-bit",
                     pin.direction,
                     visible(name),
                     visible(&pin.width)
