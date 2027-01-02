@@ -466,7 +466,15 @@ class Peripherals:
 
     def _place_display(self, at, data):
         raw = _checked(data)
-        return _cast(Display, self.circuit.place(_carrier(data), at, displayDefinition=raw))
+        point = _point(at)
+        x, y = point["x"], point["y"]
+        if x % 10 or y % 10:
+            raise SDKError(
+                "Place the first display input on the 10-unit grid. "
+                f"Both coordinates in ({x}, {y}) must be multiples of 10.",
+                code="INVALID_COMMAND",
+            )
+        return _cast(Display, self.circuit.place(_carrier(data), (x, y), displayDefinition=raw))
 
     def pixel_screen(
         self, at: tuple[int, int], *, width: int = 64, height: int = 64,
