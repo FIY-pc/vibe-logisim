@@ -191,6 +191,9 @@ class Commands(unittest.TestCase):
         self.call("guide", "examples/../projects", code=2)
 
     def test_agent_guide_uses_the_installed_language_pair(self):
+        import vibelogisim
+        self.assertIn("vibelogisim guide agent", self.call("--help"))
+        self.assertIn("vibelogisim guide agent", vibelogisim.__doc__)
         english = self.call("guide", "agent")
         self.assertEqual(english, self.call("guide", "agent", "--lang", "en"))
         self.assertIn("[中文](zh/agent.md)", english)

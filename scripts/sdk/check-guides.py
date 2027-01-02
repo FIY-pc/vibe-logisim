@@ -127,18 +127,18 @@ def run_intro(package, language, executable, expected):
 
 
 def run_agent_example():
-    """Exercise the two edits in the quick reference from an empty directory."""
+    """Exercise the edits and compare the CLI and Python pictures from an empty directory."""
     def blocks(page):
         return re.findall(r"^```(python|sh)\n(.*?)^```", read(SDK / page), re.S | re.M)
 
     snippets = blocks("python/agent.md")
     if snippets != blocks("python/zh/agent.md"):
         raise ValueError("The agent guides must use the same Python and CLI examples")
-    build, branch, _ = (code for lang, code in snippets if lang == "python")
-    commands, _ = (code for lang, code in snippets if lang == "sh")
+    build, branch, render = (code for lang, code in snippets if lang == "python")
+    commands, pictures = (code for lang, code in snippets if lang == "sh")
     with TemporaryDirectory() as root:
         script = Path(root) / "build.py"
-        script.write_text(build + "\n" + branch, encoding="utf-8")
+        script.write_text("\n".join([build, branch, render]), encoding="utf-8")
         cli = [sys.executable, SDK / "python/vibe.py"]
         subprocess.run([*cli, "run", script], cwd=root, check=True, timeout=50)
         results = {}
@@ -154,7 +154,15 @@ def run_agent_example():
         labels = [part["attributes"]["label"] for part in delta["added"]]
         if labels != ["Copy"] or delta["removed"] or delta["modified"]:
             raise ValueError(f"Expected one extra output on the half adder: {delta}")
-    print("agent: built, branched and reopened the half adder with one additional output")
+        for command, reference in zip(pictures.splitlines(), ("plan.svg", "state.png"), strict=True):
+            program, action, *args = command.split()
+            if (program, action) != ("vibelogisim", "render"):
+                raise ValueError(f"Unexpected render command: {command}")
+            subprocess.run([*cli, action, *args], cwd=root, check=True, timeout=50)
+            output = Path(root) / args[args.index("-o") + 1]
+            if not output.stat().st_size or output.read_bytes() != (Path(root) / reference).read_bytes():
+                raise ValueError(f"The CLI and Python examples disagree: {command}")
+    print("agent: checked the half adder, its extra output and both static and live drawings")
 
 
 def run_clock_examples():

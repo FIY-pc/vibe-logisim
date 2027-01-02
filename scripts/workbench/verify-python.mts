@@ -82,6 +82,8 @@ async function inspectPortable(
   const help = invoke("--help");
   if (!help.includes("inspect") || !help.includes("render"))
     throw new Error("Missing inspect or render command");
+  if (!help.includes("vibelogisim guide agent"))
+    throw new Error("Missing agent quick reference in the launcher help");
   const circuit = "主图 甲";
   const name = "电路 '甲' & 100%! (1).circ";
   const sample = await readFile(

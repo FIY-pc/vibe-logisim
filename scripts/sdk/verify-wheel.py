@@ -160,9 +160,12 @@ def smoke(wheel, version, check_ita):
                 raise ValueError(result)
             return result
 
+        if "vibelogisim guide agent" not in run(cli, "--help"):
+            raise ValueError("The installed CLI must point to its agent quick reference")
         run(python, "-I", "-c", """
 import importlib.metadata, os, pathlib, shutil, sys
 import vibelogisim
+assert "vibelogisim guide agent" in vibelogisim.__doc__
 from vibelogisim import Project, SDKError
 from vibelogisim._transport import executable
 assert importlib.metadata.version("vibelogisim") == sys.argv[1]
