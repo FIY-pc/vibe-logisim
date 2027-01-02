@@ -72,6 +72,14 @@ class Commands(unittest.TestCase):
             self.assertEqual(fault.exception.code, "NOT_FOUND")
         self.assertEqual(json.loads(self.call("inspect", path, "--json"))["circuits"][0]["pins"], [])
 
+    def test_open_without_a_desktop_explains_how_to_supply_the_app(self):
+        with patch.dict(os.environ, VIBE_SDK_APP=""):
+            result = subprocess.run([sys.executable, "-B", "-m", "vibelogisim", "open", "设计.circ"],
+                                    text=True, encoding="utf-8", capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("absolute path to the app with --app", result.stderr)
+
     def test_open_pins_one_explicit_file_and_requires_trust_before_starting_the_app(self):
         from vibelogisim.__main__ import main
         path, _, _ = self.build()

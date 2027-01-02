@@ -32,7 +32,7 @@ use std::{
 use vibe_circuit_document::{
     Document, Edit, FileStamp, PreparedEdit, RevisionIdentity, SourceStatus,
 };
-use vibe_logisim_runtime::{Launcher, LibraryPaths, LibrarySnapshot, Native, rewire};
+use vibe_logisim_runtime::{Launcher, LibraryPaths, LibrarySnapshot, Native, RuntimeFacts, rewire};
 
 #[derive(Debug, Serialize)]
 pub struct Error {
@@ -159,7 +159,7 @@ fn native() -> Native {
         _ => path.join("vibe-logisim/sdk"),
     })
     .unwrap_or_else(|| root.join(".workbench-cache/sdk"));
-    Native::new(root, cache, None)
+    Native::with_launcher(Launcher::new(RuntimeFacts::sdk(root), cache))
 }
 
 struct Draft {

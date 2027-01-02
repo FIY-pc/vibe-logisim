@@ -133,6 +133,9 @@ impl Worker {
             .arg(hash)
             .arg(java_path(classes));
         let mut child = command.spawn().map_err(|e| {
+            if launcher.facts().is_sdk() {
+                return format!("Could not start the Logisim compatibility runtime. Add java from JDK 17 or later to PATH. {e}");
+            }
             format!(
                 "无法启动 Logisim 兼容运行时。请检查 JDK 17 或更高版本的 java 是否在 PATH 中。{e}"
             )
