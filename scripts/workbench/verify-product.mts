@@ -6,6 +6,8 @@ import { mkdtemp, cp, rm, readFile, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { spawn } from "node:child_process";
 import path from "node:path";
+import { runAndCleanUp } from "./verify-host.mts";
+import { retryWindowsFileOperation } from "./windows-file-operation.mts";
 import { verifyNodeRuntime } from "./verify-node.mts";
 import { verifyJavaRuntime } from "./verify-java.mts";
 const root = path.resolve(import.meta.dirname, "../..");
@@ -14,7 +16,7 @@ const root = path.resolve(import.meta.dirname, "../..");
 const directory = await mkdtemp(
   path.join(tmpdir(), "Vibe product 电路 check "),
 );
-try {
+async function verifyProduct() {
   const resources = path.join(directory, "resources/workbench");
   await cp(path.join(root, ".workbench-cache/product"), resources, {
     recursive: true,
@@ -120,6 +122,9 @@ try {
   console.log(
     "Verified relocated resources with bundled Java and Node, precompiled bridge, local model, and an empty system runtime PATH.",
   );
-} finally {
-  await rm(directory, { recursive: true, force: true });
 }
+await runAndCleanUp(verifyProduct, () =>
+  retryWindowsFileOperation(() =>
+    rm(directory, { recursive: true, force: true }),
+  ),
+);
