@@ -63,7 +63,7 @@ fn label(c: &Component, origin: &str) -> String {
 }
 
 pub fn read(path: &Path, name: Option<&str>) -> Result<Outline> {
-    from_document(&Document::open(path)?, name)
+    from_document(&crate::open_document(path)?, name)
 }
 
 pub fn from_document(doc: &Document, name: Option<&str>) -> Result<Outline> {

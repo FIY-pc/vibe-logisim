@@ -47,7 +47,12 @@ pub struct Point {
 impl Point {
     /// Reads a location as Logisim does: `(x,y)`, `x,y` or `x y`.
     pub(crate) fn parse(s: &str) -> Result<Self> {
-        let invalid = || Error::InvalidDocument(format!("无效坐标: {s}"));
+        let invalid = || {
+            Error::invalid_file(
+                format!("无效坐标: {s}"),
+                format!("Invalid coordinates: {s}"),
+            )
+        };
         fn trim(s: &str) -> &str {
             s.trim_matches(|c: char| c <= ' ')
         }
@@ -61,10 +66,10 @@ impl Point {
             .ok_or_else(invalid)?;
         let x = trim(x)
             .parse()
-            .map_err(|_| Error::InvalidDocument("无效横坐标".into()))?;
+            .map_err(|_| Error::invalid_file("无效横坐标", "Invalid x coordinate."))?;
         let y = trim(y)
             .parse()
-            .map_err(|_| Error::InvalidDocument("无效纵坐标".into()))?;
+            .map_err(|_| Error::invalid_file("无效纵坐标", "Invalid y coordinate."))?;
         Ok(Self { x, y })
     }
     pub(crate) fn xml(self) -> String {
@@ -503,7 +508,10 @@ pub struct Document {
 // rejects any DOCTYPE.
 fn precheck(bytes: &[u8]) -> Result<()> {
     if bytes.len() > MAX_CIRCUIT_BYTES {
-        return Err(Error::InvalidDocument("电路文件超过 32 MB".into()));
+        return Err(Error::invalid_file(
+            "电路文件超过 32 MB",
+            "The circuit file exceeds 32 MB.",
+        ));
     }
     Ok(())
 }
@@ -536,22 +544,34 @@ fn validate_element(tree: &Tree, n: usize) -> Result<()> {
 fn validate_project(tree: &Tree) -> Result<()> {
     let root = tree.root();
     if tree.tag(root) != "project" {
-        return Err(Error::InvalidDocument("请选择 Logisim .circ 文件".into()));
+        return Err(Error::invalid_file(
+            "请选择 Logisim .circ 文件",
+            "Expected a Logisim .circ file with a <project> root element.",
+        ));
     }
     let mut names = HashSet::new();
     for c in tree.named(root, "circuit") {
         let name = tree.get(c, "name");
         if name.is_empty() || !names.insert(name) {
-            return Err(Error::InvalidDocument("电路名称为空或重复".into()));
+            return Err(Error::invalid_file(
+                "电路名称为空或重复",
+                "Circuit names must be nonempty and unique.",
+            ));
         }
     }
     if names.is_empty() {
-        return Err(Error::InvalidDocument("文件没有电路".into()));
+        return Err(Error::invalid_file(
+            "文件没有电路",
+            "The file contains no circuits.",
+        ));
     }
     if let Some(main) = tree.named(root, "main").next()
         && !names.contains(&tree.get(main, "name"))
     {
-        return Err(Error::InvalidDocument("主电路不存在".into()));
+        return Err(Error::invalid_file(
+            "主电路不存在",
+            "The main circuit does not exist.",
+        ));
     }
     Ok(())
 }

@@ -72,6 +72,20 @@ fn text<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
         .ok_or_else(|| invalid(format!("Missing {k}")))
 }
 
+fn open_document(path: &Path) -> Result<Document> {
+    Document::open(path).map_err(|error| match error {
+        vibe_circuit_document::Error::InvalidFile(issue) => {
+            let detail = issue.english_detail;
+            let message = match issue.xml_line {
+                Some(line) => format!("Malformed XML on line {line}. {detail}"),
+                None => detail,
+            };
+            err("INVALID_DOCUMENT", message)
+        }
+        other => other.into(),
+    })
+}
+
 fn installed_resources(exe: &Path) -> Option<PathBuf> {
     let bin = exe.parent()?;
     let prefix = bin.parent()?;
@@ -215,7 +229,7 @@ impl Project {
             interface::new_from_circuit(req)?
         } else {
             (
-                Document::open(Path::new(text(req, "path")?))?,
+                open_document(Path::new(text(req, "path")?))?,
                 LibraryPaths::default(),
             )
         };
@@ -396,7 +410,7 @@ impl Workspace {
             );
         }
         if op == "inspect" && self.project.is_none() {
-            let doc = Document::open(Path::new(text(req, "path")?))?;
+            let doc = open_document(Path::new(text(req, "path")?))?;
             let mut result = view(&doc)?;
             result["dependencies"] = Value::Null;
             return Ok(result);

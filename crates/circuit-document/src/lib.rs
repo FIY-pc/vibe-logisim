@@ -22,11 +22,27 @@ use serde::Serialize;
 pub use symbol::{SymbolDraft, SymbolPort, SymbolShape};
 pub use workspace::*;
 
+/// File parsing diagnostics keep the original desktop message on the wire.
+/// SDK callers can report the same cause and location without parsing it.
+#[derive(Debug, thiserror::Error, Serialize)]
+#[error("{message}")]
+#[serde(transparent)]
+pub struct FileFormatError {
+    message: String,
+    #[serde(skip)]
+    pub xml_line: Option<usize>,
+    #[serde(skip)]
+    pub english_detail: String,
+}
+
 #[derive(Debug, thiserror::Error, Serialize)]
 #[serde(tag = "code", content = "message", rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Error {
     #[error("{0}")]
     InvalidDocument(String),
+    #[error("{0}")]
+    #[serde(rename = "INVALID_DOCUMENT")]
+    InvalidFile(FileFormatError),
     #[error("{0}")]
     InvalidCommand(String),
     #[error("电路已改变，请重新读取后再修改")]
@@ -37,6 +53,15 @@ pub enum Error {
     Io(String),
     #[error("找不到文档")]
     DocumentNotFound,
+}
+impl Error {
+    fn invalid_file(message: impl Into<String>, english: impl Into<String>) -> Self {
+        Self::InvalidFile(FileFormatError {
+            message: message.into(),
+            xml_line: None,
+            english_detail: english.into(),
+        })
+    }
 }
 impl From<std::io::Error> for Error {
     fn from(e: std::io::Error) -> Self {

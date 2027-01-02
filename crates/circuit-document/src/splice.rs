@@ -70,17 +70,33 @@ struct Attr {
     quote: char,
 }
 
-fn invalid(message: impl Into<String>) -> Error {
-    Error::InvalidDocument(message.into())
-}
-
-fn malformed(text: &str, at: usize, detail: impl std::fmt::Display) -> Error {
+fn malformed(
+    text: &str,
+    at: usize,
+    detail: impl std::fmt::Display,
+    english: impl std::fmt::Display,
+) -> Error {
     let line = text.as_bytes()[..at.min(text.len())]
         .iter()
         .filter(|&&b| b == b'\n')
         .count()
         + 1;
-    invalid(format!("XML 格式错误（第 {line} 行）：{detail}"))
+    Error::InvalidFile(crate::FileFormatError {
+        message: format!("XML 格式错误（第 {line} 行）：{detail}"),
+        xml_line: Some(line),
+        english_detail: english.to_string(),
+    })
+}
+
+fn parser_error(text: &str, at: usize, error: impl std::error::Error) -> Error {
+    // quick-xml puts details like the expected and actual tags in the source.
+    let mut details = vec![error.to_string()];
+    let mut source = error.source();
+    while let Some(cause) = source {
+        details.push(cause.to_string());
+        source = cause.source();
+    }
+    malformed(text, at, error, details.join(": "))
 }
 
 fn is_space(b: u8) -> bool {
@@ -127,19 +143,29 @@ fn parse(
         let start = offset + reader.buffer_position() as usize;
         let event = reader
             .read_event()
-            .map_err(|e| malformed(text, offset + reader.error_position() as usize, e))?;
+            .map_err(|e| parser_error(text, offset + reader.error_position() as usize, e))?;
         let end = offset + reader.buffer_position() as usize;
         let empty = matches!(event, Event::Empty(_));
         match event {
             Event::Start(e) | Event::Empty(e) => {
                 if document && open.is_empty() && !nodes.is_empty() {
-                    return Err(malformed(text, start, "根元素之后还有元素"));
+                    return Err(malformed(
+                        text,
+                        start,
+                        "根元素之后还有元素",
+                        "Unexpected element after the root element.",
+                    ));
                 }
                 if depth + open.len() >= MAX_DEPTH {
-                    return Err(malformed(text, start, "元素嵌套过深"));
+                    return Err(malformed(
+                        text,
+                        start,
+                        "元素嵌套过深",
+                        "Elements are nested too deeply.",
+                    ));
                 }
                 let first = attr_base + attrs.len();
-                attributes(text, &e, &mut attrs).map_err(|e| malformed(text, start, e))?;
+                attributes(text, start, &e, &mut attrs)?;
                 nodes.push(Node {
                     tag: start + 1..start + 1 + e.name().0.len(),
                     span: start..end,
@@ -154,9 +180,9 @@ fn parse(
                 }
             }
             Event::End(_) => {
-                let id = open
-                    .pop()
-                    .ok_or_else(|| malformed(text, start, "多余的结束标签"))?;
+                let id = open.pop().ok_or_else(|| {
+                    malformed(text, start, "多余的结束标签", "Unexpected closing tag.")
+                })?;
                 nodes[id].close_start = start;
                 nodes[id].span.end = end;
             }
@@ -164,7 +190,12 @@ fn parse(
                 if document && open.is_empty() =>
             {
                 if !text.as_bytes()[start..end].iter().all(|&b| is_space(b)) {
-                    return Err(malformed(text, start, "根元素之外有文本"));
+                    return Err(malformed(
+                        text,
+                        start,
+                        "根元素之外有文本",
+                        "Text outside the root element.",
+                    ));
                 }
             }
             Event::GeneralRef(r) => {
@@ -174,13 +205,28 @@ fn parse(
                     Err(_) => false,
                 };
                 if !known {
-                    return Err(malformed(text, start, format!("未知实体 &{};", &*r)));
+                    return Err(malformed(
+                        text,
+                        start,
+                        format!("未知实体 &{};", &*r),
+                        format!("Unknown entity &{};", &*r),
+                    ));
                 }
             }
             Event::Decl(_) if !document || start != offset => {
-                return Err(malformed(text, start, "XML 声明必须位于文件开头"));
+                return Err(malformed(
+                    text,
+                    start,
+                    "XML 声明必须位于文件开头",
+                    "The XML declaration must appear at the start of the file.",
+                ));
             }
-            Event::DocType(_) => return Err(invalid("不支持含 DTD 的电路文件")),
+            Event::DocType(_) => {
+                return Err(Error::invalid_file(
+                    "不支持含 DTD 的电路文件",
+                    "Circuit files with a DTD are not supported.",
+                ));
+            }
             Event::Eof => break,
             _ => {}
         }
@@ -191,6 +237,7 @@ fn parse(
             text,
             nodes[id].span.start,
             format!("<{tag}> 没有结束标签"),
+            format!("Missing closing tag for <{tag}>."),
         ));
     }
     Ok((nodes, attrs))
@@ -228,7 +275,10 @@ impl Tree {
         let bom = if text.starts_with('\u{feff}') { 3 } else { 0 };
         let (nodes, attrs) = parse(&text, bom..text.len(), Scope::Document, 0, 0)?;
         if nodes.is_empty() {
-            return Err(invalid("电路文件是空的"));
+            return Err(Error::invalid_file(
+                "电路文件是空的",
+                "The circuit file is empty.",
+            ));
         }
         Ok(Self::assemble(text, nodes, attrs, 0))
     }
@@ -545,21 +595,22 @@ impl Tree {
     }
 }
 
-fn attributes(text: &str, e: &BytesStart, out: &mut Vec<Attr>) -> std::result::Result<(), String> {
+fn attributes(text: &str, start: usize, e: &BytesStart, out: &mut Vec<Attr>) -> Result<()> {
+    let bad_offset = || malformed(text, start, "属性位置无效", "Invalid attribute position.");
     let base = text.as_ptr() as usize;
     let offset = |s: &str| {
         (s.as_ptr() as usize)
             .checked_sub(base)
             .filter(|&at| text.get(at..at + s.len()).is_some())
-            .ok_or_else(|| "属性位置无效".to_string())
+            .ok_or_else(bad_offset)
     };
     for a in e.attributes() {
-        let a = a.map_err(|e| e.to_string())?;
+        let a = a.map_err(|e| parser_error(text, start, e))?;
         a.normalized_value(XmlVersion::Implicit1_0)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| parser_error(text, start, e))?;
         let key = a.key.0;
         let Cow::Borrowed(value) = a.value else {
-            return Err("属性位置无效".to_string());
+            return Err(bad_offset());
         };
         let name = offset(key)?;
         let at = offset(value)?;
@@ -656,7 +707,12 @@ pub(crate) fn decode(bytes: Vec<u8>) -> Result<(String, Option<Vec<u8>>)> {
         _ => None,
     };
     if let Some(unit) = unit {
-        let bad = || invalid("电路文件不是有效的 UTF-16 文本");
+        let bad = || {
+            Error::invalid_file(
+                "电路文件不是有效的 UTF-16 文本",
+                "The circuit file is not valid UTF-16 text.",
+            )
+        };
         let (pairs, rest) = bytes[2..].as_chunks::<2>();
         if !rest.is_empty() {
             return Err(bad());
@@ -672,7 +728,12 @@ pub(crate) fn decode(bytes: Vec<u8>) -> Result<(String, Option<Vec<u8>>)> {
     let utf8 = |bytes: Vec<u8>| {
         String::from_utf8(bytes)
             .map(|text| (text, None))
-            .map_err(|_| invalid("电路文件不是 UTF-8 文本"))
+            .map_err(|_| {
+                Error::invalid_file(
+                    "电路文件不是 UTF-8 文本",
+                    "The circuit file is not UTF-8 text.",
+                )
+            })
     };
     let Some(at) = declared_encoding(&bytes) else {
         return utf8(bytes);
@@ -687,7 +748,10 @@ pub(crate) fn decode(bytes: Vec<u8>) -> Result<(String, Option<Vec<u8>>)> {
             let text = latin1(&bytes[..at.start]) + "UTF-8" + &latin1(&bytes[at.end..]);
             Ok((text, Some(bytes)))
         }
-        other => Err(invalid(format!("不支持的文件编码：{other}"))),
+        other => Err(Error::invalid_file(
+            format!("不支持的文件编码：{other}"),
+            format!("Unsupported file encoding: {other}"),
+        )),
     }
 }
 

@@ -126,6 +126,23 @@ class Commands(unittest.TestCase):
         self.assertEqual(missing, {"ok": False, "error": {
             "code": "NOT_FOUND", "message": "Could not find circuit 计数器."}})
 
+    def test_malformed_xml_keeps_the_line_number_and_original_cause(self):
+        path = self.home / "损坏.circ"
+        path.write_text("<project>\n<计数器>", encoding="utf-8")
+        for args in (("inspect", path), ("check", path), ("diff", path, path)):
+            with self.subTest(command=args[0]):
+                result = json.loads(self.call(*args, "--json", code=2))
+                self.assertEqual(result, {"ok": False, "error": {
+                    "code": "INVALID_DOCUMENT",
+                    "message": "Malformed XML on line 2. Missing closing tag for <计数器>."}})
+        path.write_text("<project>\n<foo>\n</bar>", encoding="utf-8")
+        result = json.loads(self.call("inspect", path, "--json", code=2))
+        self.assertEqual(result["error"]["code"], "INVALID_DOCUMENT")
+        message = result["error"]["message"]
+        self.assertIn("Malformed XML on line 3", message)
+        self.assertIn("foo", message)
+        self.assertIn("bar", message)
+
     def test_help_is_in_english_including_nested_commands(self):
         commands = ["", "inspect", "diff", "components", "open", "check", "connect", "guide", "run", "live",
                     "live list", "live inspect", "live render", "live reference", "live change", "live check"]
